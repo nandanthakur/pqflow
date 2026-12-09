@@ -47,9 +47,15 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
                 }
                 settings.updated_at = Some(parse_string(value)?);
             }
+            "lookback" => {
+                if settings.lookback.is_some() {
+                    return Err(twice());
+                }
+                settings.lookback = Some(parse_string(value)?);
+            }
             other => bail!(
                 "unknown setting '{other}' in header \
-                 (expected partition_by, materialized or updated_at)"
+                 (expected partition_by, materialized, updated_at or lookback)"
             ),
         }
     }
@@ -134,6 +140,7 @@ pub fn merge(name: &str, header: &ModelSettings, config: &ModelSettings) -> Resu
             &config.materialized,
         )?,
         updated_at: pick(name, "updated_at", &header.updated_at, &config.updated_at)?,
+        lookback: pick(name, "lookback", &header.lookback, &config.lookback)?,
     })
 }
 
@@ -149,5 +156,36 @@ pub fn materialization(name: &str, settings: &ModelSettings) -> Result<Materiali
             bail!("model '{name}' sets updated_at but is not materialized = incremental")
         }
         (_, None) => Ok(Materialization::Table),
+    }
+}
+
+/// The window of a `lookback = "N days"` setting, in days.
+pub fn lookback_days(name: &str, settings: &ModelSettings) -> Result<Option<u32>> {
+    let Some(text) = &settings.lookback else {
+        return Ok(None);
+    };
+    if settings.materialized != Some(Materialized::Incremental) {
+        bail!("model '{name}' sets lookback but is not materialized = incremental");
+    }
+    let invalid = || {
+        anyhow::anyhow!(
+            "model '{name}' has lookback '{text}'; expected a whole number of days like \"3 days\""
+        )
+    };
+    let mut words = text.split_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (Some(n), Some(unit), None) => {
+            if !n.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(invalid());
+            }
+            let days: u32 = n.parse().map_err(|_| invalid())?;
+            // The window is subtracted from an `i32` day number.
+            let unit_ok = unit == "days" || (unit == "day" && days == 1);
+            if days == 0 || i32::try_from(days).is_err() || !unit_ok {
+                return Err(invalid());
+            }
+            Ok(Some(days))
+        }
+        _ => Err(invalid()),
     }
 }
