@@ -66,12 +66,36 @@ pub(crate) fn model_output(project: &Path, cfg: &Config, model: &Model) -> Resul
     })
 }
 
-/// Delete a model's previous output in either layout, so stale partitions
-/// are never read and a layout switch leaves no second copy. Touches only
-/// `<output_dir>/<name>.parquet` and `<output_dir>/<name>/`.
-async fn clear_output(ctx: &SessionContext, root: &Location, name: &str) -> Result<()> {
-    root.join(&format!("{name}.parquet")).remove(ctx).await?;
-    root.join(name).remove(ctx).await
+/// Where a model is written before it replaces (or is added to) its output:
+/// `<output_dir>/.<name>.staging`. The dot keeps it from ever being
+/// `<name>.parquet` or `<name>/` of any model, so nothing reads it as an output.
+fn staging_output(root: &Location, name: &str) -> Location {
+    root.join(&format!(".{name}.staging"))
+}
+
+/// A finished rebuild replaces the previous output, so stale partitions are
+/// never read. The staged output is moved to `out`, then the other layout
+/// (`<name>.parquet` or `<name>/`) is removed, so a layout switch leaves no
+/// second copy. Touches only those two paths.
+async fn swap_in(
+    ctx: &SessionContext,
+    root: &Location,
+    model: &Model,
+    staging: &Location,
+    out: &Location,
+) -> Result<()> {
+    let name = &model.name;
+    // Nothing is staged when the query returned no rows in a directory layout.
+    if staging.exists(ctx).await? {
+        staging.rename_to(ctx, out).await?;
+    } else {
+        out.remove(ctx).await?;
+    }
+    if model.writes_directory() {
+        root.join(&format!("{name}.parquet")).remove(ctx).await
+    } else {
+        root.join(name).remove(ctx).await
+    }
 }
 
 /// What a model run wrote.
@@ -88,6 +112,9 @@ async fn write_model(
     full_refresh: bool,
 ) -> Result<Written> {
     let name = &model.name;
+    let staging = staging_output(root, name);
+    // Left behind by a run that was interrupted.
+    staging.remove(ctx).await?;
     let df = ctx
         .sql(&model.sql)
         .await
@@ -108,12 +135,10 @@ async fn write_model(
             } else {
                 column.gt(lit(newest))
             };
+            check_append_schema(ctx, model, out, &df).await?;
             df.filter(filter)?
         }
-        _ => {
-            clear_output(ctx, root, name).await?;
-            df
-        }
+        _ => df,
     };
 
     let options = if model.partition_by.is_empty() {
@@ -121,11 +146,25 @@ async fn write_model(
     } else {
         DataFrameWriteOptions::new().with_partition_by(model.partition_by.clone())
     };
-    let result = df
-        .write_parquet(&output_url(model, out), options, None)
+    let result = match df
+        .write_parquet(&output_url(model, &staging), options, None)
         .await
-        .with_context(|| format!("writing model '{name}'"))?;
+    {
+        Ok(result) => result,
+        Err(e) => {
+            let e = anyhow::Error::from(e).context(format!("writing model '{name}'"));
+            return Err(match staging.remove(ctx).await {
+                Ok(()) => e,
+                Err(cleanup) => e.context(format!("and could not remove {staging}: {cleanup:#}")),
+            });
+        }
+    };
     let rows = written_rows(&result);
+    if append {
+        staging.move_into(ctx, out).await?;
+    } else {
+        swap_in(ctx, root, model, &staging, out).await?;
+    }
     Ok(if append {
         Written::Appended(rows)
     } else {
@@ -178,6 +217,69 @@ async fn max_value(
     match batches.first() {
         Some(batch) if batch.num_rows() > 0 => Ok(ScalarValue::try_from_array(batch.column(0), 0)?),
         _ => Ok(ScalarValue::Null),
+    }
+}
+
+/// An append must not change the output's columns: names and types must match
+/// (order and nullability do not matter). Partition columns are compared by
+/// name only, because the existing output reads them back as text.
+async fn check_append_schema(
+    ctx: &SessionContext,
+    model: &Model,
+    out: &Location,
+    new: &DataFrame,
+) -> Result<()> {
+    let existing = ctx
+        .read_parquet(output_url(model, out), read_options(model))
+        .await
+        .with_context(|| format!("reading the schema of model '{}'", model.name))?;
+    let is_partition = |c: &str| model.partition_by.iter().any(|p| p == c);
+    let mut problems = Vec::new();
+    for field in new.schema().fields() {
+        match existing.schema().field_with_name(None, field.name()) {
+            Err(_) => problems.push(format!(
+                "column '{}' is not in the existing output",
+                field.name()
+            )),
+            Ok(old)
+                if !is_partition(field.name())
+                    && comparable(old.data_type()) != comparable(field.data_type()) =>
+            {
+                problems.push(format!(
+                    "column '{}' changed type from {} to {}",
+                    field.name(),
+                    old.data_type(),
+                    field.data_type()
+                ));
+            }
+            Ok(_) => {}
+        }
+    }
+    for field in existing.schema().fields() {
+        if new.schema().field_with_name(None, field.name()).is_err() {
+            problems.push(format!(
+                "column '{}' is missing from the new rows",
+                field.name()
+            ));
+        }
+    }
+    if !problems.is_empty() {
+        bail!(
+            "model '{}' cannot append to its output: {}; run `pqflow run --full-refresh` to rebuild it",
+            model.name,
+            problems.join("; ")
+        );
+    }
+    Ok(())
+}
+
+/// Parquet reads text and binary back as the view types, so a model that
+/// produces `Utf8` must not look changed.
+fn comparable(t: &DataType) -> DataType {
+    match t {
+        DataType::LargeUtf8 | DataType::Utf8View => DataType::Utf8,
+        DataType::LargeBinary | DataType::BinaryView => DataType::Binary,
+        other => other.clone(),
     }
 }
 
