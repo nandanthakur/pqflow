@@ -13,6 +13,8 @@ Every adapter has:
                    "error", "limit"}; ValueError when stdout has no result. `limit` is None, or
                    {"message", "until"} when the run hit a usage limit (`until`: aware UTC datetime
                    or None); orchestrator.loop then waits for the reset instead of escalating.
+                   `cost_cumulative` (optional, default False) marks cost_usd and cost_by_model as a
+                   resumed session's running total, which bin/job turns into each run's own cost.
 """
 
 import importlib
