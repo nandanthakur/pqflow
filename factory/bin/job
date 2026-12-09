@@ -77,7 +77,7 @@ TRANSITIONS = {
     "gate": {"review", "build", "needs-human"},
     "review": {"approve", "build", "needs-human"},
     "approve": {"merging", "needs-human"},
-    "merging": {"needs-human"},
+    "merging": {"needs-human", "build"},
     "needs-human": {"build", "rejected", "merging"},
 }
 TERMINAL = {"merged", "rejected"}
@@ -391,7 +391,7 @@ def budget_problem(job):
 
 
 def budgeted_move(old, stage):
-    return stage in {"gate", "review", "approve"} or (stage == "build" and old in {"gate", "review"})
+    return stage in {"gate", "review", "approve"} or (stage == "build" and old in {"gate", "review", "merging"})
 
 
 def round_dir(job, n=None):
@@ -1067,6 +1067,23 @@ def fetch_issue(number):
                    "number,title,body,author,labels,state,url,comments")
 
 
+PRE_APPROVED_RE = re.compile(r"^## Pre-approved\n(.*?)(?=^## |\Z)", re.M | re.S)
+
+
+def pre_approved(issue):
+    """Items under `## Pre-approved` in the issue body, when its author may act for the factory
+    (pr_feedback.allowed, and the operator). Anyone else's list is quoted text, not a decision."""
+    if issue["author"]["login"] not in pr_feedback_allowed():
+        return []
+    m = PRE_APPROVED_RE.search(issue.get("body") or "")
+    return [line[2:].strip() for line in (m.group(1).splitlines() if m else []) if line.startswith("- ")]
+
+
+def unapproved_risky(risky, approved):
+    """The risky paths no pre-approved pattern covers."""
+    return [p for p in risky if not any(fnmatch.fnmatch(p, pat) for pat in approved)]
+
+
 def write_issue_md(job):
     issue = fetch_issue(job["issue"])
     author = issue["author"]["login"]
@@ -1084,6 +1101,9 @@ def write_issue_md(job):
         "",
         quote(issue["body"] or ""),
     ]
+    approved = pre_approved(issue)
+    if approved:
+        lines += ["", "## Pre-approved by the author", ""] + [f"- {item}" for item in approved]
     comments = [c for c in issue["comments"] if c["author"]["login"] in trusted]
     if comments:
         lines += ["", "## Comments"]
@@ -1297,6 +1317,23 @@ def cost_usd(job):
     return cost_for_folder(job_dir(job["id"]))
 
 
+def session_delta(folder, data):
+    """A run's own cost. claude reports a resumed session's running total, so the run cost what the total
+    rose by since the session's last run here; the running totals are kept for the next run to subtract."""
+    sid = data.get("session_id")
+    if not data.get("cost_cumulative") or not sid:
+        return data
+    earlier = [run for run in (json.loads(p.read_text()) for p in run_files(folder))
+               if run.get("session_id") == sid and "session_total_usd" in run]
+    base = earlier[-1] if earlier else {}
+    total = float(data.get("cost_usd") or 0.0)
+    by_total = data.get("cost_by_model") or {}
+    prior = base.get("session_total_by_model") or {}
+    return {**data, "cost_usd": round(max(0.0, total - base.get("session_total_usd", 0.0)), 6),
+            "cost_by_model": {m: round(max(0.0, usd - prior.get(m, 0.0)), 6) for m, usd in by_total.items()},
+            "session_total_usd": total, "session_total_by_model": by_total}
+
+
 def record_run(folder, role, text):
     try:
         data = json.loads(text)
@@ -1309,7 +1346,7 @@ def record_run(folder, role, text):
     seq = len(list(d.glob(RUN_FILE))) + 1
     path = d / f"{seq:03d}-{role}.json"
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({**data, "seq": seq, "role": role}, indent=2) + "\n")
+    tmp.write_text(json.dumps({**session_delta(folder, data), "seq": seq, "role": role}, indent=2) + "\n")
     tmp.replace(path)
     return path
 
@@ -1397,6 +1434,8 @@ def check_reviews_done(job):
 
 def next_round(job):
     job["round"] += 1
+    # A raised max_rounds reaches a job already in flight at its next round, not only after feedback.
+    job["round_limit"] = max(job["round_limit"], job.get("round_base", 0) + CONFIG["max_rounds"])
     round_dir(job).mkdir(exist_ok=True)
     job["gate"] = None
     job["reviews"] = {}
@@ -1460,6 +1499,15 @@ def closes_issue(text, issue):
     return bool(re.search(rf"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s*(?:{'|'.join(forms)})", text, re.I))
 
 
+def left_out(job):
+    """What intake's rescope left out: its `**Out of scope:**` text, when intake rescoped the issue."""
+    path = job_dir(job["id"]) / "intake.md"
+    if not (job.get("intake") or {}).get("rescoped") or not path.exists():
+        return ""
+    m = re.search(r"\*\*Out of scope:\*\*\s*(.*?)(?=\n\*\*|\n## |\Z)", path.read_text(), re.S)
+    return " ".join(m.group(1).split()) if m else ""
+
+
 def evidence_md(job, full=False, closes=True):
     """The PR body block: why the factory thinks this job is done, or why it stopped.
     `full` keeps every character (for evidence.md); otherwise sections and the block are capped.
@@ -1504,7 +1552,10 @@ def evidence_md(job, full=False, closes=True):
         f" · by model: {by_model}",
     ]
     head = f"{EVIDENCE_START}\n## Factory evidence — {job['id']}, round {job['round']}"
-    tail = (f"\nCloses #{job['issue']}" if closes else "") + f"\n{EVIDENCE_END}\n"
+    rest = left_out(job)
+    link = (f"\nPart of #{job['issue']}: left out of this change: {defuse(rest)}" if rest
+            else f"\nCloses #{job['issue']}" if closes else "")
+    tail = link + f"\n{EVIDENCE_END}\n"
     body = "\n".join([head, *sections])
     room = EVIDENCE_BLOCK_LIMIT - len(tail) - len(note) - 2
     if not full and len(body) > room:
@@ -1800,6 +1851,7 @@ def advance(job, stage):
                 or (feedback and feedback[-1].stat().st_mtime > (d / "decision.md").stat().st_mtime),
                 "use `job feedback` or `job pr-feedback` to send a job back to the builder")
         job["round_limit"] = job["round"] + CONFIG["max_rounds"]
+        job["round_base"] = job["round"]
         job["budget_base_usd"] = job["cost_usd"]
         job["budget_base_runs"] = run_count(d)
         job["budget_base_time"] = now()
@@ -1816,6 +1868,11 @@ def advance(job, stage):
         run(["git", "worktree", "remove", "--force", job["worktree"]])
         run(["git", "branch", "-D", job["branch"]], check=False)
 
+    if old == "merging" and stage == "build":
+        require(job.get("merge_conflicts"), "only a merge that conflicts in unprotected files goes back to build")
+        require(job["round"] < job["round_limit"], f"round {job['round']} of {job['round_limit']}: no round left")
+        next_round(job)
+        job.pop("merge_conflicts")
     job["stage"] = stage
     job["ended"] = now() if stage in TERMINAL | WAITING else None
     if stage in {"approve", "needs-human"} and job["pr"]:
@@ -1853,6 +1910,12 @@ def cmd_ensure_worktree(job):
         stop_for_human(job, f"The job's worktree couldn't be recreated on this machine:\n\n```\n{e}\n```")
 
 
+def protected_conflicts(job, conflicts):
+    """The conflicting files no agent may resolve: protected paths and the plan's own paths."""
+    patterns = CONFIG["protected_paths"] + list(job.get("plan_paths") or [])
+    return [p for p in conflicts if any(fnmatch.fnmatch(p, pat) for pat in patterns)]
+
+
 def update_branch(job):
     """Merge origin/<base> into the job worktree. Runs here, outside the agent sandbox, because the
     sandbox can't write protected factory files that the base may have changed."""
@@ -1868,8 +1931,7 @@ def update_branch(job):
     if merged.returncode == 0:
         return f"merged origin/{BASE} ({git(job, 'rev-parse', '--short', 'HEAD').stdout.strip()})"
     conflicts = git(job, "diff", "--name-only", "--diff-filter=U").stdout.split()
-    patterns = CONFIG["protected_paths"] + list(job.get("plan_paths") or [])
-    protected = [p for p in conflicts if any(fnmatch.fnmatch(p, pat) for pat in patterns)]
+    protected = protected_conflicts(job, conflicts)
     if conflicts and not protected:
         return f"conflicts: {' '.join(conflicts)}"
     git(job, "merge", "--abort", check=False)
@@ -1989,19 +2051,39 @@ def planned_depends(issue):
         return None
 
 
+def hold_new(new_rows, waiting_on):
+    """New jobs wait while a human decides on an escalated PR: their branch would start from a base that the
+    human's merge may still change (config hold_while_needs_human)."""
+    return [("hold", row[1], "-", "-", f"waiting for a human on #{waiting_on}") for row in new_rows]
+
+
+def fit_slots(rows, limit):
+    """Queue rows in order: the first `limit` keep their action; the rest show as hold. A job already in a
+    running stage takes a slot whether or not an agent is on it, so feedback that resumes a job can't push
+    past the limit."""
+    kept = rows[:limit]
+    held = [("hold",) + row[1:4] + (f"concurrency {limit} reached",) for row in rows[limit:]]
+    return kept + held
+
+
 def cmd_queue():
     """Rows in the order to start them. `resume` and `new` rows fit in the
     concurrency slots; the rest show as `hold` until a running job finishes."""
     daily = daily_problem()
     jobs = {j["issue"]: j for j in all_jobs()}
-    # A job is done once its PR is merged on GitHub, which also closes the issue.
+    # A job is done once its PR is merged on GitHub, which also closes the issue. A person may have merged
+    # it, so the main checkout catches up before the next job starts from it.
+    merged_now = False
     for j in list(jobs.values()):
         if j["stage"] not in TERMINAL and j["pr"] and pr_state(j) == "MERGED":
             j = lock_job(j["id"])  # the listing may be stale by now
             if j["stage"] not in TERMINAL:
                 save(advance(sync(j), "merged"))
+                merged_now = True
             jobs[j["issue"]] = j
             unlock_job(j["id"])
+    if merged_now:
+        sync_main()
     issues = gh_json("issue", "list", "--label", LABELS["queue"], "--state", "open",
                      "--limit", "200", "--json", "number,title,body,labels")
     open_numbers = {i["number"] for i in issues}
@@ -2037,15 +2119,11 @@ def cmd_queue():
     for n, j in sorted(jobs.items()):
         if n not in open_numbers and j["stage"] not in TERMINAL | WAITING:
             other_rows.append(("skip", n, j["id"], j["stage"], f"issue is closed or no longer labeled {LABELS['queue']}"))
-    # Jobs already in a running stage hold a slot whether or not an agent is on them.
-    slots = CONCURRENCY - len(running(jobs.values()))
-    rows = list(running_rows)
-    for row in replied_rows + new_rows:
-        if slots > 0:
-            rows.append(row)
-            slots -= 1
-        else:
-            rows.append(("hold",) + row[1:4] + (f"concurrency {CONCURRENCY} reached",))
+    human = [j for j in jobs.values() if j["stage"] == "needs-human"]
+    if CONFIG.get("hold_while_needs_human") and human:
+        other_rows += hold_new(new_rows, human[0]["issue"])
+        new_rows = []
+    rows = fit_slots(running_rows + replied_rows + new_rows, CONCURRENCY)
     hold = paused()
     if hold:
         print(paused_line(hold))
@@ -2095,6 +2173,8 @@ def cmd_merge(job):
     if job.get("feedback_pending") or pr_comments(job):
         return fail(unhandled)
     risky = risky_listed(job)
+    if risky:
+        risky = unapproved_risky(risky, pre_approved(fetch_issue(job["issue"])))
     if risky and not risk_approved(job):
         job["risk_stopped"] = True
         job.pop("risk_ok_sha", None)
@@ -2108,8 +2188,16 @@ def cmd_merge(job):
     git(job, "fetch", "origin", BASE)
     merged = git(job, "merge", "--no-edit", f"origin/{BASE}", check=False)
     if merged.returncode != 0:
+        conflicts = git(job, "diff", "--name-only", "--diff-filter=U").stdout.split()
         git(job, "merge", "--abort", check=False)
-        return fail(f"The branch conflicts with {BASE}:\n\n```\n{merged.stdout.strip()}\n```")
+        if conflicts and not protected_conflicts(job, conflicts) and job["round"] < job["round_limit"]:
+            # The next round's builder resolves these in the merge (update_branch), then the gate and review run again.
+            job["merge_conflicts"] = conflicts
+            save(advance(sync(job), "build"))
+            print(f"{job['id']}: back to build: {BASE} conflicts in {', '.join(conflicts)}")
+            return
+        return fail(f"The branch conflicts with {BASE}:\n\n```\n{merged.stdout.strip()}\n```"
+                    + (f"\n\nConflicting files: {', '.join(conflicts)}." if conflicts else ""))
     gate = subprocess.run([str(BIN / "gate"), job["id"], "--merge"], capture_output=True, text=True)
     if gate.returncode != 0:
         return fail(f"The gate failed after syncing with {BASE}. "
@@ -2301,10 +2389,12 @@ def elapsed(job):
 
 
 def cost_cell(job):
+    """Spent since the job's last allowance against the per-job budget, the way budget_problem measures it."""
     if not job.get("cost_known", True):
         return f"n/a ({job.get('runs', 0)} runs)"
     limit = budgets()["job_usd"]
-    return f"${job['cost_usd']:.2f}/${limit:.2f}" if limit is not None else f"${job['cost_usd']:.2f}"
+    spent = allowance_used(job)[0]
+    return f"${spent:.2f}/${limit:.2f}" if limit is not None else f"${spent:.2f}"
 
 
 def cmd_summary(args):

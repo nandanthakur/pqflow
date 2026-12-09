@@ -67,6 +67,11 @@ In pqflow, also ESCALATE when the change:
   overwrite or delete behaviour);
 - bumps the DataFusion major version or any edition/toolchain setting.
 
+Issue.md may have a `## Pre-approved by the author` section: decisions the
+author already made, from a trusted author. An ESCALATE trigger that matches a
+listed item exactly is decided: approve it rather than escalating. Anything
+beyond what the item names still escalates.
+
 ## Write decision.md
 
 ```markdown

@@ -14,6 +14,7 @@ from orchestrator import agents, readonly
 from orchestrator.pipeline import Done, Stop
 
 POLL_SECONDS = 0.5
+REFILL_SECONDS = 60  # how often a running batch lets the queue look again for replies, feedback and labels
 LOG_TAIL = 40
 LIMIT_WAIT = timedelta(hours=1)  # when a usage limit names no reset time
 UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -31,14 +32,17 @@ def kill_group(proc):
 
 
 class Loop:
-    def __init__(self, cli, pipeline, runtime, say=print, poll=POLL_SECONDS, agent_env=None):
+    def __init__(self, cli, pipeline, runtime, say=print, poll=POLL_SECONDS, agent_env=None, concurrency=1):
         self.cli, self.pipe, self.rt, self.say, self.poll = cli, pipeline, runtime, say, poll
+        self.concurrency = concurrency
         self.agent_env = dict(agent_env or {})  # credentials only agents get
         self.repo = cli.repo
         self.batches = {}        # key (job id, or learning:<tag>) → batch
-        self.started = set()     # issues begun this run: a job that stops isn't restarted in the same run
+        self.started = {}        # issue → (stage, note) when it was begun: a job that stops isn't restarted
+                                 # until the queue says something new about it
         self.touched = []
         self.spent = 0.0
+        self.session_totals = {}  # claude session id → its running cost, as of its last run this process
         self.paused = False
         self.limit = None        # until when the runtime's usage limit holds, once an agent hits it
         self.stopping = False
@@ -136,11 +140,20 @@ class Loop:
                 "effort": spawn.effort, "session_id": p.get("session_id"), "started": record["started"],
                 "ended": utc(), "exit": code, "usage": p.get("usage"), "cost_usd": p.get("cost_usd"),
                 "cost_source": p.get("cost_source"), "cost_by_model": p.get("cost_by_model") or {},
-                "log": f"runs/{record['stem']}.log"}
+                "cost_cumulative": bool(p.get("cost_cumulative")), "log": f"runs/{record['stem']}.log"}
         out = self.cli.job("record-run", spawn.job_id, spawn.role, stdin=json.dumps(data))
         if not out.ok:
             self.say(f"{spawn.job_id}: record-run failed: {out.text}")
-        self.spent += data["cost_usd"] or 0.0
+        self.spent += self.run_cost(data)
+
+    def run_cost(self, data):
+        """This run's cost; a resumed claude session reports its running total, so only the rise counts."""
+        cost = data["cost_usd"] or 0.0
+        if not data["cost_cumulative"] or not data["session_id"]:
+            return cost
+        base = self.session_totals.get(data["session_id"], 0.0)
+        self.session_totals[data["session_id"]] = cost
+        return max(0.0, cost - base)
 
     # ---- batches -----------------------------------------------------------------
 
@@ -219,10 +232,17 @@ class Loop:
                 self.say(f"{note}: starting nothing else")
                 self.pipe.daily = True
                 return
-            if action not in ("resume", "new") or issue in self.started or job_id in self.batches:
+            if action not in ("resume", "new") or job_id in self.batches or self.full():
                 continue
-            self.started.add(issue)
+            state = (row[3], note)
+            if self.started.get(issue) == state:
+                continue
+            self.started[issue] = state
             self.begin(row)
+
+    def full(self):
+        """Every concurrency slot holds a live job batch, so a resumed job waits for a slot."""
+        return len([k for k in self.batches if not k.startswith("learning:")]) >= self.concurrency
 
     def begin(self, row):
         try:
@@ -238,9 +258,13 @@ class Loop:
     # ---- the run -------------------------------------------------------------------
 
     def drain(self):
+        refilled = time.monotonic()
         while self.batches and not self.stopping:
             time.sleep(self.poll)
             self.reap()
+            if time.monotonic() - refilled >= REFILL_SECONDS:
+                refilled = time.monotonic()
+                self.fill(self.only)
 
     def run(self, only=None):
         self.only = only

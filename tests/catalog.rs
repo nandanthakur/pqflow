@@ -2,9 +2,9 @@ mod common;
 
 use common::{write_events, Row, TempProject};
 use pqflow::catalog::{catalog, to_json};
-use pqflow::load_project;
 use pqflow::runner::{self, RunOptions};
-use serde_json::Value;
+use pqflow::{load_project, metrics};
+use serde_json::{json, Value};
 use std::path::Path;
 
 const ROWS: [Row; 3] = [(1, 1, "SE"), (2, 2, "SE"), (3, 3, "DK")];
@@ -316,5 +316,70 @@ async fn cli_prints_json() {
     // The substrait feature turns on serde_json's `preserve_order`, so sort.
     let mut keys: Vec<&String> = doc.as_object().unwrap().keys().collect();
     keys.sort();
-    assert_eq!(keys, ["models", "sources"]);
+    assert_eq!(keys, ["metrics", "models", "sources"]);
+}
+
+#[tokio::test]
+async fn metrics_are_sorted_with_their_ungrouped_sql() {
+    let p = project(
+        "[metrics.zeta]\ntable = \"events\"\nexpression = \"COUNT(*)\"\ndimensions = [\"country\"]\n\
+         [metrics.alpha]\ntable = \"events\"\nexpression = \"SUM(id)\"\ndimensions = [\"country\", \"ts\"]\n",
+        &[],
+    )
+    .await;
+    let first = render(&p).await;
+    assert_eq!(first, render(&p).await);
+    let doc: Value = serde_json::from_str(&first).unwrap();
+    let entries = doc["metrics"].as_array().unwrap();
+    let names: Vec<&str> = entries
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["alpha", "zeta"]);
+
+    let (cfg, _) = load_project(p.path()).unwrap();
+    for m in entries {
+        let name = m["name"].as_str().unwrap();
+        let metric = metrics::lookup(&cfg, name).unwrap();
+        assert_eq!(m["table"], metric.table.as_deref().unwrap());
+        assert_eq!(m["expression"], metric.expression.as_deref().unwrap());
+        assert_eq!(m["dimensions"], json!(metric.dimensions));
+        let expected = metrics::sql(name, metric, &[]).unwrap();
+        assert_eq!(m["sql"], expected.as_str());
+    }
+    assert_eq!(
+        entries[0]["sql"],
+        "SELECT SUM(id) AS \"alpha\" FROM \"events\""
+    );
+}
+
+#[tokio::test]
+async fn metric_without_dimensions_lists_an_empty_array() {
+    let p = project(
+        "[metrics.total]\ntable = \"events\"\nexpression = \"COUNT(*)\"\n",
+        &[],
+    )
+    .await;
+    let doc = json(&p).await;
+    assert_eq!(doc["metrics"][0]["dimensions"], json!([]));
+}
+
+#[tokio::test]
+async fn no_metrics_lists_an_empty_array() {
+    let p = project("", &[("m", "SELECT id FROM events")]).await;
+    let doc = json(&p).await;
+    assert_eq!(doc["metrics"], json!([]));
+}
+
+#[tokio::test]
+async fn metrics_write_nothing() {
+    let p = project(
+        "[metrics.total]\ntable = \"events\"\nexpression = \"COUNT(*)\"\n",
+        &[("m", "SELECT id FROM events")],
+    )
+    .await;
+    let before = files(p.path());
+    render(&p).await;
+    assert_eq!(files(p.path()), before);
+    assert!(!p.path().join("out/.pqflow-state.toml").exists());
 }

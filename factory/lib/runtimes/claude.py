@@ -128,6 +128,7 @@ def parse(stdout):
         "usage": data.get("usage"),
         "cost_usd": round(float(cost), 6) if cost is not None else None,
         "cost_source": "cli" if cost is not None else None,
+        "cost_cumulative": cost is not None,
         "cost_by_model": by_model,
         "error": bool(data.get("is_error")),
         "limit": limit_of(data),

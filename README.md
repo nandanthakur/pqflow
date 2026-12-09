@@ -93,7 +93,7 @@ run order to maintain by hand.
 | `pqflow run --full-refresh` | Rebuilds incremental models from scratch |
 | `pqflow run --explain` | Prints each model's physical plan before running it |
 | `pqflow compact [model]` | Rewrites directory outputs into fewer files ([compaction](#compaction)) |
-| `pqflow test` | Runs the column checks from `pqflow.toml` |
+| `pqflow test` | Runs the column checks and source freshness limits from `pqflow.toml` ([data tests](#data-tests)) |
 | `pqflow query "<sql>"` | Runs any SQL against sources and built models |
 | `pqflow metric <name> [--by <dimension>]...` | Runs a named aggregate from `pqflow.toml`, optionally grouped ([metrics](#metrics)) |
 | `pqflow dag` | Shows the run order and what each model reads |
@@ -104,6 +104,25 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 `pqflow -p ../my-project run`.
 
 ## Features
+
+| Feature | What you get |
+|---------|--------------|
+| [Run part of the graph](#run-part-of-the-graph) | `--select model+`, `+model` and friends |
+| [Skipping up-to-date models](#skipping-up-to-date-models) | unchanged models aren't rebuilt |
+| [Parallel runs](#parallel-runs) | independent models run at once |
+| [Watch mode](#watch-mode) | rebuild on save |
+| [Partitioned output](#partitioned-output) | Hive-style `col=value/` directories |
+| [Incremental models](#incremental-models) | append only new rows |
+| [Late-arriving data: lookback](#late-arriving-data-lookback) | rewrite the last N days' partitions |
+| [Views](#views) | computed on read, nothing written |
+| [Compaction](#compaction) | merge small files; cap rows per file |
+| [Data tests](#data-tests) | column checks and source freshness |
+| [Metrics](#metrics) | named aggregates, grouped on demand |
+| [Catalog](#catalog) | JSON of every source, model and metric |
+| [Output safety](#output-safety) | staged writes; raw data can't be overwritten |
+| [Run stats and query plans](#run-stats-and-query-plans) | rows, size, time and `--explain` |
+| [Exact money](#exact-money) | `DECIMAL` amounts |
+| [Object storage (S3)](#object-storage-s3) | `s3://` sources and outputs |
 
 ### Run part of the graph
 `--select` (`-s`) takes one selector:
@@ -117,34 +136,6 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 
 Models outside the selection aren't rebuilt; their last outputs are read instead. If one
 of them hasn't been built yet, pqflow stops before running anything and suggests `+model`.
-
-### Data tests
-Declare column checks per table (a model or a source) in `pqflow.toml`:
-
-```toml
-[tests.stg_orders]
-order_id = ["not_null", "unique"]
-status   = [{ accepted_values = ["complete", "pending"] }]
-```
-
-Run them with `pqflow test` after `pqflow run`. Each check becomes a SQL query that
-returns the bad rows, and it passes when that query returns nothing. A failure prints its
-query so you can run it yourself, and `pqflow test` exits non-zero so CI notices.
-
-A source can also set a `freshness` limit (see Configuration). `pqflow test` then checks
-that the newest file under the source is no older than the limit, with no `[tests]` entry
-and no `pqflow run` needed. Each checked source gets a line before the column checks:
-
-```
-✓ freshness  orders  age 3h, limit 24h
-✗ freshness  customers  age 48h, limit 24h
-```
-
-A missing source or one with no files fails too. A file dated in the future counts as age
-zero. Freshness checks count in the `N of M tests failed` total.
-
-Good to know: `unique` and `accepted_values` ignore NULLs, so pair them with `not_null`.
-`accepted_values` compares as text, so a numeric column uses `["1", "2"]`.
 
 ### Skipping up-to-date models
 After a run, pqflow writes `.pqflow-state.toml` into `output_dir`. The next `pqflow run`
@@ -246,6 +237,45 @@ By default this is append-only, like dbt's basic incremental mode:
 
 A model can't be both a view and incremental.
 
+### Late-arriving data: `lookback`
+Add `lookback` to an incremental model partitioned by one date column and each run
+rebuilds the newest days instead of appending:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=ts
+-- pqflow: partition_by=day
+-- pqflow: lookback="3 days"
+SELECT id, day, amount, ts FROM events
+```
+
+(or `lookback = "3 days"` under `[models.<name>]`; `"1 day"` also works). `day` must be a
+`DATE` column. After the first run, pqflow takes the newest partition date in the output,
+subtracts the lookback, and re-runs the SELECT for every partition from that date on.
+Each of those partitions is compared with what is on disk (row count and a hash of the
+contents, in any row order); one that differs is replaced whole, one the SELECT no longer
+produces is removed, and an identical one is left alone. Late rows and rows that share
+the newest `updated_at` therefore land exactly once. The run line reports it as
+`rewrote 2 of 7 partitions`: partitions written or removed, out of all partitions in the
+output. The first run and `--full-refresh` build everything as usual.
+
+A partition is replaced by staging the new files, moving them in and then deleting the old
+ones, so a failed write keeps the old partition (the run fails and names it; partitions
+already replaced stay replaced). If the SELECT itself fails, nothing is written. `updated_at` is
+still required but a lookback run does not filter on it.
+
+Limitations of `lookback`:
+- rows dated before the window (and changes to them) are not picked up until a
+  `--full-refresh`;
+- the window is relative to the newest partition in the output, not to today's date;
+- it needs exactly one `DATE` partition column; a NULL date is an error;
+- the SELECT runs once and the rows inside the window are held in memory, so keep the
+  window small.
+- if moving a partition's new files in fails halfway, that partition briefly holds old and
+  new rows; the next run sees the difference and rewrites it.
+- if the SELECT returns nothing for a window that covers the whole output, every partition
+  is removed (`rewrote 7 of 0 partitions`) and the next run with rows rebuilds the output.
+
 ### Views
 `materialized=view` (or `materialized = "view"` under `[models.<name>]`) registers the
 model's SQL as a DataFusion view instead of writing Parquet:
@@ -259,6 +289,66 @@ A view writes no output, so `run` prints it as `view` with no rows, size or path
 switching a model to a view deletes its old output. It is recomputed on every read:
 other models, `pqflow query` and `pqflow test` always see the current rows of its inputs.
 A view can read other views. It can't set `partition_by` or `updated_at`.
+
+### Compaction
+Each incremental run adds a file, so a directory output slowly fills with small files.
+`pqflow compact` rewrites them into fewer, keeping the partitions and the rows:
+
+```
+$ pqflow compact orders_daily
+✓ orders_daily  14 -> 3 files  98,214 rows
+```
+
+With no name it compacts every model that writes a directory (`partition_by` or
+incremental). A single-file table has nothing to merge, so it and a model that has not
+been built are reported with a `- name  nothing to compact (...)` line and left alone.
+`pqflow compact <name>` fails if that model was never built (run `pqflow run` first).
+Only that model's files change: nothing upstream or downstream is rebuilt, and sources
+are not read. The next `pqflow run` does rebuild the models that read a compacted output,
+because its files changed.
+
+Set `target_rows_per_file` (header or `[models.<name>]`, a positive whole number) on a
+model that writes a directory to cap the size of its files. It applies to every write of
+that output: ordinary runs, lookback rewrites and compaction. Every file holds at most
+`target_rows_per_file` rows; a partition of n rows gets ceil(n / N) files per write.
+Without it, compaction writes one file per partition (one file in total for an
+unpartitioned output). Setting it on a single-file table is an error. DataFusion has no
+per-file row cap for partitioned writes, so pqflow numbers the rows and writes them in
+passes; the model's result is held in memory once per run, and each pass scans it, so
+a very small target on a large partition makes the write slower.
+
+Compaction is not automatic, and it must not run at the same time as `pqflow run` for the
+same project. Rows inside files are not sorted. If the model's `partition_by` no longer
+matches the output, compaction fails before changing anything; run
+`pqflow run --full-refresh`.
+
+### Data tests
+Declare column checks per table (a model or a source) in `pqflow.toml`:
+
+```toml
+[tests.stg_orders]
+order_id = ["not_null", "unique"]
+status   = [{ accepted_values = ["complete", "pending"] }]
+```
+
+Run them with `pqflow test` after `pqflow run`. Each check becomes a SQL query that
+returns the bad rows, and it passes when that query returns nothing. A failure prints its
+query so you can run it yourself, and `pqflow test` exits non-zero so CI notices.
+
+A source can also set a `freshness` limit (see Configuration). `pqflow test` then checks
+that the newest file under the source is no older than the limit, with no `[tests]` entry
+and no `pqflow run` needed. Each checked source gets a line before the column checks:
+
+```
+✓ freshness  orders  age 3h, limit 24h
+✗ freshness  customers  age 48h, limit 24h
+```
+
+A missing source or one with no files fails too. A file dated in the future counts as age
+zero. Freshness checks count in the `N of M tests failed` total.
+
+Good to know: `unique` and `accepted_values` ignore NULLs, so pair them with `not_null`.
+`accepted_values` compares as text, so a numeric column uses `["1", "2"]`.
 
 ### Metrics
 A metric is a named aggregate over a source or model, with the columns it may be grouped by:
@@ -279,21 +369,6 @@ This runs `SELECT "country", SUM(revenue) AS "revenue" FROM "customer_revenue" G
 result the same way. `--by` can repeat; each value must be listed in `dimensions`.
 Without `--by` you get one row over the whole table. A model table must be built first;
 nothing is written. The `expression` is inserted as written, so it is trusted config.
-
-### Output safety
-A model is written to `<output_dir>/.<name>.staging` first and moved into place only
-after the write succeeds, so a model that fails (a bad cast, say) keeps its previous
-output, and a failed append adds no files. Leftover staging from an interrupted run is
-removed the next time that model runs. On `s3://` the move is copy-then-delete: a single
-file is replaced in one put, but a directory output (partitioned or incremental) is not
-swapped atomically, so a crash in the middle can leave a mix of old and new files.
-`pqflow compact` writes to the same staging directory and replaces the old files only
-after the new ones are written, so a failed compaction leaves the output as it was.
-
-`pqflow run` also refuses to start when `output_dir`, or any model's output or staging
-path, overlaps a source (the same path, or one inside the other, local or `s3://`; `..`
-and symlinks are resolved). It checks paths only, before anything is written or removed,
-so a mistyped `output_dir` can't delete your raw data.
 
 ### Catalog
 `pqflow catalog` prints one JSON document describing the project, for editors, docs
@@ -333,11 +408,22 @@ pqflow catalog
       "tests": [],
       "reason": null
     }
+  ],
+  "metrics": [
+    {
+      "name": "revenue",
+      "table": "customer_revenue",
+      "expression": "SUM(revenue)",
+      "dimensions": ["country"],
+      "sql": "SELECT SUM(revenue) AS \"revenue\" FROM \"customer_revenue\""
+    }
   ]
 }
 ```
 
 - `sources` and `models` are sorted by name; the output is the same on every run.
+- `metrics` lists each `[metrics.<name>]` sorted by name. `sql` is the ungrouped SQL that
+  `pqflow metric <name>` runs without `--by`.
 - `columns` come from the built output (partition columns last, as text). A model that
   isn't built is planned instead, in run order, so models reading other unbuilt models
   still get columns. A view is always planned.
@@ -377,76 +463,20 @@ pqflow compile --substrait
 `cargo test --features substrait` also runs the round-trip test, which reads each written
 plan back and checks it returns the same rows as the model's SQL.
 
-### Compaction
-Each incremental run adds a file, so a directory output slowly fills with small files.
-`pqflow compact` rewrites them into fewer, keeping the partitions and the rows:
+### Output safety
+A model is written to `<output_dir>/.<name>.staging` first and moved into place only
+after the write succeeds, so a model that fails (a bad cast, say) keeps its previous
+output, and a failed append adds no files. Leftover staging from an interrupted run is
+removed the next time that model runs. On `s3://` the move is copy-then-delete: a single
+file is replaced in one put, but a directory output (partitioned or incremental) is not
+swapped atomically, so a crash in the middle can leave a mix of old and new files.
+`pqflow compact` writes to the same staging directory and replaces the old files only
+after the new ones are written, so a failed compaction leaves the output as it was.
 
-```
-$ pqflow compact orders_daily
-✓ orders_daily  14 -> 3 files  98,214 rows
-```
-
-With no name it compacts every model that writes a directory (`partition_by` or
-incremental). A single-file table has nothing to merge, so it and a model that has not
-been built are reported with a `- name  nothing to compact (...)` line and left alone.
-`pqflow compact <name>` fails if that model was never built (run `pqflow run` first).
-Only that model's files change: nothing upstream or downstream is rebuilt, and sources
-are not read. The next `pqflow run` does rebuild the models that read a compacted output,
-because its files changed.
-
-Set `target_rows_per_file` (header or `[models.<name>]`, a positive whole number) on a
-model that writes a directory to cap the size of its files. It applies to every write of
-that output: ordinary runs, lookback rewrites and compaction. Every file holds at most
-`target_rows_per_file` rows; a partition of n rows gets ceil(n / N) files per write.
-Without it, compaction writes one file per partition (one file in total for an
-unpartitioned output). Setting it on a single-file table is an error. DataFusion has no
-per-file row cap for partitioned writes, so pqflow numbers the rows and writes them in
-passes; the model's result is held in memory once per run, and each pass scans it, so
-a very small target on a large partition makes the write slower.
-
-Compaction is not automatic, and it must not run at the same time as `pqflow run` for the
-same project. Rows inside files are not sorted. If the model's `partition_by` no longer
-matches the output, compaction fails before changing anything; run
-`pqflow run --full-refresh`.
-
-#### Late-arriving data: `lookback`
-Add `lookback` to an incremental model partitioned by one date column and each run
-rebuilds the newest days instead of appending:
-
-```sql
--- pqflow: materialized=incremental
--- pqflow: updated_at=ts
--- pqflow: partition_by=day
--- pqflow: lookback="3 days"
-SELECT id, day, amount, ts FROM events
-```
-
-(or `lookback = "3 days"` under `[models.<name>]`; `"1 day"` also works). `day` must be a
-`DATE` column. After the first run, pqflow takes the newest partition date in the output,
-subtracts the lookback, and re-runs the SELECT for every partition from that date on.
-Each of those partitions is compared with what is on disk (row count and a hash of the
-contents, in any row order); one that differs is replaced whole, one the SELECT no longer
-produces is removed, and an identical one is left alone. Late rows and rows that share
-the newest `updated_at` therefore land exactly once. The run line reports it as
-`rewrote 2 of 7 partitions`: partitions written or removed, out of all partitions in the
-output. The first run and `--full-refresh` build everything as usual.
-
-A partition is replaced by staging the new files, moving them in and then deleting the old
-ones, so a failed write keeps the old partition (the run fails and names it; partitions
-already replaced stay replaced). If the SELECT itself fails, nothing is written. `updated_at` is
-still required but a lookback run does not filter on it.
-
-Limitations of `lookback`:
-- rows dated before the window (and changes to them) are not picked up until a
-  `--full-refresh`;
-- the window is relative to the newest partition in the output, not to today's date;
-- it needs exactly one `DATE` partition column; a NULL date is an error;
-- the SELECT runs once and the rows inside the window are held in memory, so keep the
-  window small.
-- if moving a partition's new files in fails halfway, that partition briefly holds old and
-  new rows; the next run sees the difference and rewrites it.
-- if the SELECT returns nothing for a window that covers the whole output, every partition
-  is removed (`rewrote 7 of 0 partitions`) and the next run with rows rebuilds the output.
+`pqflow run` also refuses to start when `output_dir`, or any model's output or staging
+path, overlaps a source (the same path, or one inside the other, local or `s3://`; `..`
+and symlinks are resolved). It checks paths only, before anything is written or removed,
+so a mistyped `output_dir` can't delete your raw data.
 
 ### Run stats and query plans
 Each model line shows the rows this run wrote (`+146 of 1,146 rows` for an incremental
@@ -545,6 +575,22 @@ place. Delete it from the header or from `pqflow.toml`.
 
 **Revenue prints float noise like `1234.5699999`.** Your `data/` was generated by an older
 pqflow that wrote `amount` as a float. Run `pqflow gen-data` again.
+
+**`source 'orders' (...) overlaps output_dir (...)`.** `output_dir` or a model's output
+would land on (or inside) a source, so pqflow refused to start and wrote nothing. Point
+`output_dir` somewhere else, or move the source.
+
+**`.pqflow-state.toml cannot be used`.** The run state is damaged or from another pqflow
+version. Run `pqflow run --full` once, or delete the file.
+
+**A model says `up to date` but you expected a rebuild.** Only file times and sizes are
+compared. Run `pqflow run --full`, or `--select` the model with `--full`.
+
+**``model 'x' has not been built; run `pqflow run` first``** (from `pqflow compact`). There
+is nothing to compact yet. Build the model first.
+
+**`unknown metric 'x'; known metrics: ...`.** Check the name under `[metrics.<name>]` in
+`pqflow.toml`. `--by` values must be listed in that metric's `dimensions`.
 
 **`warning: [models].order is ignored`.** Run order is now worked out from the SQL.
 Delete the old `[models] order = [...]` line.

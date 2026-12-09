@@ -1,4 +1,4 @@
-//! `pqflow catalog`: a JSON description of every source and model, read-only.
+//! `pqflow catalog`: a JSON description of every source, model and metric, read-only.
 //! Columns come from built outputs, or from planning the model's SQL when it
 //! isn't built. A source or model that fails is listed with a `reason`.
 
@@ -18,6 +18,7 @@ use std::path::Path;
 pub struct Catalog {
     sources: Vec<SourceEntry>,
     models: Vec<ModelEntry>,
+    metrics: Vec<MetricEntry>,
 }
 
 #[derive(Serialize)]
@@ -41,6 +42,15 @@ struct ModelEntry {
     columns: Option<Vec<ColumnEntry>>,
     tests: Vec<TestEntry>,
     reason: Option<String>,
+}
+
+#[derive(Serialize)]
+struct MetricEntry {
+    name: String,
+    table: String,
+    expression: String,
+    dimensions: Vec<String>,
+    sql: String,
 }
 
 #[derive(Serialize)]
@@ -255,7 +265,24 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
         });
     }
     models.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(Catalog { sources, models })
+    let metrics = cfg
+        .metrics
+        .iter()
+        .map(|(name, metric)| {
+            Ok(MetricEntry {
+                name: name.clone(),
+                table: metric.table.clone().unwrap_or_default(),
+                expression: metric.expression.clone().unwrap_or_default(),
+                dimensions: metric.dimensions.clone(),
+                sql: crate::metrics::sql(name, metric, &[])?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Catalog {
+        sources,
+        models,
+        metrics,
+    })
 }
 
 pub fn to_json(catalog: &Catalog) -> Result<String> {
