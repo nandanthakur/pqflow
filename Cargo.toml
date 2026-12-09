@@ -14,6 +14,12 @@ toml = "0.8"
 anyhow = "1"
 # Same version DataFusion 56 uses, with S3 support turned on.
 object_store = { version = "0.14.2", features = ["aws"] }
+# Optional: `pqflow compile --substrait` (cargo build --features substrait).
+datafusion-substrait = { version = "56.0.0", optional = true }
+
+[features]
+default = []
+substrait = ["dep:datafusion-substrait"]
 
 [profile.dev]
 # DataFusion is heavy; keep debug builds fast-ish
