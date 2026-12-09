@@ -1080,7 +1080,12 @@ async fn check_upstream_built(
             let mut built = dag.get(dep).is_some();
             // A view is built when every table behind it is.
             for table in tables_behind(dag, dep).filter(|t| !is_selected(&t.name)) {
-                built &= model_output(project, cfg, table)?.exists(ctx).await?;
+                let out = model_output(project, cfg, table)?;
+                built &= if table.writes_directory() {
+                    has_data(ctx, &out).await?
+                } else {
+                    out.exists(ctx).await?
+                };
             }
             if !built {
                 bail!(
