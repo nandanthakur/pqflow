@@ -25,6 +25,9 @@ pub struct Config {
     /// Memory `pqflow run` may use for DataFusion's operators, such as `"2GB"`.
     #[serde(default, deserialize_with = "memory_limit")]
     pub memory_limit: Option<MemoryLimit>,
+    /// How many replaced outputs each model keeps; a model's own setting wins.
+    #[serde(default, deserialize_with = "default_keep_snapshots")]
+    pub keep_snapshots: u32,
 }
 
 /// A `[sources]` entry: a path, and how old its newest file may be.
@@ -255,6 +258,9 @@ pub struct ModelSettings {
     /// Memory limit for this model's own pool; validated in `settings`.
     #[serde(default)]
     pub memory_limit: Option<RawLimit>,
+    /// Replaced outputs to keep under `.snapshots/`; 0 keeps none.
+    #[serde(default, deserialize_with = "snapshot_count")]
+    pub keep_snapshots: Option<u32>,
 }
 
 /// One `refresh` tier as written: partitions up to `within` days old are
@@ -282,6 +288,23 @@ fn positive_rows<'de, D: Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Er
                 .ok_or_else(|| invalid(&n))
         })
         .transpose()
+}
+
+/// A whole number of zero or more. Serde's own error would not name the setting.
+fn snapshot_count<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    let invalid = |got: &dyn std::fmt::Display| {
+        D::Error::custom(format!(
+            "keep_snapshots must be a whole number of 0 or more, got {got}"
+        ))
+    };
+    Option::<i64>::deserialize(d)
+        .map_err(|e| invalid(&e))?
+        .map(|n| u32::try_from(n).map_err(|_| invalid(&n)))
+        .transpose()
+}
+
+fn default_keep_snapshots<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    Ok(snapshot_count(d)?.unwrap_or(0))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

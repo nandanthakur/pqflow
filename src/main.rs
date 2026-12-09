@@ -1,7 +1,7 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use pqflow::{
-    catalog, checks, compact, compile, dag::Selector, gen, load_project, metrics, runner,
+    catalog, checks, compact, compile, dag::Selector, gen, load_project, metrics, runner, snapshot,
 };
 use std::path::PathBuf;
 
@@ -55,7 +55,14 @@ enum Cmd {
         watch: bool,
     },
     /// Run an ad-hoc SQL query against sources + built models and print the result
-    Query { sql: String },
+    Query {
+        sql: String,
+        /// Read each model from its snapshot of this run id where it has one
+        #[arg(long, value_name = "RUN_ID")]
+        as_of: Option<String>,
+    },
+    /// Restore the newest snapshot of MODEL as its output (see `keep_snapshots`)
+    Rollback { model: String },
     /// Run the metric NAME from [metrics.<name>], optionally grouped; `--by` repeats
     Metric {
         name: String,
@@ -114,9 +121,17 @@ async fn main() -> Result<()> {
             runner::run_with(project, &cfg, &dag, &options).await?;
             Ok(())
         }
-        Cmd::Query { sql } => {
+        Cmd::Query { sql, as_of } => {
             let (cfg, dag) = load_project(project)?;
-            runner::query(project, &cfg, &dag, &sql).await
+            match as_of {
+                Some(run_id) => snapshot::query_as_of(project, &cfg, &dag, &run_id, &sql).await,
+                None => runner::query(project, &cfg, &dag, &sql).await,
+            }
+        }
+        Cmd::Rollback { model } => {
+            let (cfg, dag) = load_project(project)?;
+            snapshot::rollback(project, &cfg, &dag, &model).await?;
+            Ok(())
         }
         Cmd::Metric { name, by } => {
             let (cfg, dag) = load_project(project)?;

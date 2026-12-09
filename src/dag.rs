@@ -3,8 +3,8 @@
 
 use crate::config::{MemoryLimit, ModelSettings, OnSchemaChange};
 use crate::settings::{
-    lookback_days, materialization, memory_limit, merge, parse_header, refresh_tiers,
-    Materialization, Tier,
+    keep_snapshots, lookback_days, materialization, memory_limit, merge, parse_header,
+    refresh_tiers, Materialization, Tier,
 };
 use anyhow::{bail, Context, Result};
 use datafusion::sql::sqlparser::ast::{ObjectName, ObjectNamePart, Query, Visit, Visitor};
@@ -36,6 +36,8 @@ pub struct Model {
     pub on_schema_change: OnSchemaChange,
     /// The model's own memory pool; `None` uses the run-wide one.
     pub memory_limit: Option<MemoryLimit>,
+    /// The model's own `keep_snapshots`; `None` takes the project default.
+    pub keep_snapshots: Option<u32>,
     /// Settings from the model's `-- pqflow:` header, kept so config
     /// settings can be merged in later.
     header: ModelSettings,
@@ -58,6 +60,7 @@ impl Model {
         let lookback_days = lookback_days(&self.name, &settings)?;
         let refresh = refresh_tiers(&self.name, &settings)?;
         let memory_limit = memory_limit(&self.name, &settings)?;
+        let keep_snapshots = keep_snapshots(&self.name, &settings)?;
         Ok(Self {
             partition_by: settings.partition_by.unwrap_or_default(),
             materialization,
@@ -66,6 +69,7 @@ impl Model {
             target_rows_per_file: settings.target_rows_per_file,
             on_schema_change: settings.on_schema_change.unwrap_or_default(),
             memory_limit,
+            keep_snapshots,
             ..self
         })
     }
@@ -137,6 +141,7 @@ impl Dag {
                 target_rows_per_file: None,
                 on_schema_change: OnSchemaChange::Fail,
                 memory_limit: None,
+                keep_snapshots: None,
                 header: header.clone(),
             }
             .resolve(&ModelSettings::default())?;

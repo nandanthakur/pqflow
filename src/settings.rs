@@ -102,10 +102,18 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
                 }
                 settings.memory_limit = Some(RawLimit::Text(parse_string(value)?));
             }
+            "keep_snapshots" => {
+                if settings.keep_snapshots.is_some() {
+                    return Err(twice());
+                }
+                settings.keep_snapshots = Some(value.parse::<u32>().ok().with_context(|| {
+                    format!("keep_snapshots must be a whole number of 0 or more, got '{value}'")
+                })?);
+            }
             other => bail!(
                 "unknown setting '{other}' in header (expected partition_by, materialized, \
-                 updated_at, lookback, refresh, target_rows_per_file, on_schema_change or \
-                 memory_limit)"
+                 updated_at, lookback, refresh, target_rows_per_file, on_schema_change, \
+                 memory_limit or keep_snapshots)"
             ),
         }
     }
@@ -224,6 +232,12 @@ pub fn merge(name: &str, header: &ModelSettings, config: &ModelSettings) -> Resu
             &header.memory_limit,
             &config.memory_limit,
         )?,
+        keep_snapshots: pick(
+            name,
+            "keep_snapshots",
+            &header.keep_snapshots,
+            &config.keep_snapshots,
+        )?,
     })
 }
 
@@ -290,6 +304,14 @@ pub fn memory_limit(name: &str, settings: &ModelSettings) -> Result<Option<Memor
         bail!("model '{name}' is a view and cannot set memory_limit");
     }
     Ok(Some(limit))
+}
+
+/// The model's own `keep_snapshots`, if it sets one. A view has nothing to snapshot.
+pub fn keep_snapshots(name: &str, settings: &ModelSettings) -> Result<Option<u32>> {
+    if settings.keep_snapshots.is_some() && settings.materialized == Some(Materialized::View) {
+        bail!("model '{name}' is a view and cannot set keep_snapshots");
+    }
+    Ok(settings.keep_snapshots)
 }
 
 /// How often a refresh tier's partitions are rebuilt.

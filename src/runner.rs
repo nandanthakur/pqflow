@@ -4,6 +4,7 @@ use crate::dag::{Dag, Model};
 use crate::location::{register_s3_stores, Location};
 use crate::report::{skipped_line, summary, ModelStats};
 use crate::settings::{Every, Materialization, Tier};
+use crate::snapshot;
 use crate::state::{self, Inputs, State};
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::array::{AsArray, RecordBatch};
@@ -154,14 +155,34 @@ pub(crate) async fn swap_in(
     staging: &Location,
     out: &Location,
 ) -> Result<()> {
-    let name = &model.name;
+    swap_layout(
+        ctx,
+        root,
+        &model.name,
+        model.writes_directory(),
+        staging,
+        out,
+    )
+    .await
+}
+
+/// `swap_in` for a named output in the given layout: a directory when
+/// `directory`, a `.parquet` file otherwise. `out` is the path of that layout.
+pub(crate) async fn swap_layout(
+    ctx: &SessionContext,
+    root: &Location,
+    name: &str,
+    directory: bool,
+    staging: &Location,
+    out: &Location,
+) -> Result<()> {
     // Nothing is staged when the query returned no rows in a directory layout.
     if staging.exists(ctx).await? {
         staging.rename_to(ctx, out).await?;
     } else {
         out.remove(ctx).await?;
     }
-    if model.writes_directory() {
+    if directory {
         root.join(&format!("{name}.parquet")).remove(ctx).await
     } else {
         root.join(name).remove(ctx).await
@@ -229,6 +250,15 @@ impl RefreshRun {
 
 const SECONDS_PER_DAY: i64 = 86_400;
 
+/// How a model's replaced output is kept this run.
+#[derive(Debug, Clone)]
+struct SnapshotRun {
+    /// The id of this run, shared by every snapshot it makes.
+    run_id: String,
+    /// Snapshots the model keeps; 0 keeps none.
+    keep: u32,
+}
+
 async fn write_model(
     ctx: &SessionContext,
     root: &Location,
@@ -236,6 +266,7 @@ async fn write_model(
     out: &Location,
     full_refresh: bool,
     refresh: &RefreshRun,
+    snapshots: &SnapshotRun,
 ) -> Result<Written> {
     let name = &model.name;
     let staging = staging_output(root, name);
@@ -293,8 +324,21 @@ async fn write_model(
     };
     if append {
         staging.move_into(ctx, out).await?;
-    } else {
-        swap_in(ctx, root, model, &staging, out).await?;
+    } else if let Err(e) = snapshot::replace(
+        ctx,
+        root,
+        name,
+        model.writes_directory(),
+        &staging,
+        (&snapshots.run_id, snapshots.keep),
+    )
+    .await
+    {
+        let e = e.context(format!("replacing the output of model '{name}'"));
+        return Err(match staging.remove(ctx).await {
+            Ok(()) => e,
+            Err(cleanup) => e.context(format!("and could not remove {staging}: {cleanup:#}")),
+        });
     }
     if model.refresh.is_some() {
         // The first run: every partition written is new, so checked and rewritten.
@@ -968,7 +1012,7 @@ pub async fn run(
 }
 
 /// Refuse to run when `output_dir`, or anything a run writes or removes for
-/// any model (both output layouts and the staging path), overlaps a source.
+/// any model (both output layouts, the staging path and the snapshots), overlaps a source.
 /// Compares paths only; nothing is read, created or deleted. Every model path
 /// lies under `output_dir`, so the models are checked first to name the more
 /// specific one; `output_dir` is reported when only it overlaps.
@@ -986,6 +1030,10 @@ fn check_outputs_apart_from_sources(project: &Path, cfg: &Config, dag: &Dag) -> 
             targets.push((format!("model '{name}' {kind}"), path));
         }
     }
+    targets.extend(snapshot::guarded_paths(
+        &root,
+        dag.models().iter().map(|m| m.name.as_str()),
+    ));
     targets.push(("output_dir".to_string(), root));
     for (name, source) in source_locations(project, cfg)? {
         if let Some((what, target)) = targets.iter().find(|(_, t)| source.overlaps(t)) {
@@ -1007,6 +1055,14 @@ pub async fn run_with(
     options: &RunOptions<'_>,
 ) -> Result<Vec<ModelStats>> {
     check_outputs_apart_from_sources(project, cfg, dag)?;
+    let is_selected = |name: &str| options.selected.is_none_or(|s| s.contains(name));
+    snapshot::check_run_local(
+        cfg,
+        &output_root(project, cfg)?,
+        dag.models().iter().filter(|m| is_selected(&m.name)),
+    )?;
+    let run_id = snapshot::new_run_id();
+    println!("run id: {run_id}");
     let started = Instant::now();
     let now = options.now.unwrap_or_else(|| {
         let since = SystemTime::now()
@@ -1014,7 +1070,6 @@ pub async fn run_with(
             .unwrap_or_default();
         i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
     });
-    let is_selected = |name: &str| options.selected.is_none_or(|s| s.contains(name));
     let ctx = limited_context(project, cfg, cfg.memory_limit.as_ref()).await?;
     check_upstream_built(&ctx, project, cfg, dag, &is_selected).await?;
     if let Some(dir) = output_root(project, cfg)?.local_path() {
@@ -1115,13 +1170,17 @@ pub async fn run_with(
                     full_refresh: options.full_refresh,
                     last,
                 };
-                to_build.push((model.clone(), out, refresh));
+                let snapshots = SnapshotRun {
+                    run_id: run_id.clone(),
+                    keep: snapshot::keep(cfg, model),
+                };
+                to_build.push((model.clone(), out, refresh, snapshots));
             } else if out.exists(&ctx).await? {
                 // Unselected: read its existing output.
                 register_model(&ctx, model, &out).await?;
             }
         }
-        let names: Vec<String> = to_build.iter().map(|(m, _, _)| m.name.clone()).collect();
+        let names: Vec<String> = to_build.iter().map(|(m, ..)| m.name.clone()).collect();
         let (built, mut refreshed, failure) = build_stage(
             &ctx,
             &root,
@@ -1210,7 +1269,7 @@ async fn build_view(ctx: &SessionContext, root: &Location, model: &Model) -> Res
 async fn build_stage(
     ctx: &SessionContext,
     root: &Location,
-    models: Vec<(Model, Location, RefreshRun)>,
+    models: Vec<(Model, Location, RefreshRun, SnapshotRun)>,
     options: &RunOptions<'_>,
     name_width: usize,
     run_limit: Option<&MemoryLimit>,
@@ -1226,7 +1285,7 @@ async fn build_stage(
     let mut failure: Option<anyhow::Error> = None;
     loop {
         while failure.is_none() && running.len() < options.max_jobs() {
-            let Some((model, out, refresh)) = pending.next() else {
+            let Some((model, out, refresh, snapshots)) = pending.next() else {
                 break;
             };
             let (ctx, root, full_refresh) = (ctx.clone(), root.clone(), options.full_refresh);
@@ -1241,6 +1300,7 @@ async fn build_stage(
                             out,
                             full_refresh,
                             &refresh,
+                            &snapshots,
                         )
                         .await
                     }
@@ -1320,9 +1380,10 @@ async fn build_model(
     out: Location,
     full_refresh: bool,
     refresh: &RefreshRun,
+    snapshots: &SnapshotRun,
 ) -> Result<(Model, ModelStats, BTreeMap<String, i64>)> {
     let t = Instant::now();
-    let written = write_model(ctx, root, &model, &out, full_refresh, refresh).await?;
+    let written = write_model(ctx, root, &model, &out, full_refresh, refresh, snapshots).await?;
     let mut partitions_rewritten = None;
     let mut refresh_counts = None;
     let mut refreshed = BTreeMap::new();
