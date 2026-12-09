@@ -92,6 +92,7 @@ run order to maintain by hand.
 | `pqflow run --full` | Rebuilds every selected model, even one that is up to date |
 | `pqflow run --full-refresh` | Rebuilds incremental models from scratch |
 | `pqflow run --explain` | Prints each model's physical plan before running it |
+| `pqflow compact [model]` | Rewrites directory outputs into fewer files ([compaction](#compaction)) |
 | `pqflow test` | Runs the column checks from `pqflow.toml` |
 | `pqflow query "<sql>"` | Runs any SQL against sources and built models |
 | `pqflow dag` | Shows the run order and what each model reads |
@@ -221,7 +222,8 @@ new file in that directory. It works together with `partition_by`.
 By default this is append-only, like dbt's basic incremental mode:
 - a changed row with a newer `updated_at` is appended again, not updated in place;
 - rows whose `updated_at` equals the current maximum, or is NULL, aren't picked up;
-- existing files are never rewritten, so after changing a model's SQL or columns run
+- existing files are only rewritten by [`pqflow compact`](#compaction) (same rows, fewer
+  files), so after changing a model's SQL or columns run
   `pqflow run --full-refresh`. An append checks that the new rows have the same column
   names and types as the existing output (order and nullability don't matter) and
   fails before writing anything, naming the column, if they don't.
@@ -249,6 +251,39 @@ output, and a failed append adds no files. Leftover staging from an interrupted 
 removed the next time that model runs. On `s3://` the move is copy-then-delete: a single
 file is replaced in one put, but a directory output (partitioned or incremental) is not
 swapped atomically, so a crash in the middle can leave a mix of old and new files.
+`pqflow compact` writes to the same staging directory and replaces the old files only
+after the new ones are written, so a failed compaction leaves the output as it was.
+
+### Compaction
+Each incremental run adds a file, so a directory output slowly fills with small files.
+`pqflow compact` rewrites them into fewer, keeping the partitions and the rows:
+
+```
+$ pqflow compact orders_daily
+✓ orders_daily  14 -> 3 files  98,214 rows
+```
+
+With no name it compacts every model that writes a directory (`partition_by` or
+incremental). A single-file table has nothing to merge, so it and a model that has not
+been built are reported with a `- name  nothing to compact (...)` line and left alone.
+`pqflow compact <name>` fails if that model was never built (run `pqflow run` first).
+Only that model's files change: nothing upstream or downstream is rebuilt, and sources
+are not read.
+
+Set `target_rows_per_file` (header or `[models.<name>]`, a positive whole number) on a
+model that writes a directory to cap the size of its files. It applies to every write of
+that output: ordinary runs, lookback rewrites and compaction. Every file holds at most
+`target_rows_per_file` rows; a partition of n rows gets ceil(n / N) files per write.
+Without it, compaction writes one file per partition (one file in total for an
+unpartitioned output). Setting it on a single-file table is an error. DataFusion has no
+per-file row cap for partitioned writes, so pqflow numbers the rows and writes them in
+passes; the model's result is held in memory once per run, and each pass scans it, so
+a very small target on a large partition makes the write slower.
+
+Compaction is not automatic, and it must not run at the same time as `pqflow run` for the
+same project. Rows inside files are not sorted. If the model's `partition_by` no longer
+matches the output, compaction fails before changing anything; run
+`pqflow run --full-refresh`.
 
 #### Late-arriving data: `lookback`
 Add `lookback` to an incremental model partitioned by one date column and each run
@@ -341,6 +376,7 @@ customer_id = ["not_null", "unique"]
 | `materialized` | `table`, `incremental` or `view` | `table` |
 | `updated_at` | the timestamp column incremental runs filter on | required when incremental |
 | `lookback` | `"N days"`: rebuild the newest N days of a date partition | none: plain append |
+| `target_rows_per_file` | most rows in one file (directory outputs only) | none: DataFusion decides |
 
 ## Troubleshooting
 
