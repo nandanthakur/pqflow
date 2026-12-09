@@ -1,6 +1,6 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
-use pqflow::{checks, compact, dag::Selector, gen, load_project, runner};
+use pqflow::{checks, compact, dag::Selector, gen, load_project, metrics, runner};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -50,6 +50,13 @@ enum Cmd {
     },
     /// Run an ad-hoc SQL query against sources + built models and print the result
     Query { sql: String },
+    /// Run the metric NAME from [metrics.<name>], optionally grouped; `--by` repeats
+    Metric {
+        name: String,
+        /// Group by this dimension (one of the metric's `dimensions`)
+        #[arg(long = "by", value_name = "DIMENSION")]
+        by: Vec<String>,
+    },
     /// Print the models in run order with the tables each one reads
     Dag,
     /// Rewrite directory outputs (partitioned or incremental) into fewer files;
@@ -93,6 +100,10 @@ async fn main() -> Result<()> {
         Cmd::Query { sql } => {
             let (cfg, dag) = load_project(project)?;
             runner::query(project, &cfg, &dag, &sql).await
+        }
+        Cmd::Metric { name, by } => {
+            let (cfg, dag) = load_project(project)?;
+            metrics::run(project, &cfg, &dag, &name, &by).await
         }
         Cmd::Dag => {
             let (_, dag) = load_project(project)?;

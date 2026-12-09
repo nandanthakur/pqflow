@@ -95,6 +95,7 @@ run order to maintain by hand.
 | `pqflow compact [model]` | Rewrites directory outputs into fewer files ([compaction](#compaction)) |
 | `pqflow test` | Runs the column checks from `pqflow.toml` |
 | `pqflow query "<sql>"` | Runs any SQL against sources and built models |
+| `pqflow metric <name> [--by <dimension>]...` | Runs a named aggregate from `pqflow.toml`, optionally grouped ([metrics](#metrics)) |
 | `pqflow dag` | Shows the run order and what each model reads |
 
 To work on a project outside the current directory, put `-p <dir>` before the command:
@@ -245,6 +246,26 @@ switching a model to a view deletes its old output. It is recomputed on every re
 other models, `pqflow query` and `pqflow test` always see the current rows of its inputs.
 A view can read other views. It can't set `partition_by` or `updated_at`.
 
+### Metrics
+A metric is a named aggregate over a source or model, with the columns it may be grouped by:
+
+```toml
+[metrics.revenue]
+table = "customer_revenue"
+expression = "SUM(revenue)"
+dimensions = ["country"]
+```
+
+```
+pqflow metric revenue --by country
+```
+
+This runs `SELECT "country", SUM(revenue) AS "revenue" FROM "customer_revenue" GROUP BY
+"country" ORDER BY "country"` against the same data `pqflow query` sees and prints the
+result the same way. `--by` can repeat; each value must be listed in `dimensions`.
+Without `--by` you get one row over the whole table. A model table must be built first;
+nothing is written. The `expression` is inserted as written, so it is trusted config.
+
 ### Output safety
 A model is written to `<output_dir>/.<name>.staging` first and moved into place only
 after the write succeeds, so a model that fails (a bad cast, say) keeps its previous
@@ -384,6 +405,22 @@ customer_id = ["not_null", "unique"]
 | `updated_at` | the timestamp column incremental runs filter on | required when incremental |
 | `lookback` | `"N days"`: rebuild the newest N days of a date partition | none: plain append |
 | `target_rows_per_file` | most rows in one file (directory outputs only) | none: DataFusion decides |
+
+Metrics for `pqflow metric` go in `[metrics.<name>]`. A name uses letters, digits, `_` and `-`.
+A bad entry fails every command that loads the project.
+
+```toml
+[metrics.revenue]
+table = "customer_revenue"
+expression = "SUM(revenue)"
+dimensions = ["country"]
+```
+
+| Metric key | Values | Default |
+|------------|--------|---------|
+| `table` | a source or model name | required |
+| `expression` | an aggregate such as `SUM(amount)` | required |
+| `dimensions` | columns `--by` may group by, no repeats | none: only the ungrouped metric |
 
 ## Troubleshooting
 
