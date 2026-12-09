@@ -7,7 +7,7 @@ It is a learning and portfolio project. Keep it small, readable and fast to buil
 
 ## Layout
 - `pqflow.toml` — project config: `output_dir`, `[sources]` (table → parquet path; both may be local or `s3://`), `[tests.<table>]` column checks, `[metrics.<name>]` (`table`, `expression`, `dimensions`), `[models.<name>]` settings (`partition_by`, `materialized` = table / incremental / view, `updated_at`, `lookback`). A legacy `[models].order` is ignored with a warning
-- `models/<name>.sql` — one SELECT per model; it can reference sources and other models by name. Optional `-- pqflow: key=value` header lines (`partition_by`, `materialized`, `updated_at`) set per-model settings; a view can't set `partition_by`
+- `models/<name>.sql` — one SELECT per model; it can reference sources and other models by name. Optional `-- pqflow: key=value` header lines (`partition_by`, `materialized`, `updated_at`, `lookback`) set per-model settings; a view can't set `partition_by`
 - `src/main.rs` — clap CLI: `gen-data`, `run [--select] [--jobs N] [--watch]`, `query "<sql>"`, `dag`, `catalog`, `test`, `compact [model]`
 - `src/catalog.rs` — `pqflow catalog`: JSON of every source and model (columns and types, reads, settings, tests, output, `built`); read-only, with its own context: columns come from a built output or from planning the SQL in run order, and a failing source or model gets a one-line `reason` instead of stopping the command
 - `src/checks.rs` — compiles `not_null` / `unique` / `accepted_values` checks to SQL (quoted identifiers and literals), runs them, formats the report

@@ -151,6 +151,18 @@ async fn run(project: &TempProject, full_refresh: bool) -> anyhow::Result<String
     Ok(stats[0].line(0))
 }
 
+/// Run only the named models (`--select`).
+async fn run_selected(project: &TempProject, names: &[&str]) -> anyhow::Result<()> {
+    let (cfg, dag) = load_project(project.path())?;
+    let selected: BTreeSet<String> = names.iter().map(|n| n.to_string()).collect();
+    let options = RunOptions {
+        selected: Some(&selected),
+        ..RunOptions::default()
+    };
+    runner::run_with(project.path(), &cfg, &dag, &options).await?;
+    Ok(())
+}
+
 /// Partition directory -> its file names.
 fn snapshot(project: &TempProject) -> BTreeMap<String, Vec<String>> {
     let out = project.path().join("out/events_clean");
@@ -472,6 +484,65 @@ async fn an_emptied_output_is_rebuilt_by_the_next_run() {
         "{line}"
     );
     assert_eq!(output_rows(&project).await.len(), 7);
+}
+
+#[tokio::test]
+async fn a_downstream_run_after_an_emptied_output_asks_for_the_upstream() {
+    let header =
+        format!("{INCREMENTAL}-- pqflow: partition_by=day\n-- pqflow: lookback=\"10 days\"\n");
+    let project = project(&header, MODEL).await;
+    project.write("models/downstream.sql", "SELECT id FROM events_clean");
+    project.write(
+        "models/ids.sql",
+        "-- pqflow: materialized=view\nSELECT id FROM events_clean",
+    );
+    run(&project, false).await.unwrap();
+
+    // The window covers every partition, so this run removes them all.
+    project.write(
+        "models/events_clean.sql",
+        &format!("{header}{MODEL} WHERE id < 0"),
+    );
+    run_selected(&project, &["events_clean"]).await.unwrap();
+    assert!(snapshot(&project).is_empty());
+
+    let err = run_selected(&project, &["downstream"])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("model 'downstream' reads 'events_clean'")
+            && err.contains("try --select +downstream"),
+        "{err}"
+    );
+    assert!(!err.contains("planning"), "{err}");
+
+    let err = run_selected(&project, &["ids"])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("model 'ids' reads 'events_clean'"), "{err}");
+    assert!(!err.contains("planning"), "{err}");
+
+    project.write("models/events_clean.sql", &format!("{header}{MODEL}"));
+    run(&project, false).await.unwrap();
+    run_selected(&project, &["downstream"]).await.unwrap();
+    let ctx = SessionContext::new();
+    let rows = ctx
+        .read_parquet(
+            project
+                .path()
+                .join("out/downstream.parquet")
+                .to_str()
+                .unwrap(),
+            ParquetReadOptions::default(),
+        )
+        .await
+        .unwrap()
+        .count()
+        .await
+        .unwrap();
+    assert_eq!(rows, 7);
 }
 
 #[tokio::test]
