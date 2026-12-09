@@ -174,9 +174,22 @@ pub struct ModelSettings {
     /// `"N days"`: rebuild the newest N days of date partitions on every run.
     #[serde(default)]
     pub lookback: Option<String>,
+    /// Age tiers for the date partitions of an incremental model: how often
+    /// each is rebuilt, and when it freezes.
+    #[serde(default)]
+    pub refresh: Option<Vec<RefreshTier>>,
     /// Most rows in one Parquet file of a directory output.
     #[serde(default, deserialize_with = "positive_rows")]
     pub target_rows_per_file: Option<usize>,
+}
+
+/// One `refresh` tier as written: partitions up to `within` days old are
+/// rebuilt `every` `"run"` or `"N days"`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshTier {
+    pub within: String,
+    pub every: String,
 }
 
 /// A whole number above zero. Serde's own error would not name the setting.

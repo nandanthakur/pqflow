@@ -59,6 +59,10 @@ pub struct Inputs {
 struct Entry {
     fingerprint: String,
     inputs: Inputs,
+    /// A `refresh` model's partitions: date text -> unix seconds of the last
+    /// refresh. Empty for every other model.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    refreshed: BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,17 +122,30 @@ impl State {
             .with_context(|| format!("replacing {} with {}", path.display(), temp.display()))
     }
 
-    /// True if `model` was built from its current definition and `inputs`.
+    /// True if `model` was built from its current definition and `inputs`. A
+    /// `refresh` model never is: its partitions come due as time passes.
     pub fn is_up_to_date(&self, model: &Model, inputs: &Inputs) -> bool {
-        !inputs.remote
+        model.refresh.is_none()
+            && !inputs.remote
             && self
                 .models
                 .get(&model.name)
                 .is_some_and(|e| e.fingerprint == fingerprint(model) && e.inputs == *inputs)
     }
 
-    /// Remember that `model` was just built from `inputs`.
-    pub fn record(&mut self, model: &Model, inputs: Inputs) {
+    /// When each partition of `model` was last refreshed. Empty when the
+    /// model has no entry or was changed since, so every partition is due.
+    pub fn refreshed(&self, model: &Model) -> BTreeMap<String, i64> {
+        self.models
+            .get(&model.name)
+            .filter(|e| e.fingerprint == fingerprint(model))
+            .map(|e| e.refreshed.clone())
+            .unwrap_or_default()
+    }
+
+    /// Remember that `model` was just built from `inputs`, with its
+    /// partitions' refresh times.
+    pub fn record(&mut self, model: &Model, inputs: Inputs, refreshed: BTreeMap<String, i64>) {
         if inputs.remote {
             self.models.remove(&model.name);
             return;
@@ -136,6 +153,7 @@ impl State {
         let entry = Entry {
             fingerprint: fingerprint(model),
             inputs,
+            refreshed,
         };
         self.models.insert(model.name.clone(), entry);
     }
@@ -160,6 +178,7 @@ fn fingerprint(model: &Model) -> String {
         &model.partition_by,
         &model.materialization,
         &model.lookback_days,
+        &model.refresh,
         &model.target_rows_per_file,
     );
     format!("{definition:?}").hash(&mut hasher);
@@ -302,7 +321,7 @@ mod tests {
         let m = model("a", "SELECT * FROM orders");
         let mut state = State::default();
         assert!(!state.is_up_to_date(&m, &inputs("o.parquet", 5)));
-        state.record(&m, inputs("o.parquet", 5));
+        state.record(&m, inputs("o.parquet", 5), Map::new());
         assert!(state.is_up_to_date(&m, &inputs("o.parquet", 5)));
         assert!(!state.is_up_to_date(&m, &inputs("o.parquet", 6)));
         assert!(!state.is_up_to_date(&m, &inputs("other.parquet", 5)));
@@ -318,7 +337,7 @@ mod tests {
             ..inputs("s3://bucket/orders.parquet", 5)
         };
         let mut state = State::default();
-        state.record(&m, remote.clone());
+        state.record(&m, remote.clone(), Map::new());
         assert!(state.models.is_empty());
         // Even an entry that matches (from an older state file) is not trusted.
         state.models.insert(
@@ -326,9 +345,46 @@ mod tests {
             Entry {
                 fingerprint: fingerprint(&m),
                 inputs: remote.clone(),
+                refreshed: Map::new(),
             },
         );
         assert!(!state.is_up_to_date(&m, &remote));
+    }
+
+    const REFRESH: &str = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n\
+        -- pqflow: partition_by=day\n-- pqflow: refresh=[{ within = \"3 days\", every = \"run\" }]\n";
+
+    #[test]
+    fn a_refresh_model_is_never_up_to_date() {
+        let m = model("a", &format!("{REFRESH}SELECT * FROM orders"));
+        let mut state = State::default();
+        state.record(&m, inputs("o.parquet", 5), Map::new());
+        assert!(!state.is_up_to_date(&m, &inputs("o.parquet", 5)));
+    }
+
+    #[test]
+    fn refresh_times_belong_to_the_current_definition() {
+        let m = model("a", &format!("{REFRESH}SELECT * FROM orders"));
+        let times = Map::from([("2026-01-31".to_string(), 100)]);
+        let mut state = State::default();
+        assert!(state.refreshed(&m).is_empty());
+        state.record(&m, inputs("o.parquet", 5), times.clone());
+        assert_eq!(state.refreshed(&m), times);
+        let edited = model("a", &format!("{REFRESH}SELECT id FROM orders"));
+        assert!(state.refreshed(&edited).is_empty());
+    }
+
+    #[test]
+    fn loads_a_state_file_without_refresh_times() {
+        let dir = scratch("no-refreshed");
+        let path = dir.join(STATE_FILE);
+        std::fs::write(
+            &path,
+            "version = 1\n[models.a]\nfingerprint = \"x\"\n[models.a.inputs]\n",
+        )
+        .unwrap();
+        let state = State::load(&path).unwrap();
+        assert!(state.models["a"].refreshed.is_empty());
     }
 
     #[test]
@@ -337,7 +393,11 @@ mod tests {
         let path = dir.join(STATE_FILE);
         assert_eq!(State::load(&path).unwrap(), State::default());
         let mut state = State::default();
-        state.record(&model("a", "SELECT * FROM orders"), inputs("o.parquet", 5));
+        state.record(
+            &model("a", "SELECT * FROM orders"),
+            inputs("o.parquet", 5),
+            Map::new(),
+        );
         state.save(&path).unwrap();
         assert_eq!(State::load(&path).unwrap(), state);
         assert!(!dir.join(TEMP_FILE).exists(), "temp file left behind");
@@ -350,7 +410,11 @@ mod tests {
         State::default().save(&path).unwrap();
         let before = std::fs::read_to_string(&path).unwrap();
         let mut state = State::default();
-        state.record(&model("a", "SELECT * FROM orders"), inputs("o.parquet", 5));
+        state.record(
+            &model("a", "SELECT * FROM orders"),
+            inputs("o.parquet", 5),
+            Map::new(),
+        );
 
         // A directory where the temp file goes makes the write fail.
         std::fs::create_dir(dir.join(TEMP_FILE)).unwrap();
