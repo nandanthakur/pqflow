@@ -7,6 +7,7 @@ pub mod config;
 pub mod dag;
 pub mod gen;
 pub mod location;
+pub mod metrics;
 pub mod report;
 pub mod runner;
 pub mod settings;
@@ -20,5 +21,6 @@ use std::path::Path;
 pub fn load_project(project: &Path) -> Result<(config::Config, dag::Dag)> {
     let cfg = config::Config::load(project)?;
     let dag = dag::Dag::load(project, &cfg.source_names())?.with_settings(&cfg.models.settings)?;
+    metrics::validate(&cfg, &dag)?;
     Ok((cfg, dag))
 }

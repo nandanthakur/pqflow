@@ -16,6 +16,23 @@ pub struct Config {
     /// table -> column -> checks, e.g. `[tests.stg_orders] order_id = ["not_null"]`
     #[serde(default)]
     pub tests: BTreeMap<String, BTreeMap<String, Vec<Check>>>,
+    /// Named aggregates as `[metrics.<name>]`, run by `pqflow metric`.
+    #[serde(default)]
+    pub metrics: BTreeMap<String, Metric>,
+}
+
+/// One `[metrics.<name>]`. `table` and `expression` are `Option` so a missing
+/// key reaches `metrics::validate`, whose error names the metric.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Metric {
+    /// A source or model.
+    pub table: Option<String>,
+    /// An aggregate such as `SUM(amount)`, inserted into the query as written.
+    pub expression: Option<String>,
+    /// Columns `--by` may group by.
+    #[serde(default)]
+    pub dimensions: Vec<String>,
 }
 
 /// A column check. Each compiles to a query that must return no rows.
