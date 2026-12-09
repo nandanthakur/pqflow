@@ -313,7 +313,9 @@ async fn cli_prints_json() {
         .unwrap();
     assert!(out.status.success());
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let keys: Vec<&String> = doc.as_object().unwrap().keys().collect();
+    // The substrait feature turns on serde_json's `preserve_order`, so sort.
+    let mut keys: Vec<&String> = doc.as_object().unwrap().keys().collect();
+    keys.sort();
     assert_eq!(keys, ["metrics", "models", "sources"]);
 }
 

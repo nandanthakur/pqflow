@@ -59,7 +59,7 @@ fn source_locations<'a>(project: &Path, cfg: &'a Config) -> Result<Vec<(&'a Stri
 
 /// A SessionContext with S3 stores for every bucket in the config and
 /// all sources registered.
-async fn context(project: &Path, cfg: &Config) -> Result<SessionContext> {
+pub(crate) async fn context(project: &Path, cfg: &Config) -> Result<SessionContext> {
     let ctx = base_context(project, cfg)?;
     for (name, loc) in source_locations(project, cfg)? {
         if !loc.exists(&ctx).await? {
@@ -1149,22 +1149,27 @@ pub async fn query(project: &Path, cfg: &Config, dag: &Dag, sql: &str) -> Result
 
 /// One line per model in run order: `name  <- dep, dep (source)`.
 pub fn render_dag(dag: &Dag) -> String {
-    let width = dag.models().iter().map(|m| m.name.len()).max().unwrap_or(0);
-    dag.models()
+    let width = name_width(dag);
+    dag.models().iter().map(|m| reads_line(m, width)).collect()
+}
+
+/// Width the model names are padded to so the `<-` columns line up.
+pub(crate) fn name_width(dag: &Dag) -> usize {
+    dag.models().iter().map(|m| m.name.len()).max().unwrap_or(0)
+}
+
+/// `name  <- dep, dep (source)` and a newline, the name padded to `width`.
+pub(crate) fn reads_line(model: &Model, width: usize) -> String {
+    let inputs: Vec<String> = model
+        .sources
         .iter()
-        .map(|m| {
-            let inputs: Vec<String> = m
-                .sources
-                .iter()
-                .map(|s| format!("{s} (source)"))
-                .chain(m.deps.iter().cloned())
-                .collect();
-            let inputs = if inputs.is_empty() {
-                "(nothing)".to_string()
-            } else {
-                inputs.join(", ")
-            };
-            format!("{:<width$}  <- {inputs}\n", m.name)
-        })
-        .collect()
+        .map(|s| format!("{s} (source)"))
+        .chain(model.deps.iter().cloned())
+        .collect();
+    let inputs = if inputs.is_empty() {
+        "(nothing)".to_string()
+    } else {
+        inputs.join(", ")
+    };
+    format!("{:<width$}  <- {inputs}\n", model.name)
 }
