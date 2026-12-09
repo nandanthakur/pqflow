@@ -50,6 +50,7 @@ fn stats(name: &str, rows: u64, total: Option<u64>, bytes: u64, ms: u64) -> Mode
         elapsed: Duration::from_millis(ms),
         view: false,
         partitions: None,
+        refresh: None,
     }
 }
 

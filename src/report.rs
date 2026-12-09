@@ -22,6 +22,9 @@ pub struct ModelStats {
     /// `(rewritten, total)` partitions of a lookback model's incremental run;
     /// `None` for every other run.
     pub partitions: Option<(u64, u64)>,
+    /// `(checked, rewritten)` partitions of a `refresh` model's run; `None`
+    /// for every other run.
+    pub refresh: Option<(u64, u64)>,
 }
 
 impl ModelStats {
@@ -39,14 +42,18 @@ impl ModelStats {
             .trim_end()
             .to_string();
         }
-        let rows = match (self.partitions, self.total_rows) {
-            (Some((rewrote, total)), _) => format!("rewrote {rewrote} of {total} partitions"),
-            (None, Some(total)) => format!(
+        let rows = match (self.partitions, self.refresh, self.total_rows) {
+            (Some((rewrote, total)), _, _) => format!("rewrote {rewrote} of {total} partitions"),
+            (None, Some((checked, rewrote)), _) => format!(
+                "checked {checked}, rewrote {rewrote}, {} unchanged",
+                checked - rewrote
+            ),
+            (None, None, Some(total)) => format!(
                 "+{} of {} rows",
                 thousands(self.rows_written),
                 thousands(total)
             ),
-            (None, None) => format!("{} rows", thousands(self.rows_written)),
+            (None, None, None) => format!("{} rows", thousands(self.rows_written)),
         };
         format!(
             "✓ {:<name_width$}  {rows:>20}  {:>9}  {:>7}  -> {}",
@@ -143,6 +150,7 @@ mod tests {
             elapsed: Duration::from_millis(12),
             view,
             partitions: None,
+            refresh: None,
         }
     }
 

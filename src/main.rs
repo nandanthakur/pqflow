@@ -40,12 +40,16 @@ enum Cmd {
         /// since its last run, and start the run state over
         #[arg(long)]
         full: bool,
+        /// Also rebuild frozen partitions of `refresh` models (compared first,
+        /// so unchanged ones keep their files)
+        #[arg(long)]
+        include_frozen: bool,
         /// Most models to build at the same time (default: one per CPU)
         #[arg(short, long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
         jobs: Option<u16>,
         /// Keep running: rerun changed models and everything downstream when
         /// pqflow.toml, a model or a local source changes
-        #[arg(short, long, conflicts_with_all = ["select", "full_refresh", "explain", "full"])]
+        #[arg(short, long, conflicts_with_all = ["select", "full_refresh", "explain", "full", "include_frozen"])]
         watch: bool,
     },
     /// Run an ad-hoc SQL query against sources + built models and print the result
@@ -79,6 +83,7 @@ async fn main() -> Result<()> {
             full_refresh,
             explain,
             full,
+            include_frozen,
             jobs,
             watch,
         } => {
@@ -95,6 +100,8 @@ async fn main() -> Result<()> {
                 jobs,
                 skip_up_to_date: !full,
                 reset_state: full,
+                include_frozen,
+                now: None,
             };
             runner::run_with(project, &cfg, &dag, &options).await?;
             Ok(())

@@ -3,7 +3,7 @@ use crate::config::Config;
 use crate::dag::{Dag, Model};
 use crate::location::{register_s3_stores, Location};
 use crate::report::{skipped_line, summary, ModelStats};
-use crate::settings::Materialization;
+use crate::settings::{Every, Materialization, Tier};
 use crate::state::{self, Inputs, State};
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::array::{AsArray, RecordBatch};
@@ -19,7 +19,7 @@ use datafusion::physical_plan::displayable;
 use datafusion::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::task::JoinSet;
 
 /// A SessionContext with S3 stores for every bucket in the config; no table
@@ -129,7 +129,56 @@ enum Written {
         rewrote: u64,
         partitions: u64,
     },
+    /// A refresh run: rows written, partitions checked and changed, partitions
+    /// in the output, and when each partition was last refreshed.
+    Refreshed {
+        rows: u64,
+        checked: u64,
+        rewrote: u64,
+        partitions: u64,
+        refreshed: BTreeMap<String, i64>,
+    },
 }
+
+/// What a refresh model's run needs besides its definition.
+#[derive(Debug, Clone)]
+struct RefreshRun {
+    /// Unix seconds, read once per run.
+    now: i64,
+    include_frozen: bool,
+    /// `--full-refresh`: every partition that is not frozen is due.
+    full_refresh: bool,
+    /// When each partition (by date text) was last refreshed.
+    last: BTreeMap<String, i64>,
+}
+
+impl RefreshRun {
+    /// Whether the partition `day` is rebuilt this run, given the newest
+    /// partition date of the output. A partition's age is `newest - day`; it
+    /// belongs to the first tier that reaches it, and is frozen beyond the
+    /// last. A date newer than `newest` is new, which is always due.
+    fn is_due(&self, tiers: &[Tier], newest: Day, day: Day) -> bool {
+        let age = i64::from(newest) - i64::from(day);
+        if age < 0 {
+            return true;
+        }
+        let Some(tier) = tiers.iter().find(|t| i64::from(t.within_days) >= age) else {
+            return self.include_frozen;
+        };
+        let Some(last) = self.last.get(&day_text(day)) else {
+            return true;
+        };
+        match tier.every {
+            Every::Run => true,
+            Every::Days(days) => {
+                self.full_refresh
+                    || self.now.saturating_sub(*last) >= i64::from(days) * SECONDS_PER_DAY
+            }
+        }
+    }
+}
+
+const SECONDS_PER_DAY: i64 = 86_400;
 
 async fn write_model(
     ctx: &SessionContext,
@@ -137,6 +186,7 @@ async fn write_model(
     model: &Model,
     out: &Location,
     full_refresh: bool,
+    refresh: &RefreshRun,
 ) -> Result<Written> {
     let name = &model.name;
     let staging = staging_output(root, name);
@@ -148,9 +198,14 @@ async fn write_model(
         .with_context(|| format!("planning model '{name}'"))?;
     check_columns(model, &df)?;
 
-    let append = matches!(model.materialization, Materialization::Incremental { .. })
-        && !full_refresh
-        && has_data(ctx, out).await?;
+    let incremental = matches!(model.materialization, Materialization::Incremental { .. });
+    let has_output = incremental && has_data(ctx, out).await?;
+    // A refresh model is never rebuilt as a whole once it has an output.
+    if let (true, Some(tiers)) = (has_output, &model.refresh) {
+        check_append_schema(ctx, model, out, &df).await?;
+        return refresh_partitions(ctx, model, df, out, &staging, tiers, refresh).await;
+    }
+    let append = has_output && !full_refresh;
     if let (true, Some(days)) = (append, model.lookback_days) {
         check_append_schema(ctx, model, out, &df).await?;
         return rewrite_window(ctx, model, df, out, &staging, days).await;
@@ -170,8 +225,8 @@ async fn write_model(
             df.filter(filter)?
         }
         _ => {
-            if model.lookback_days.is_some() {
-                check_no_null_days(&df, model).await?;
+            if let Some(setting) = date_setting(model) {
+                check_no_null_days(&df, model, setting).await?;
             }
             df
         }
@@ -191,6 +246,21 @@ async fn write_model(
         staging.move_into(ctx, out).await?;
     } else {
         swap_in(ctx, root, model, &staging, out).await?;
+    }
+    if model.refresh.is_some() {
+        // The first run: every partition written is new, so checked and rewritten.
+        let days = match has_data(ctx, out).await? {
+            true => existing_days(ctx, model, out).await?,
+            false => BTreeSet::new(),
+        };
+        let partitions = days.len() as u64;
+        return Ok(Written::Refreshed {
+            rows,
+            checked: partitions,
+            rewrote: partitions,
+            partitions,
+            refreshed: days.iter().map(|d| (day_text(*d), refresh.now)).collect(),
+        });
     }
     Ok(if append {
         Written::Appended(rows)
@@ -289,6 +359,15 @@ pub(crate) fn one_writer(df: DataFrame) -> Result<DataFrame> {
     Ok(DataFrame::new(state, plan))
 }
 
+/// The setting that makes a model's one partition column a date, if any.
+fn date_setting(model: &Model) -> Option<&'static str> {
+    match (model.lookback_days, &model.refresh) {
+        (Some(_), _) => Some("lookback"),
+        (None, Some(_)) => Some("refresh"),
+        (None, None) => None,
+    }
+}
+
 /// Partition and watermark columns must be among the model's columns.
 fn check_columns(model: &Model, df: &DataFrame) -> Result<()> {
     let columns: Vec<&str> = df
@@ -314,10 +393,10 @@ fn check_columns(model: &Model, df: &DataFrame) -> Result<()> {
             );
         }
     }
-    if model.lookback_days.is_some() {
+    if let Some(setting) = date_setting(model) {
         let [column] = model.partition_by.as_slice() else {
             bail!(
-                "model '{}' sets lookback, which needs exactly one partition_by column, got {}",
+                "model '{}' sets {setting}, which needs exactly one partition_by column, got {}",
                 model.name,
                 model.partition_by.len()
             );
@@ -325,7 +404,7 @@ fn check_columns(model: &Model, df: &DataFrame) -> Result<()> {
         let field = df.schema().field_with_unqualified_name(column)?;
         if field.data_type() != &DataType::Date32 {
             bail!(
-                "model '{}' sets lookback, but partition column '{column}' is {}, not a date \
+                "model '{}' sets {setting}, but partition column '{column}' is {}, not a date \
                  (Date32)",
                 model.name,
                 field.data_type()
@@ -391,14 +470,7 @@ async fn rewrite_window(
 ) -> Result<Written> {
     let name = &model.name;
     let column = &model.partition_by[0];
-    // The partition column reads back as text; cast it to compare dates.
-    let mut existing = distinct_days(
-        ctx.read_parquet(output_url(model, out), read_options(model))
-            .await?
-            .select(vec![cast(ident(column), DataType::Date32)])?,
-    )
-    .await
-    .with_context(|| format!("reading the partitions of model '{name}'"))?;
+    let existing = existing_days(ctx, model, out).await?;
     let start = existing
         .last()
         .map_or(Day::MIN, |newest| newest.saturating_sub(days as Day));
@@ -408,7 +480,7 @@ async fn rewrite_window(
         .cache()
         .await
         .with_context(|| format!("running model '{name}'"))?;
-    check_no_null_days(&rows, model).await?;
+    check_no_null_days(&rows, model, "lookback").await?;
     let produced = distinct_days(rows.clone().select(vec![ident(column)])?).await?;
 
     let window_days: BTreeSet<Day> = existing
@@ -423,38 +495,142 @@ async fn rewrite_window(
         out,
         staging,
         rows,
-        existing: existing.clone(),
+        existing,
         produced,
     };
-    let (mut rows_written, mut rewrote) = (0, 0);
-    for day in window_days {
-        let partition = window.rewrite_partition(day).await.with_context(|| {
-            format!(
-                "rewriting partition {column}={} of model '{name}'",
-                day_text(day)
-            )
-        })?;
-        match partition {
-            Partition::Kept => {}
-            Partition::Removed => {
-                existing.remove(&day);
-                rewrote += 1;
-            }
-            Partition::Replaced(written) => {
-                existing.insert(day);
-                rows_written += written;
-                rewrote += 1;
-            }
-        }
-    }
+    let (rows, rewrote, existing) = window.rewrite_days(window_days).await?;
     Ok(Written::Rewrote {
-        rows: rows_written,
+        rows,
         rewrote,
         partitions: existing.len() as u64,
     })
 }
 
+/// A refresh run: the partitions that are due (see `RefreshRun::is_due`) are
+/// compared with the SELECT's rows for them and replaced when they differ.
+/// Partitions that are not due are not read, and the SELECT's rows for them
+/// are ignored; so are rows for days no tier reaches, unless frozen
+/// partitions are included.
+async fn refresh_partitions(
+    ctx: &SessionContext,
+    model: &Model,
+    df: DataFrame,
+    out: &Location,
+    staging: &Location,
+    tiers: &[Tier],
+    refresh: &RefreshRun,
+) -> Result<Written> {
+    let name = &model.name;
+    let column = &model.partition_by[0];
+    let existing = existing_days(ctx, model, out).await?;
+    let (due_existing, not_due): (BTreeSet<Day>, Vec<Day>) = match existing.last() {
+        Some(newest) => {
+            let due = |day: &Day| refresh.is_due(tiers, *newest, *day);
+            let (due, not_due): (Vec<Day>, Vec<Day>) = existing.iter().partition(|d| due(d));
+            (due.into_iter().collect(), not_due)
+        }
+        None => (BTreeSet::new(), Vec::new()),
+    };
+    // Days the output lacks are due unless they are older than the last tier.
+    let reach = match (existing.last(), refresh.include_frozen) {
+        (Some(newest), false) => {
+            let last = tiers.last().map_or(0, |t| t.within_days);
+            Some(newest.saturating_sub(last as Day))
+        }
+        _ => None,
+    };
+    let date = |day: Day| lit(ScalarValue::Date32(Some(day)));
+    let mut wanted = lit(true);
+    if !not_due.is_empty() {
+        wanted = ident(column).in_list(not_due.iter().map(|d| date(*d)).collect(), true);
+    }
+    if let Some(reach) = reach {
+        wanted = wanted.and(ident(column).gt_eq(date(reach)));
+    }
+    let rows = df
+        .filter(wanted.or(ident(column).is_null()))?
+        .cache()
+        .await
+        .with_context(|| format!("running model '{name}'"))?;
+    check_no_null_days(&rows, model, "refresh").await?;
+    let produced = distinct_days(rows.clone().select(vec![ident(column)])?).await?;
+
+    let due: BTreeSet<Day> = due_existing.iter().chain(&produced).copied().collect();
+    let window = Window {
+        ctx,
+        model,
+        out,
+        staging,
+        rows,
+        existing,
+        produced,
+    };
+    let (rows, rewrote, existing) = window.rewrite_days(due.clone()).await?;
+    // Every due partition that is still there was just checked; the others
+    // keep their times, and removed ones lose theirs.
+    let mut refreshed = refresh.last.clone();
+    refreshed.extend(
+        due.intersection(&existing)
+            .map(|d| (day_text(*d), refresh.now)),
+    );
+    let kept: BTreeSet<String> = existing.iter().map(|d| day_text(*d)).collect();
+    refreshed.retain(|day, _| kept.contains(day));
+    Ok(Written::Refreshed {
+        rows,
+        checked: due.len() as u64,
+        rewrote,
+        partitions: existing.len() as u64,
+        refreshed,
+    })
+}
+
+/// The distinct dates of a date-partitioned output's partitions.
+async fn existing_days(
+    ctx: &SessionContext,
+    model: &Model,
+    out: &Location,
+) -> Result<BTreeSet<Day>> {
+    let column = &model.partition_by[0];
+    // The partition column reads back as text; cast it to compare dates.
+    distinct_days(
+        ctx.read_parquet(output_url(model, out), read_options(model))
+            .await?
+            .select(vec![cast(ident(column), DataType::Date32)])?,
+    )
+    .await
+    .with_context(|| format!("reading the partitions of model '{}'", model.name))
+}
+
 impl Window<'_> {
+    /// Rewrite each of `days`; returns the rows written, the partitions
+    /// changed and the partitions the output has afterwards.
+    async fn rewrite_days(&self, days: BTreeSet<Day>) -> Result<(u64, u64, BTreeSet<Day>)> {
+        let (name, column) = (&self.model.name, &self.model.partition_by[0]);
+        let mut existing = self.existing.clone();
+        let (mut rows_written, mut rewrote) = (0, 0);
+        for day in days {
+            let partition = self.rewrite_partition(day).await.with_context(|| {
+                format!(
+                    "rewriting partition {column}={} of model '{name}'",
+                    day_text(day)
+                )
+            })?;
+            match partition {
+                Partition::Kept => {}
+                Partition::Removed => {
+                    existing.remove(&day);
+                    rewrote += 1;
+                }
+                Partition::Replaced(written) => {
+                    existing.insert(day);
+                    rows_written += written;
+                    rewrote += 1;
+                }
+            }
+        }
+        Ok((rows_written, rewrote, existing))
+    }
+
     /// Replace one partition with the SELECT's rows for that day. The new
     /// files are staged and moved in before the old ones are deleted, so a
     /// failed write leaves the old partition as it was.
@@ -503,8 +679,8 @@ impl Window<'_> {
     }
 }
 
-/// A lookback model's partition column must be a date in every row.
-async fn check_no_null_days(df: &DataFrame, model: &Model) -> Result<()> {
+/// A lookback or refresh model's partition column must be a date in every row.
+async fn check_no_null_days(df: &DataFrame, model: &Model, setting: &str) -> Result<()> {
     let (name, column) = (&model.name, &model.partition_by[0]);
     let nulls = df
         .clone()
@@ -514,7 +690,7 @@ async fn check_no_null_days(df: &DataFrame, model: &Model) -> Result<()> {
         .await
         .with_context(|| format!("reading the {column} values of model '{name}'"))?;
     if nulls > 0 {
-        bail!("model '{name}' produced a NULL {column}, but lookback needs a date in every row");
+        bail!("model '{name}' produced a NULL {column}, but {setting} needs a date in every row");
     }
     Ok(())
 }
@@ -708,6 +884,10 @@ pub struct RunOptions<'a> {
     pub skip_up_to_date: bool,
     /// Ignore the saved run state and replace it with this run's.
     pub reset_state: bool,
+    /// Rebuild the frozen partitions of `refresh` models too.
+    pub include_frozen: bool,
+    /// The time `refresh` models use, in unix seconds; the system clock when `None`.
+    pub now: Option<i64>,
 }
 
 impl RunOptions<'_> {
@@ -773,6 +953,12 @@ pub async fn run_with(
 ) -> Result<Vec<ModelStats>> {
     check_outputs_apart_from_sources(project, cfg, dag)?;
     let started = Instant::now();
+    let now = options.now.unwrap_or_else(|| {
+        let since = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+    });
     let is_selected = |name: &str| options.selected.is_none_or(|s| s.contains(name));
     let ctx = context(project, cfg).await?;
     check_upstream_built(&ctx, project, cfg, dag, &is_selected).await?;
@@ -867,21 +1053,32 @@ pub async fn run_with(
                 if let Some(inputs) = inputs {
                     measured.insert(model.name.clone(), inputs);
                 }
-                to_build.push((model.clone(), out));
+                let last = state.refreshed(model);
+                let refresh = RefreshRun {
+                    now,
+                    include_frozen: options.include_frozen,
+                    full_refresh: options.full_refresh,
+                    last,
+                };
+                to_build.push((model.clone(), out, refresh));
             } else if out.exists(&ctx).await? {
                 // Unselected: read its existing output.
                 register_model(&ctx, model, &out).await?;
             }
         }
-        let names: Vec<String> = to_build.iter().map(|(m, _)| m.name.clone()).collect();
-        let (built, failure) = build_stage(&ctx, &root, to_build, options, name_width).await;
+        let names: Vec<String> = to_build.iter().map(|(m, _, _)| m.name.clone()).collect();
+        let (built, mut refreshed, failure) =
+            build_stage(&ctx, &root, to_build, options, name_width).await;
         // A model that did not finish loses its entry, so it is rebuilt next time.
         for model in names.iter().filter_map(|n| dag.get(n)) {
             match (
                 built.iter().any(|s| s.name == model.name),
                 measured.remove(&model.name),
             ) {
-                (true, Some(inputs)) => state.record(model, inputs),
+                (true, Some(inputs)) => {
+                    let times = refreshed.remove(&model.name).unwrap_or_default();
+                    state.record(model, inputs, times);
+                }
                 _ => state.forget(&model.name),
             }
         }
@@ -939,38 +1136,48 @@ async fn build_view(ctx: &SessionContext, root: &Location, model: &Model) -> Res
         elapsed: t.elapsed(),
         view: true,
         partitions: None,
+        refresh: None,
     })
 }
 
 /// Build one stage's models, at most `options.max_jobs()` at a time, and
 /// register each output as it finishes. After a failure the models already
 /// running finish, nothing new starts, and the first error is returned along
-/// with the stats of the models that did build.
+/// with the stats of the models that did build and the refresh times of the
+/// `refresh` models among them.
 async fn build_stage(
     ctx: &SessionContext,
     root: &Location,
-    models: Vec<(Model, Location)>,
+    models: Vec<(Model, Location, RefreshRun)>,
     options: &RunOptions<'_>,
     name_width: usize,
-) -> (Vec<ModelStats>, Option<anyhow::Error>) {
+) -> (
+    Vec<ModelStats>,
+    BTreeMap<String, BTreeMap<String, i64>>,
+    Option<anyhow::Error>,
+) {
     let mut pending = models.into_iter();
     let mut running = JoinSet::new();
     let mut stats = Vec::new();
+    let mut refreshed = BTreeMap::new();
     let mut failure: Option<anyhow::Error> = None;
     loop {
         while failure.is_none() && running.len() < options.max_jobs() {
-            let Some((model, out)) = pending.next() else {
+            let Some((model, out, refresh)) = pending.next() else {
                 break;
             };
             let (ctx, root, full_refresh) = (ctx.clone(), root.clone(), options.full_refresh);
-            running.spawn(async move { build_model(&ctx, &root, model, out, full_refresh).await });
+            running.spawn(async move {
+                build_model(&ctx, &root, model, out, full_refresh, &refresh).await
+            });
         }
         let Some(joined) = running.join_next().await else {
             break;
         };
         let finished = match joined.context("a model task panicked").and_then(|r| r) {
-            Ok((model, model_stats)) => {
+            Ok((model, model_stats, times)) => {
                 println!("{}", model_stats.line(name_width));
+                refreshed.insert(model.name.clone(), times);
                 let registered = register_model(ctx, &model, &model_stats.location).await;
                 stats.push(model_stats);
                 registered
@@ -981,7 +1188,7 @@ async fn build_stage(
             failure.get_or_insert(e);
         }
     }
-    (stats, failure)
+    (stats, refreshed, failure)
 }
 
 /// Write one model and measure it.
@@ -991,10 +1198,13 @@ async fn build_model(
     model: Model,
     out: Location,
     full_refresh: bool,
-) -> Result<(Model, ModelStats)> {
+    refresh: &RefreshRun,
+) -> Result<(Model, ModelStats, BTreeMap<String, i64>)> {
     let t = Instant::now();
-    let written = write_model(ctx, root, &model, &out, full_refresh).await?;
+    let written = write_model(ctx, root, &model, &out, full_refresh, refresh).await?;
     let mut partitions_rewritten = None;
+    let mut refresh_counts = None;
+    let mut refreshed = BTreeMap::new();
     let (rows_written, total_rows) = match written {
         Written::Rebuilt(rows) => (rows, None),
         Written::Appended(rows) => (rows, Some(count_rows(ctx, &model, &out).await?)),
@@ -1005,6 +1215,21 @@ async fn build_model(
         } => {
             partitions_rewritten = Some((rewrote, partitions));
             // Reading an output with no files is an error.
+            let total = match partitions {
+                0 => 0,
+                _ => count_rows(ctx, &model, &out).await?,
+            };
+            (rows, Some(total))
+        }
+        Written::Refreshed {
+            rows,
+            checked,
+            rewrote,
+            partitions,
+            refreshed: times,
+        } => {
+            refresh_counts = Some((checked, rewrote));
+            refreshed = times;
             let total = match partitions {
                 0 => 0,
                 _ => count_rows(ctx, &model, &out).await?,
@@ -1024,8 +1249,9 @@ async fn build_model(
         elapsed: t.elapsed(),
         view: false,
         partitions: partitions_rewritten,
+        refresh: refresh_counts,
     };
-    Ok((model, model_stats))
+    Ok((model, model_stats, refreshed))
 }
 
 /// True if the output directory holds at least one file; an empty one (left
