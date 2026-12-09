@@ -1,12 +1,16 @@
 use crate::config::Config;
 use crate::dag::{Dag, Model};
+use crate::report::{disk_size, summary, ModelStats};
 use crate::settings::Materialization;
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::array::{AsArray, RecordBatch};
 use datafusion::arrow::datatypes::{DataType, UInt64Type};
 use datafusion::common::ScalarValue;
 use datafusion::dataframe::DataFrameWriteOptions;
+use datafusion::execution::cache::cache_manager::CacheManagerConfig;
+use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::functions_aggregate::expr_fn::max;
+use datafusion::physical_plan::displayable;
 use datafusion::prelude::*;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -14,7 +18,13 @@ use std::time::Instant;
 
 /// Build a SessionContext with all sources registered.
 async fn context(project: &Path, cfg: &Config) -> Result<SessionContext> {
-    let ctx = SessionContext::new();
+    // DataFusion caches directory listings forever by default; pqflow appends
+    // to model directories and re-reads them in the same session, so a cached
+    // listing would hide the new files.
+    let runtime = RuntimeEnvBuilder::new()
+        .with_cache_manager(CacheManagerConfig::default().with_list_files_cache_limit(0))
+        .build_arc()?;
+    let ctx = SessionContext::new_with_config_rt(SessionConfig::new(), runtime);
     for (name, rel) in &cfg.sources {
         let path = project.join(rel);
         if !path.exists() {
@@ -212,6 +222,8 @@ pub struct RunOptions<'a> {
     pub selected: Option<&'a BTreeSet<String>>,
     /// Rebuild incremental models from scratch instead of appending.
     pub full_refresh: bool,
+    /// Print each model's physical plan before running it.
+    pub explain: bool,
 }
 
 pub async fn run(
@@ -219,46 +231,62 @@ pub async fn run(
     cfg: &Config,
     dag: &Dag,
     selected: Option<&BTreeSet<String>>,
-) -> Result<()> {
+) -> Result<Vec<ModelStats>> {
     let options = RunOptions {
         selected,
-        full_refresh: false,
+        ..RunOptions::default()
     };
     run_with(project, cfg, dag, &options).await
 }
 
+/// Run the selected models in DAG order, printing a line per model as it
+/// finishes and a summary at the end. Returns the per-model stats.
 pub async fn run_with(
     project: &Path,
     cfg: &Config,
     dag: &Dag,
     options: &RunOptions<'_>,
-) -> Result<()> {
+) -> Result<Vec<ModelStats>> {
+    let started = Instant::now();
     let is_selected = |name: &str| options.selected.is_none_or(|s| s.contains(name));
     check_upstream_built(project, cfg, dag, &is_selected)?;
 
     let ctx = context(project, cfg).await?;
     std::fs::create_dir_all(project.join(&cfg.output_dir))?;
+    let name_width = dag
+        .models()
+        .iter()
+        .filter(|m| is_selected(&m.name))
+        .map(|m| m.name.len())
+        .max()
+        .unwrap_or(0);
 
+    let mut stats = Vec::new();
     for model in dag.models() {
         let name = &model.name;
         let out = model_output(project, cfg, model);
         let selected = is_selected(name);
 
         if selected {
+            if options.explain {
+                println!("── plan: {name} ──\n{}", explain_model(&ctx, model).await?);
+            }
             let t = Instant::now();
             let written = write_model(&ctx, project, cfg, model, options.full_refresh).await?;
-            let detail = match written {
-                Written::Appended(rows) => format!("+{rows} rows, incremental, "),
-                Written::Rebuilt(rows) if model.materialization != Materialization::Table => {
-                    format!("{rows} rows, incremental full build, ")
-                }
-                Written::Rebuilt(_) => String::new(),
+            let (rows_written, total_rows) = match written {
+                Written::Rebuilt(rows) => (rows, None),
+                Written::Appended(rows) => (rows, Some(count_rows(&ctx, model, &out).await?)),
             };
-            println!(
-                "✓ {name:<24} -> {}  ({detail}{:.2?})",
-                out.display(),
-                t.elapsed()
-            );
+            let model_stats = ModelStats {
+                name: name.clone(),
+                path: out.clone(),
+                rows_written,
+                total_rows,
+                bytes: disk_size(&out)?,
+                elapsed: t.elapsed(),
+            };
+            println!("{}", model_stats.line(name_width));
+            stats.push(model_stats);
         }
 
         // Make this model's output queryable by downstream models.
@@ -268,7 +296,41 @@ pub async fn run_with(
             bail!("model '{name}' produced no output");
         }
     }
-    Ok(())
+    println!("{}", summary(&stats, started.elapsed()));
+    Ok(stats)
+}
+
+async fn count_rows(ctx: &SessionContext, model: &Model, out: &Path) -> Result<u64> {
+    let rows = ctx
+        .read_parquet(out.to_str().unwrap(), read_options(model))
+        .await?
+        .count()
+        .await
+        .with_context(|| format!("counting rows of model '{}'", model.name))?;
+    Ok(rows as u64)
+}
+
+/// The indented physical plan of a model's SELECT.
+async fn explain_model(ctx: &SessionContext, model: &Model) -> Result<String> {
+    let plan = ctx
+        .sql(&model.sql)
+        .await
+        .with_context(|| format!("planning model '{}'", model.name))?
+        .create_physical_plan()
+        .await
+        .with_context(|| format!("building the physical plan of model '{}'", model.name))?;
+    let text = displayable(plan.as_ref()).indent(true).to_string();
+    Ok(text)
+}
+
+/// A model's physical plan, planned against sources and the model outputs
+/// built so far (its inputs must exist).
+pub async fn explain(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Result<String> {
+    let model = dag
+        .get(name)
+        .with_context(|| format!("unknown model '{name}'"))?;
+    let ctx = context_with_models(project, cfg, dag).await?;
+    explain_model(&ctx, model).await
 }
 
 /// Fail before running anything if a selected model reads a model that will

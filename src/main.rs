@@ -33,6 +33,9 @@ enum Cmd {
         /// Rebuild incremental models from scratch instead of appending new rows
         #[arg(long)]
         full_refresh: bool,
+        /// Print each selected model's physical plan before running it
+        #[arg(long)]
+        explain: bool,
     },
     /// Run an ad-hoc SQL query against sources + built models and print the result
     Query { sql: String },
@@ -51,14 +54,17 @@ async fn main() -> Result<()> {
         Cmd::Run {
             select,
             full_refresh,
+            explain,
         } => {
             let (cfg, dag) = load_project(project)?;
             let selected = select.map(|s| dag.select(&s)).transpose()?;
             let options = runner::RunOptions {
                 selected: selected.as_ref(),
                 full_refresh,
+                explain,
             };
-            runner::run_with(project, &cfg, &dag, &options).await
+            runner::run_with(project, &cfg, &dag, &options).await?;
+            Ok(())
         }
         Cmd::Query { sql } => {
             let (cfg, dag) = load_project(project)?;

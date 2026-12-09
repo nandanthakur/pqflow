@@ -17,6 +17,7 @@ cargo run -- dag                # shows run order and what each model reads
 cargo run -- run                # runs every model in dependency order
 cargo run -- run -s stg_orders+  # one model and everything downstream of it
 cargo run -- run --full-refresh  # rebuild incremental models from scratch
+cargo run -- run --explain      # print each model's physical plan before running it
 cargo run -- test               # column checks from [tests.*] in pqflow.toml
 cargo run -- query "SELECT country, SUM(revenue) FROM customer_revenue GROUP BY 1"
 ```
@@ -97,3 +98,17 @@ This is append-only, like dbt's basic incremental mode:
 - rows whose `updated_at` equals the current maximum, or is NULL, are not picked up;
 - existing files are never rewritten, so after changing the model's SQL or columns run
   `pqflow run --full-refresh` to rebuild incremental models from scratch.
+
+## Run output
+Each model prints a line as it finishes, then a summary:
+
+```
+✓ stg_orders                 94,961 rows   861.3 KB    132ms  -> ./target/pqflow/stg_orders.parquet
+✓ customer_revenue            1,000 rows    14.7 KB     37ms  -> ./target/pqflow/customer_revenue.parquet
+✓ top_customers                  12 rows     9.8 KB     11ms  -> ./target/pqflow/top_customers
+done: 3 models, 95,973 rows written, 885.8 KB, 206ms
+```
+
+Rows are what this run wrote (`+146 of 1,146 rows` for an incremental append), size is
+bytes on disk across every file of the output, and time covers planning and writing.
+`--explain` prints DataFusion's physical plan for each selected model before it runs.

@@ -118,10 +118,11 @@ async fn project(header: &str) -> TempProject {
 async fn run(project: &TempProject, full_refresh: bool) -> anyhow::Result<()> {
     let (cfg, dag) = load_project(project.path())?;
     let options = RunOptions {
-        selected: None,
         full_refresh,
+        ..RunOptions::default()
     };
-    runner::run_with(project.path(), &cfg, &dag, &options).await
+    runner::run_with(project.path(), &cfg, &dag, &options).await?;
+    Ok(())
 }
 
 async fn ids(path: &Path) -> Vec<i64> {

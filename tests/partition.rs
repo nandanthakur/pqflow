@@ -148,7 +148,8 @@ async fn project(header: &str, extra_toml: &str) -> TempProject {
 
 async fn run(project: &TempProject) -> anyhow::Result<()> {
     let (cfg, dag) = load_project(project.path())?;
-    runner::run(project.path(), &cfg, &dag, None).await
+    runner::run(project.path(), &cfg, &dag, None).await?;
+    Ok(())
 }
 
 fn partitions(dir: &Path) -> Vec<String> {
