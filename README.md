@@ -96,6 +96,8 @@ run order to maintain by hand.
 | `pqflow compact [model]` | Rewrites directory outputs into fewer files ([compaction](#compaction)) |
 | `pqflow test` | Runs the column checks and source freshness limits from `pqflow.toml` ([data tests](#data-tests)) |
 | `pqflow query "<sql>"` | Runs any SQL against sources and built models |
+| `pqflow query --as-of <run-id> "<sql>"` | Same, with models read from their snapshot of that run ([snapshots](#snapshots-and-rollback)) |
+| `pqflow rollback <model>` | Restores a model's newest snapshot as its output ([snapshots](#snapshots-and-rollback)) |
 | `pqflow metric <name> [--by <dimension>]...` | Runs a named aggregate from `pqflow.toml`, optionally grouped ([metrics](#metrics)) |
 | `pqflow dag` | Shows the run order and what each model reads |
 | `pqflow catalog` | Prints JSON describing every source and model ([catalog](#catalog)) |
@@ -123,6 +125,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Catalog](#catalog) | JSON of every source, model and metric |
 | [Compile](#compile) | plans without running; optional Substrait export |
 | [Output safety](#output-safety) | staged writes; raw data can't be overwritten |
+| [Snapshots and rollback](#snapshots-and-rollback) | keep replaced outputs, restore one, query it |
 | [Run stats and query plans](#run-stats-and-query-plans) | rows, size, time and `--explain` |
 | [Exact money](#exact-money) | `DECIMAL` amounts |
 | [Object storage (S3)](#object-storage-s3) | `s3://` sources and outputs |
@@ -598,6 +601,38 @@ path, overlaps a source (the same path, or one inside the other, local or `s3://
 and symlinks are resolved). It checks paths only, before anything is written or removed,
 so a mistyped `output_dir` can't delete your raw data.
 
+### Snapshots and rollback
+`keep_snapshots = 3` at the top of `pqflow.toml` keeps the last 3 outputs a model
+replaced. A model can set its own with `keep_snapshots` in `[models.<name>]` or a
+`-- pqflow: keep_snapshots=1` header (not both; not on a view, though the project default
+doesn't touch views). It is a whole number of 0 or more; the default, 0, keeps nothing and
+creates no `.snapshots/` directory.
+
+When a run replaces a model's whole output (a table rebuild, `--full-refresh` of an
+incremental model, or a change of layout such as adding `partition_by`), the old output moves to
+`<output_dir>/.snapshots/<model>/<run-id>/`, as the `<model>.parquet` file or `<model>/`
+directory it was. Only the newest N snapshots of a model are kept. These make no snapshot:
+incremental appends, `lookback` and `refresh` partition rewrites (they change an output
+rather than replace it), views (a table that becomes a view just loses its output),
+`pqflow compact`, a model's first build, and a build that fails (it keeps its output and
+every snapshot).
+
+Every run prints `run id: <id>` (a UTC timestamp with microseconds, such as
+`20261209T205543123456`) and, for each snapshot kept, `snapshot orders -> .snapshots/orders/<id>`.
+
+- `pqflow rollback orders` restores the newest snapshot of `orders`. The output it replaces
+  becomes a new snapshot when `orders` keeps any (otherwise it is deleted). Rollback drops the
+  model's entry from `.pqflow-state.toml`, so the next `pqflow run` rebuilds it; models
+  downstream of it are not touched, and rebuild through the usual up-to-date check.
+- `pqflow query --as-of <run-id> "<sql>"` reads each model that has a snapshot for that run
+  from it, and every other model from its current output; views are computed on top. It
+  fails when no model has a snapshot for the run id.
+
+Run ids and model names are checked before any path is built; one that is empty or
+contains `/`, `\` or `..` is refused. Snapshots are local only: with an `s3://`
+`output_dir`, a run that would keep snapshots, `rollback` and `query --as-of` fail with a
+message saying so. `pqflow run` also refuses to start when a source overlaps `.snapshots`.
+
 ### Run stats and query plans
 Each model line shows the rows this run wrote (`+146 of 1,146 rows` for an incremental
 append), its size on disk across every file, and the time spent planning and writing.
@@ -633,6 +668,9 @@ output_dir = "target/pqflow"
 # Optional: cap the memory `pqflow run` uses, in MB or GB (see "Memory limits")
 memory_limit = "2GB"
 
+# Optional: keep the last N replaced outputs of every model (see "Snapshots and rollback")
+keep_snapshots = 3
+
 # Each source becomes a table models can select from
 [sources]
 orders    = "data/orders.parquet"
@@ -663,6 +701,7 @@ is allowed. `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days`
 | `target_rows_per_file` | most rows in one file (directory outputs only) | none: DataFusion decides |
 | `on_schema_change` | `fail` or `append_new_columns`: whether an incremental append may add columns | `fail` |
 | `memory_limit` | a quoted size in MB or GB, such as `"512MB"`: this model's own memory pool ([memory limits](#memory-limits)) | none: the run-wide limit, if any; not with `view` |
+| `keep_snapshots` | whole number: replaced outputs to keep ([snapshots](#snapshots-and-rollback)) | the top-level `keep_snapshots`, else 0; not with `view` |
 
 Metrics for `pqflow metric` go in `[metrics.<name>]`. A name uses letters, digits, `_` and `-`.
 A bad entry fails every command that loads the project.
