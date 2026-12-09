@@ -8,23 +8,24 @@ It is a learning and portfolio project. Keep it small, readable and fast to buil
 ## Layout
 - `pqflow.toml` — project config: `output_dir`, `[sources]` (table → parquet path; both may be local or `s3://`), `[tests.<table>]` column checks, `[models.<name>]` settings (`partition_by`, `materialized`, `updated_at`). A legacy `[models].order` is ignored with a warning
 - `models/<name>.sql` — one SELECT per model; it can reference sources and other models by name. Optional `-- pqflow: key=value` header lines (`partition_by`, `materialized`, `updated_at`) set per-model settings
-- `src/main.rs` — clap CLI: `gen-data`, `run [--select]`, `query "<sql>"`, `dag`, `test`
+- `src/main.rs` — clap CLI: `gen-data`, `run [--select] [--jobs N] [--watch]`, `query "<sql>"`, `dag`, `test`
 - `src/checks.rs` — compiles `not_null` / `unique` / `accepted_values` checks to SQL (quoted identifiers and literals), runs them, formats the report
 - `src/lib.rs` — exposes the modules to `tests/`; `load_project` loads config + DAG with settings applied
 - `src/location.rs` — `Location` (local path or `s3://bucket/key`): exists / size / remove through the bucket's object store; `register_s3_stores` builds S3 clients from `AWS_*` env vars only
 - `src/report.rs` — `ModelStats` (rows, bytes on disk, time) and the per-model / summary lines `run` prints
 - `src/settings.rs` — parses `-- pqflow:` model headers, merges them with `[models.<name>]` (a setting in both is an error) and resolves `Materialization` (table / incremental)
-- `src/dag.rs` — discovers `models/*.sql`, parses table references with sqlparser, topologically sorts, detects cycles; `Selector` + `Dag::select` for `--select`
+- `src/dag.rs` — discovers `models/*.sql`, parses table references with sqlparser, topologically sorts, detects cycles; `Selector` + `Dag::select` for `--select`; `Dag::stages` groups models that can run together
 - `src/config.rs` — loads pqflow.toml with serde
-- `src/runner.rs` — registers sources, runs models in DAG order, writes Parquet (one file, or a directory for `partition_by`/incremental; tables replace the previous output, incremental models append rows newer than the `updated_at` watermark unless `--full-refresh`), registers each output as a table, returns `ModelStats`; `explain` / `--explain` for physical plans; `render_dag` for `pqflow dag`. Its SessionContext disables DataFusion's list-files cache because outputs are re-read after being appended to
-- `src/gen.rs` — sample data built with DataFusion `COPY (...) TO ... STORED AS PARQUET`
+- `src/runner.rs` — registers sources, runs models stage by stage (models in a stage run concurrently as tokio tasks on one SessionContext, up to `--jobs`), writes Parquet (one file, or a directory for `partition_by`/incremental; tables replace the previous output, incremental models append rows newer than the `updated_at` watermark unless `--full-refresh`), registers each output as a table, returns `ModelStats`; `explain` / `--explain` for physical plans; `render_dag` for `pqflow dag`. Its SessionContext disables DataFusion's list-files cache because outputs are re-read after being appended to
+- `src/gen.rs` — sample data built with DataFusion `COPY (...) TO ... STORED AS PARQUET`; `amount` is `DECIMAL(10, 2)`
+- `src/watch.rs` — `run --watch`: polls file mtimes/sizes once a second (no `notify` crate), maps changes to models (`model+`, source readers, or everything for pqflow.toml / a deleted model) and reruns them; `step` is one testable iteration
 - `data/` — generated inputs (gitignored); `target/pqflow/` — model outputs
 - `docker-compose.yml` + `scripts/s3-test.sh` — local MinIO and the S3 integration tests (`tests/s3.rs`, `#[ignore]`d by default); CI builds MinIO from source in `.github/workflows/s3-tests.yml`
 
 ## Commands
 - Build: `cargo build` (the first build takes about 4 minutes because DataFusion is large; later builds are fast)
 - Sample data: `cargo run -- gen-data`
-- Run pipeline: `cargo run -- run` (`--full-refresh` rebuilds incremental models, `--explain` prints physical plans); part of it with `--select model`, `model+`, `+model` or `+model+`
+- Run pipeline: `cargo run -- run` (`--full-refresh` rebuilds incremental models, `--explain` prints physical plans, `-j N` limits parallel models, `--watch` reruns on change); part of it with `--select model`, `model+`, `+model` or `+model+`
 - Query: `cargo run -- query "SELECT * FROM top_customers LIMIT 10"`
 - Show the DAG: `cargo run -- dag`
 - Data tests: `cargo run -- test` (after `run`)
@@ -48,7 +49,7 @@ It is a learning and portfolio project. Keep it small, readable and fast to buil
 - [x] **M6 — Incremental models.** `materialized = "incremental"` with an `updated_at` watermark; append only new rows.
 - [x] **M7 — Observability.** Row counts, output size and timings per model, plus `--explain` to print each model's physical plan.
 - [x] **M8 — Object storage.** Read and write `s3://` paths through `object_store` (test against MinIO in docker-compose).
-- [ ] **Nice to have** — use DECIMAL for money columns (revenue currently prints float noise); run independent models in parallel; add a `--watch` mode.
+- [x] **Nice to have** — use DECIMAL for money columns (revenue currently prints float noise); run independent models in parallel; add a `--watch` mode.
 
 ## Software factory
 

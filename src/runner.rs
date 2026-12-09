@@ -16,6 +16,7 @@ use datafusion::prelude::*;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Instant;
+use tokio::task::JoinSet;
 
 /// Build a SessionContext with S3 stores for every bucket in the config and
 /// all sources registered.
@@ -68,13 +69,7 @@ pub(crate) fn model_output(project: &Path, cfg: &Config, model: &Model) -> Resul
 /// Delete a model's previous output in either layout, so stale partitions
 /// are never read and a layout switch leaves no second copy. Touches only
 /// `<output_dir>/<name>.parquet` and `<output_dir>/<name>/`.
-async fn clear_output(
-    ctx: &SessionContext,
-    project: &Path,
-    cfg: &Config,
-    name: &str,
-) -> Result<()> {
-    let root = output_root(project, cfg)?;
+async fn clear_output(ctx: &SessionContext, root: &Location, name: &str) -> Result<()> {
     root.join(&format!("{name}.parquet")).remove(ctx).await?;
     root.join(name).remove(ctx).await
 }
@@ -87,9 +82,9 @@ enum Written {
 
 async fn write_model(
     ctx: &SessionContext,
-    project: &Path,
-    cfg: &Config,
+    root: &Location,
     model: &Model,
+    out: &Location,
     full_refresh: bool,
 ) -> Result<Written> {
     let name = &model.name;
@@ -99,13 +94,12 @@ async fn write_model(
         .with_context(|| format!("planning model '{name}'"))?;
     check_columns(model, &df)?;
 
-    let out = model_output(project, cfg, model)?;
     let append = matches!(model.materialization, Materialization::Incremental { .. })
         && !full_refresh
         && out.exists(ctx).await?;
     let df = match &model.materialization {
         Materialization::Incremental { updated_at } if append => {
-            let newest = max_value(ctx, model, &out, updated_at).await?;
+            let newest = max_value(ctx, model, out, updated_at).await?;
             let column = ident(updated_at);
             // Strictly newer rows only; a NULL watermark means the output has
             // no timestamps yet, so any non-NULL one is new.
@@ -117,7 +111,7 @@ async fn write_model(
             df.filter(filter)?
         }
         _ => {
-            clear_output(ctx, project, cfg, name).await?;
+            clear_output(ctx, root, name).await?;
             df
         }
     };
@@ -128,7 +122,7 @@ async fn write_model(
         DataFrameWriteOptions::new().with_partition_by(model.partition_by.clone())
     };
     let result = df
-        .write_parquet(&output_url(model, &out), options, None)
+        .write_parquet(&output_url(model, out), options, None)
         .await
         .with_context(|| format!("writing model '{name}'"))?;
     let rows = written_rows(&result);
@@ -240,6 +234,17 @@ pub struct RunOptions<'a> {
     pub full_refresh: bool,
     /// Print each model's physical plan before running it.
     pub explain: bool,
+    /// Most models to build at the same time; 0 means one per CPU.
+    pub jobs: usize,
+}
+
+impl RunOptions<'_> {
+    fn max_jobs(&self) -> usize {
+        match self.jobs {
+            0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
+            n => n,
+        }
+    }
 }
 
 pub async fn run(
@@ -278,43 +283,103 @@ pub async fn run_with(
         .max()
         .unwrap_or(0);
 
+    let root = output_root(project, cfg)?;
     let mut stats = Vec::new();
-    for model in dag.models() {
-        let name = &model.name;
-        let out = model_output(project, cfg, model)?;
-        let selected = is_selected(name);
-
-        if selected {
-            if options.explain {
-                println!("── plan: {name} ──\n{}", explain_model(&ctx, model).await?);
+    for stage in dag.stages() {
+        let mut to_build = Vec::new();
+        for model in stage {
+            let out = model_output(project, cfg, model)?;
+            if is_selected(&model.name) {
+                if options.explain {
+                    let plan = explain_model(&ctx, model).await?;
+                    println!("── plan: {} ──\n{plan}", model.name);
+                }
+                to_build.push((model.clone(), out));
+            } else if out.exists(&ctx).await? {
+                // Unselected: read its existing output.
+                register_model(&ctx, model, &out).await?;
             }
-            let t = Instant::now();
-            let written = write_model(&ctx, project, cfg, model, options.full_refresh).await?;
-            let (rows_written, total_rows) = match written {
-                Written::Rebuilt(rows) => (rows, None),
-                Written::Appended(rows) => (rows, Some(count_rows(&ctx, model, &out).await?)),
-            };
-            let model_stats = ModelStats {
-                name: name.clone(),
-                location: out.clone(),
-                rows_written,
-                total_rows,
-                bytes: out.size(&ctx).await?,
-                elapsed: t.elapsed(),
-            };
-            println!("{}", model_stats.line(name_width));
-            stats.push(model_stats);
         }
-
-        // Make this model's output queryable by downstream models.
-        if out.exists(&ctx).await? {
-            register_model(&ctx, model, &out).await?;
-        } else if selected {
-            bail!("model '{name}' produced no output");
-        }
+        let built = build_stage(&ctx, &root, to_build, options, name_width).await?;
+        stats.extend(built);
     }
+    // Stats in run order, whatever order the models finished in.
+    let order = |name: &str| dag.models().iter().position(|m| m.name == name);
+    stats.sort_by_key(|s| order(&s.name));
     println!("{}", summary(&stats, started.elapsed()));
     Ok(stats)
+}
+
+/// Build one stage's models, at most `options.max_jobs()` at a time, and
+/// register each output as it finishes. After a failure the models already
+/// running finish, nothing new starts, and the first error is returned.
+async fn build_stage(
+    ctx: &SessionContext,
+    root: &Location,
+    models: Vec<(Model, Location)>,
+    options: &RunOptions<'_>,
+    name_width: usize,
+) -> Result<Vec<ModelStats>> {
+    let mut pending = models.into_iter();
+    let mut running = JoinSet::new();
+    let mut stats = Vec::new();
+    let mut failure: Option<anyhow::Error> = None;
+    loop {
+        while failure.is_none() && running.len() < options.max_jobs() {
+            let Some((model, out)) = pending.next() else {
+                break;
+            };
+            let (ctx, root, full_refresh) = (ctx.clone(), root.clone(), options.full_refresh);
+            running.spawn(async move { build_model(&ctx, &root, model, out, full_refresh).await });
+        }
+        let Some(joined) = running.join_next().await else {
+            break;
+        };
+        let finished = match joined.context("a model task panicked").and_then(|r| r) {
+            Ok((model, model_stats)) => {
+                println!("{}", model_stats.line(name_width));
+                let registered = register_model(ctx, &model, &model_stats.location).await;
+                stats.push(model_stats);
+                registered
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = finished {
+            failure.get_or_insert(e);
+        }
+    }
+    match failure {
+        Some(e) => Err(e),
+        None => Ok(stats),
+    }
+}
+
+/// Write one model and measure it.
+async fn build_model(
+    ctx: &SessionContext,
+    root: &Location,
+    model: Model,
+    out: Location,
+    full_refresh: bool,
+) -> Result<(Model, ModelStats)> {
+    let t = Instant::now();
+    let written = write_model(ctx, root, &model, &out, full_refresh).await?;
+    let (rows_written, total_rows) = match written {
+        Written::Rebuilt(rows) => (rows, None),
+        Written::Appended(rows) => (rows, Some(count_rows(ctx, &model, &out).await?)),
+    };
+    if !out.exists(ctx).await? {
+        bail!("model '{}' produced no output", model.name);
+    }
+    let model_stats = ModelStats {
+        name: model.name.clone(),
+        location: out.clone(),
+        rows_written,
+        total_rows,
+        bytes: out.size(ctx).await?,
+        elapsed: t.elapsed(),
+    };
+    Ok((model, model_stats))
 }
 
 async fn count_rows(ctx: &SessionContext, model: &Model, out: &Location) -> Result<u64> {

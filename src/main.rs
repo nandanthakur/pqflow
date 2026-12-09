@@ -36,6 +36,13 @@ enum Cmd {
         /// Print each selected model's physical plan before running it
         #[arg(long)]
         explain: bool,
+        /// Most models to build at the same time (default: one per CPU)
+        #[arg(short, long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
+        jobs: Option<u16>,
+        /// Keep running: rerun changed models and everything downstream when
+        /// pqflow.toml, a model or a local source changes
+        #[arg(short, long, conflicts_with_all = ["select", "full_refresh", "explain"])]
+        watch: bool,
     },
     /// Run an ad-hoc SQL query against sources + built models and print the result
     Query { sql: String },
@@ -55,13 +62,20 @@ async fn main() -> Result<()> {
             select,
             full_refresh,
             explain,
+            jobs,
+            watch,
         } => {
+            let jobs = jobs.map_or(0, usize::from);
+            if watch {
+                return pqflow::watch::watch(project, jobs).await;
+            }
             let (cfg, dag) = load_project(project)?;
             let selected = select.map(|s| dag.select(&s)).transpose()?;
             let options = runner::RunOptions {
                 selected: selected.as_ref(),
                 full_refresh,
                 explain,
+                jobs,
             };
             runner::run_with(project, &cfg, &dag, &options).await?;
             Ok(())

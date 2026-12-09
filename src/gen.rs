@@ -31,7 +31,8 @@ pub async fn generate(project: &Path, orders: i64, customers: i64) -> Result<()>
                 CAST(1 + floor(random() * {customers}) AS BIGINT) AS customer_id,
                 -- random second within 2026 (1767225600 = 2026-01-01T00:00:00Z)
                 to_timestamp_seconds(CAST(1767225600 + floor(random() * 31536000) AS BIGINT)) AS order_ts,
-                random() * 500.0 AS amount,
+                -- exact money: DECIMAL avoids float noise in sums
+                CAST(random() * 500.0 AS DECIMAL(10, 2)) AS amount,
                 CASE WHEN random() < 0.05 THEN 'CANCELLED'
                      WHEN random() < 0.2  THEN 'PENDING'
                      ELSE 'COMPLETE' END AS status

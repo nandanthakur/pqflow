@@ -140,6 +140,29 @@ impl Dag {
     pub fn get(&self, name: &str) -> Option<&Model> {
         self.models.iter().find(|m| m.name == name)
     }
+
+    /// The models grouped into stages that can run at the same time: a model
+    /// is in the stage after the latest stage of any model it reads. Each
+    /// stage keeps run order.
+    pub fn stages(&self) -> Vec<Vec<&Model>> {
+        let mut depth: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut stages: Vec<Vec<&Model>> = Vec::new();
+        for model in &self.models {
+            let d = model
+                .deps
+                .iter()
+                .filter_map(|dep| depth.get(dep.as_str()))
+                .map(|d| d + 1)
+                .max()
+                .unwrap_or(0);
+            depth.insert(&model.name, d);
+            if stages.len() <= d {
+                stages.resize_with(d + 1, Vec::new);
+            }
+            stages[d].push(model);
+        }
+        stages
+    }
 }
 
 /// A `--select` value: `name`, `name+` (and downstream), `+name` (and

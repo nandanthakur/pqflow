@@ -6,7 +6,7 @@ description = "A tiny dbt-style runner: Parquet sources -> SQL models -> Parquet
 
 [dependencies]
 datafusion = "56"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
