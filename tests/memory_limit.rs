@@ -1,0 +1,254 @@
+mod common;
+
+use common::TempProject;
+use datafusion::prelude::*;
+use pqflow::load_project;
+use pqflow::runner::{self, RunOptions};
+use std::path::Path;
+
+/// `rows` rows of `(id, a, payload)`.
+async fn write_big_events(project: &TempProject, rows: u32) {
+    let path = project.path().join("data/events.parquet");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let sql = format!(
+        "COPY (SELECT value AS id, (value * 7919) % 100003 AS a, md5(CAST(value AS VARCHAR)) AS payload \
+         FROM generate_series(1, {rows})) TO '{}' STORED AS PARQUET",
+        path.display()
+    );
+    let ctx = SessionContext::new();
+    ctx.sql(&sql).await.unwrap().collect().await.unwrap();
+}
+
+fn project(top: &str, models_toml: &str) -> TempProject {
+    let project = TempProject::new();
+    project.write(
+        "pqflow.toml",
+        &format!("{top}\n[sources]\nevents = \"data/events.parquet\"\n{models_toml}"),
+    );
+    project
+}
+
+fn load_err(project: &TempProject) -> String {
+    format!("{:#}", load_project(project.path()).unwrap_err())
+}
+
+async fn run(project: &TempProject) -> anyhow::Result<()> {
+    let (cfg, dag) = load_project(project.path())?;
+    runner::run_with(project.path(), &cfg, &dag, &RunOptions::default()).await?;
+    Ok(())
+}
+
+/// Row count and a content hash of a Parquet file.
+async fn summary(path: &Path) -> (i64, String) {
+    let ctx = SessionContext::new();
+    ctx.register_parquet("t", path.to_str().unwrap(), ParquetReadOptions::default())
+        .await
+        .unwrap();
+    let batches = ctx
+        .sql(
+            "SELECT COUNT(*), md5(string_agg(CAST(id AS VARCHAR), ',' ORDER BY id)) \
+             FROM t",
+        )
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let b = &batches[0];
+    let count = datafusion::arrow::array::AsArray::as_primitive::<
+        datafusion::arrow::datatypes::Int64Type,
+    >(b.column(0))
+    .value(0);
+    let hash = datafusion::arrow::util::display::array_value_to_string(b.column(1), 0).unwrap();
+    (count, hash)
+}
+
+#[test]
+fn accepts_valid_limits() {
+    for text in ["2GB", "512MB", "2 GB"] {
+        let p = project(&format!("memory_limit = \"{text}\""), "");
+        p.write("models/m.sql", "SELECT * FROM events");
+        let (cfg, _) = load_project(p.path()).unwrap();
+        assert_eq!(cfg.memory_limit.unwrap().text, text);
+    }
+    let p = project("", "");
+    p.write(
+        "models/m.sql",
+        "-- pqflow: memory_limit=\"1MB\"\nSELECT * FROM events",
+    );
+    let (_, dag) = load_project(p.path()).unwrap();
+    assert_eq!(
+        dag.get("m").unwrap().memory_limit.as_ref().unwrap().bytes,
+        1 << 20
+    );
+}
+
+#[test]
+fn rejects_bad_top_level_limits() {
+    for value in [
+        "\"0MB\"",
+        "\"2TB\"",
+        "\"2kb\"",
+        "\"2\"",
+        "\"MB\"",
+        "\"1.5GB\"",
+        "2048",
+        "\"99999999999999999999GB\"",
+        "\"18446744073709551615GB\"",
+    ] {
+        let p = project(&format!("memory_limit = {value}"), "");
+        p.write("models/m.sql", "SELECT * FROM events");
+        let err = load_err(&p);
+        assert!(err.contains("memory_limit"), "{value}: {err}");
+    }
+}
+
+#[test]
+fn rejects_bad_model_limits_naming_the_model() {
+    for value in ["\"0MB\"", "\"2TB\"", "2048", "\"1.5GB\""] {
+        let p = project("", &format!("[models.m]\nmemory_limit = {value}\n"));
+        p.write("models/m.sql", "SELECT * FROM events");
+        let err = load_err(&p);
+        assert!(
+            err.contains("memory_limit") && err.contains("'m'"),
+            "{value}: {err}"
+        );
+    }
+    let p = project("", "");
+    p.write(
+        "models/m.sql",
+        "-- pqflow: memory_limit=\"2TB\"\nSELECT * FROM events",
+    );
+    let err = load_err(&p);
+    assert!(err.contains("memory_limit") && err.contains("'m'"), "{err}");
+}
+
+#[test]
+fn rejects_a_limit_in_header_and_config() {
+    let p = project("", "[models.m]\nmemory_limit = \"1MB\"\n");
+    p.write(
+        "models/m.sql",
+        "-- pqflow: memory_limit=\"1MB\"\nSELECT * FROM events",
+    );
+    let err = load_err(&p);
+    assert!(
+        err.contains("model 'm' sets memory_limit in both its header and [models.m]; keep one"),
+        "{err}"
+    );
+}
+
+#[test]
+fn rejects_a_limit_on_a_view() {
+    let p = project(
+        "",
+        "[models.m]\nmaterialized = \"view\"\nmemory_limit = \"1MB\"\n",
+    );
+    p.write("models/m.sql", "SELECT * FROM events");
+    let err = load_err(&p);
+    assert!(
+        err.contains("'m'") && err.contains("view") && err.contains("memory_limit"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn spills_a_sort_larger_than_the_limit() {
+    let p = project("", "");
+    write_big_events(&p, 1_000_000).await;
+    p.write(
+        "models/m.sql",
+        "SELECT id, a FROM events ORDER BY a DESC, id",
+    );
+    run(&p).await.unwrap();
+    let out = p.path().join("target/pqflow/m.parquet");
+    let expected = summary(&out).await;
+    assert_eq!(expected.0, 1_000_000);
+
+    p.write(
+        "pqflow.toml",
+        "[sources]\nevents = \"data/events.parquet\"\n[models.m]\nmemory_limit = \"8MB\"\n",
+    );
+    std::fs::remove_dir_all(p.path().join("target")).unwrap();
+    run(&p).await.unwrap();
+    assert_eq!(summary(&out).await, expected);
+}
+
+#[tokio::test]
+async fn spills_under_a_run_wide_limit() {
+    let p = project("memory_limit = \"8MB\"", "");
+    write_big_events(&p, 1_000_000).await;
+    p.write(
+        "models/m.sql",
+        "SELECT id, a FROM events ORDER BY a DESC, id",
+    );
+    run(&p).await.unwrap();
+    assert_eq!(
+        summary(&p.path().join("target/pqflow/m.parquet")).await.0,
+        1_000_000
+    );
+}
+
+const JOIN: &str = "SELECT a.id FROM events a JOIN events b ON a.payload = b.payload";
+
+#[tokio::test]
+async fn a_join_over_the_limit_fails_naming_the_model() {
+    let p = project("", "[models.m]\nmemory_limit = \"1MB\"\n");
+    write_big_events(&p, 200_000).await;
+    p.write("models/m.sql", JOIN);
+    let err = format!("{:#}", run(&p).await.unwrap_err());
+    assert!(
+        err.contains("model 'm' exceeded its memory_limit of 1MB"),
+        "{err}"
+    );
+
+    let p = project("memory_limit = \"1MB\"", "");
+    write_big_events(&p, 200_000).await;
+    p.write("models/m.sql", JOIN);
+    let err = format!("{:#}", run(&p).await.unwrap_err());
+    assert!(
+        err.contains("model 'm' exceeded the memory_limit of 1MB"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn a_model_limit_applies_to_that_model_only() {
+    let p = project("", "[models.tight]\nmemory_limit = \"1MB\"\n");
+    write_big_events(&p, 200_000).await;
+    p.write("models/tight.sql", JOIN);
+    p.write("models/loose.sql", JOIN);
+    let err = format!("{:#}", run(&p).await.unwrap_err());
+    assert!(err.contains("model 'tight' exceeded"), "{err}");
+    assert!(!err.contains("model 'loose'"), "{err}");
+    assert_eq!(
+        summary(&p.path().join("target/pqflow/loose.parquet"))
+            .await
+            .0,
+        200_000
+    );
+}
+
+#[tokio::test]
+async fn a_failed_limit_keeps_the_previous_output() {
+    let p = project("", "");
+    write_big_events(&p, 200_000).await;
+    p.write("models/m.sql", JOIN);
+    run(&p).await.unwrap();
+    let out = p.path().join("target/pqflow/m.parquet");
+    let before = std::fs::read(&out).unwrap();
+
+    p.write(
+        "pqflow.toml",
+        "[sources]\nevents = \"data/events.parquet\"\n[models.m]\nmemory_limit = \"1MB\"\n",
+    );
+    let (cfg, dag) = load_project(p.path()).unwrap();
+    let options = RunOptions {
+        reset_state: true,
+        ..RunOptions::default()
+    };
+    let err = runner::run_with(p.path(), &cfg, &dag, &options)
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("exceeded its memory_limit of 1MB"));
+    assert_eq!(std::fs::read(&out).unwrap(), before);
+}
