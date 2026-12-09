@@ -1,6 +1,6 @@
 mod common;
 
-use common::TempProject;
+use common::{ids, write_events, Row, TempProject};
 use datafusion::prelude::*;
 use pqflow::config::{Config, Materialized};
 use pqflow::runner::{self, RunOptions};
@@ -33,7 +33,9 @@ fn reads_incremental_from_config() {
     .unwrap();
     let s = &cfg.models.settings["m"];
     assert_eq!(s.materialized, Some(Materialized::Incremental));
-    assert!(toml::from_str::<Config>("[sources]\n[models.m]\nmaterialized = \"view\"\n").is_err());
+    assert!(
+        toml::from_str::<Config>("[sources]\n[models.m]\nmaterialized = \"matview\"\n").is_err()
+    );
 }
 
 fn dag_error(sql: &str) -> String {
@@ -53,8 +55,8 @@ fn rejects_inconsistent_settings() {
             "model 'm' sets updated_at but is not materialized = incremental",
         ),
         (
-            "-- pqflow: materialized=view\nSELECT 1",
-            "materialized must be table or incremental, got 'view'",
+            "-- pqflow: materialized=matview\nSELECT 1",
+            "materialized must be table, incremental or view, got 'matview'",
         ),
     ] {
         let err = dag_error(sql);
@@ -79,26 +81,7 @@ fn rejects_setting_in_header_and_config() {
 const INCREMENTAL: &str = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n";
 const MODEL: &str = "SELECT id, ts, country FROM events";
 
-/// (id, day of January 2026, country)
-type Row = (i64, u32, &'static str);
 const FIRST: [Row; 3] = [(1, 1, "SE"), (2, 2, "SE"), (3, 3, "DK")];
-
-async fn write_events(project: &TempProject, rows: &[Row]) {
-    let path = project.path().join("data/events.parquet");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let _ = std::fs::remove_file(&path);
-    let values = rows
-        .iter()
-        .map(|(id, day, c)| format!("({id}, TIMESTAMP '2026-01-{day:02} 00:00:00', '{c}')"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = format!(
-        "COPY (SELECT * FROM (VALUES {values}) AS t(id, ts, country)) TO '{}' STORED AS PARQUET",
-        path.display()
-    );
-    let ctx = SessionContext::new();
-    ctx.sql(&sql).await.unwrap().collect().await.unwrap();
-}
 
 async fn project(header: &str) -> TempProject {
     let project = TempProject::new();
@@ -123,33 +106,6 @@ async fn run(project: &TempProject, full_refresh: bool) -> anyhow::Result<()> {
     };
     runner::run_with(project.path(), &cfg, &dag, &options).await?;
     Ok(())
-}
-
-async fn ids(path: &Path) -> Vec<i64> {
-    let ctx = SessionContext::new();
-    let df = ctx
-        .read_parquet(path.to_str().unwrap(), ParquetReadOptions::default())
-        .await
-        .unwrap();
-    ctx.register_table("t", df.into_view()).unwrap();
-    let batches = ctx
-        .sql("SELECT id FROM t ORDER BY id")
-        .await
-        .unwrap()
-        .collect()
-        .await
-        .unwrap();
-    batches
-        .iter()
-        .flat_map(|b| {
-            b.column(0)
-                .as_any()
-                .downcast_ref::<datafusion::arrow::array::Int64Array>()
-                .unwrap()
-                .values()
-                .to_vec()
-        })
-        .collect()
 }
 
 fn parquet_files(dir: &Path) -> usize {

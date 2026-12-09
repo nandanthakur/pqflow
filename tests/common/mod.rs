@@ -1,3 +1,6 @@
+#![allow(dead_code)]
+
+use datafusion::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -36,4 +39,51 @@ impl Drop for TempProject {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// (id, day of January 2026, country)
+pub type Row = (i64, u32, &'static str);
+
+pub async fn write_events(project: &TempProject, rows: &[Row]) {
+    let path = project.path().join("data/events.parquet");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let values = rows
+        .iter()
+        .map(|(id, day, c)| format!("({id}, TIMESTAMP '2026-01-{day:02} 00:00:00', '{c}')"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "COPY (SELECT * FROM (VALUES {values}) AS t(id, ts, country)) TO '{}' STORED AS PARQUET",
+        path.display()
+    );
+    let ctx = SessionContext::new();
+    ctx.sql(&sql).await.unwrap().collect().await.unwrap();
+}
+
+pub async fn ids(path: &Path) -> Vec<i64> {
+    let ctx = SessionContext::new();
+    let df = ctx
+        .read_parquet(path.to_str().unwrap(), ParquetReadOptions::default())
+        .await
+        .unwrap();
+    ctx.register_table("t", df.into_view()).unwrap();
+    let batches = ctx
+        .sql("SELECT id FROM t ORDER BY id")
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    batches
+        .iter()
+        .flat_map(|b| {
+            b.column(0)
+                .as_any()
+                .downcast_ref::<datafusion::arrow::array::Int64Array>()
+                .unwrap()
+                .values()
+                .to_vec()
+        })
+        .collect()
 }

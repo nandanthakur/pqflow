@@ -38,7 +38,10 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
                 settings.materialized = Some(match parse_string(value)?.as_str() {
                     "table" => Materialized::Table,
                     "incremental" => Materialized::Incremental,
-                    other => bail!("materialized must be table or incremental, got '{other}'"),
+                    "view" => Materialized::View,
+                    other => {
+                        bail!("materialized must be table, incremental or view, got '{other}'")
+                    }
                 });
             }
             "updated_at" => {
@@ -107,6 +110,8 @@ pub enum Materialization {
     Table,
     /// Appends rows whose `updated_at` is newer than the output's maximum.
     Incremental { updated_at: String },
+    /// Registered as a DataFusion view; nothing is written.
+    View,
 }
 
 /// Combine a model's header and `[models.<name>]` settings. A setting given
@@ -139,6 +144,9 @@ pub fn merge(name: &str, header: &ModelSettings, config: &ModelSettings) -> Resu
 
 pub fn materialization(name: &str, settings: &ModelSettings) -> Result<Materialization> {
     match (settings.materialized, &settings.updated_at) {
+        (Some(Materialized::View), _) if settings.partition_by.is_some() => {
+            bail!("model '{name}' is a view and cannot set partition_by")
+        }
         (Some(Materialized::Incremental), Some(col)) => Ok(Materialization::Incremental {
             updated_at: col.clone(),
         }),
@@ -148,6 +156,7 @@ pub fn materialization(name: &str, settings: &ModelSettings) -> Result<Materiali
         (_, Some(_)) => {
             bail!("model '{name}' sets updated_at but is not materialized = incremental")
         }
+        (Some(Materialized::View), None) => Ok(Materialization::View),
         (_, None) => Ok(Materialization::Table),
     }
 }

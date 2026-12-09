@@ -193,6 +193,22 @@ This is append-only, like dbt's basic incremental mode:
   names and types as the existing output (order and nullability don't matter) and
   fails before writing anything, naming the column, if they don't.
 
+A model can't be both a view and incremental.
+
+### Views
+`materialized=view` (or `materialized = "view"` under `[models.<name>]`) registers the
+model's SQL as a DataFusion view instead of writing Parquet:
+
+```sql
+-- pqflow: materialized=view
+SELECT id, country FROM events WHERE country = 'SE'
+```
+
+A view writes no output, so `run` prints it as `view` with no rows, size or path, and
+switching a model to a view deletes its old output. It is recomputed on every read:
+other models, `pqflow query` and `pqflow test` always see the current rows of its inputs.
+A view can read other views. It can't set `partition_by` or `updated_at`.
+
 ### Output safety
 A model is written to `<output_dir>/.<name>.staging` first and moved into place only
 after the write succeeds, so a model that fails (a bad cast, say) keeps its previous
@@ -250,7 +266,7 @@ customer_id = ["not_null", "unique"]
 | Model setting | Values | Default |
 |---------------|--------|---------|
 | `partition_by` | column names | none: one `.parquet` file |
-| `materialized` | `table` or `incremental` | `table` |
+| `materialized` | `table`, `incremental` or `view` | `table` |
 | `updated_at` | the timestamp column incremental runs filter on | required when incremental |
 
 ## Troubleshooting

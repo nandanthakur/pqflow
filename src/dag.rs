@@ -34,6 +34,11 @@ impl Model {
         !self.partition_by.is_empty() || self.materialization != Materialization::Table
     }
 
+    /// A view writes nothing, so it has no output on disk.
+    pub fn has_output(&self) -> bool {
+        self.materialization != Materialization::View
+    }
+
     fn resolve(self, config: &ModelSettings) -> Result<Self> {
         let settings = merge(&self.name, &self.header, config)?;
         let materialization = materialization(&self.name, &settings)?;
