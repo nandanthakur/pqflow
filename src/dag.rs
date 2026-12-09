@@ -1,0 +1,188 @@
+//! Model dependency graph: every `models/*.sql` is a model, its dependencies
+//! are the other models its SQL reads, and models run in topological order.
+
+use anyhow::{bail, Context, Result};
+use datafusion::sql::sqlparser::ast::{ObjectName, ObjectNamePart, Query, Visit, Visitor};
+use datafusion::sql::sqlparser::dialect::GenericDialect;
+use datafusion::sql::sqlparser::parser::Parser;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
+use std::path::Path;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Model {
+    pub name: String,
+    pub sql: String,
+    /// Models this one reads, sorted.
+    pub deps: Vec<String>,
+    /// Sources this one reads, sorted.
+    pub sources: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct Dag {
+    /// In run order: every model comes after the models it reads.
+    models: Vec<Model>,
+}
+
+impl Dag {
+    /// Read every `models/*.sql` under `project` and order them.
+    pub fn load(project: &Path, sources: &BTreeSet<String>) -> Result<Self> {
+        let dir = project.join("models");
+        let entries =
+            std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?;
+        let mut sql = BTreeMap::new();
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "sql") {
+                let name = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .with_context(|| format!("model file name {} is not UTF-8", path.display()))?
+                    .to_string();
+                let text = std::fs::read_to_string(&path)
+                    .with_context(|| format!("reading {}", path.display()))?;
+                sql.insert(name, text);
+            }
+        }
+        Self::from_sql(sql, sources)
+    }
+
+    /// Build the graph from model name -> SQL text.
+    pub fn from_sql(sql: BTreeMap<String, String>, sources: &BTreeSet<String>) -> Result<Self> {
+        let mut nodes = BTreeMap::new();
+        for (name, text) in sql {
+            if sources.contains(&name) {
+                bail!("model '{name}' has the same name as a source");
+            }
+            let refs = table_refs(&text).with_context(|| format!("parsing model '{name}'"))?;
+            nodes.insert(name, (text, refs));
+        }
+
+        let mut models = BTreeMap::new();
+        for (name, (text, refs)) in nodes.iter() {
+            let deps = refs
+                .iter()
+                .filter(|r| nodes.contains_key(*r))
+                .cloned()
+                .collect();
+            let srcs = refs
+                .iter()
+                .filter(|r| sources.contains(*r))
+                .cloned()
+                .collect();
+            models.insert(
+                name.clone(),
+                Model {
+                    name: name.clone(),
+                    sql: text.clone(),
+                    deps,
+                    sources: srcs,
+                },
+            );
+        }
+        Ok(Self {
+            models: topo_sort(models)?,
+        })
+    }
+
+    pub fn models(&self) -> &[Model] {
+        &self.models
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Model> {
+        self.models.iter().find(|m| m.name == name)
+    }
+}
+
+/// Kahn's algorithm; ties break alphabetically so the order is stable.
+fn topo_sort(mut pending: BTreeMap<String, Model>) -> Result<Vec<Model>> {
+    let mut done: BTreeSet<String> = BTreeSet::new();
+    let mut order = Vec::with_capacity(pending.len());
+    loop {
+        let ready: Vec<String> = pending
+            .values()
+            .filter(|m| m.deps.iter().all(|d| done.contains(d)))
+            .map(|m| m.name.clone())
+            .collect();
+        let Some(next) = ready.into_iter().next() else {
+            break;
+        };
+        let model = pending.remove(&next).expect("ready model is pending");
+        done.insert(next);
+        order.push(model);
+    }
+    if !pending.is_empty() {
+        bail!("cycle detected: {}", find_cycle(&pending).join(" -> "));
+    }
+    Ok(order)
+}
+
+/// Every model left after the sort reads at least one other leftover model,
+/// so following those edges must revisit a model.
+fn find_cycle(pending: &BTreeMap<String, Model>) -> Vec<String> {
+    let mut path: Vec<String> = Vec::new();
+    let mut current = pending.keys().next().expect("non-empty").clone();
+    loop {
+        if let Some(start) = path.iter().position(|n| *n == current) {
+            let mut cycle = path.split_off(start);
+            cycle.push(current);
+            return cycle;
+        }
+        let next = pending[&current]
+            .deps
+            .iter()
+            .find(|d| pending.contains_key(*d))
+            .expect("leftover model reads a leftover model")
+            .clone();
+        path.push(current);
+        current = next;
+    }
+}
+
+/// The table names a SQL text reads, normalized the way DataFusion resolves
+/// them (unquoted identifiers are lowercased, only the last name part is kept),
+/// minus the names its own CTEs define.
+pub fn table_refs(sql: &str) -> Result<BTreeSet<String>> {
+    let statements = Parser::parse_sql(&GenericDialect {}, sql)?;
+    let mut collector = RefCollector::default();
+    let _ = statements.visit(&mut collector);
+    Ok(collector
+        .relations
+        .difference(&collector.ctes)
+        .cloned()
+        .collect())
+}
+
+#[derive(Default)]
+struct RefCollector {
+    relations: BTreeSet<String>,
+    ctes: BTreeSet<String>,
+}
+
+impl Visitor for RefCollector {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+        if let Some(with) = &query.with {
+            for cte in &with.cte_tables {
+                self.ctes.insert(normalize(&cte.alias.name));
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<()> {
+        if let Some(ObjectNamePart::Identifier(ident)) = relation.0.last() {
+            self.relations.insert(normalize(ident));
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+fn normalize(ident: &datafusion::sql::sqlparser::ast::Ident) -> String {
+    match ident.quote_style {
+        Some(_) => ident.value.clone(),
+        None => ident.value.to_lowercase(),
+    }
+}

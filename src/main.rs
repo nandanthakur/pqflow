@@ -1,12 +1,7 @@
-//! pqflow — Parquet -> SQL -> Parquet, dbt-style, on Apache DataFusion.
-
-mod config;
-mod gen;
-mod runner;
-
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use std::path::PathBuf;
+use pqflow::{config::Config, dag::Dag, gen, runner};
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(name = "pqflow", version, about)]
@@ -28,7 +23,7 @@ enum Cmd {
         #[arg(long, default_value_t = 1_000)]
         customers: i64,
     },
-    /// Run all models in order and write each to Parquet
+    /// Run all models in dependency order and write each to Parquet
     Run {
         /// Only run this model (its upstream outputs must already exist)
         #[arg(short, long)]
@@ -36,20 +31,34 @@ enum Cmd {
     },
     /// Run an ad-hoc SQL query against sources + built models and print the result
     Query { sql: String },
+    /// Print the models in run order with the tables each one reads
+    Dag,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let project = cli.project.as_path();
     match cli.cmd {
-        Cmd::GenData { orders, customers } => gen::generate(&cli.project, orders, customers).await,
+        Cmd::GenData { orders, customers } => gen::generate(project, orders, customers).await,
         Cmd::Run { select } => {
-            let cfg = config::Config::load(&cli.project)?;
-            runner::run(&cli.project, &cfg, select.as_deref()).await
+            let (cfg, dag) = load(project)?;
+            runner::run(project, &cfg, &dag, select.as_deref()).await
         }
         Cmd::Query { sql } => {
-            let cfg = config::Config::load(&cli.project)?;
-            runner::query(&cli.project, &cfg, &sql).await
+            let (cfg, dag) = load(project)?;
+            runner::query(project, &cfg, &dag, &sql).await
+        }
+        Cmd::Dag => {
+            let (_, dag) = load(project)?;
+            print!("{}", runner::render_dag(&dag));
+            Ok(())
         }
     }
+}
+
+fn load(project: &Path) -> Result<(Config, Dag)> {
+    let cfg = Config::load(project)?;
+    let dag = Dag::load(project, &cfg.source_names())?;
+    Ok((cfg, dag))
 }

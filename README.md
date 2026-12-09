@@ -13,12 +13,14 @@ data/customers.parquet ┘                (each model → target/pqflow/<model>.
 ```bash
 cargo build                     # the first build takes ~4 min (DataFusion is big)
 cargo run -- gen-data           # 100k orders + 1k customers as Parquet
-cargo run -- run                # runs every model
+cargo run -- dag                # shows run order and what each model reads
+cargo run -- run                # runs every model in dependency order
 cargo run -- query "SELECT country, SUM(revenue) FROM customer_revenue GROUP BY 1"
 ```
 
 ## Add a model
-1. Write `models/my_model.sql`. It can select from any source or any earlier model.
-2. Add `"my_model"` to `[models].order` in `pqflow.toml` (milestone M2 makes this step automatic).
+Write `models/my_model.sql`. It can select from any source or any other model; pqflow
+parses the SQL, works out the dependencies and runs models in order. A dependency cycle
+is an error that names the models involved.
 
 See `CLAUDE.md` for the architecture and the roadmap.

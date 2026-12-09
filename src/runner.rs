@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::dag::Dag;
 use anyhow::{bail, Context, Result};
 use datafusion::dataframe::DataFrameWriteOptions;
 use datafusion::prelude::*;
@@ -33,22 +34,19 @@ fn model_output(project: &Path, cfg: &Config, name: &str) -> PathBuf {
         .join(format!("{name}.parquet"))
 }
 
-pub async fn run(project: &Path, cfg: &Config, select: Option<&str>) -> Result<()> {
+pub async fn run(project: &Path, cfg: &Config, dag: &Dag, select: Option<&str>) -> Result<()> {
     let ctx = context(project, cfg).await?;
     std::fs::create_dir_all(project.join(&cfg.output_dir))?;
 
-    for name in &cfg.models.order {
+    for model in dag.models() {
+        let name = &model.name;
         let out = model_output(project, cfg, name);
         let skip = select.is_some_and(|s| s != name);
 
         if !skip {
-            let sql_path = project.join("models").join(format!("{name}.sql"));
-            let sql = std::fs::read_to_string(&sql_path)
-                .with_context(|| format!("reading {}", sql_path.display()))?;
-
             let t = Instant::now();
             let df = ctx
-                .sql(&sql)
+                .sql(&model.sql)
                 .await
                 .with_context(|| format!("planning model '{name}'"))?;
             df.write_parquet(
@@ -76,9 +74,10 @@ pub async fn run(project: &Path, cfg: &Config, select: Option<&str>) -> Result<(
     Ok(())
 }
 
-pub async fn query(project: &Path, cfg: &Config, sql: &str) -> Result<()> {
+pub async fn query(project: &Path, cfg: &Config, dag: &Dag, sql: &str) -> Result<()> {
     let ctx = context(project, cfg).await?;
-    for name in &cfg.models.order {
+    for model in dag.models() {
+        let name = &model.name;
         let out = model_output(project, cfg, name);
         if out.exists() {
             ctx.register_parquet(
@@ -91,4 +90,26 @@ pub async fn query(project: &Path, cfg: &Config, sql: &str) -> Result<()> {
     }
     ctx.sql(sql).await?.show().await?;
     Ok(())
+}
+
+/// One line per model in run order: `name  <- dep, dep (source)`.
+pub fn render_dag(dag: &Dag) -> String {
+    let width = dag.models().iter().map(|m| m.name.len()).max().unwrap_or(0);
+    dag.models()
+        .iter()
+        .map(|m| {
+            let inputs: Vec<String> = m
+                .sources
+                .iter()
+                .map(|s| format!("{s} (source)"))
+                .chain(m.deps.iter().cloned())
+                .collect();
+            let inputs = if inputs.is_empty() {
+                "(nothing)".to_string()
+            } else {
+                inputs.join(", ")
+            };
+            format!("{:<width$}  <- {inputs}\n", m.name)
+        })
+        .collect()
 }
