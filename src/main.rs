@@ -1,6 +1,10 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use pqflow::{config::Config, dag::Dag, gen, runner};
+use pqflow::{
+    config::Config,
+    dag::{Dag, Selector},
+    gen, runner,
+};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
@@ -25,9 +29,11 @@ enum Cmd {
     },
     /// Run all models in dependency order and write each to Parquet
     Run {
-        /// Only run this model (its upstream outputs must already exist)
-        #[arg(short, long)]
-        select: Option<String>,
+        /// Run only part of the DAG: `model`, `model+` (and everything
+        /// downstream), `+model` (and everything upstream) or `+model+`.
+        /// Models outside the selection are not rebuilt; their existing outputs are read.
+        #[arg(short, long, value_name = "SELECTOR")]
+        select: Option<Selector>,
     },
     /// Run an ad-hoc SQL query against sources + built models and print the result
     Query { sql: String },
@@ -43,7 +49,8 @@ async fn main() -> Result<()> {
         Cmd::GenData { orders, customers } => gen::generate(project, orders, customers).await,
         Cmd::Run { select } => {
             let (cfg, dag) = load(project)?;
-            runner::run(project, &cfg, &dag, select.as_deref()).await
+            let selected = select.map(|s| dag.select(&s)).transpose()?;
+            runner::run(project, &cfg, &dag, selected.as_ref()).await
         }
         Cmd::Query { sql } => {
             let (cfg, dag) = load(project)?;

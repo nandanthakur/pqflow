@@ -3,6 +3,7 @@ use crate::dag::Dag;
 use anyhow::{bail, Context, Result};
 use datafusion::dataframe::DataFrameWriteOptions;
 use datafusion::prelude::*;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -34,16 +35,27 @@ fn model_output(project: &Path, cfg: &Config, name: &str) -> PathBuf {
         .join(format!("{name}.parquet"))
 }
 
-pub async fn run(project: &Path, cfg: &Config, dag: &Dag, select: Option<&str>) -> Result<()> {
+/// Run the models in `selected` (all of them when `None`) in DAG order.
+/// Unselected models are not rebuilt, but their existing outputs are
+/// registered so selected models can read them.
+pub async fn run(
+    project: &Path,
+    cfg: &Config,
+    dag: &Dag,
+    selected: Option<&BTreeSet<String>>,
+) -> Result<()> {
+    let is_selected = |name: &str| selected.is_none_or(|s| s.contains(name));
+    check_upstream_built(project, cfg, dag, &is_selected)?;
+
     let ctx = context(project, cfg).await?;
     std::fs::create_dir_all(project.join(&cfg.output_dir))?;
 
     for model in dag.models() {
         let name = &model.name;
         let out = model_output(project, cfg, name);
-        let skip = select.is_some_and(|s| s != name);
+        let selected = is_selected(name);
 
-        if !skip {
+        if selected {
             let t = Instant::now();
             let df = ctx
                 .sql(&model.sql)
@@ -67,8 +79,31 @@ pub async fn run(project: &Path, cfg: &Config, dag: &Dag, select: Option<&str>) 
                 ParquetReadOptions::default(),
             )
             .await?;
-        } else if !skip {
+        } else if selected {
             bail!("model '{name}' produced no output");
+        }
+    }
+    Ok(())
+}
+
+/// Fail before running anything if a selected model reads a model that will
+/// not run and has no output yet.
+fn check_upstream_built(
+    project: &Path,
+    cfg: &Config,
+    dag: &Dag,
+    is_selected: &impl Fn(&str) -> bool,
+) -> Result<()> {
+    for model in dag.models().iter().filter(|m| is_selected(&m.name)) {
+        for dep in &model.deps {
+            if !is_selected(dep) && !model_output(project, cfg, dep).exists() {
+                bail!(
+                    "model '{}' reads '{dep}', which is not selected and has not been built; \
+                     try --select +{}",
+                    model.name,
+                    model.name
+                );
+            }
         }
     }
     Ok(())

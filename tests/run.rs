@@ -2,7 +2,13 @@ mod common;
 
 use common::TempProject;
 use datafusion::prelude::*;
-use pqflow::{config::Config, dag::Dag, gen, runner};
+use pqflow::{
+    config::Config,
+    dag::{Dag, Selector},
+    gen, runner,
+};
+use std::collections::BTreeSet;
+use std::time::SystemTime;
 
 const SOURCES: &str = r#"
 output_dir = "out"
@@ -93,5 +99,93 @@ fn renders_dag_in_run_order() {
         "c_stg      <- orders (source)\n\
          b_revenue  <- customers (source), c_stg\n\
          a_top      <- b_revenue\n"
+    );
+}
+
+fn select(dag: &Dag, selector: &str) -> BTreeSet<String> {
+    dag.select(&selector.parse::<Selector>().unwrap()).unwrap()
+}
+
+fn modified(project: &TempProject, name: &str) -> SystemTime {
+    std::fs::metadata(project.path().join(format!("out/{name}.parquet")))
+        .unwrap()
+        .modified()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn downstream_selection_rebuilds_everything_below() {
+    let project = TempProject::new();
+    project.write("pqflow.toml", SOURCES);
+    let (cfg, dag) = build(&project).await;
+
+    let picked = select(&dag, "c_stg+");
+    runner::run(project.path(), &cfg, &dag, Some(&picked))
+        .await
+        .unwrap();
+
+    for name in ["a_top", "b_revenue", "c_stg"] {
+        assert!(project.path().join(format!("out/{name}.parquet")).exists());
+    }
+}
+
+#[tokio::test]
+async fn plain_selection_rebuilds_only_that_model() {
+    let project = TempProject::new();
+    project.write("pqflow.toml", SOURCES);
+    let (cfg, dag) = build(&project).await;
+    runner::run(project.path(), &cfg, &dag, None).await.unwrap();
+    let before: Vec<_> = ["a_top", "b_revenue", "c_stg"]
+        .iter()
+        .map(|n| modified(&project, n))
+        .collect();
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let picked = select(&dag, "a_top");
+    runner::run(project.path(), &cfg, &dag, Some(&picked))
+        .await
+        .unwrap();
+
+    assert!(
+        modified(&project, "a_top") > before[0],
+        "a_top was not rebuilt"
+    );
+    assert_eq!(modified(&project, "b_revenue"), before[1]);
+    assert_eq!(modified(&project, "c_stg"), before[2]);
+}
+
+#[tokio::test]
+async fn missing_upstream_fails_before_running() {
+    let project = TempProject::new();
+    project.write("pqflow.toml", SOURCES);
+    let (cfg, dag) = build(&project).await;
+
+    let picked = select(&dag, "a_top");
+    let err = runner::run(project.path(), &cfg, &dag, Some(&picked))
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        err.to_string(),
+        "model 'a_top' reads 'b_revenue', which is not selected and has not been built; \
+         try --select +a_top"
+    );
+    assert!(!project.path().join("out/a_top.parquet").exists());
+}
+
+#[tokio::test]
+async fn upstream_selection_builds_from_scratch() {
+    let project = TempProject::new();
+    project.write("pqflow.toml", SOURCES);
+    let (cfg, dag) = build(&project).await;
+
+    let picked = select(&dag, "+a_top");
+    runner::run(project.path(), &cfg, &dag, Some(&picked))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        row_count(&project.path().join("out/a_top.parquet")).await,
+        4
     );
 }

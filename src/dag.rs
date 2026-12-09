@@ -8,6 +8,7 @@ use datafusion::sql::sqlparser::parser::Parser;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::path::Path;
+use std::str::FromStr;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
@@ -92,6 +93,78 @@ impl Dag {
 
     pub fn get(&self, name: &str) -> Option<&Model> {
         self.models.iter().find(|m| m.name == name)
+    }
+}
+
+/// A `--select` value: `name`, `name+` (and downstream), `+name` (and
+/// upstream) or `+name+` (both).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selector {
+    pub name: String,
+    pub upstream: bool,
+    pub downstream: bool,
+}
+
+impl FromStr for Selector {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let (upstream, rest) = match s.strip_prefix('+') {
+            Some(rest) => (true, rest),
+            None => (false, s),
+        };
+        let (downstream, name) = match rest.strip_suffix('+') {
+            Some(name) => (true, name),
+            None => (false, rest),
+        };
+        if name.is_empty() {
+            bail!("selector '{s}' names no model; use model, model+, +model or +model+");
+        }
+        Ok(Self {
+            name: name.to_string(),
+            upstream,
+            downstream,
+        })
+    }
+}
+
+impl Dag {
+    /// The models a selector picks, by name.
+    pub fn select(&self, selector: &Selector) -> Result<BTreeSet<String>> {
+        if self.get(&selector.name).is_none() {
+            bail!("unknown model '{}'", selector.name);
+        }
+        let mut picked = BTreeSet::from([selector.name.clone()]);
+        if selector.upstream {
+            picked.extend(self.reachable(&selector.name, |m| m.deps.clone()));
+        }
+        if selector.downstream {
+            picked.extend(self.reachable(&selector.name, |m| self.readers_of(&m.name)));
+        }
+        Ok(picked)
+    }
+
+    fn readers_of(&self, name: &str) -> Vec<String> {
+        self.models
+            .iter()
+            .filter(|m| m.deps.iter().any(|d| d == name))
+            .map(|m| m.name.clone())
+            .collect()
+    }
+
+    /// Every model reachable from `start` by following `next`, excluding `start`.
+    fn reachable(&self, start: &str, next: impl Fn(&Model) -> Vec<String>) -> BTreeSet<String> {
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![start.to_string()];
+        while let Some(name) = todo.pop() {
+            let model = self.get(&name).expect("graph edges name known models");
+            for n in next(model) {
+                if seen.insert(n.clone()) {
+                    todo.push(n);
+                }
+            }
+        }
+        seen
     }
 }
 

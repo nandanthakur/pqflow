@@ -15,6 +15,7 @@ cargo build                     # the first build takes ~4 min (DataFusion is bi
 cargo run -- gen-data           # 100k orders + 1k customers as Parquet
 cargo run -- dag                # shows run order and what each model reads
 cargo run -- run                # runs every model in dependency order
+cargo run -- run -s stg_orders+  # one model and everything downstream of it
 cargo run -- query "SELECT country, SUM(revenue) FROM customer_revenue GROUP BY 1"
 ```
 
@@ -24,3 +25,16 @@ parses the SQL, works out the dependencies and runs models in order. A dependenc
 is an error that names the models involved.
 
 See `CLAUDE.md` for the architecture and the roadmap.
+
+## Run part of the DAG
+`--select` (`-s`) takes one selector:
+
+| Selector    | Runs |
+|-------------|------|
+| `model`     | just that model |
+| `model+`    | the model and everything downstream of it |
+| `+model`    | the model and everything upstream of it |
+| `+model+`   | both |
+
+Models outside the selection aren't rebuilt; their last outputs are read instead. If one
+hasn't been built yet, pqflow stops before running anything and suggests `+model`.

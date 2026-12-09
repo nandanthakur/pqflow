@@ -121,3 +121,88 @@ fn loads_only_sql_files_from_models_dir() {
     let dag = Dag::load(project.path(), &sources(&[])).unwrap();
     assert_eq!(order(&dag), ["a", "b"]);
 }
+
+mod selection {
+    use super::*;
+    use pqflow::dag::Selector;
+
+    /// a -> b -> d, a -> c -> d, and e on its own.
+    fn diamond() -> Dag {
+        Dag::from_sql(
+            models(&[
+                ("a", "SELECT * FROM src"),
+                ("b", "SELECT * FROM a"),
+                ("c", "SELECT * FROM a"),
+                ("d", "SELECT * FROM b JOIN c USING (id)"),
+                ("e", "SELECT * FROM src"),
+            ]),
+            &sources(&["src"]),
+        )
+        .unwrap()
+    }
+
+    fn pick(selector: &str) -> Vec<String> {
+        let selector: Selector = selector.parse().unwrap();
+        diamond().select(&selector).unwrap().into_iter().collect()
+    }
+
+    #[test]
+    fn parses_selectors() {
+        let cases = [
+            ("x", false, false),
+            ("x+", false, true),
+            ("+x", true, false),
+            ("+x+", true, true),
+        ];
+        for (text, upstream, downstream) in cases {
+            let s: Selector = text.parse().unwrap();
+            assert_eq!(
+                s,
+                Selector {
+                    name: "x".into(),
+                    upstream,
+                    downstream
+                },
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_selectors_without_a_name() {
+        for text in ["", "+", "++"] {
+            let err = text.parse::<Selector>().unwrap_err();
+            assert!(err.to_string().contains("names no model"), "{text}: {err}");
+        }
+    }
+
+    #[test]
+    fn plain_name_picks_only_that_model() {
+        assert_eq!(pick("b"), ["b"]);
+    }
+
+    #[test]
+    fn plus_after_adds_downstream() {
+        assert_eq!(pick("b+"), ["b", "d"]);
+        assert_eq!(pick("a+"), ["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn plus_before_adds_upstream() {
+        assert_eq!(pick("+b"), ["a", "b"]);
+        assert_eq!(pick("+d"), ["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn plus_on_both_sides_adds_both() {
+        assert_eq!(pick("+b+"), ["a", "b", "d"]);
+        assert_eq!(pick("+e+"), ["e"]);
+    }
+
+    #[test]
+    fn rejects_unknown_model() {
+        let selector: Selector = "nope+".parse().unwrap();
+        let err = diamond().select(&selector).unwrap_err();
+        assert_eq!(err.to_string(), "unknown model 'nope'");
+    }
+}
