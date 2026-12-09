@@ -1,6 +1,6 @@
 //! Per-model settings from a `-- pqflow: key=value` header in the model file.
 
-use crate::config::{Materialized, ModelSettings, RefreshTier};
+use crate::config::{Materialized, ModelSettings, OnSchemaChange, RefreshTier};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
@@ -81,9 +81,21 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
                         })?,
                 );
             }
+            "on_schema_change" => {
+                if settings.on_schema_change.is_some() {
+                    return Err(twice());
+                }
+                settings.on_schema_change = Some(match parse_string(value)?.as_str() {
+                    "fail" => OnSchemaChange::Fail,
+                    "append_new_columns" => OnSchemaChange::AppendNewColumns,
+                    other => {
+                        bail!("on_schema_change must be fail or append_new_columns, got '{other}'")
+                    }
+                });
+            }
             other => bail!(
                 "unknown setting '{other}' in header (expected partition_by, materialized, \
-                 updated_at, lookback, refresh or target_rows_per_file)"
+                 updated_at, lookback, refresh, target_rows_per_file or on_schema_change)"
             ),
         }
     }
@@ -189,6 +201,12 @@ pub fn merge(name: &str, header: &ModelSettings, config: &ModelSettings) -> Resu
             "target_rows_per_file",
             &header.target_rows_per_file,
             &config.target_rows_per_file,
+        )?,
+        on_schema_change: pick(
+            name,
+            "on_schema_change",
+            &header.on_schema_change,
+            &config.on_schema_change,
         )?,
     })
 }
