@@ -797,8 +797,13 @@ async fn check_append_schema(
         }
     }
     if !problems.is_empty() {
+        // A refresh model is never rebuilt whole, so `--full-refresh` cannot fix it.
+        let remedy = match model.refresh {
+            Some(_) => format!("delete {out} to rebuild it"),
+            None => "run `pqflow run --full-refresh` to rebuild it".to_string(),
+        };
         bail!(
-            "model '{}' cannot append to its output: {}; run `pqflow run --full-refresh` to rebuild it",
+            "model '{}' cannot append to its output: {}; {remedy}",
             model.name,
             problems.join("; ")
         );
@@ -1214,12 +1219,7 @@ async fn build_model(
             partitions,
         } => {
             partitions_rewritten = Some((rewrote, partitions));
-            // Reading an output with no files is an error.
-            let total = match partitions {
-                0 => 0,
-                _ => count_rows(ctx, &model, &out).await?,
-            };
-            (rows, Some(total))
+            (rows, Some(total_rows(ctx, &model, &out, partitions).await?))
         }
         Written::Refreshed {
             rows,
@@ -1230,11 +1230,7 @@ async fn build_model(
         } => {
             refresh_counts = Some((checked, rewrote));
             refreshed = times;
-            let total = match partitions {
-                0 => 0,
-                _ => count_rows(ctx, &model, &out).await?,
-            };
-            (rows, Some(total))
+            (rows, Some(total_rows(ctx, &model, &out, partitions).await?))
         }
     };
     if !out.exists(ctx).await? {
@@ -1258,6 +1254,19 @@ async fn build_model(
 /// by a lookback run that removed every partition) counts as no output.
 pub(crate) async fn has_data(ctx: &SessionContext, out: &Location) -> Result<bool> {
     Ok(!out.files(ctx).await?.is_empty())
+}
+
+/// Rows in an output of `partitions` partitions; reading one with no files is an error.
+async fn total_rows(
+    ctx: &SessionContext,
+    model: &Model,
+    out: &Location,
+    partitions: u64,
+) -> Result<u64> {
+    match partitions {
+        0 => Ok(0),
+        _ => count_rows(ctx, model, out).await,
+    }
 }
 
 pub(crate) async fn count_rows(ctx: &SessionContext, model: &Model, out: &Location) -> Result<u64> {

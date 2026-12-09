@@ -155,9 +155,12 @@ skips a model (printing `- name  up to date`) when all of this still holds:
 A view is never skipped: it is planned on every run, and the models that read it are
 skipped or rebuilt by what is under it. A `refresh` model is never skipped either: its
 partitions come due as time passes. The file also keeps, for each `refresh` model, when
-each of its partitions was last refreshed (a `refreshed` table of date to unix seconds). A model that fails loses its entry, so it runs
-again next time. `--select` only considers the selected models and leaves the other
-entries in the file as they are.
+each of its partitions was last refreshed (a `refreshed` table of date to unix seconds).
+A model that fails loses its entry, so it runs again next time. `--select` only considers
+the selected models and leaves the other entries in the file as they are.
+
+Upgrading to a pqflow that adds a setting to the fingerprint (as `refresh` did) rebuilds
+each model once, because its stored fingerprint no longer matches.
 
 `pqflow run --full` ignores the state: every selected model is rebuilt and the file is
 replaced with this run's entries. If the state file can't be parsed (or comes from another

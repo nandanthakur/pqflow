@@ -616,3 +616,35 @@ async fn the_cli_takes_include_frozen_but_not_with_watch() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[tokio::test]
+async fn a_schema_change_does_not_suggest_full_refresh() {
+    let project = standard().await;
+    run(&project, &at(T0)).await.unwrap();
+
+    project.write(
+        "models/events_clean.sql",
+        &format!(
+            "{}SELECT id, day, CAST(amount AS INT) AS amount, ts FROM events",
+            header()
+        ),
+    );
+    for options in [
+        at(T0 + DAY),
+        RunOptions {
+            full_refresh: true,
+            ..at(T0 + DAY)
+        },
+    ] {
+        let err = format!("{:#}", run(&project, &options).await.unwrap_err());
+        assert!(
+            err.contains("model 'events_clean'") && err.contains("changed type"),
+            "{err}"
+        );
+        assert!(!err.contains("--full-refresh"), "{err}");
+        assert!(
+            err.contains("delete") && err.contains("out/events_clean"),
+            "{err}"
+        );
+    }
+}
