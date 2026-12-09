@@ -93,7 +93,7 @@ impl State {
         };
         Self::parse(&text).with_context(|| {
             format!(
-                "{} cannot be used; run `pqflow run --full` or delete the file to rebuild everything",
+                "{} cannot be used; run `pqflow run --full` once, or delete the file, to rebuild everything",
                 path.display()
             )
         })
@@ -165,12 +165,14 @@ fn fingerprint(model: &Model) -> String {
     format!("{:016x}", hasher.finish())
 }
 
-/// The sources `model` reads and the models with an output it reads, looking
-/// through views.
-pub(crate) fn reads<'a>(
-    dag: &'a Dag,
-    model: &'a Model,
-) -> (BTreeSet<&'a str>, BTreeMap<&'a str, &'a Model>) {
+/// What a model reads, looking through views.
+pub(crate) struct Reads<'a> {
+    pub sources: BTreeSet<&'a str>,
+    /// The models with an output that it reads, by name.
+    pub tables: BTreeMap<&'a str, &'a Model>,
+}
+
+pub(crate) fn reads<'a>(dag: &'a Dag, model: &'a Model) -> Reads<'a> {
     let mut sources = BTreeSet::new();
     let mut tables = BTreeMap::new();
     let mut seen = BTreeSet::new();
@@ -185,12 +187,12 @@ pub(crate) fn reads<'a>(
             }
         }
     }
-    (sources, tables)
+    Reads { sources, tables }
 }
 
 /// Measure what `model` reads right now.
 pub fn measure(project: &Path, cfg: &Config, dag: &Dag, model: &Model) -> Result<Inputs> {
-    let (sources, tables) = reads(dag, model);
+    let Reads { sources, tables } = reads(dag, model);
     let mut inputs = Inputs::default();
     for name in sources {
         let text = cfg
@@ -219,11 +221,6 @@ pub fn measure(project: &Path, cfg: &Config, dag: &Dag, model: &Model) -> Result
         }
     }
     Ok(inputs)
-}
-
-/// The names of the models with an output that `model` reads.
-pub(crate) fn upstream_tables<'a>(dag: &'a Dag, model: &'a Model) -> BTreeSet<&'a str> {
-    reads(dag, model).1.into_keys().collect()
 }
 
 fn stamps(path: &Path) -> Files {
@@ -275,11 +272,27 @@ mod tests {
         }
     }
 
-    fn scratch(name: &str) -> PathBuf {
+    /// A scratch directory, removed on drop.
+    struct Scratch(PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(name: &str) -> Scratch {
         let dir = std::env::temp_dir().join(format!("pqflow-state-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir
+        Scratch(dir)
     }
 
     #[test]

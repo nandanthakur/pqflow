@@ -386,3 +386,29 @@ async fn the_cli_skips_unless_full() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("cannot be used with"));
 }
+
+#[tokio::test]
+async fn full_refresh_restarts_incremental_models_even_when_up_to_date() {
+    let project = project().await;
+    project.write(
+        "models/recent.sql",
+        "-- pqflow: materialized=incremental\n-- pqflow: updated_at=order_ts\nSELECT * FROM orders",
+    );
+    project.write("models/recent_n.sql", "SELECT COUNT(*) AS n FROM recent");
+    built(&project, &skipping()).await.unwrap();
+    assert!(built(&project, &skipping()).await.unwrap().is_empty());
+
+    let (cfg, dag) = load_project(project.path()).unwrap();
+    let options = RunOptions {
+        full_refresh: true,
+        ..skipping()
+    };
+    let stats = runner::run_with(project.path(), &cfg, &dag, &options)
+        .await
+        .unwrap();
+    let recent = stats.iter().find(|s| s.name == "recent").expect("rebuilt");
+    assert_eq!(recent.rows_written, 30);
+    // What reads it is rebuilt too; table models that read only sources are not.
+    let ran: BTreeSet<_> = stats.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(ran, ["recent", "recent_n"].into());
+}

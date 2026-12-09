@@ -710,10 +710,15 @@ pub async fn run_with(
                     None => None,
                 };
                 if let Some(inputs) = &inputs {
-                    let upstream_rebuilt = state::upstream_tables(dag, model)
-                        .iter()
+                    let upstream_rebuilt = state::reads(dag, model)
+                        .tables
+                        .keys()
                         .any(|t| rebuilt.contains(*t));
+                    // `--full-refresh` asks for incremental models to restart.
+                    let restart = options.full_refresh
+                        && matches!(model.materialization, Materialization::Incremental { .. });
                     if options.skip_up_to_date
+                        && !restart
                         && !upstream_rebuilt
                         && state.is_up_to_date(model, inputs)
                         && out.exists(&ctx).await?
