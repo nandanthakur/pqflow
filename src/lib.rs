@@ -3,6 +3,7 @@
 pub mod catalog;
 pub mod checks;
 pub mod compact;
+pub mod compile;
 pub mod config;
 pub mod dag;
 pub mod gen;
