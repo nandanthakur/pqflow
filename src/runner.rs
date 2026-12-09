@@ -212,6 +212,14 @@ pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Locatio
             &df.write_parquet(&url, options(), None).await?,
         ));
     };
+    // `with_column` would replace a model column of this name, and it would
+    // then be dropped from the output.
+    if df.schema().has_column_with_unqualified_name(CHUNK_COLUMN) {
+        bail!(
+            "model '{}' has a column named '{CHUNK_COLUMN}', which target_rows_per_file uses",
+            model.name
+        );
+    }
     let partition = if model.partition_by.is_empty() {
         String::new()
     } else {
@@ -284,12 +292,6 @@ fn check_columns(model: &Model, df: &DataFrame) -> Result<()> {
                 columns.join(", ")
             );
         }
-    }
-    if model.target_rows_per_file.is_some() && columns.contains(&CHUNK_COLUMN) {
-        bail!(
-            "model '{}' has a column named '{CHUNK_COLUMN}', which target_rows_per_file uses",
-            model.name
-        );
     }
     if model.lookback_days.is_some() {
         let [column] = model.partition_by.as_slice() else {

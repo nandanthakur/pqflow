@@ -528,3 +528,27 @@ fn compact_line_uses_thousands_separators() {
     };
     assert_eq!(outcome.line(), "✓ m  14 -> 3 files  98,214 rows");
 }
+
+#[tokio::test]
+async fn compact_rejects_a_column_named_like_the_chunk_column() {
+    let sql = format!("{INCREMENTAL}SELECT id, ts, 7 AS __pqflow_chunk FROM src");
+    let project = project(&[("m", sql.clone())], &[(1, 1, SE)]).await;
+    run(&project).await.unwrap();
+    write_src(&project, &[(1, 1, SE), (2, 2, SE)]).await;
+    run(&project).await.unwrap();
+    let out = project.path().join("out");
+    let before = listing(&out);
+    project.write(
+        "models/m.sql",
+        &format!("-- pqflow: target_rows_per_file=10\n{sql}"),
+    );
+
+    let err = compact_models(&project, Some("m")).await.unwrap_err();
+
+    let text = failure(&err);
+    assert!(
+        text.contains("model 'm'") && text.contains("__pqflow_chunk"),
+        "{text}"
+    );
+    assert_eq!(listing(&out), before);
+}

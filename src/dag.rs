@@ -150,8 +150,8 @@ impl Dag {
             .find(|m| m.target_rows_per_file.is_some() && !(m.writes_directory() && m.has_output()))
         {
             bail!(
-                "model '{}' sets target_rows_per_file but writes a single file; \
-                 it needs partition_by or materialized = incremental",
+                "model '{}' sets target_rows_per_file but writes a single file (or, for a \
+                 view, nothing); it needs partition_by or materialized = incremental",
                 m.name
             );
         }
