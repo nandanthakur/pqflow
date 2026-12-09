@@ -1,0 +1,41 @@
+# pqflow — project guide for Claude
+
+## What this is
+A tiny **dbt-style transformation runner** in Rust on Apache DataFusion:
+Parquet sources → SQL models (`models/*.sql`) → one Parquet file per model.
+It is a learning and portfolio project. Keep it small, readable and fast to build.
+
+## Layout
+- `pqflow.toml` — project config: `output_dir`, `[sources]` (table → parquet path), `[models].order`
+- `models/<name>.sql` — one SELECT per model; it can reference sources and earlier models by name
+- `src/main.rs` — clap CLI: `gen-data`, `run [--select]`, `query "<sql>"`
+- `src/config.rs` — loads pqflow.toml with serde
+- `src/runner.rs` — registers sources, runs models in order, writes Parquet, registers each output as a table
+- `src/gen.rs` — sample data built with DataFusion `COPY (...) TO ... STORED AS PARQUET`
+- `data/` — generated inputs (gitignored); `target/pqflow/` — model outputs
+
+## Commands
+- Build: `cargo build` (the first build takes about 4 minutes because DataFusion is large; later builds are fast)
+- Sample data: `cargo run -- gen-data`
+- Run pipeline: `cargo run -- run`
+- Query: `cargo run -- query "SELECT * FROM top_customers LIMIT 10"`
+- Before you call a task done: `cargo fmt && cargo clippy -- -D warnings && cargo test`
+
+## Conventions
+- DataFusion **56**. Check the API in `~/.cargo/registry/src/*/datafusion-56*` before you guess at one; it changes between major versions.
+- Errors: `anyhow::Result` with `.with_context(...)` naming the model or source.
+- Keep using async/tokio; don't call `block_on` inside async code.
+- Prefer DataFusion SQL and DataFrame APIs over hand-rolled Arrow code.
+- Add new dependencies only when there is a clear reason, and say why in the commit message.
+- Tests go in `tests/` and use a temp dir with small generated Parquet files. Don't commit binary fixtures.
+
+## Roadmap (work through these one at a time; finish each, test it, then commit)
+- [x] **M1** — Ordered model runs, Parquet in/out, `gen-data`, `query`
+- [ ] **M2 — Automatic DAG.** Parse each model with `datafusion::sql::sqlparser`, collect the table references, topologically sort them, detect cycles and drop `[models].order` from the config. Add `pqflow dag` to print the graph.
+- [ ] **M3 — Selection.** `--select model+` runs the model and everything downstream; `+model` runs it and everything upstream.
+- [ ] **M4 — Tests (dbt-style).** A `tests/` section in the config with `not_null`, `unique` and `accepted_values` checks per column, run with `pqflow test`. Each check compiles to a SQL query that must return 0 rows.
+- [ ] **M5 — Partitioned output.** A per-model `partition_by = ["country"]` writes Hive-style directories. Model files support a TOML header comment (`-- pqflow: partition_by=country`).
+- [ ] **M6 — Incremental models.** `materialized = "incremental"` with an `updated_at` watermark; append only new rows.
+- [ ] **M7 — Observability.** Row counts, output size and timings per model, plus `--explain` to print each model's physical plan.
+- [ ] **M8 — Object storage.** Read and write `s3://` paths through `object_store` (test against MinIO in docker-compose).
+- [ ] **Nice to have** — use DECIMAL for money columns (revenue currently prints float noise); run independent models in parallel; add a `--watch` mode.

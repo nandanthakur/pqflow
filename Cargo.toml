@@ -1,0 +1,17 @@
+[package]
+name = "pqflow"
+version = "0.1.0"
+edition = "2021"
+description = "A tiny dbt-style runner: Parquet sources -> SQL models -> Parquet outputs, powered by DataFusion"
+
+[dependencies]
+datafusion = "56"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+anyhow = "1"
+
+[profile.dev]
+# DataFusion is heavy; keep debug builds fast-ish
+debug = "line-tables-only"

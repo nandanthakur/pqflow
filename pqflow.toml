@@ -1,0 +1,14 @@
+# pqflow project config
+
+output_dir = "target/pqflow"
+
+# Raw Parquet inputs. Each becomes a table you can query by name.
+[sources]
+orders    = "data/orders.parquet"
+customers = "data/customers.parquet"
+
+# Models run in this order (M2 replaces this with automatic dependency resolution).
+# Each model = models/<name>.sql, written to <output_dir>/<name>.parquet
+# and registered as a table so later models can select from it.
+[models]
+order = ["stg_orders", "customer_revenue", "top_customers"]
