@@ -179,7 +179,7 @@ so a later `pqflow run` can skip them.
 
 A failing run prints its error and keeps watching, so you can fix the SQL and save
 again. Sources on S3 aren't watched. `--watch` works with `--jobs`, but not with
-`--select`, `--full-refresh` or `--explain`.
+`--select`, `--full`, `--full-refresh` or `--explain`.
 
 ### Partitioned output
 Set `partition_by` to write a model as Hive-style directories
