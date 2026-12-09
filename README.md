@@ -90,7 +90,8 @@ run order to maintain by hand.
 | `pqflow run -j <N>` | Builds at most N models at once (default: one per CPU) |
 | `pqflow run --watch` | Rebuilds what changes until you press Ctrl-C |
 | `pqflow run --full` | Rebuilds every selected model, even one that is up to date |
-| `pqflow run --full-refresh` | Rebuilds incremental models from scratch |
+| `pqflow run --full-refresh` | Rebuilds incremental models from scratch (`refresh` models: refreshes every partition that is not frozen) |
+| `pqflow run --include-frozen` | Also rebuilds the frozen partitions of `refresh` models ([tiered refresh](#tiered-refresh-refresh)) |
 | `pqflow run --explain` | Prints each model's physical plan before running it |
 | `pqflow compact [model]` | Rewrites directory outputs into fewer files ([compaction](#compaction)) |
 | `pqflow test` | Runs the column checks and source freshness limits from `pqflow.toml` ([data tests](#data-tests)) |
@@ -113,6 +114,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Partitioned output](#partitioned-output) | Hive-style `col=value/` directories |
 | [Incremental models](#incremental-models) | append only new rows |
 | [Late-arriving data: lookback](#late-arriving-data-lookback) | rewrite the last N days' partitions |
+| [Tiered refresh](#tiered-refresh-refresh) | rewrite old partitions less often, freeze the oldest |
 | [Views](#views) | computed on read, nothing written |
 | [Compaction](#compaction) | merge small files; cap rows per file |
 | [Data tests](#data-tests) | column checks and source freshness |
@@ -141,7 +143,7 @@ After a run, pqflow writes `.pqflow-state.toml` into `output_dir`. The next `pqf
 skips a model (printing `- name  up to date`) when all of this still holds:
 
 - its SQL and settings (`partition_by`, `materialized` with `updated_at`, `lookback`,
-  `target_rows_per_file`) are the same;
+  `refresh`, `target_rows_per_file`) are the same;
 - every local source it reads has the same path in `pqflow.toml` and the same files, each
   with the same modification time and size;
 - the outputs of the models it reads have the same files, modification times and sizes,
@@ -149,7 +151,9 @@ skips a model (printing `- name  up to date`) when all of this still holds:
 - its own output still exists.
 
 A view is never skipped: it is planned on every run, and the models that read it are
-skipped or rebuilt by what is under it. A model that fails loses its entry, so it runs
+skipped or rebuilt by what is under it. A `refresh` model is never skipped either: its
+partitions come due as time passes. The file also keeps, for each `refresh` model, when
+each of its partitions was last refreshed (a `refreshed` table of date to unix seconds). A model that fails loses its entry, so it runs
 again next time. `--select` only considers the selected models and leaves the other
 entries in the file as they are.
 
@@ -275,6 +279,70 @@ Limitations of `lookback`:
 - if the SELECT returns nothing for a window that covers the whole output, every partition
   is removed (`rewrote 7 of 0 partitions`) and the next run with rows rebuilds the output.
 
+### Tiered refresh: `refresh`
+`lookback` rebuilds one fixed window every run. `refresh` gives a date-partitioned
+incremental model age tiers instead: recent partitions are checked on every run, older
+ones less often, and the oldest are frozen. A model sets `lookback` or `refresh`, not both.
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=ts
+-- pqflow: partition_by=day
+-- pqflow: refresh=[{ within = "3 days", every = "run" }, { within = "30 days", every = "7 days" }]
+SELECT id, day, amount, ts FROM events
+```
+
+or, under `[models.<name>]` (the same tiers):
+
+```toml
+[models.events_clean]
+materialized = "incremental"
+updated_at = "ts"
+partition_by = ["day"]
+refresh = [{ within = "3 days", every = "run" }, { within = "30 days", every = "7 days" }]
+```
+
+In the header it is a TOML inline array on one line. `within` and `every = "N days"` are
+whole days (`"1 day"` works); `every` can also be `"run"`. The `within` values must go up
+(`3 days`, then `30 days`). `day` must be a `DATE` column, and the model needs
+`materialized = "incremental"` and exactly one `partition_by` column.
+
+- **Age.** After the first run, a partition's age is the newest partition date in the
+  output (before the run) minus its own date, in days, not wall-clock time. It belongs to
+  the first tier whose `within` is at least its age. Older than the last tier means
+  **frozen**. A date newer than the newest partition is new, and always written.
+- **Due.** A partition that is not frozen is due when its tier says `every = "run"`, when
+  its last-refreshed time is unknown, or when that time is at least `N * 86400` seconds
+  ago. Due partitions go through the `lookback` compare-and-replace: the SELECT's rows
+  and the partition's files are compared (row count and a content hash), a changed one is
+  replaced whole, a due partition the SELECT no longer produces is removed, and an
+  identical one keeps its files. A partition that is not due is not read, and the
+  SELECT's rows for it are ignored. A date in the SELECT but not in the output is written
+  unless it is frozen.
+- **Times.** `.pqflow-state.toml` keeps each partition's last-refreshed time. Every due
+  partition that still exists gets the run's time, whether or not it was rewritten. If
+  the model's definition changed, the model failed last time, or you ran `--full`, the
+  times are unknown and every partition that is not frozen is due. An `output_dir` on S3
+  keeps no state, so every partition that is not frozen is due on every run.
+- **`--full-refresh`** refreshes every partition that is not frozen, due or not, and
+  never rebuilds the whole output or removes frozen partitions (the first run is the only
+  full build). **`--include-frozen`** makes frozen partitions due too, so one that
+  changed is rewritten and one that did not keeps its files; it can be combined with
+  `--full-refresh`, and has no effect on models without `refresh`.
+
+The run line reports `checked 9, rewrote 2, 7 unchanged`: due partitions (including new
+and removed ones), those written or removed, and the rest. The first run reports every
+partition as checked and rewritten.
+
+Limitations of `refresh`:
+- changes to frozen partitions are not picked up without `--include-frozen`;
+- ages are relative to the newest partition, not today's date, and `every` counts 86400
+  seconds per day, ignoring time zones;
+- like `lookback`, the SELECT runs once for the due partitions and their rows are held in
+  memory, and a NULL date is an error;
+- an interrupted run leaves some partitions rewritten and no new times; they come due
+  again next run.
+
 ### Views
 `materialized=view` (or `materialized = "view"` under `[models.<name>]`) registers the
 model's SQL as a DataFusion view instead of writing Parquet:
@@ -399,6 +467,7 @@ pqflow catalog
         "partition_by": null,
         "updated_at": null,
         "lookback": null,
+        "refresh": null,
         "target_rows_per_file": null
       },
       "output": "target/pqflow/top_customers.parquet",
@@ -428,7 +497,8 @@ pqflow catalog
   still get columns. A view is always planned.
 - `built` is true only for a table or incremental model whose output exists. `output`
   is `null` for a view.
-- `settings.lookback` is a number of days. `tests` lists the checks from `pqflow.toml`
+- `settings.lookback` is a number of days. `settings.refresh` is `null`, or the tiers in
+  order as `{ "within_days": 3, "every_days": null }` (`null` means every run). `tests` lists the checks from `pqflow.toml`
   (`not_null`, `unique`, `accepted_values` with its `values`); they are not run.
 - A source that doesn't exist has `exists: false`, `columns: null` and no `reason`.
   Any other failure (a model that doesn't plan, a source that can't be read) leaves
@@ -508,6 +578,7 @@ is allowed. `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days`
 | `materialized` | `table`, `incremental` or `view` | `table` |
 | `updated_at` | the timestamp column incremental runs filter on | required when incremental |
 | `lookback` | `"N days"`: rebuild the newest N days of a date partition | none: plain append |
+| `refresh` | `[{ within = "N days", every = "run" or "N days" }, ...]`: age tiers for a date partition ([tiered refresh](#tiered-refresh-refresh)) | none; not with `lookback` |
 | `target_rows_per_file` | most rows in one file (directory outputs only) | none: DataFusion decides |
 
 Metrics for `pqflow metric` go in `[metrics.<name>]`. A name uses letters, digits, `_` and `-`.
