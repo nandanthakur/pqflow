@@ -135,7 +135,8 @@ Good to know: `unique` and `accepted_values` ignore NULLs, so pair them with `no
 After a run, pqflow writes `.pqflow-state.toml` into `output_dir`. The next `pqflow run`
 skips a model (printing `- name  up to date`) when all of this still holds:
 
-- its SQL and settings (`partition_by`, `materialized`, `lookback`) are the same;
+- its SQL and settings (`partition_by`, `materialized` with `updated_at`, `lookback`,
+  `target_rows_per_file`) are the same;
 - every local source it reads has the same path in `pqflow.toml` and the same files, each
   with the same modification time and size;
 - the outputs of the models it reads have the same files, modification times and sizes,
@@ -268,7 +269,8 @@ incremental). A single-file table has nothing to merge, so it and a model that h
 been built are reported with a `- name  nothing to compact (...)` line and left alone.
 `pqflow compact <name>` fails if that model was never built (run `pqflow run` first).
 Only that model's files change: nothing upstream or downstream is rebuilt, and sources
-are not read.
+are not read. The next `pqflow run` does rebuild the models that read a compacted output,
+because its files changed.
 
 Set `target_rows_per_file` (header or `[models.<name>]`, a positive whole number) on a
 model that writes a directory to cap the size of its files. It applies to every write of

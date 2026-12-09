@@ -154,6 +154,19 @@ async fn changed_settings_rebuild_the_model() {
     );
     assert!(built(&project, &skipping()).await.unwrap().is_empty());
 
+    // A setting that only changes the file layout counts too.
+    project.write(
+        "pqflow.toml",
+        &format!(
+            "{TOML}\n[models.by_country]\npartition_by = [\"country\"]\ntarget_rows_per_file = 10\n"
+        ),
+    );
+    assert_eq!(
+        built(&project, &skipping()).await.unwrap(),
+        names(&["by_country", "summary"])
+    );
+    assert!(built(&project, &skipping()).await.unwrap().is_empty());
+
     // The same setting moved into the header changes the file, not the effect.
     project.write("pqflow.toml", TOML);
     project.write(

@@ -160,6 +160,7 @@ fn fingerprint(model: &Model) -> String {
         &model.partition_by,
         &model.materialization,
         &model.lookback_days,
+        &model.target_rows_per_file,
     );
     format!("{definition:?}").hash(&mut hasher);
     format!("{:016x}", hasher.finish())
