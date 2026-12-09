@@ -731,6 +731,37 @@ pub async fn run(
     run_with(project, cfg, dag, &options).await
 }
 
+/// Refuse to run when `output_dir`, or anything a run writes or removes for
+/// any model (both output layouts and the staging path), overlaps a source.
+/// Compares paths only; nothing is read, created or deleted. Every model path
+/// lies under `output_dir`, so the models are checked first to name the more
+/// specific one; `output_dir` is reported when only it overlaps.
+fn check_outputs_apart_from_sources(project: &Path, cfg: &Config, dag: &Dag) -> Result<()> {
+    let root = output_root(project, cfg)?;
+    let mut targets = Vec::new();
+    for model in dag.models() {
+        let name = &model.name;
+        let paths = [
+            ("output", root.join(&format!("{name}.parquet"))),
+            ("output", root.join(name)),
+            ("staging", staging_output(&root, name)),
+        ];
+        for (kind, path) in paths {
+            targets.push((format!("model '{name}' {kind}"), path));
+        }
+    }
+    targets.push(("output_dir".to_string(), root));
+    for (name, source) in source_locations(project, cfg)? {
+        if let Some((what, target)) = targets.iter().find(|(_, t)| source.overlaps(t)) {
+            bail!(
+                "source '{name}' ({source}) overlaps {what} ({target}): \
+                 change output_dir or the source path; nothing was written"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Run the selected models in DAG order, printing a line per model as it
 /// finishes and a summary at the end. Returns the per-model stats.
 pub async fn run_with(
@@ -739,6 +770,7 @@ pub async fn run_with(
     dag: &Dag,
     options: &RunOptions<'_>,
 ) -> Result<Vec<ModelStats>> {
+    check_outputs_apart_from_sources(project, cfg, dag)?;
     let started = Instant::now();
     let is_selected = |name: &str| options.selected.is_none_or(|s| s.contains(name));
     let ctx = context(project, cfg).await?;
