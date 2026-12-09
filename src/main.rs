@@ -1,6 +1,8 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
-use pqflow::{catalog, checks, compact, dag::Selector, gen, load_project, metrics, runner};
+use pqflow::{
+    catalog, checks, compact, compile, dag::Selector, gen, load_project, metrics, runner,
+};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -65,6 +67,12 @@ enum Cmd {
     Dag,
     /// Print JSON describing every source and model
     Catalog,
+    /// Print each model's reads and optimised plan in run order;
+    /// `--substrait` also writes Substrait plans
+    Compile {
+        #[arg(long)]
+        substrait: bool,
+    },
     /// Rewrite directory outputs (partitioned or incremental) into fewer files;
     /// all of them, or just MODEL
     Compact { model: Option<String> },
@@ -123,6 +131,14 @@ async fn main() -> Result<()> {
             let (cfg, dag) = load_project(project)?;
             let catalog = catalog::catalog(project, &cfg, &dag).await?;
             println!("{}", catalog::to_json(&catalog)?);
+            Ok(())
+        }
+        Cmd::Compile { substrait } => {
+            let report = compile::compile(project, substrait).await?;
+            print!("{}", report.text);
+            if report.failed > 0 {
+                bail!("{} of {} models failed", report.failed, report.total);
+            }
             Ok(())
         }
         Cmd::Compact { model } => {

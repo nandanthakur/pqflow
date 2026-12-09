@@ -99,6 +99,7 @@ run order to maintain by hand.
 | `pqflow metric <name> [--by <dimension>]...` | Runs a named aggregate from `pqflow.toml`, optionally grouped ([metrics](#metrics)) |
 | `pqflow dag` | Shows the run order and what each model reads |
 | `pqflow catalog` | Prints JSON describing every source and model ([catalog](#catalog)) |
+| `pqflow compile [--substrait]` | Prints each model's reads and optimised plan; `--substrait` also writes Substrait plans ([compile](#compile)) |
 
 To work on a project outside the current directory, put `-p <dir>` before the command:
 `pqflow -p ../my-project run`.
@@ -120,6 +121,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Data tests](#data-tests) | column checks and source freshness |
 | [Metrics](#metrics) | named aggregates, grouped on demand |
 | [Catalog](#catalog) | JSON of every source, model and metric |
+| [Compile](#compile) | plans without running; optional Substrait export |
 | [Output safety](#output-safety) | staged writes; raw data can't be overwritten |
 | [Run stats and query plans](#run-stats-and-query-plans) | rows, size, time and `--explain` |
 | [Exact money](#exact-money) | `DECIMAL` amounts |
@@ -504,6 +506,33 @@ pqflow catalog
   Any other failure (a model that doesn't plan, a source that can't be read) leaves
   `columns` as `null` and puts the error on one line in `reason`; the command still
   succeeds. Only a project that fails to load, as for `pqflow dag`, makes it fail.
+
+### Compile
+`pqflow compile` plans every model in run order and prints what it reads and its
+optimised logical plan. It needs the sources but no `run`, never reads built outputs
+and writes nothing. A model that doesn't plan prints its error in its place, the others
+still print, and the command exits non-zero.
+
+```
+$ pqflow compile
+top_customers  <- orders (source)
+Aggregate: groupBy=[[orders.customer_id]], aggr=[[sum(orders.amount)]]
+  TableScan: orders projection=[customer_id, amount]
+```
+
+`--substrait` also writes each model's plan (views too) as a binary
+[Substrait](https://substrait.io) file, `<output_dir>/substrait/<model>.substrait`, a
+portable plan other engines can run. A model that fails keeps its previous file. It is
+local only: with an `s3://` `output_dir` it fails. The default build does not include
+it; build with the `substrait` feature, which pulls in `datafusion-substrait`:
+
+```
+cargo build --features substrait
+pqflow compile --substrait
+```
+
+`cargo test --features substrait` also runs the round-trip test, which reads each written
+plan back and checks it returns the same rows as the model's SQL.
 
 ### Output safety
 A model is written to `<output_dir>/.<name>.staging` first and moved into place only
