@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Run the software factory: the pipeline the factory skill describes, as a script. Every agent is a
+child process of the configured runtime (config.json `runtime`, default claude).
+
+Usage:
+  orchestrate run          drain the queue: every open `factory` issue, `concurrency` at a time; also resumes
+  orchestrate run <n>      run one issue now
+
+It prints one line per step and ends with `job summary` and `SPENT: $<usd>`. SIGTERM stops every agent;
+state is in files, so the next run resumes.
+Only one run is active per clone: a second exits 75 (BUSY_EXIT) before it starts anything.
+"""
+
+import fcntl
+import os
+import shutil
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "factory" / "lib"))
+sys.dont_write_bytecode = True  # __pycache__ in factory/lib would make the checkout dirty, and the runner skips it
+
+import runtimes  # noqa: E402
+from orchestrator.jobcli import JobCli  # noqa: E402
+from orchestrator.loop import Loop  # noqa: E402
+from orchestrator.pipeline import Pipeline  # noqa: E402
+
+
+BUSY_EXIT = 75  # EX_TEMPFAIL: another run holds the lock; the runner treats it as "busy", not a failure
+
+
+def say(line):
+    print(line, flush=True)
+
+
+def lock_path():
+    # The common dir, not --git-path: that is per worktree for unknown names, and every worktree must share one lock.
+    res = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=REPO, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise OSError(res.stderr.strip() or "git rev-parse --git-common-dir failed")
+    return REPO / res.stdout.strip() / "factory-orchestrate.lock"
+
+
+def main(argv):
+    if not argv or argv[0] != "run" or len(argv) > 2 or (len(argv) == 2 and not argv[1].isdigit()):
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    try:
+        lock = open(lock_path(), "w")
+    except OSError as exc:
+        print(f"orchestrate: can't open the run lock: {exc}", file=sys.stderr)
+        return 1
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        print("orchestrate: another factory run is active in this clone", file=sys.stderr)
+        return BUSY_EXIT
+    # `lock` stays open, and locked, until the process ends: the OS releases it even on SIGKILL.
+    cli = JobCli(REPO)
+    cfg = cli.config()
+    name = cfg.get("runtime", "claude")
+    # Agents get their runtime's credential back in their own environment; job, gate, gh, git and their
+    # hooks never see any of them, and other runtimes' keys are dropped.
+    secrets = {n: os.environ.pop(n) for n in runtimes.credential_vars(cfg) if n in os.environ}
+    agent_env = {k: v for k, v in secrets.items() if k in runtimes.agent_vars(name, cfg)}
+    runtime = runtimes.load(name)
+    if not shutil.which(runtime.BINARY):
+        print(f"orchestrate: {runtime.BINARY} not found on PATH; install it, then run again", file=sys.stderr)
+        return 1
+    loop = Loop(cli, Pipeline(cli, say=say, caps=runtime.CAPS), runtime, say=say, agent_env=agent_env)
+
+    def on_sigterm(signum, frame):
+        loop.stop()
+        say("stopped")
+        sys.exit(1)
+
+    signal.signal(signal.SIGTERM, on_sigterm)
+    return loop.run(int(argv[1]) if len(argv) == 2 else None)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

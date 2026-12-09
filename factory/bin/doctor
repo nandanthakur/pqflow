@@ -1,0 +1,502 @@
+#!/usr/bin/env python3
+"""Check that the software factory is installed correctly in this project.
+
+Usage: doctor [--fast] [--ci]
+
+Prints PASS, WARN or FAIL per check and exits 1 on any FAIL. --fast skips
+running factory/checks.sh. --ci checks the GitHub Actions runner instead of a
+local one.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "factory" / "lib"))
+sys.dont_write_bytecode = True  # __pycache__ in factory/lib would make the checkout dirty
+
+import runtimes  # noqa: E402
+
+AGENTS = ("intake", "spec-writer", "builder", "reviewer-code",
+          "reviewer-security", "reviewer-ux", "reviewer-ui", "approver", "learner")
+AGENT_KEYS = {"name", "description", "access"}
+EXECUTABLES = ("factory/checks.sh", "factory/bin/job", "factory/bin/gate", "factory/bin/route",
+               "factory/bin/stop-hook", "factory/bin/doctor", "factory/bin/runner",
+               "factory/bin/orchestrate")
+LABELS = ("factory", "factory:needs-info", "factory:needs-human", "factory:planned",
+          "factory:learning", "factory:digest", "factory:revert", "factory:risk-ok",
+          "factory:rejected")
+TOP_LEVEL_KEY = re.compile(r"^([A-Za-z_-]+):")
+CHECKS_TAIL = 20
+CI = False
+TIERS = ("fast", "balanced", "strong", "frontier")
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+DENY_NOTE = ("runner-settings.json's deny rules (secret files, force pushes) bind only Claude Code; "
+             "{name} agents aren't held to them")
+
+
+def fail(message):
+    return ("FAIL", message)
+
+
+def warn(message):
+    return ("WARN", message)
+
+
+def model_entries(cfg):
+    for role, entry in cfg.get("agents", {}).items():
+        yield f"agents.{role}", entry
+    for risk, roles in cfg.get("routing", {}).items():
+        for role, entry in roles.items():
+            yield f"routing.{risk}.{role}", entry
+    for surface, roles in cfg.get("surface_reviewers", {}).items():
+        for role, entry in roles.items():
+            yield f"surface_reviewers.{surface}.{role}", entry
+
+
+def check_config():
+    cfg = json.loads((REPO / "factory" / "config.json").read_text(encoding="utf-8"))
+    problems = []
+    used = set()
+    for where, entry in model_entries(cfg):
+        if not isinstance(entry, dict) or set(entry) != {"tier", "effort"}:
+            if isinstance(entry, dict) and "model" in entry:
+                problems.append(fail(f"{where}: model {entry['model']!r} is the old shape; use tier ({', '.join(TIERS)})"))
+            else:
+                problems.append(fail(f"{where}: expected an object with tier and effort"))
+            continue
+        if entry["tier"] not in TIERS:
+            problems.append(fail(f"{where}: tier {entry['tier']!r} isn't one of {', '.join(TIERS)}"))
+        if entry["effort"] not in CLAUDE_EFFORTS:
+            problems.append(fail(f"{where}: effort {entry['effort']!r} isn't one of {', '.join(CLAUDE_EFFORTS)}"))
+        used.add(entry["tier"])
+    name = cfg.get("runtime", "claude")
+    conf = (cfg.get("runtimes") or {}).get(name)
+    if not isinstance(conf, dict):
+        problems.append(fail(f"runtime {name!r} has no runtimes.{name} object"))
+    else:
+        for tier in TIERS:
+            if tier in used and not (conf.get("tiers") or {}).get(tier):
+                problems.append(fail(f"runtimes.{name}.tiers.{tier} isn't set"))
+    budget = cfg.get("budgets")
+    if not isinstance(budget, dict):
+        problems.append(fail("budgets missing; expected job_usd, job_hours and daily_usd"))
+    else:
+        for key in ("job_usd", "job_hours", "daily_usd"):
+            v = budget.get(key, "missing")
+            if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0):
+                problems.append(fail(f"budgets.{key} must be a positive number or null, not {v!r}"))
+        for key in ("job_runs", "daily_runs"):
+            v = budget.get(key)
+            if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v <= 0):
+                problems.append(fail(f"budgets.{key} must be a positive integer or null, not {v!r}"))
+    learning = cfg.get("learning")
+    if not isinstance(learning, dict):
+        problems.append(fail("learning missing; expected threshold, window_days and tags"))
+    else:
+        for key in ("threshold", "window_days"):
+            v = learning.get(key)
+            if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+                problems.append(fail(f"learning.{key} must be a positive integer, not {v!r}"))
+        tags = learning.get("tags")
+        if not isinstance(tags, list) or not tags or not all(
+                isinstance(t, str) and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", t) for t in tags):
+            problems.append(fail("learning.tags must be a non-empty list of lowercase-hyphenated names"))
+    digest = cfg.get("digest")
+    if digest is not None:
+        if not isinstance(digest, dict):
+            problems.append(fail("digest must be an object with enabled, hour and days"))
+        else:
+            if not isinstance(digest.get("enabled", True), bool):
+                problems.append(fail("digest.enabled must be true or false"))
+            hour = digest.get("hour", 9)
+            if isinstance(hour, bool) or not isinstance(hour, int) or not 0 <= hour <= 23:
+                problems.append(fail("digest.hour must be an integer from 0 to 23"))
+            days = digest.get("days", 1)
+            if isinstance(days, bool) or not isinstance(days, int) or days <= 0:
+                problems.append(fail("digest.days must be a positive integer"))
+    watch = cfg.get("watch")
+    if watch is not None:
+        if not isinstance(watch, dict):
+            problems.append(fail("watch must be an object with enabled, max_minutes and ignore_workflows"))
+        else:
+            if not isinstance(watch.get("enabled", True), bool):
+                problems.append(fail("watch.enabled must be true or false"))
+            mins = watch.get("max_minutes", 60)
+            if isinstance(mins, bool) or not isinstance(mins, int) or mins <= 0:
+                problems.append(fail("watch.max_minutes must be a positive integer"))
+            names = watch.get("ignore_workflows", [])
+            if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+                problems.append(fail("watch.ignore_workflows must be a list of workflow names"))
+    notify = cfg.get("notify")
+    if notify is not None:
+        command = notify.get("command") if isinstance(notify, dict) else None
+        if not isinstance(command, list) or not command or not all(isinstance(a, str) for a in command):
+            problems.append(fail("notify.command must be a non-empty list of strings"))
+        elif not (os.access(command[0], os.X_OK) or shutil.which(command[0])):
+            problems.append(warn(f"notify.command: {command[0]} not found; the factory can't notify you"))
+    risky = cfg.get("risky_paths", [])
+    if not isinstance(risky, list) or not all(isinstance(p, str) and p for p in risky):
+        problems.append(fail("risky_paths must be a list of glob strings"))
+    allow = (cfg.get("secret_scan") or {}).get("allow", []) if isinstance(cfg.get("secret_scan", {}), dict) else None
+    if not isinstance(allow, list) or not all(isinstance(p, str) and p for p in allow):
+        problems.append(fail("secret_scan.allow must be a list of glob strings"))
+    handoff = cfg.get("handoff")
+    if handoff is not None:
+        cap = handoff.get("max_tasks_per_part") if isinstance(handoff, dict) else None
+        if isinstance(cap, bool) or not isinstance(cap, int) or cap <= 0:
+            problems.append(fail("handoff.max_tasks_per_part must be a positive integer"))
+    if not isinstance(cfg.get("agents", {}).get("learner"), dict):
+        problems.append(fail("agents.learner missing; expected {model, effort}"))
+    return problems
+
+
+def load_config():
+    return json.loads((REPO / "factory" / "config.json").read_text(encoding="utf-8"))
+
+
+def runtime_name(cfg):
+    return cfg.get("runtime", "claude")
+
+
+def check_runtime():
+    cfg = load_config()
+    name = runtime_name(cfg)
+    try:
+        rt = runtimes.load(name)
+    except ValueError as exc:
+        return [fail(str(exc))]
+    if not shutil.which(rt.BINARY):
+        return [fail(f"{rt.BINARY} not found on PATH")]
+    problems = []
+    res = subprocess.run([rt.BINARY, "--version"], capture_output=True, text=True, timeout=30)
+    if res.returncode != 0:
+        problems.append(fail(f"{rt.BINARY} --version failed: {(res.stderr or res.stdout).strip()[:200]}"))
+    if name != "claude":
+        problems.append(warn(DENY_NOTE.format(name=name)))
+    caps = rt.CAPS
+    b = cfg.get("budgets") or {}
+    priced = caps["reports_tokens"] and ((cfg.get("runtimes") or {}).get(name) or {}).get("prices_usd_per_mtok")
+    if not caps["reports_cost"] and not priced and (b.get("job_runs") is None or b.get("daily_runs") is None):
+        problems.append(warn(f"{name} reports no cost; set budgets.job_runs and budgets.daily_runs"))
+    return problems
+
+
+def frontmatter_keys(text):
+    """Top-level keys of a leading --- block, or None if there is no closed block."""
+    lines = text.splitlines()
+    if not lines or lines[0] != "---":
+        return None
+    keys = []
+    for line in lines[1:]:
+        if line == "---":
+            return keys
+        match = TOP_LEVEL_KEY.match(line)
+        if match:
+            keys.append(match.group(1))
+    return None
+
+
+def check_agents():
+    problems = []
+    for name in AGENTS:
+        rel = f"factory/agents/{name}.md"
+        path = REPO / rel
+        if not path.is_file():
+            problems.append(fail(f"{rel} missing"))
+            continue
+        text = path.read_text(encoding="utf-8-sig")
+        keys = frontmatter_keys(text)
+        if keys is None:
+            problems.append(fail(f"{rel}: no --- frontmatter block"))
+            continue
+        for key in keys:
+            if key == "model":
+                problems.append(fail(f"{rel}: sets model; factory/config.json sets models at spawn time"))
+            elif key not in AGENT_KEYS:
+                problems.append(fail(f"{rel}: unexpected frontmatter key {key!r}"))
+        access = re.search(r"^access:\s*(\S+)\s*$", text, re.M)
+        if not access or access.group(1) not in ("read", "write"):
+            problems.append(fail(f"{rel}: access must be read or write"))
+    return problems
+
+
+def check_files():
+    problems = []
+    if not (REPO / ".claude/skills/factory/SKILL.md").is_file():
+        problems.append(fail(".claude/skills/factory/SKILL.md missing"))
+    if not (REPO / "factory" / "manifest.json").is_file():
+        problems.append(fail("factory/manifest.json missing; run /factory-update to write it"))
+    for rel in EXECUTABLES:
+        path = REPO / rel
+        if not path.is_file():
+            problems.append(fail(f"{rel} missing"))
+        elif not os.access(path, os.X_OK):
+            problems.append(fail(f"{rel} is not executable"))
+    return problems
+
+
+def check_gitignore():
+    problems = []
+    for directory in ("factory/jobs/", ".worktrees/"):
+        res = subprocess.run(["git", "check-ignore", "-q", f"{directory}x"], cwd=REPO,
+                             capture_output=True, text=True)
+        if res.returncode == 1:
+            problems.append(fail(f"{directory} is not gitignored"))
+        elif res.returncode != 0:
+            problems.append(fail(f"git check-ignore failed: {res.stderr.strip()}"))
+    return problems
+
+
+def check_stop_hook():
+    if runtime_name(load_config()) != "claude":
+        return []  # other agents don't run Claude Code's hooks; the gate runs checks.sh for every runtime
+    path = REPO / ".claude" / "settings.json"
+    if not path.is_file():
+        return [fail(".claude/settings.json missing; it must register factory/bin/stop-hook as a Stop hook")]
+    settings = json.loads(path.read_text(encoding="utf-8-sig"))
+    for group in settings.get("hooks", {}).get("Stop", []):
+        for hook in group.get("hooks", []):
+            if "factory/bin/stop-hook" in hook.get("command", ""):
+                return []
+    return [fail("no Stop hook in .claude/settings.json runs factory/bin/stop-hook")]
+
+
+def has_factory_section(path):
+    return path.is_file() and "## Software factory" in path.read_text(encoding="utf-8-sig").splitlines()
+
+
+def check_claude_md():
+    has_agents = (REPO / "AGENTS.md").is_file()
+    claude = REPO / "CLAUDE.md"
+    name = runtime_name(load_config())
+    if name != "claude" and not has_factory_section(REPO / "AGENTS.md"):
+        verb = "move" if has_factory_section(claude) else "add"
+        return [fail(f"{name} reads AGENTS.md; {verb} the Software factory section there")]
+    if not has_agents and not claude.is_file():
+        return [fail("neither AGENTS.md nor CLAUDE.md exists")]
+    if has_agents and claude.is_file() and not claude.samefile(REPO / "AGENTS.md"):
+        lines = [line.strip() for line in claude.read_text(encoding="utf-8-sig").splitlines()]
+        if "@AGENTS.md" not in lines:
+            return [fail("CLAUDE.md doesn't import AGENTS.md; add a line @AGENTS.md")]
+    return []
+
+
+def check_labels():
+    gh = shutil.which("gh")
+    if not gh:
+        return [warn("gh not found; labels not checked")]
+    res = subprocess.run([gh, "label", "list", "--json", "name", "--limit", "200"], cwd=REPO,
+                         capture_output=True, text=True)
+    if res.returncode != 0:
+        return [warn(f"gh label list failed: {res.stderr.strip()}")]
+    names = {label["name"] for label in json.loads(res.stdout)}
+    return [fail(f"label {name!r} missing on GitHub") for name in LABELS if name not in names]
+
+
+def check_paused():
+    path = REPO / "factory" / "jobs" / "paused.json"
+    if not path.exists():
+        return []
+    try:
+        reason = json.loads(path.read_text()).get("reason", "?")
+    except ValueError:
+        reason = "paused.json is unreadable"
+    return [warn(f"{reason}; factory/bin/job resume clears it once the base branch is fixed")]
+
+
+RUNNER_ALLOW = ("Bash(factory/bin/job *)", "Bash(factory/bin/gate *)", "Bash(factory/bin/route *)",
+                "Bash(git *)", "Bash(gh *)", "Bash(bash factory/checks.sh)")
+
+
+def launchd_label():
+    """Must match label() in factory/bin/runner (a test keeps them equal)."""
+    slug = re.sub(r"[^a-z0-9]+", "-", str(REPO).lower()).strip("-")
+    digest = hashlib.sha256(str(REPO).encode()).hexdigest()[:8]
+    return f"com.superpowers-factory.{slug}-{digest}"
+
+
+def gh_api(gh, path):
+    res = subprocess.run([gh, "api", path], cwd=REPO, capture_output=True, text=True)
+    try:
+        return json.loads(res.stdout) if res.returncode == 0 else None
+    except ValueError:
+        return None
+
+
+def check_branch_protection(base):
+    """WARN unless GitHub confirms the base branch refuses force pushes and deletion, through
+    classic branch protection or through rulesets."""
+    gh = shutil.which("gh")
+    if not gh or not base:
+        return []
+    classic = gh_api(gh, f"repos/{{owner}}/{{repo}}/branches/{base}/protection")
+    if isinstance(classic, dict) and not any(
+            (classic.get(name) or {}).get("enabled") for name in ("allow_force_pushes", "allow_deletions")):
+        return []
+    rules = gh_api(gh, f"repos/{{owner}}/{{repo}}/rules/branches/{base}")
+    types = {rule.get("type") for rule in rules if isinstance(rule, dict)} if isinstance(rules, list) else set()
+    if {"non_fast_forward", "deletion"} <= types:
+        return []
+    if isinstance(classic, dict):
+        return [warn(f"base branch {base} has no protection against force-push/deletion; "
+                     "enable branch protection on GitHub")]
+    return [warn(f"could not confirm branch protection for {base} (needs admin, or uses rulesets "
+                 "without force-push/deletion rules)")]
+
+
+def platform_name():
+    return platform.system()
+
+
+def unit_name():
+    """Must match unit_name() in factory/bin/runner (a test keeps them equal)."""
+    return f"factory-{hashlib.sha256(str(REPO).encode()).hexdigest()[:12]}"
+
+
+def linux_runner_checks(name, service):
+    """service is None when the runtime needs no stored credential (copilot)."""
+    problems = [] if name != "claude" else [
+        fail(f"{tool} not found; Claude Code's Linux sandbox needs the bubblewrap and socat "
+             "packages from your distribution") for tool in ("bwrap", "socat") if not shutil.which(tool)]
+    token = service is None
+    if not token and shutil.which("secret-tool"):
+        res = subprocess.run(["secret-tool", "lookup", "service", service], capture_output=True, text=True)
+        token = res.returncode == 0 and bool(res.stdout.strip())
+    path = Path(f"~/.config/factory/{name}-token").expanduser()
+    if not token and path.exists():
+        token = (path.stat().st_mode & 0o777) == 0o600 and path.stat().st_uid == os.getuid()
+    if not token:
+        problems.append(warn(f"no runner token; store one with secret-tool store --label factory service {service}, "
+                             f"or in ~/.config/factory/{name}-token with chmod 600"))
+    user = os.environ.get("USER", "")
+    if not shutil.which("loginctl"):
+        problems.append(warn("loginctl not found; linger not checked"))
+    elif "Linger=yes" not in subprocess.run(["loginctl", "show-user", user, "-p", "Linger"],
+                                            capture_output=True, text=True).stdout:
+        problems.append(warn("run loginctl enable-linger $USER so the timer runs while you're logged out"))
+    if not shutil.which("systemctl"):
+        problems.append(warn("systemctl not found; the systemd timer can't run"))
+    elif subprocess.run(["systemctl", "--user", "is-active", f"{unit_name()}.timer"],
+                        capture_output=True, text=True).stdout.strip() != "active":
+        problems.append(warn("runner timer not active; run factory/bin/runner install"))
+    return problems
+
+
+STATE_BLOCKING = {"update", "non_fast_forward", "creation", "pull_request", "required_status_checks"}
+
+
+def ci_state_checks():
+    problems = []
+    gh = shutil.which("gh") or "gh"
+    if isinstance(gh_api(gh, "repos/{owner}/{repo}/branches/factory-state/protection"), dict):
+        problems.append(fail("factory-state is protected; the Actions runner must be able to push it"))
+    rules = gh_api(gh, "repos/{owner}/{repo}/rules/branches/factory-state")
+    blocking = sorted({r.get("type") for r in rules if isinstance(r, dict)} & STATE_BLOCKING) if isinstance(rules, list) else []
+    if blocking:
+        problems.append(fail(f"rules on factory-state block the runner ({', '.join(blocking)})"))
+    if not (REPO / ".github" / "workflows" / "factory-runner.yml").is_file():
+        problems.append(warn("no Actions workflow; /factory-install writes it"))
+    return problems
+
+
+def check_runner():
+    problems = []
+    rel = "factory/runner-settings.json"
+    path = REPO / rel
+    if not path.is_file():
+        return [fail(f"{rel} missing")]
+    settings = json.loads(path.read_text(encoding="utf-8-sig"))
+    sandbox = settings.get("sandbox") or {}
+    if sandbox.get("enabled") is not True:
+        problems.append(fail(f"{rel}: sandbox.enabled must be true"))
+    if sandbox.get("allowUnsandboxedCommands") is not False:
+        problems.append(fail(f"{rel}: sandbox.allowUnsandboxedCommands must be false"))
+    allow = (settings.get("permissions") or {}).get("allow") or []
+    problems += [fail(f"{rel}: missing allow rule {rule}") for rule in RUNNER_ALLOW if rule not in allow]
+    cfg = load_config()
+    if CI:
+        return problems + check_branch_protection(cfg.get("base_branch")) + ci_state_checks()
+    name = runtime_name(cfg)
+    # Named as factory/bin/runner names them: claude keeps runner.keychain_service, others factory-<runtime>-token.
+    service = (cfg.get("runner") or {}).get("keychain_service") if name == "claude" else f"factory-{name}-token"
+    needs_token = bool(((cfg.get("runtimes") or {}).get(name) or {}).get("credential_env"))
+    if needs_token and not service:
+        problems.append(fail("factory/config.json has no runner.keychain_service"))
+    elif platform_name() == "Linux":
+        problems += linux_runner_checks(name, service if needs_token else None)
+    elif needs_token and not shutil.which("security"):
+        problems.append(warn("security not found; Keychain token not checked"))
+    elif needs_token and subprocess.run(["security", "find-generic-password", "-s", service],
+                                        capture_output=True, text=True).returncode != 0:
+        how = "run claude setup-token and" if name == "claude" else f"store your {name} credential with"
+        problems.append(warn(f"no Keychain item {service}; {how} "
+                             f"security add-generic-password -s {service} -a \"$USER\" -w"))
+    problems += check_branch_protection(cfg.get("base_branch"))
+    if platform_name() == "Darwin" and shutil.which("launchctl"):
+        if subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{launchd_label()}"],
+                          capture_output=True, text=True).returncode != 0:
+            problems.append(warn("runner LaunchAgent not loaded; run factory/bin/runner install"))
+    return problems
+
+
+def check_checks():
+    # Checks run project code, so they never see any agent CLI's credentials.
+    secrets = runtimes.credential_vars(load_config())
+    env = {k: v for k, v in os.environ.items() if k not in secrets}
+    res = subprocess.run(["bash", str(REPO / "factory" / "checks.sh")], cwd=REPO,
+                         capture_output=True, text=True, env=env)
+    if res.returncode == 0:
+        return []
+    tail = (res.stdout + res.stderr).splitlines()[-CHECKS_TAIL:]
+    return [fail(f"factory/checks.sh exited {res.returncode}; last lines:")] + [fail(line) for line in tail]
+
+
+CHECKS = [
+    ("config", check_config),
+    ("runtime", check_runtime),
+    ("agents", check_agents),
+    ("files", check_files),
+    ("gitignore", check_gitignore),
+    ("stop-hook", check_stop_hook),
+    ("claude-md", check_claude_md),
+    ("labels", check_labels),
+    ("paused", check_paused),
+    ("runner", check_runner),
+    ("checks", check_checks),
+]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--fast", action="store_true", help="skip running factory/checks.sh")
+    parser.add_argument("--ci", action="store_true", help="check the GitHub Actions runner instead of a local one")
+    opts = parser.parse_args(argv)
+    global CI
+    CI = opts.ci
+    failed = False
+    for name, check in CHECKS:
+        if opts.fast and name == "checks":
+            continue
+        try:
+            results = check()
+        except Exception as exc:  # reported as a FAIL so one broken check can't hide the rest
+            results = [fail(f"{type(exc).__name__}: {exc}")]
+        if not results:
+            print(f"PASS {name}")
+        for level, message in results:
+            failed = failed or level == "FAIL"
+            print(f"{level} {name}: {message}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

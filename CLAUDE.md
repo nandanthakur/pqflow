@@ -39,3 +39,23 @@ It is a learning and portfolio project. Keep it small, readable and fast to buil
 - [ ] **M7 — Observability.** Row counts, output size and timings per model, plus `--explain` to print each model's physical plan.
 - [ ] **M8 — Object storage.** Read and write `s3://` paths through `object_store` (test against MinIO in docker-compose).
 - [ ] **Nice to have** — use DECIMAL for money columns (revenue currently prints float noise); run independent models in parallel; add a `--watch` mode.
+
+## Software factory
+
+`/factory run` builds every open GitHub issue labeled `factory` through
+intake → spec → build → gate → review → approve, one PR per issue. State is in
+`factory/jobs/` (gitignored); `factory/bin/job` is its only writer. Checks:
+`factory/checks.sh`. Dashboard: `cd factory && python3 -m http.server`, then
+open http://localhost:8000/dashboard.html.
+
+Each job works in its own git worktree, a full checkout of the repo at
+`.worktrees/<job-id>` (gitignored). A tool run from the repo root that doesn't
+read `.gitignore` sees those copies too; exclude `.worktrees/` in its config.
+
+Issues labeled `factory:planned` carry a spec and plan approved before
+filing (with Superpowers or any other planning tool), usually filed with
+`/factory-handoff`. They skip intake and the spec writer: the factory
+copies the committed spec and plan, and the builder carries out the plan.
+
+A fresh checkout needs only a Rust toolchain: `cargo build`, then
+`cargo run -- gen-data` for sample inputs. There is no dev server.
