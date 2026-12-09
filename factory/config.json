@@ -1,7 +1,7 @@
 {
-  "concurrency": 3,
+  "concurrency": 1,
   "max_rounds": 3,
-  "budgets": { "job_usd": 25, "job_hours": 6, "daily_usd": 100, "job_runs": null, "daily_runs": null },
+  "budgets": { "job_usd": 8, "job_hours": 6, "daily_usd": 40, "job_runs": null, "daily_runs": null },
   "learning": {
     "threshold": 3,
     "window_days": 30,
@@ -47,27 +47,27 @@
     "cursor":   { "tiers": {}, "efforts": [], "credential_env": "CURSOR_API_KEY" }
   },
   "agents": {
-    "intake": { "tier": "strong", "effort": "high" },
-    "learner": { "tier": "strong", "effort": "high" }
+    "intake": { "tier": "fast", "effort": "high" },
+    "learner": { "tier": "fast", "effort": "medium" }
   },
   "routing": {
     "low": {
-      "spec-writer": { "tier": "strong",   "effort": "medium" },
-      "builder":     { "tier": "balanced", "effort": "medium" },
-      "approver":    { "tier": "strong",   "effort": "medium" },
+      "spec-writer": { "tier": "fast",     "effort": "medium" },
+      "builder":     { "tier": "fast",     "effort": "high" },
+      "approver":    { "tier": "fast",     "effort": "high" },
       "code":        { "tier": "fast",     "effort": "medium" }
     },
     "medium": {
-      "spec-writer": { "tier": "strong",   "effort": "high" },
-      "builder":     { "tier": "balanced", "effort": "high" },
-      "approver":    { "tier": "strong",   "effort": "high" },
-      "code":        { "tier": "balanced", "effort": "high" }
+      "spec-writer": { "tier": "fast",     "effort": "high" },
+      "builder":     { "tier": "balanced", "effort": "medium" },
+      "approver":    { "tier": "balanced", "effort": "medium" },
+      "code":        { "tier": "fast",     "effort": "high" }
     },
     "high": {
-      "spec-writer": { "tier": "strong",   "effort": "high" },
-      "builder":     { "tier": "strong",   "effort": "high" },
-      "approver":    { "tier": "strong",   "effort": "high" },
-      "code":        { "tier": "balanced", "effort": "high" }
+      "spec-writer": { "tier": "balanced", "effort": "medium" },
+      "builder":     { "tier": "balanced", "effort": "high" },
+      "approver":    { "tier": "balanced", "effort": "high" },
+      "code":        { "tier": "fast",     "effort": "high" }
     }
   },
   "surface_reviewers": {
@@ -76,7 +76,7 @@
       "ui": { "tier": "fast",     "effort": "medium" }
     },
     "security": {
-      "security": { "tier": "strong", "effort": "high" }
+      "security": { "tier": "balanced", "effort": "medium" }
     }
   },
   "protected_paths": [
