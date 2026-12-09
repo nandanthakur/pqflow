@@ -185,11 +185,44 @@ The first run builds the whole model into `<output_dir>/<name>/`. Each later run
 the newest `ts` already written and appends only rows with a strictly greater `ts`, as a
 new file in that directory. It works together with `partition_by`.
 
-This is append-only, like dbt's basic incremental mode:
+By default this is append-only, like dbt's basic incremental mode:
 - a changed row with a newer `updated_at` is appended again, not updated in place;
 - rows whose `updated_at` equals the current maximum, or is NULL, aren't picked up;
 - existing files are never rewritten, so after changing a model's SQL or columns run
   `pqflow run --full-refresh`.
+
+#### Late-arriving data: `lookback`
+Add `lookback` to an incremental model partitioned by one date column and each run
+rebuilds the newest days instead of appending:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=ts
+-- pqflow: partition_by=day
+-- pqflow: lookback="3 days"
+SELECT id, day, amount, ts FROM events
+```
+
+(or `lookback = "3 days"` under `[models.<name>]`; `"1 day"` also works). `day` must be a
+`DATE` column. After the first run, pqflow takes the newest partition date in the output,
+subtracts the lookback, and re-runs the SELECT for every partition from that date on.
+Each of those partitions is compared with what is on disk (row count and a hash of the
+contents, in any row order); one that differs is replaced whole, one the SELECT no longer
+produces is removed, and an identical one is left alone. Late rows and rows that share
+the newest `updated_at` therefore land exactly once. The run line reports it as
+`rewrote 2 of 7 partitions`: partitions written or removed, out of all partitions in the
+output. The first run and `--full-refresh` build everything as usual.
+
+A partition is replaced by writing the new files and then deleting the old ones, so a
+failed write keeps the old partition (the run fails and names it). `updated_at` is still
+required but a lookback run does not filter on it.
+
+Limitations of `lookback`:
+- rows dated before the window (and changes to them) are not picked up until a
+  `--full-refresh`;
+- the window is relative to the newest partition in the output, not to today's date;
+- it needs exactly one `DATE` partition column; a NULL date is an error;
+- the SELECT runs once per partition in the window, so keep the window small.
 
 ### Run stats and query plans
 Each model line shows the rows this run wrote (`+146 of 1,146 rows` for an incremental
@@ -242,6 +275,7 @@ customer_id = ["not_null", "unique"]
 | `partition_by` | column names | none: one `.parquet` file |
 | `materialized` | `table` or `incremental` | `table` |
 | `updated_at` | the timestamp column incremental runs filter on | required when incremental |
+| `lookback` | `"N days"`: rebuild the newest N days of a date partition | none: plain append |
 
 ## Troubleshooting
 
