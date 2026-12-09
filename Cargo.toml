@@ -11,6 +11,8 @@ clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 anyhow = "1"
+# Same version DataFusion 56 uses, with S3 support turned on.
+object_store = { version = "0.14.2", features = ["aws"] }
 
 [profile.dev]
 # DataFusion is heavy; keep debug builds fast-ish

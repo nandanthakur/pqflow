@@ -1,6 +1,7 @@
 use crate::config::Config;
 use crate::dag::{Dag, Model};
-use crate::report::{disk_size, summary, ModelStats};
+use crate::location::{register_s3_stores, Location};
+use crate::report::{summary, ModelStats};
 use crate::settings::Materialization;
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::array::{AsArray, RecordBatch};
@@ -13,10 +14,11 @@ use datafusion::functions_aggregate::expr_fn::max;
 use datafusion::physical_plan::displayable;
 use datafusion::prelude::*;
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 
-/// Build a SessionContext with all sources registered.
+/// Build a SessionContext with S3 stores for every bucket in the config and
+/// all sources registered.
 async fn context(project: &Path, cfg: &Config) -> Result<SessionContext> {
     // DataFusion caches directory listings forever by default; pqflow appends
     // to model directories and re-reads them in the same session, so a cached
@@ -25,50 +27,56 @@ async fn context(project: &Path, cfg: &Config) -> Result<SessionContext> {
         .with_cache_manager(CacheManagerConfig::default().with_list_files_cache_limit(0))
         .build_arc()?;
     let ctx = SessionContext::new_with_config_rt(SessionConfig::new(), runtime);
-    for (name, rel) in &cfg.sources {
-        let path = project.join(rel);
-        if !path.exists() {
-            bail!(
-                "source '{name}' not found at {} (try `pqflow gen-data` first)",
-                path.display()
-            );
+
+    let sources = cfg
+        .sources
+        .iter()
+        .map(|(name, text)| {
+            let loc = Location::parse(project, text).with_context(|| format!("source '{name}'"))?;
+            Ok((name, loc))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let root = output_root(project, cfg)?;
+    register_s3_stores(&ctx, sources.iter().map(|(_, l)| l).chain([&root]))?;
+
+    for (name, loc) in &sources {
+        if !loc.exists(&ctx).await? {
+            bail!("source '{name}' not found at {loc} (try `pqflow gen-data` first)");
         }
-        ctx.register_parquet(
-            name.as_str(),
-            path.to_str().unwrap(),
-            ParquetReadOptions::default(),
-        )
-        .await
-        .with_context(|| format!("registering source '{name}'"))?;
+        ctx.register_parquet(name.as_str(), &loc.url(), ParquetReadOptions::default())
+            .await
+            .with_context(|| format!("registering source '{name}'"))?;
     }
     Ok(ctx)
 }
 
+fn output_root(project: &Path, cfg: &Config) -> Result<Location> {
+    Location::parse(project, &cfg.output_dir).context("output_dir")
+}
+
 /// `<output_dir>/<name>.parquet`, or the `<output_dir>/<name>/` directory
 /// for a partitioned or incremental model.
-pub(crate) fn model_output(project: &Path, cfg: &Config, model: &Model) -> PathBuf {
-    let dir = project.join(&cfg.output_dir);
-    if model.writes_directory() {
-        dir.join(&model.name)
+pub(crate) fn model_output(project: &Path, cfg: &Config, model: &Model) -> Result<Location> {
+    let root = output_root(project, cfg)?;
+    Ok(if model.writes_directory() {
+        root.join(&model.name)
     } else {
-        dir.join(format!("{}.parquet", model.name))
-    }
+        root.join(&format!("{}.parquet", model.name))
+    })
 }
 
 /// Delete a model's previous output in either layout, so stale partitions
 /// are never read and a layout switch leaves no second copy. Touches only
 /// `<output_dir>/<name>.parquet` and `<output_dir>/<name>/`.
-fn clear_output(project: &Path, cfg: &Config, name: &str) -> Result<()> {
-    let dir = project.join(&cfg.output_dir);
-    let file = dir.join(format!("{name}.parquet"));
-    if file.is_file() {
-        std::fs::remove_file(&file).with_context(|| format!("removing {}", file.display()))?;
-    }
-    let parts = dir.join(name);
-    if parts.is_dir() {
-        std::fs::remove_dir_all(&parts).with_context(|| format!("removing {}", parts.display()))?;
-    }
-    Ok(())
+async fn clear_output(
+    ctx: &SessionContext,
+    project: &Path,
+    cfg: &Config,
+    name: &str,
+) -> Result<()> {
+    let root = output_root(project, cfg)?;
+    root.join(&format!("{name}.parquet")).remove(ctx).await?;
+    root.join(name).remove(ctx).await
 }
 
 /// What a model run wrote.
@@ -91,10 +99,10 @@ async fn write_model(
         .with_context(|| format!("planning model '{name}'"))?;
     check_columns(model, &df)?;
 
-    let out = model_output(project, cfg, model);
+    let out = model_output(project, cfg, model)?;
     let append = matches!(model.materialization, Materialization::Incremental { .. })
-        && out.is_dir()
-        && !full_refresh;
+        && !full_refresh
+        && out.exists(ctx).await?;
     let df = match &model.materialization {
         Materialization::Incremental { updated_at } if append => {
             let newest = max_value(ctx, model, &out, updated_at).await?;
@@ -109,7 +117,7 @@ async fn write_model(
             df.filter(filter)?
         }
         _ => {
-            clear_output(project, cfg, name)?;
+            clear_output(ctx, project, cfg, name).await?;
             df
         }
     };
@@ -119,12 +127,8 @@ async fn write_model(
     } else {
         DataFrameWriteOptions::new().with_partition_by(model.partition_by.clone())
     };
-    let mut target = out.to_str().unwrap().to_string();
-    if model.writes_directory() {
-        target.push('/');
-    }
     let result = df
-        .write_parquet(&target, options, None)
+        .write_parquet(&output_url(model, &out), options, None)
         .await
         .with_context(|| format!("writing model '{name}'"))?;
     let rows = written_rows(&result);
@@ -167,11 +171,11 @@ fn check_columns(model: &Model, df: &DataFrame) -> Result<()> {
 async fn max_value(
     ctx: &SessionContext,
     model: &Model,
-    out: &Path,
+    out: &Location,
     column: &str,
 ) -> Result<ScalarValue> {
     let batches = ctx
-        .read_parquet(out.to_str().unwrap(), read_options(model))
+        .read_parquet(output_url(model, out), read_options(model))
         .await?
         .aggregate(vec![], vec![max(ident(column))])?
         .collect()
@@ -192,6 +196,18 @@ fn written_rows(batches: &[RecordBatch]) -> u64 {
         .sum()
 }
 
+/// The URL DataFusion reads or writes a model's output at. Directory outputs
+/// end in `/`: on object stores DataFusion cannot check whether a path is a
+/// directory, so without it the path is taken for a single file.
+fn output_url(model: &Model, out: &Location) -> String {
+    let url = out.url();
+    if model.writes_directory() {
+        format!("{url}/")
+    } else {
+        url
+    }
+}
+
 fn read_options(model: &Model) -> ParquetReadOptions<'static> {
     let partition_cols = model
         .partition_by
@@ -203,10 +219,10 @@ fn read_options(model: &Model) -> ParquetReadOptions<'static> {
 
 /// Make a model's output queryable by name. Partition columns come back from
 /// the directory names, so they are read as text.
-async fn register_model(ctx: &SessionContext, model: &Model, out: &Path) -> Result<()> {
+async fn register_model(ctx: &SessionContext, model: &Model, out: &Location) -> Result<()> {
     ctx.register_parquet(
         model.name.as_str(),
-        out.to_str().unwrap(),
+        &output_url(model, out),
         read_options(model),
     )
     .await
@@ -249,10 +265,11 @@ pub async fn run_with(
 ) -> Result<Vec<ModelStats>> {
     let started = Instant::now();
     let is_selected = |name: &str| options.selected.is_none_or(|s| s.contains(name));
-    check_upstream_built(project, cfg, dag, &is_selected)?;
-
     let ctx = context(project, cfg).await?;
-    std::fs::create_dir_all(project.join(&cfg.output_dir))?;
+    check_upstream_built(&ctx, project, cfg, dag, &is_selected).await?;
+    if let Some(dir) = output_root(project, cfg)?.local_path() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
     let name_width = dag
         .models()
         .iter()
@@ -264,7 +281,7 @@ pub async fn run_with(
     let mut stats = Vec::new();
     for model in dag.models() {
         let name = &model.name;
-        let out = model_output(project, cfg, model);
+        let out = model_output(project, cfg, model)?;
         let selected = is_selected(name);
 
         if selected {
@@ -279,10 +296,10 @@ pub async fn run_with(
             };
             let model_stats = ModelStats {
                 name: name.clone(),
-                path: out.clone(),
+                location: out.clone(),
                 rows_written,
                 total_rows,
-                bytes: disk_size(&out)?,
+                bytes: out.size(&ctx).await?,
                 elapsed: t.elapsed(),
             };
             println!("{}", model_stats.line(name_width));
@@ -290,7 +307,7 @@ pub async fn run_with(
         }
 
         // Make this model's output queryable by downstream models.
-        if out.exists() {
+        if out.exists(&ctx).await? {
             register_model(&ctx, model, &out).await?;
         } else if selected {
             bail!("model '{name}' produced no output");
@@ -300,9 +317,9 @@ pub async fn run_with(
     Ok(stats)
 }
 
-async fn count_rows(ctx: &SessionContext, model: &Model, out: &Path) -> Result<u64> {
+async fn count_rows(ctx: &SessionContext, model: &Model, out: &Location) -> Result<u64> {
     let rows = ctx
-        .read_parquet(out.to_str().unwrap(), read_options(model))
+        .read_parquet(output_url(model, out), read_options(model))
         .await?
         .count()
         .await
@@ -335,18 +352,20 @@ pub async fn explain(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Res
 
 /// Fail before running anything if a selected model reads a model that will
 /// not run and has no output yet.
-fn check_upstream_built(
+async fn check_upstream_built(
+    ctx: &SessionContext,
     project: &Path,
     cfg: &Config,
     dag: &Dag,
     is_selected: &impl Fn(&str) -> bool,
 ) -> Result<()> {
     for model in dag.models().iter().filter(|m| is_selected(&m.name)) {
-        for dep in &model.deps {
-            let built = dag
-                .get(dep)
-                .is_some_and(|d| model_output(project, cfg, d).exists());
-            if !is_selected(dep) && !built {
+        for dep in model.deps.iter().filter(|d| !is_selected(d)) {
+            let built = match dag.get(dep) {
+                Some(d) => model_output(project, cfg, d)?.exists(ctx).await?,
+                None => false,
+            };
+            if !built {
                 bail!(
                     "model '{}' reads '{dep}', which is not selected and has not been built; \
                      try --select +{}",
@@ -367,8 +386,8 @@ pub(crate) async fn context_with_models(
 ) -> Result<SessionContext> {
     let ctx = context(project, cfg).await?;
     for model in dag.models() {
-        let out = model_output(project, cfg, model);
-        if out.exists() {
+        let out = model_output(project, cfg, model)?;
+        if out.exists(&ctx).await? {
             register_model(&ctx, model, &out).await?;
         }
     }

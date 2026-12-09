@@ -81,17 +81,23 @@ pub fn cases(cfg: &Config) -> Vec<Case> {
 /// failing checks are reported in the outcomes, not as an error.
 pub async fn run(project: &Path, cfg: &Config, dag: &Dag) -> Result<Vec<Outcome>> {
     let cases = cases(cfg);
-    for table in cfg.tests.keys() {
-        if let Some(model) = dag.get(table) {
-            if !model_output(project, cfg, model).exists() {
-                bail!("model '{table}' has not been built; run `pqflow run` first");
-            }
-        } else if !cfg.sources.contains_key(table) {
-            bail!("tests name '{table}', which is neither a model nor a source");
-        }
+    if let Some(table) = cfg
+        .tests
+        .keys()
+        .find(|t| dag.get(t).is_none() && !cfg.sources.contains_key(*t))
+    {
+        bail!("tests name '{table}', which is neither a model nor a source");
     }
 
     let ctx = context_with_models(project, cfg, dag).await?;
+    for model in cfg.tests.keys().filter_map(|t| dag.get(t)) {
+        if !model_output(project, cfg, model)?.exists(&ctx).await? {
+            bail!(
+                "model '{}' has not been built; run `pqflow run` first",
+                model.name
+            );
+        }
+    }
     let mut outcomes = Vec::with_capacity(cases.len());
     for case in cases {
         let label = || format!("{} test on {}.{}", case.kind(), case.table, case.column);

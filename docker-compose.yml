@@ -1,0 +1,33 @@
+# Local S3 for the object-storage tests: `docker compose up -d`, then
+# `scripts/s3-test.sh`. The credentials are MinIO's local-only defaults.
+#
+# MinIO no longer publishes public images, so this uses a release that must
+# already be in your local Docker cache; CI builds the same release from
+# source instead (see .github/workflows/s3-tests.yml).
+services:
+  minio:
+    image: minio/minio:RELEASE.2024-01-16T16-07-38Z
+    command: server /data
+    ports:
+      - "9000:9000"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+
+  # Creates the test bucket once MinIO answers, using SigV4-signed curl
+  # (MinIO's own `mc` client image is not publicly available either).
+  create-bucket:
+    image: curlimages/curl:8.11.1
+    depends_on:
+      - minio
+    restart: "no"
+    entrypoint:
+      - sh
+      - -c
+      - |
+        until curl -sf http://minio:9000/minio/health/live; do sleep 1; done
+        curl -sf -X PUT --user minioadmin:minioadmin \
+          --aws-sigv4 "aws:amz:us-east-1:s3" http://minio:9000/pqflow-test \
+          || curl -sf --user minioadmin:minioadmin \
+               --aws-sigv4 "aws:amz:us-east-1:s3" -o /dev/null http://minio:9000/pqflow-test
+        echo "bucket pqflow-test ready"

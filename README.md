@@ -112,3 +112,31 @@ done: 3 models, 95,973 rows written, 885.8 KB, 206ms
 Rows are what this run wrote (`+146 of 1,146 rows` for an incremental append), size is
 bytes on disk across every file of the output, and time covers planning and writing.
 `--explain` prints DataFusion's physical plan for each selected model before it runs.
+
+## Object storage (S3)
+Sources and `output_dir` can be `s3://bucket/key` instead of local paths:
+
+```toml
+output_dir = "s3://my-lake/pqflow"
+
+[sources]
+orders = "s3://my-lake/raw/orders.parquet"
+```
+
+Everything works the same on S3: selection, partitioned and incremental models, `test`,
+`query`, `--explain` and the run stats. Credentials and endpoint come only from the
+standard `AWS_*` environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+`AWS_REGION`, and for S3-compatible servers `AWS_ENDPOINT` plus `AWS_ALLOW_HTTP=true`);
+pqflow.toml has no place for them. Other schemes (`gs://`, `az://`) aren't supported yet.
+
+### Testing against MinIO
+`tests/s3.rs` runs against a local MinIO and is ignored by a plain `cargo test`:
+
+```bash
+docker compose up -d        # MinIO on :9000 plus a pqflow-test bucket
+scripts/s3-test.sh          # sets MinIO's local defaults and runs the S3 tests
+```
+
+MinIO no longer publishes public images, so `docker-compose.yml` uses a release that must
+already be in your Docker cache. CI (`.github/workflows/s3-tests.yml`) builds that same
+release from source instead.

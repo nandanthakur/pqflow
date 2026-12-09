@@ -4,6 +4,7 @@ pub mod checks;
 pub mod config;
 pub mod dag;
 pub mod gen;
+pub mod location;
 pub mod report;
 pub mod runner;
 pub mod settings;

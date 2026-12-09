@@ -1,0 +1,208 @@
+//! Where a source or output lives: a local path or an `s3://bucket/key`.
+//! Remote operations go through the object store registered on the
+//! SessionContext for that bucket.
+
+use anyhow::{bail, Context, Result};
+use datafusion::execution::object_store::ObjectStoreUrl;
+use datafusion::prelude::SessionContext;
+use object_store::path::Path as ObjectPath;
+use object_store::{ObjectStore, ObjectStoreExt};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Location {
+    Local(PathBuf),
+    /// `key` has no leading or trailing `/`; it is empty for the bucket root.
+    S3 {
+        bucket: String,
+        key: String,
+    },
+}
+
+impl Location {
+    /// `s3://bucket/key`, or a local path relative to `project`.
+    pub fn parse(project: &Path, text: &str) -> Result<Self> {
+        let Some((scheme, rest)) = text.split_once("://") else {
+            return Ok(Self::Local(project.join(text)));
+        };
+        if scheme != "s3" {
+            bail!("unsupported location '{text}': only local paths and s3:// are supported");
+        }
+        let (bucket, key) = rest.split_once('/').unwrap_or((rest, ""));
+        if bucket.is_empty() {
+            bail!("location '{text}' has no bucket");
+        }
+        Ok(Self::S3 {
+            bucket: bucket.to_string(),
+            key: key.trim_matches('/').to_string(),
+        })
+    }
+
+    pub fn join(&self, part: &str) -> Self {
+        match self {
+            Self::Local(path) => Self::Local(path.join(part)),
+            Self::S3 { bucket, key } => Self::S3 {
+                bucket: bucket.clone(),
+                key: if key.is_empty() {
+                    part.to_string()
+                } else {
+                    format!("{key}/{part}")
+                },
+            },
+        }
+    }
+
+    /// The string DataFusion reads and writes: a path or an `s3://` URL.
+    pub fn url(&self) -> String {
+        match self {
+            Self::Local(path) => path.display().to_string(),
+            Self::S3 { bucket, key } => format!("s3://{bucket}/{key}"),
+        }
+    }
+
+    pub fn bucket(&self) -> Option<&str> {
+        match self {
+            Self::Local(_) => None,
+            Self::S3 { bucket, .. } => Some(bucket),
+        }
+    }
+
+    pub fn local_path(&self) -> Option<&Path> {
+        match self {
+            Self::Local(path) => Some(path),
+            Self::S3 { .. } => None,
+        }
+    }
+
+    /// True if there is a file or object here, or anything under it as a directory.
+    pub async fn exists(&self, ctx: &SessionContext) -> Result<bool> {
+        Ok(match self {
+            Self::Local(path) => path.exists(),
+            Self::S3 { .. } => {
+                let (store, key) = self.store(ctx)?;
+                self.head_size(&store, &key).await?.is_some()
+                    || !list_under(&store, &key).await?.is_empty()
+            }
+        })
+    }
+
+    /// Bytes stored here: one file/object, or everything under a directory/prefix.
+    pub async fn size(&self, ctx: &SessionContext) -> Result<u64> {
+        match self {
+            Self::Local(path) => crate::report::disk_size(path),
+            Self::S3 { .. } => {
+                let (store, key) = self.store(ctx)?;
+                if let Some(size) = self.head_size(&store, &key).await? {
+                    return Ok(size);
+                }
+                Ok(list_under(&store, &key).await?.iter().map(|(_, s)| s).sum())
+            }
+        }
+    }
+
+    /// Delete the file/object here and everything under it as a directory/prefix.
+    pub async fn remove(&self, ctx: &SessionContext) -> Result<()> {
+        match self {
+            Self::Local(path) if path.is_dir() => std::fs::remove_dir_all(path)
+                .with_context(|| format!("removing {}", path.display())),
+            Self::Local(path) if path.exists() => {
+                std::fs::remove_file(path).with_context(|| format!("removing {}", path.display()))
+            }
+            Self::Local(_) => Ok(()),
+            Self::S3 { .. } => {
+                let (store, key) = self.store(ctx)?;
+                if self.head_size(&store, &key).await?.is_some() {
+                    store
+                        .delete(&key)
+                        .await
+                        .with_context(|| format!("deleting {self}"))?;
+                }
+                for (object, _) in list_under(&store, &key).await? {
+                    store.delete(&object).await.with_context(|| {
+                        format!("deleting s3://{}/{object}", self.bucket_name())
+                    })?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn bucket_name(&self) -> &str {
+        self.bucket().unwrap_or_default()
+    }
+
+    fn store(&self, ctx: &SessionContext) -> Result<(Arc<dyn ObjectStore>, ObjectPath)> {
+        let Self::S3 { bucket, key } = self else {
+            bail!("{self} is not an object store location");
+        };
+        let url = ObjectStoreUrl::parse(format!("s3://{bucket}"))?;
+        let store = ctx
+            .runtime_env()
+            .object_store(&url)
+            .with_context(|| format!("no object store registered for s3://{bucket}"))?;
+        Ok((store, ObjectPath::from(key.as_str())))
+    }
+
+    async fn head_size(
+        &self,
+        store: &Arc<dyn ObjectStore>,
+        key: &ObjectPath,
+    ) -> Result<Option<u64>> {
+        if key.as_ref().is_empty() {
+            return Ok(None);
+        }
+        match store.head(key).await {
+            Ok(meta) => Ok(Some(meta.size)),
+            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("reading {self}")),
+        }
+    }
+}
+
+impl fmt::Display for Location {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.url())
+    }
+}
+
+/// Every object strictly under `prefix/`, with its size. Walks one level at a
+/// time with delimiter listings, so `foo` never matches `foobar/...`.
+async fn list_under(
+    store: &Arc<dyn ObjectStore>,
+    prefix: &ObjectPath,
+) -> Result<Vec<(ObjectPath, u64)>> {
+    let mut objects = Vec::new();
+    let mut todo = vec![prefix.clone()];
+    while let Some(dir) = todo.pop() {
+        let listing = store
+            .list_with_delimiter(Some(&dir))
+            .await
+            .with_context(|| format!("listing {dir}"))?;
+        objects.extend(listing.objects.into_iter().map(|m| (m.location, m.size)));
+        todo.extend(listing.common_prefixes);
+    }
+    Ok(objects)
+}
+
+/// Register an S3 store for every bucket in `locations`, configured only from
+/// `AWS_*` environment variables (credentials never come from pqflow.toml).
+pub fn register_s3_stores<'a>(
+    ctx: &SessionContext,
+    locations: impl IntoIterator<Item = &'a Location>,
+) -> Result<()> {
+    let buckets: std::collections::BTreeSet<&str> =
+        locations.into_iter().filter_map(Location::bucket).collect();
+    for bucket in buckets {
+        let store = object_store::aws::AmazonS3Builder::from_env()
+            .with_bucket_name(bucket)
+            .build()
+            .with_context(|| {
+                format!("configuring S3 for bucket '{bucket}' from AWS_* variables")
+            })?;
+        let url = ObjectStoreUrl::parse(format!("s3://{bucket}"))?;
+        ctx.register_object_store(url.as_ref(), Arc::new(store));
+    }
+    Ok(())
+}

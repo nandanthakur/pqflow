@@ -6,11 +6,12 @@ Parquet sources → SQL models (`models/*.sql`) → one Parquet file per model.
 It is a learning and portfolio project. Keep it small, readable and fast to build.
 
 ## Layout
-- `pqflow.toml` — project config: `output_dir`, `[sources]` (table → parquet path), `[tests.<table>]` column checks, `[models.<name>]` settings (`partition_by`, `materialized`, `updated_at`). A legacy `[models].order` is ignored with a warning
+- `pqflow.toml` — project config: `output_dir`, `[sources]` (table → parquet path; both may be local or `s3://`), `[tests.<table>]` column checks, `[models.<name>]` settings (`partition_by`, `materialized`, `updated_at`). A legacy `[models].order` is ignored with a warning
 - `models/<name>.sql` — one SELECT per model; it can reference sources and other models by name. Optional `-- pqflow: key=value` header lines (`partition_by`, `materialized`, `updated_at`) set per-model settings
 - `src/main.rs` — clap CLI: `gen-data`, `run [--select]`, `query "<sql>"`, `dag`, `test`
 - `src/checks.rs` — compiles `not_null` / `unique` / `accepted_values` checks to SQL (quoted identifiers and literals), runs them, formats the report
 - `src/lib.rs` — exposes the modules to `tests/`; `load_project` loads config + DAG with settings applied
+- `src/location.rs` — `Location` (local path or `s3://bucket/key`): exists / size / remove through the bucket's object store; `register_s3_stores` builds S3 clients from `AWS_*` env vars only
 - `src/report.rs` — `ModelStats` (rows, bytes on disk, time) and the per-model / summary lines `run` prints
 - `src/settings.rs` — parses `-- pqflow:` model headers, merges them with `[models.<name>]` (a setting in both is an error) and resolves `Materialization` (table / incremental)
 - `src/dag.rs` — discovers `models/*.sql`, parses table references with sqlparser, topologically sorts, detects cycles; `Selector` + `Dag::select` for `--select`
@@ -18,6 +19,7 @@ It is a learning and portfolio project. Keep it small, readable and fast to buil
 - `src/runner.rs` — registers sources, runs models in DAG order, writes Parquet (one file, or a directory for `partition_by`/incremental; tables replace the previous output, incremental models append rows newer than the `updated_at` watermark unless `--full-refresh`), registers each output as a table, returns `ModelStats`; `explain` / `--explain` for physical plans; `render_dag` for `pqflow dag`. Its SessionContext disables DataFusion's list-files cache because outputs are re-read after being appended to
 - `src/gen.rs` — sample data built with DataFusion `COPY (...) TO ... STORED AS PARQUET`
 - `data/` — generated inputs (gitignored); `target/pqflow/` — model outputs
+- `docker-compose.yml` + `scripts/s3-test.sh` — local MinIO and the S3 integration tests (`tests/s3.rs`, `#[ignore]`d by default); CI builds MinIO from source in `.github/workflows/s3-tests.yml`
 
 ## Commands
 - Build: `cargo build` (the first build takes about 4 minutes because DataFusion is large; later builds are fast)
@@ -26,6 +28,7 @@ It is a learning and portfolio project. Keep it small, readable and fast to buil
 - Query: `cargo run -- query "SELECT * FROM top_customers LIMIT 10"`
 - Show the DAG: `cargo run -- dag`
 - Data tests: `cargo run -- test` (after `run`)
+- S3 tests: `docker compose up -d && scripts/s3-test.sh`
 - Before you call a task done: `cargo fmt && cargo clippy -- -D warnings && cargo test`
 
 ## Conventions
@@ -44,7 +47,7 @@ It is a learning and portfolio project. Keep it small, readable and fast to buil
 - [x] **M5 — Partitioned output.** A per-model `partition_by = ["country"]` writes Hive-style directories. Model files support a TOML header comment (`-- pqflow: partition_by=country`).
 - [x] **M6 — Incremental models.** `materialized = "incremental"` with an `updated_at` watermark; append only new rows.
 - [x] **M7 — Observability.** Row counts, output size and timings per model, plus `--explain` to print each model's physical plan.
-- [ ] **M8 — Object storage.** Read and write `s3://` paths through `object_store` (test against MinIO in docker-compose).
+- [x] **M8 — Object storage.** Read and write `s3://` paths through `object_store` (test against MinIO in docker-compose).
 - [ ] **Nice to have** — use DECIMAL for money columns (revenue currently prints float noise); run independent models in parallel; add a `--watch` mode.
 
 ## Software factory

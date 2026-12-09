@@ -1,13 +1,14 @@
 //! Per-model run statistics and how `pqflow run` prints them.
 
+use crate::location::Location;
 use anyhow::{Context, Result};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelStats {
     pub name: String,
-    pub path: PathBuf,
+    pub location: Location,
     /// Rows this run wrote.
     pub rows_written: u64,
     /// Rows in the output after an incremental append; `None` for a full build,
@@ -34,7 +35,7 @@ impl ModelStats {
             self.name,
             human_bytes(self.bytes),
             duration(self.elapsed),
-            self.path.display()
+            self.location
         )
     }
 }
