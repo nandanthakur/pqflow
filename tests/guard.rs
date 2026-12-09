@@ -1,0 +1,174 @@
+mod common;
+
+use common::{write_events, TempProject};
+use pqflow::load_project;
+use pqflow::location::Location;
+use pqflow::runner::{self, RunOptions};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+fn s3(bucket: &str, key: &str) -> Location {
+    Location::S3 {
+        bucket: bucket.into(),
+        key: key.into(),
+    }
+}
+
+fn local(path: &str) -> Location {
+    Location::Local(PathBuf::from(path))
+}
+
+/// A project with a source `events` at `data/events.parquet` and one model `m`.
+async fn project(output_dir: &str, source: &str) -> TempProject {
+    let project = TempProject::new();
+    project.write(
+        "pqflow.toml",
+        &format!("output_dir = \"{output_dir}\"\n[sources]\nevents = \"{source}\"\n"),
+    );
+    project.write("models/m.sql", "SELECT * FROM events");
+    write_events(&project, &[(1, 1, "SE"), (2, 2, "DK")]).await;
+    project
+}
+
+/// Every file under `dir` with its bytes, plus every directory.
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    fn walk(dir: &Path, out: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                out.insert(path.clone(), None);
+                walk(&path, out);
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                out.insert(path, Some(bytes));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, &mut out);
+    out
+}
+
+/// Runs the project and returns the refusal message, asserting that nothing in
+/// the project directory changed.
+async fn refused(project: &TempProject) -> String {
+    let before = snapshot(project.path());
+    let (cfg, dag) = load_project(project.path()).unwrap();
+    let err = runner::run_with(project.path(), &cfg, &dag, &RunOptions::default())
+        .await
+        .expect_err("run should be refused");
+    assert_eq!(snapshot(project.path()), before, "run changed files");
+    format!("{err:#}")
+}
+
+#[tokio::test]
+async fn refuses_output_dir_equal_to_a_source() {
+    let project = project("data/events.parquet", "data/events.parquet").await;
+    let message = refused(&project).await;
+    assert!(message.contains("source 'events'"), "{message}");
+    assert!(message.contains("data/events.parquet"), "{message}");
+    assert!(message.contains("change output_dir"), "{message}");
+}
+
+#[tokio::test]
+async fn refuses_output_dir_inside_a_source_directory() {
+    let project = project("data/out", "data").await;
+    let message = refused(&project).await;
+    assert!(message.contains("source 'events'"), "{message}");
+    assert!(message.contains("data/out"), "{message}");
+}
+
+#[tokio::test]
+async fn refuses_a_source_directory_inside_output_dir() {
+    for output_dir in [".", "data"] {
+        let project = project(output_dir, "data/events.parquet").await;
+        let message = refused(&project).await;
+        assert!(message.contains("source 'events'"), "{message}");
+        assert!(message.contains("output_dir"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn refuses_a_model_file_that_is_a_source() {
+    let project = project("out", "out/m.parquet").await;
+    let message = refused(&project).await;
+    assert!(message.contains("source 'events'"), "{message}");
+    assert!(message.contains("model 'm' output"), "{message}");
+    assert!(message.contains("out/m.parquet"), "{message}");
+}
+
+#[tokio::test]
+async fn refuses_a_model_directory_that_is_a_source() {
+    let project = project("out", "out/m").await;
+    let message = refused(&project).await;
+    assert!(message.contains("model 'm' output"), "{message}");
+    assert!(message.contains("out/m"), "{message}");
+}
+
+#[tokio::test]
+async fn refuses_a_model_staging_path_that_is_a_source() {
+    let project = project("out", "out/.m.staging").await;
+    let message = refused(&project).await;
+    assert!(message.contains("model 'm' staging"), "{message}");
+}
+
+#[tokio::test]
+async fn refuses_dotdot_spellings() {
+    let project = project("data/../data", "data/events.parquet").await;
+    let message = refused(&project).await;
+    assert!(message.contains("source 'events'"), "{message}");
+
+    let project = self::project("data", "data/../data/events.parquet").await;
+    refused(&project).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn refuses_a_symlink_to_the_source_directory() {
+    let project = project("alias/out", "data").await;
+    std::os::unix::fs::symlink(project.path().join("data"), project.path().join("alias")).unwrap();
+    let message = refused(&project).await;
+    assert!(message.contains("source 'events'"), "{message}");
+}
+
+#[tokio::test]
+async fn runs_when_outputs_are_apart_from_sources() {
+    let project = project("out", "data/events.parquet").await;
+    let (cfg, dag) = load_project(project.path()).unwrap();
+    runner::run_with(project.path(), &cfg, &dag, &RunOptions::default())
+        .await
+        .unwrap();
+    assert!(project.path().join("out/m.parquet").exists());
+}
+
+#[test]
+fn s3_keys_overlap_at_slash_boundaries_in_the_same_bucket() {
+    assert!(s3("b", "data").overlaps(&s3("b", "data")));
+    assert!(s3("b", "data").overlaps(&s3("b", "data/x")));
+    assert!(s3("b", "data/x").overlaps(&s3("b", "data")));
+    assert!(s3("b", "").overlaps(&s3("b", "data/x")));
+    assert!(s3("b", "data/x").overlaps(&s3("b", "")));
+    assert!(!s3("b", "data").overlaps(&s3("b", "data2")));
+    assert!(!s3("b", "data2").overlaps(&s3("b", "data")));
+    assert!(!s3("b1", "data").overlaps(&s3("b2", "data")));
+    assert!(!s3("b1", "").overlaps(&s3("b2", "")));
+}
+
+#[test]
+fn local_and_s3_never_overlap() {
+    assert!(!local("/data").overlaps(&s3("b", "")));
+    assert!(!s3("b", "data").overlaps(&local("/data")));
+}
+
+#[test]
+fn local_paths_overlap_by_ancestry_after_resolving_dotdot() {
+    let project = TempProject::new();
+    let root = project.path();
+    let loc = |rel: &str| Location::Local(root.join(rel));
+    assert!(loc("data").overlaps(&loc("data/x/y")));
+    assert!(loc("data/x/y").overlaps(&loc("data")));
+    assert!(loc("data/../data").overlaps(&loc("data/x")));
+    assert!(loc("a/../b").overlaps(&loc("b")));
+    assert!(!loc("data").overlaps(&loc("data2")));
+    assert!(!loc("a/../b").overlaps(&loc("a")));
+}
