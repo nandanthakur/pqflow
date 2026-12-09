@@ -17,14 +17,28 @@ pub struct ModelStats {
     /// Bytes on disk, summed over every file for directory outputs.
     pub bytes: u64,
     pub elapsed: Duration,
+    /// A view writes nothing; `location` is where a table would be written.
+    pub view: bool,
     /// `(rewritten, total)` partitions of a lookback model's incremental run;
     /// `None` for every other run.
     pub partitions: Option<(u64, u64)>,
 }
 
 impl ModelStats {
-    /// `✓ name   97,994 rows   1.9 MB   133ms  -> path`
+    /// `✓ name   97,994 rows   1.9 MB   133ms  -> path`, or `✓ name   view   133ms`
+    /// for a view.
     pub fn line(&self, name_width: usize) -> String {
+        if self.view {
+            return format!(
+                "✓ {:<name_width$}  {:>20}  {:>9}  {:>7}",
+                self.name,
+                "view",
+                "",
+                duration(self.elapsed)
+            )
+            .trim_end()
+            .to_string();
+        }
         let rows = match (self.partitions, self.total_rows) {
             (Some((rewrote, total)), _) => format!("rewrote {rewrote} of {total} partitions"),
             (None, Some(total)) => format!(
@@ -103,4 +117,36 @@ pub fn disk_size(path: &Path) -> Result<u64> {
         .with_context(|| format!("reading {}", path.display()))?
         .map(|entry| disk_size(&entry?.path()))
         .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stats(view: bool, rows: u64, bytes: u64) -> ModelStats {
+        ModelStats {
+            name: "v".into(),
+            location: Location::Local("out/v.parquet".into()),
+            rows_written: rows,
+            total_rows: None,
+            bytes,
+            elapsed: Duration::from_millis(12),
+            view,
+            partitions: None,
+        }
+    }
+
+    #[test]
+    fn view_line_has_no_rows_size_or_path() {
+        let line = stats(true, 0, 0).line(4);
+        assert!(line.starts_with("✓ v   "), "{line}");
+        assert!(line.contains("view") && line.ends_with("12ms"), "{line}");
+        assert!(!line.contains("rows") && !line.contains(" B") && !line.contains("->"));
+    }
+
+    #[test]
+    fn summary_counts_a_view_as_a_model() {
+        let all = [stats(false, 5, 2048), stats(true, 0, 0)];
+        assert!(summary(&all, Duration::from_secs(2)).starts_with("done: 2 models, 5 rows"));
+    }
 }

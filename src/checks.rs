@@ -91,7 +91,11 @@ pub async fn run(project: &Path, cfg: &Config, dag: &Dag) -> Result<Vec<Outcome>
 
     let ctx = context_with_models(project, cfg, dag).await?;
     for model in cfg.tests.keys().filter_map(|t| dag.get(t)) {
-        if !model_output(project, cfg, model)?.exists(&ctx).await? {
+        if !model.has_output() {
+            ctx.sql(&model.sql)
+                .await
+                .map_err(|e| anyhow::anyhow!("model '{}' does not plan: {e}", model.name))?;
+        } else if !model_output(project, cfg, model)?.exists(&ctx).await? {
             bail!(
                 "model '{}' has not been built; run `pqflow run` first",
                 model.name

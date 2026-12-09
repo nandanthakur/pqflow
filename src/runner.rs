@@ -16,7 +16,7 @@ use datafusion::functions_aggregate::string_agg::string_agg_udaf;
 use datafusion::logical_expr::ExprFunctionExt;
 use datafusion::physical_plan::displayable;
 use datafusion::prelude::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Instant;
 use tokio::task::JoinSet;
@@ -721,9 +721,36 @@ pub async fn run_with(
 
     let root = output_root(project, cfg)?;
     let mut stats = Vec::new();
+    // Unselected views that do not plan; an error only if a selected model reads one.
+    let mut broken_views = BTreeMap::new();
     for stage in dag.stages() {
         let mut to_build = Vec::new();
         for model in stage {
+            if is_selected(&model.name) {
+                if let Some((dep, e)) = model
+                    .deps
+                    .iter()
+                    .find_map(|d| broken_views.get(d).map(|e| (d, e)))
+                {
+                    bail!("model '{}' reads view '{dep}': {e:#}", model.name);
+                }
+            }
+            if !model.has_output() {
+                if !is_selected(&model.name) {
+                    if let Err(e) = register_view(&ctx, model).await {
+                        broken_views.insert(model.name.clone(), e);
+                    }
+                    continue;
+                }
+                if options.explain {
+                    let plan = explain_model(&ctx, model).await?;
+                    println!("── plan: {} ──\n{plan}", model.name);
+                }
+                let view_stats = build_view(&ctx, &root, model).await?;
+                println!("{}", view_stats.line(name_width));
+                stats.push(view_stats);
+                continue;
+            }
             let out = model_output(project, cfg, model)?;
             if is_selected(&model.name) {
                 if options.explain {
@@ -744,6 +771,40 @@ pub async fn run_with(
     stats.sort_by_key(|s| order(&s.name));
     println!("{}", summary(&stats, started.elapsed()));
     Ok(stats)
+}
+
+/// Plan a view's SQL and register it by name; it is read, not stored, so every
+/// query sees the current rows of its inputs.
+async fn register_view(ctx: &SessionContext, model: &Model) -> Result<()> {
+    let df = ctx
+        .sql(&model.sql)
+        .await
+        .with_context(|| format!("planning model '{}'", model.name))?;
+    ctx.register_table(model.name.as_str(), df.into_view())
+        .with_context(|| format!("registering view '{}'", model.name))?;
+    Ok(())
+}
+
+/// Register a view and remove what the model wrote before it became one.
+/// Nothing is removed if the view does not plan.
+async fn build_view(ctx: &SessionContext, root: &Location, model: &Model) -> Result<ModelStats> {
+    let t = Instant::now();
+    register_view(ctx, model).await?;
+    let name = &model.name;
+    staging_output(root, name).remove(ctx).await?;
+    root.join(name).remove(ctx).await?;
+    let file = root.join(&format!("{name}.parquet"));
+    file.remove(ctx).await?;
+    Ok(ModelStats {
+        name: name.clone(),
+        location: file,
+        rows_written: 0,
+        total_rows: None,
+        bytes: 0,
+        elapsed: t.elapsed(),
+        view: true,
+        partitions: None,
+    })
 }
 
 /// Build one stage's models, at most `options.max_jobs()` at a time, and
@@ -828,6 +889,7 @@ async fn build_model(
         total_rows,
         bytes: out.size(ctx).await?,
         elapsed: t.elapsed(),
+        view: false,
         partitions: partitions_rewritten,
     };
     Ok((model, model_stats))
@@ -883,10 +945,11 @@ async fn check_upstream_built(
 ) -> Result<()> {
     for model in dag.models().iter().filter(|m| is_selected(&m.name)) {
         for dep in model.deps.iter().filter(|d| !is_selected(d)) {
-            let built = match dag.get(dep) {
-                Some(d) => model_output(project, cfg, d)?.exists(ctx).await?,
-                None => false,
-            };
+            let mut built = dag.get(dep).is_some();
+            // A view is built when every table behind it is.
+            for table in tables_behind(dag, dep).filter(|t| !is_selected(&t.name)) {
+                built &= model_output(project, cfg, table)?.exists(ctx).await?;
+            }
             if !built {
                 bail!(
                     "model '{}' reads '{dep}', which is not selected and has not been built; \
@@ -900,18 +963,42 @@ async fn check_upstream_built(
     Ok(())
 }
 
+/// The models with an output that `name` reads: itself, or for a view the
+/// tables and incremental models behind it, through other views.
+fn tables_behind<'a>(dag: &'a Dag, name: &str) -> impl Iterator<Item = &'a Model> {
+    let mut found = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![name.to_string()];
+    while let Some(next) = todo.pop() {
+        let Some(model) = dag.get(&next).filter(|_| seen.insert(next.clone())) else {
+            continue;
+        };
+        if model.has_output() {
+            found.push(model);
+        } else {
+            todo.extend(model.deps.iter().cloned());
+        }
+    }
+    found.into_iter()
+}
+
 /// A context with every source and every model output built so far.
-pub(crate) async fn context_with_models(
+pub async fn context_with_models(
     project: &Path,
     cfg: &Config,
     dag: &Dag,
 ) -> Result<SessionContext> {
     let ctx = context(project, cfg).await?;
-    for model in dag.models() {
+    for model in dag.models().iter().filter(|m| m.has_output()) {
         let out = model_output(project, cfg, model)?;
         if out.exists(&ctx).await? {
             register_model(&ctx, model, &out).await?;
         }
+    }
+    // A view that does not plan (an input is not built) stays unregistered, so
+    // queries that do not name it still work.
+    for model in dag.models().iter().filter(|m| !m.has_output()) {
+        let _ = register_view(&ctx, model).await;
     }
     Ok(ctx)
 }
