@@ -585,3 +585,40 @@ async fn empty_unpartitioned_target_output_is_still_readable() {
     assert_eq!(parquet_files(&project.path().join("out/m")).len(), 1);
     assert_eq!(rows_in(&project.path().join("out/d.parquet")).await, 0);
 }
+
+#[tokio::test]
+async fn compacting_an_empty_output_keeps_its_files() {
+    let header = format!("{INCREMENTAL}-- pqflow: target_rows_per_file=10\n");
+    let project = project(
+        &[
+            (
+                "m",
+                format!("{header}SELECT id, ts FROM src WHERE id < 100"),
+            ),
+            ("d", "SELECT id FROM m".to_string()),
+        ],
+        &[(1, 1, SE)],
+    )
+    .await;
+    run(&project).await.unwrap();
+    let empty = "SELECT id, ts FROM src WHERE id > 100";
+    project.write("models/m.sql", &format!("{header}{empty}"));
+    let (cfg, dag) = load_project(project.path()).unwrap();
+    let options = RunOptions {
+        full_refresh: true,
+        ..RunOptions::default()
+    };
+    runner::run_with(project.path(), &cfg, &dag, &options)
+        .await
+        .unwrap();
+    let out = project.path().join("out/m");
+    let before = listing(&out);
+    project.write("models/m.sql", &format!("{INCREMENTAL}{empty}"));
+
+    let outcomes = compact_models(&project, Some("m")).await.unwrap();
+
+    assert!(matches!(outcomes[0], Outcome::Skipped { .. }));
+    assert_eq!(listing(&out), before);
+    run(&project).await.unwrap();
+    assert_eq!(rows_in(&project.path().join("out/d.parquet")).await, 0);
+}

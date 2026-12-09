@@ -111,6 +111,10 @@ async fn compact_model(
             Err(c) => e.context(format!("and could not remove {staging}: {c:#}")),
         });
     }
+    // Nothing is staged when there are no rows; the old files stay as they are.
+    if !staging.exists(ctx).await? {
+        return Ok(skipped("no rows"));
+    }
     swap_in(ctx, root, model, &staging, out)
         .await
         .with_context(|| format!("replacing the output of model '{name}'"))?;
