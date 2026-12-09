@@ -189,7 +189,17 @@ This is append-only, like dbt's basic incremental mode:
 - a changed row with a newer `updated_at` is appended again, not updated in place;
 - rows whose `updated_at` equals the current maximum, or is NULL, aren't picked up;
 - existing files are never rewritten, so after changing a model's SQL or columns run
-  `pqflow run --full-refresh`.
+  `pqflow run --full-refresh`. An append checks that the new rows have the same column
+  names and types as the existing output (order and nullability don't matter) and
+  fails before writing anything, naming the column, if they don't.
+
+### Output safety
+A model is written to `<output_dir>/.<name>.staging` first and moved into place only
+after the write succeeds, so a model that fails (a bad cast, say) keeps its previous
+output, and a failed append adds no files. Leftover staging from an interrupted run is
+removed the next time that model runs. On `s3://` the move is copy-then-delete: a single
+file is replaced in one put, but a directory output (partitioned or incremental) is not
+swapped atomically, so a crash in the middle can leave a mix of old and new files.
 
 ### Run stats and query plans
 Each model line shows the rows this run wrote (`+146 of 1,146 rows` for an incremental
