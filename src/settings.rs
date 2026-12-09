@@ -1,6 +1,6 @@
 //! Per-model settings from a `-- pqflow: key=value` header in the model file.
 
-use crate::config::ModelSettings;
+use crate::config::{Materialized, ModelSettings};
 use anyhow::{bail, Context, Result};
 
 const PREFIX: &str = "pqflow:";
@@ -22,14 +22,35 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
         let (key, value) = setting
             .split_once('=')
             .with_context(|| format!("header line '{line}' is not key=value"))?;
-        match key.trim() {
+        let (key, value) = (key.trim(), value.trim());
+        let twice = || anyhow::anyhow!("{key} is set twice in the header");
+        match key {
             "partition_by" => {
                 if settings.partition_by.is_some() {
-                    bail!("partition_by is set twice in the header");
+                    return Err(twice());
                 }
-                settings.partition_by = Some(parse_list(value.trim())?);
+                settings.partition_by = Some(parse_list(value)?);
             }
-            other => bail!("unknown setting '{other}' in header (expected partition_by)"),
+            "materialized" => {
+                if settings.materialized.is_some() {
+                    return Err(twice());
+                }
+                settings.materialized = Some(match parse_string(value)?.as_str() {
+                    "table" => Materialized::Table,
+                    "incremental" => Materialized::Incremental,
+                    other => bail!("materialized must be table or incremental, got '{other}'"),
+                });
+            }
+            "updated_at" => {
+                if settings.updated_at.is_some() {
+                    return Err(twice());
+                }
+                settings.updated_at = Some(parse_string(value)?);
+            }
+            other => bail!(
+                "unknown setting '{other}' in header \
+                 (expected partition_by, materialized or updated_at)"
+            ),
         }
     }
     Ok(settings)
@@ -58,4 +79,75 @@ fn parse_list(value: &str) -> Result<Vec<String>> {
         bail!("partition_by '{value}' has an empty column name");
     }
     Ok(items)
+}
+
+/// `name` or `"name"`.
+fn parse_string(value: &str) -> Result<String> {
+    let text = if value.starts_with('"') {
+        let mut table: toml::Table = toml::from_str(&format!("v = {value}"))
+            .with_context(|| format!("'{value}' is not a TOML string"))?;
+        match table.remove("v") {
+            Some(toml::Value::String(s)) => s,
+            _ => bail!("'{value}' is not a string"),
+        }
+    } else {
+        value.to_string()
+    };
+    if text.is_empty() {
+        bail!("empty value");
+    }
+    Ok(text)
+}
+
+/// How a model's output is built.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Materialization {
+    /// Rebuilt from scratch every run.
+    #[default]
+    Table,
+    /// Appends rows whose `updated_at` is newer than the output's maximum.
+    Incremental { updated_at: String },
+}
+
+/// Combine a model's header and `[models.<name>]` settings. A setting given
+/// in both places is an error, so neither silently wins.
+pub fn merge(name: &str, header: &ModelSettings, config: &ModelSettings) -> Result<ModelSettings> {
+    fn pick<T: Clone>(name: &str, field: &str, a: &Option<T>, b: &Option<T>) -> Result<Option<T>> {
+        match (a, b) {
+            (Some(_), Some(_)) => bail!(
+                "model '{name}' sets {field} in both its header and [models.{name}]; keep one"
+            ),
+            (a, b) => Ok(a.clone().or_else(|| b.clone())),
+        }
+    }
+    Ok(ModelSettings {
+        partition_by: pick(
+            name,
+            "partition_by",
+            &header.partition_by,
+            &config.partition_by,
+        )?,
+        materialized: pick(
+            name,
+            "materialized",
+            &header.materialized,
+            &config.materialized,
+        )?,
+        updated_at: pick(name, "updated_at", &header.updated_at, &config.updated_at)?,
+    })
+}
+
+pub fn materialization(name: &str, settings: &ModelSettings) -> Result<Materialization> {
+    match (settings.materialized, &settings.updated_at) {
+        (Some(Materialized::Incremental), Some(col)) => Ok(Materialization::Incremental {
+            updated_at: col.clone(),
+        }),
+        (Some(Materialized::Incremental), None) => {
+            bail!("model '{name}' is incremental but sets no updated_at column")
+        }
+        (_, Some(_)) => {
+            bail!("model '{name}' sets updated_at but is not materialized = incremental")
+        }
+        (_, None) => Ok(Materialization::Table),
+    }
 }

@@ -16,6 +16,7 @@ cargo run -- gen-data           # 100k orders + 1k customers as Parquet
 cargo run -- dag                # shows run order and what each model reads
 cargo run -- run                # runs every model in dependency order
 cargo run -- run -s stg_orders+  # one model and everything downstream of it
+cargo run -- run --full-refresh  # rebuild incremental models from scratch
 cargo run -- test               # column checks from [tests.*] in pqflow.toml
 cargo run -- query "SELECT country, SUM(revenue) FROM customer_revenue GROUP BY 1"
 ```
@@ -76,3 +77,23 @@ Setting it in both places is an error. Each run replaces the model's previous ou
 stale partitions don't linger. Downstream models, `query` and `test` read the directory as
 one table; partition columns come back from the directory names, so they're read as text
 and appear last.
+
+## Incremental models
+An incremental model appends only new rows instead of rebuilding:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=ts
+SELECT id, ts, country FROM events
+```
+
+(or `materialized = "incremental"` and `updated_at = "ts"` under `[models.<name>]`). The
+first run builds everything into `<output_dir>/<name>/`. Later runs find the newest `ts`
+already written and append only rows with a strictly greater `ts`, as a new file in that
+directory. It combines with `partition_by`.
+
+This is append-only, like dbt's basic incremental mode:
+- a changed row with a newer `updated_at` is appended again, not merged in place;
+- rows whose `updated_at` equals the current maximum, or is NULL, are not picked up;
+- existing files are never rewritten, so after changing the model's SQL or columns run
+  `pqflow run --full-refresh` to rebuild incremental models from scratch.

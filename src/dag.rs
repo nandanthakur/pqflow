@@ -2,7 +2,7 @@
 //! are the other models its SQL reads, and models run in topological order.
 
 use crate::config::ModelSettings;
-use crate::settings::parse_header;
+use crate::settings::{materialization, merge, parse_header, Materialization};
 use anyhow::{bail, Context, Result};
 use datafusion::sql::sqlparser::ast::{ObjectName, ObjectNamePart, Query, Visit, Visitor};
 use datafusion::sql::sqlparser::dialect::GenericDialect;
@@ -22,6 +22,27 @@ pub struct Model {
     pub sources: Vec<String>,
     /// Hive partition columns; empty means a single Parquet file.
     pub partition_by: Vec<String>,
+    pub materialization: Materialization,
+    /// Settings from the model's `-- pqflow:` header, kept so config
+    /// settings can be merged in later.
+    header: ModelSettings,
+}
+
+impl Model {
+    /// Partitioned and incremental models write a directory, not one file.
+    pub fn writes_directory(&self) -> bool {
+        !self.partition_by.is_empty() || self.materialization != Materialization::Table
+    }
+
+    fn resolve(self, config: &ModelSettings) -> Result<Self> {
+        let settings = merge(&self.name, &self.header, config)?;
+        let materialization = materialization(&self.name, &settings)?;
+        Ok(Self {
+            partition_by: settings.partition_by.unwrap_or_default(),
+            materialization,
+            ..self
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -63,11 +84,11 @@ impl Dag {
             let refs = table_refs(&text).with_context(|| format!("parsing model '{name}'"))?;
             let header = parse_header(&text)
                 .with_context(|| format!("reading the header of model '{name}'"))?;
-            nodes.insert(name, (text, refs, header.partition_by.unwrap_or_default()));
+            nodes.insert(name, (text, refs, header));
         }
 
         let mut models = BTreeMap::new();
-        for (name, (text, refs, partition_by)) in nodes.iter() {
+        for (name, (text, refs, header)) in nodes.iter() {
             let deps = refs
                 .iter()
                 .filter(|r| nodes.contains_key(*r))
@@ -78,16 +99,17 @@ impl Dag {
                 .filter(|r| sources.contains(*r))
                 .cloned()
                 .collect();
-            models.insert(
-                name.clone(),
-                Model {
-                    name: name.clone(),
-                    sql: text.clone(),
-                    deps,
-                    sources: srcs,
-                    partition_by: partition_by.clone(),
-                },
-            );
+            let model = Model {
+                name: name.clone(),
+                sql: text.clone(),
+                deps,
+                sources: srcs,
+                partition_by: Vec::new(),
+                materialization: Materialization::Table,
+                header: header.clone(),
+            }
+            .resolve(&ModelSettings::default())?;
+            models.insert(name.clone(), model);
         }
         Ok(Self {
             models: topo_sort(models)?,
@@ -103,17 +125,10 @@ impl Dag {
         let models = self
             .models
             .into_iter()
-            .map(
-                |m| match settings.get(&m.name).and_then(|s| s.partition_by.clone()) {
-                    None => Ok(m),
-                    Some(_) if !m.partition_by.is_empty() => bail!(
-                        "model '{}' sets partition_by in both its header and [models.{}]; keep one",
-                        m.name,
-                        m.name
-                    ),
-                    Some(partition_by) => Ok(Model { partition_by, ..m }),
-                },
-            )
+            .map(|m| match settings.get(&m.name) {
+                Some(config) => m.resolve(config),
+                None => Ok(m),
+            })
             .collect::<Result<_>>()?;
         Ok(Self { models })
     }

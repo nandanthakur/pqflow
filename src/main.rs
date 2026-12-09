@@ -30,6 +30,9 @@ enum Cmd {
         /// Models outside the selection are not rebuilt; their existing outputs are read.
         #[arg(short, long, value_name = "SELECTOR")]
         select: Option<Selector>,
+        /// Rebuild incremental models from scratch instead of appending new rows
+        #[arg(long)]
+        full_refresh: bool,
     },
     /// Run an ad-hoc SQL query against sources + built models and print the result
     Query { sql: String },
@@ -45,10 +48,17 @@ async fn main() -> Result<()> {
     let project = cli.project.as_path();
     match cli.cmd {
         Cmd::GenData { orders, customers } => gen::generate(project, orders, customers).await,
-        Cmd::Run { select } => {
+        Cmd::Run {
+            select,
+            full_refresh,
+        } => {
             let (cfg, dag) = load_project(project)?;
             let selected = select.map(|s| dag.select(&s)).transpose()?;
-            runner::run(project, &cfg, &dag, selected.as_ref()).await
+            let options = runner::RunOptions {
+                selected: selected.as_ref(),
+                full_refresh,
+            };
+            runner::run_with(project, &cfg, &dag, &options).await
         }
         Cmd::Query { sql } => {
             let (cfg, dag) = load_project(project)?;

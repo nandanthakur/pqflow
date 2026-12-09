@@ -44,6 +44,19 @@ pub struct ModelSettings {
     /// Write Hive-style `<col>=<value>/` directories instead of one file.
     #[serde(default)]
     pub partition_by: Option<Vec<String>>,
+    /// `table` (default) rebuilds every run; `incremental` appends new rows.
+    #[serde(default)]
+    pub materialized: Option<Materialized>,
+    /// Watermark column for incremental models.
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Materialized {
+    Table,
+    Incremental,
 }
 
 fn default_output_dir() -> String {
