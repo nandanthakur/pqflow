@@ -1307,6 +1307,7 @@ fn name_limit(e: anyhow::Error, model: &Model, run_limit: Option<&MemoryLimit>) 
             model.name,
             limit.text
         ),
+        // No limit anywhere: not a limit failure, so leave the error alone.
         (None, None) => e,
     }
 }

@@ -34,7 +34,12 @@ fn load_err(project: &TempProject) -> String {
 
 async fn run(project: &TempProject) -> anyhow::Result<()> {
     let (cfg, dag) = load_project(project.path())?;
-    runner::run_with(project.path(), &cfg, &dag, &RunOptions::default()).await?;
+    // Two jobs, so models in one stage start together on any machine.
+    let options = RunOptions {
+        jobs: 2,
+        ..RunOptions::default()
+    };
+    runner::run_with(project.path(), &cfg, &dag, &options).await?;
     Ok(())
 }
 
@@ -251,4 +256,40 @@ async fn a_failed_limit_keeps_the_previous_output() {
         .unwrap_err();
     assert!(format!("{err:#}").contains("exceeded its memory_limit of 1MB"));
     assert_eq!(std::fs::read(&out).unwrap(), before);
+}
+
+#[tokio::test]
+async fn a_limited_model_reads_an_upstream_output() {
+    let p = project(
+        "",
+        "[models.down]
+memory_limit = \"1MB\"\n",
+    );
+    write_big_events(&p, 1000).await;
+    p.write("models/up.sql", "SELECT id FROM events WHERE id <= 10");
+    p.write("models/down.sql", "SELECT COUNT(*) AS n FROM up");
+    run(&p).await.unwrap();
+    assert_eq!(
+        summary_of_count(&p.path().join("target/pqflow/down.parquet")).await,
+        10
+    );
+}
+
+async fn summary_of_count(path: &Path) -> i64 {
+    let ctx = SessionContext::new();
+    ctx.register_parquet("t", path.to_str().unwrap(), ParquetReadOptions::default())
+        .await
+        .unwrap();
+    let batches = ctx
+        .sql("SELECT n FROM t")
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 1);
+    datafusion::arrow::array::AsArray::as_primitive::<datafusion::arrow::datatypes::Int64Type>(
+        batches[0].column(0),
+    )
+    .value(0)
 }
