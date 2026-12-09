@@ -51,6 +51,9 @@ pub struct ModelSettings {
     /// Watermark column for incremental models.
     #[serde(default)]
     pub updated_at: Option<String>,
+    /// `"N days"`: rebuild the newest N days of date partitions on every run.
+    #[serde(default)]
+    pub lookback: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

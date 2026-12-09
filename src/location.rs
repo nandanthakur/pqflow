@@ -102,6 +102,44 @@ impl Location {
         }
     }
 
+    /// Every file/object under this directory/prefix, recursively; empty when
+    /// there is none.
+    pub async fn files(&self, ctx: &SessionContext) -> Result<Vec<Self>> {
+        match self {
+            Self::Local(path) => {
+                let mut files = Vec::new();
+                let mut todo = vec![path.clone()];
+                while let Some(dir) = todo.pop() {
+                    if !dir.is_dir() {
+                        continue;
+                    }
+                    let entries = std::fs::read_dir(&dir)
+                        .with_context(|| format!("reading {}", dir.display()))?;
+                    for entry in entries {
+                        let path = entry?.path();
+                        if path.is_dir() {
+                            todo.push(path);
+                        } else {
+                            files.push(Self::Local(path));
+                        }
+                    }
+                }
+                Ok(files)
+            }
+            Self::S3 { bucket, .. } => {
+                let (store, key) = self.store(ctx)?;
+                Ok(list_under(&store, &key)
+                    .await?
+                    .into_iter()
+                    .map(|(object, _)| Self::S3 {
+                        bucket: bucket.clone(),
+                        key: object.to_string(),
+                    })
+                    .collect())
+            }
+        }
+    }
+
     /// Delete the file/object here and everything under it as a directory/prefix.
     pub async fn remove(&self, ctx: &SessionContext) -> Result<()> {
         match self {

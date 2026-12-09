@@ -1,3 +1,4 @@
+use crate::checks::quote_ident;
 use crate::config::Config;
 use crate::dag::{Dag, Model};
 use crate::location::{register_s3_stores, Location};
@@ -5,12 +6,14 @@ use crate::report::{summary, ModelStats};
 use crate::settings::Materialization;
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::array::{AsArray, RecordBatch};
-use datafusion::arrow::datatypes::{DataType, UInt64Type};
+use datafusion::arrow::datatypes::{DataType, Date32Type, UInt64Type};
 use datafusion::common::ScalarValue;
 use datafusion::dataframe::DataFrameWriteOptions;
 use datafusion::execution::cache::cache_manager::CacheManagerConfig;
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
-use datafusion::functions_aggregate::expr_fn::max;
+use datafusion::functions_aggregate::expr_fn::{count, max};
+use datafusion::functions_aggregate::string_agg::string_agg_udaf;
+use datafusion::logical_expr::ExprFunctionExt;
 use datafusion::physical_plan::displayable;
 use datafusion::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -102,6 +105,12 @@ async fn swap_in(
 enum Written {
     Rebuilt(u64),
     Appended(u64),
+    /// A lookback run: rows written, partitions changed, partitions in the output.
+    Rewrote {
+        rows: u64,
+        rewrote: u64,
+        partitions: u64,
+    },
 }
 
 async fn write_model(
@@ -123,7 +132,11 @@ async fn write_model(
 
     let append = matches!(model.materialization, Materialization::Incremental { .. })
         && !full_refresh
-        && out.exists(ctx).await?;
+        && has_data(ctx, out).await?;
+    if let (true, Some(days)) = (append, model.lookback_days) {
+        check_append_schema(ctx, model, out, &df).await?;
+        return rewrite_window(ctx, model, df, out, &staging, days).await;
+    }
     let df = match &model.materialization {
         Materialization::Incremental { updated_at } if append => {
             let newest = max_value(ctx, model, out, updated_at).await?;
@@ -138,7 +151,12 @@ async fn write_model(
             check_append_schema(ctx, model, out, &df).await?;
             df.filter(filter)?
         }
-        _ => df,
+        _ => {
+            if model.lookback_days.is_some() {
+                check_no_null_days(&df, model).await?;
+            }
+            df
+        }
     };
 
     let options = if model.partition_by.is_empty() {
@@ -197,6 +215,24 @@ fn check_columns(model: &Model, df: &DataFrame) -> Result<()> {
             );
         }
     }
+    if model.lookback_days.is_some() {
+        let [column] = model.partition_by.as_slice() else {
+            bail!(
+                "model '{}' sets lookback, which needs exactly one partition_by column, got {}",
+                model.name,
+                model.partition_by.len()
+            );
+        };
+        let field = df.schema().field_with_unqualified_name(column)?;
+        if field.data_type() != &DataType::Date32 {
+            bail!(
+                "model '{}' sets lookback, but partition column '{column}' is {}, not a date \
+                 (Date32)",
+                model.name,
+                field.data_type()
+            );
+        }
+    }
     Ok(())
 }
 
@@ -218,6 +254,231 @@ async fn max_value(
         Some(batch) if batch.num_rows() > 0 => Ok(ScalarValue::try_from_array(batch.column(0), 0)?),
         _ => Ok(ScalarValue::Null),
     }
+}
+
+/// A date partition value: days since the epoch, as in Arrow's `Date32`.
+type Day = i32;
+
+/// What a lookback run did to one partition.
+enum Partition {
+    Kept,
+    Removed,
+    Replaced(u64),
+}
+
+/// The SELECT's rows inside a lookback window, computed once, and the
+/// partitions of the output before the run.
+struct Window<'a> {
+    ctx: &'a SessionContext,
+    model: &'a Model,
+    out: &'a Location,
+    staging: &'a Location,
+    /// The SELECT's rows dated inside the window (and any with a NULL date).
+    rows: DataFrame,
+    existing: BTreeSet<Day>,
+    produced: BTreeSet<Day>,
+}
+
+/// A lookback run: run the SELECT once, then for every date partition from
+/// `newest - days` on replace the ones whose row count or content hash
+/// changed. Older partitions and rows are left alone.
+async fn rewrite_window(
+    ctx: &SessionContext,
+    model: &Model,
+    df: DataFrame,
+    out: &Location,
+    staging: &Location,
+    days: u32,
+) -> Result<Written> {
+    let name = &model.name;
+    let column = &model.partition_by[0];
+    // The partition column reads back as text; cast it to compare dates.
+    let mut existing = distinct_days(
+        ctx.read_parquet(output_url(model, out), read_options(model))
+            .await?
+            .select(vec![cast(ident(column), DataType::Date32)])?,
+    )
+    .await
+    .with_context(|| format!("reading the partitions of model '{name}'"))?;
+    let start = existing
+        .last()
+        .map_or(Day::MIN, |newest| newest.saturating_sub(days as Day));
+    let in_window = ident(column).gt_eq(lit(ScalarValue::Date32(Some(start))));
+    let rows = df
+        .filter(in_window.or(ident(column).is_null()))?
+        .cache()
+        .await
+        .with_context(|| format!("running model '{name}'"))?;
+    check_no_null_days(&rows, model).await?;
+    let produced = distinct_days(rows.clone().select(vec![ident(column)])?).await?;
+
+    let window_days: BTreeSet<Day> = existing
+        .iter()
+        .filter(|day| **day >= start)
+        .chain(&produced)
+        .copied()
+        .collect();
+    let window = Window {
+        ctx,
+        model,
+        out,
+        staging,
+        rows,
+        existing: existing.clone(),
+        produced,
+    };
+    let (mut rows_written, mut rewrote) = (0, 0);
+    for day in window_days {
+        let partition = window.rewrite_partition(day).await.with_context(|| {
+            format!(
+                "rewriting partition {column}={} of model '{name}'",
+                day_text(day)
+            )
+        })?;
+        match partition {
+            Partition::Kept => {}
+            Partition::Removed => {
+                existing.remove(&day);
+                rewrote += 1;
+            }
+            Partition::Replaced(written) => {
+                existing.insert(day);
+                rows_written += written;
+                rewrote += 1;
+            }
+        }
+    }
+    Ok(Written::Rewrote {
+        rows: rows_written,
+        rewrote,
+        partitions: existing.len() as u64,
+    })
+}
+
+impl Window<'_> {
+    /// Replace one partition with the SELECT's rows for that day. The new
+    /// files are staged and moved in before the old ones are deleted, so a
+    /// failed write leaves the old partition as it was.
+    async fn rewrite_partition(&self, day: Day) -> Result<Partition> {
+        let (ctx, model, out) = (self.ctx, self.model, self.out);
+        let column = &model.partition_by[0];
+        let dir = out.join(&format!("{column}={}", day_text(day)));
+        if !self.produced.contains(&day) {
+            dir.remove(ctx).await?;
+            return Ok(Partition::Removed);
+        }
+        let rows = self
+            .rows
+            .clone()
+            .filter(ident(column).eq(lit(ScalarValue::Date32(Some(day)))))?;
+        if self.existing.contains(&day) {
+            let new = fingerprint(rows.clone().drop_columns(&[column])?).await?;
+            let old = ctx
+                .read_parquet(format!("{}/", dir.url()), ParquetReadOptions::default())
+                .await?;
+            if new == fingerprint(old).await? {
+                return Ok(Partition::Kept);
+            }
+        }
+
+        let old_files = dir.files(ctx).await?;
+        let options = DataFrameWriteOptions::new().with_partition_by(vec![column.clone()]);
+        let staged = async {
+            let result = rows
+                .write_parquet(&output_url(model, self.staging), options, None)
+                .await?;
+            self.staging.move_into(ctx, out).await?;
+            Ok::<_, anyhow::Error>(written_rows(&result))
+        }
+        .await;
+        let written = match staged {
+            Ok(written) => written,
+            Err(e) => {
+                return Err(match self.staging.remove(ctx).await {
+                    Ok(()) => e,
+                    Err(c) => e.context(format!("and could not remove {}: {c:#}", self.staging)),
+                })
+            }
+        };
+        for file in &old_files {
+            file.remove(ctx).await?;
+        }
+        Ok(Partition::Replaced(written))
+    }
+}
+
+/// A lookback model's partition column must be a date in every row.
+async fn check_no_null_days(df: &DataFrame, model: &Model) -> Result<()> {
+    let (name, column) = (&model.name, &model.partition_by[0]);
+    let nulls = df
+        .clone()
+        .filter(ident(column).is_null())?
+        .limit(0, Some(1))?
+        .count()
+        .await
+        .with_context(|| format!("reading the {column} values of model '{name}'"))?;
+    if nulls > 0 {
+        bail!("model '{name}' produced a NULL {column}, but lookback needs a date in every row");
+    }
+    Ok(())
+}
+
+/// The distinct non-NULL dates in a single date column.
+async fn distinct_days(df: DataFrame) -> Result<BTreeSet<Day>> {
+    let mut days = BTreeSet::new();
+    for batch in df.distinct()?.collect().await? {
+        days.extend(
+            batch
+                .column(0)
+                .as_primitive::<Date32Type>()
+                .iter()
+                .flatten(),
+        );
+    }
+    Ok(days)
+}
+
+/// `2026-01-31`, the text of a partition directory name.
+fn day_text(day: Day) -> String {
+    Date32Type::to_naive_date_opt(day).map_or_else(|| day.to_string(), |d| d.to_string())
+}
+
+/// Row count and an order-independent content hash of every column: the
+/// sorted per-row hashes, hashed again. The same query over new rows and an
+/// existing partition gives equal values only when the rows are the same.
+async fn fingerprint(df: DataFrame) -> Result<Vec<ScalarValue>> {
+    // Each value is length-prefixed and NULL is its own marker, so no two
+    // different rows give the same text.
+    // In column-name order, so a SELECT that only reorders columns matches
+    // the existing partition, which reads them back in its written order.
+    let mut names: Vec<&String> = df.schema().fields().iter().map(|f| f.name()).collect();
+    names.sort();
+    let pieces: Vec<String> = names
+        .into_iter()
+        .map(|name| {
+            let text = format!("CAST({} AS VARCHAR)", quote_ident(name));
+            format!(
+                "CASE WHEN {text} IS NULL THEN '~' ELSE CONCAT(LENGTH({text}), ':', {text}) END"
+            )
+        })
+        .collect();
+    let row = df.parse_sql_expr(&format!("MD5(CONCAT('', {}))", pieces.join(", ")))?;
+    let hashes = string_agg_udaf()
+        .call(vec![row.clone(), lit(",")])
+        .order_by(vec![row.sort(true, true)])
+        .build()?;
+    let batches = df
+        .aggregate(vec![], vec![count(lit(1)).alias("n"), hashes.alias("h")])?
+        .select_exprs(&["n", "MD5(h)"])?
+        .collect()
+        .await?;
+    let batch = batches
+        .iter()
+        .find(|b| b.num_rows() > 0)
+        .context("the fingerprint query returned no row")?;
+    (0..batch.num_columns())
+        .map(|i| Ok(ScalarValue::try_from_array(batch.column(i), 0)?))
+        .collect()
 }
 
 /// An append must not change the output's columns: names and types must match
@@ -314,8 +575,13 @@ fn read_options(model: &Model) -> ParquetReadOptions<'static> {
 }
 
 /// Make a model's output queryable by name. Partition columns come back from
-/// the directory names, so they are read as text.
+/// the directory names, so they are read as text. An output directory with no
+/// files (every partition removed by a lookback run) has no schema to read, so
+/// it is not registered and models reading it fail as if it were unbuilt.
 async fn register_model(ctx: &SessionContext, model: &Model, out: &Location) -> Result<()> {
+    if model.writes_directory() && !has_data(ctx, out).await? {
+        return Ok(());
+    }
     ctx.register_parquet(
         model.name.as_str(),
         &output_url(model, out),
@@ -469,6 +735,7 @@ async fn build_view(ctx: &SessionContext, root: &Location, model: &Model) -> Res
         bytes: 0,
         elapsed: t.elapsed(),
         view: true,
+        partitions: None,
     })
 }
 
@@ -526,9 +793,23 @@ async fn build_model(
 ) -> Result<(Model, ModelStats)> {
     let t = Instant::now();
     let written = write_model(ctx, root, &model, &out, full_refresh).await?;
+    let mut partitions_rewritten = None;
     let (rows_written, total_rows) = match written {
         Written::Rebuilt(rows) => (rows, None),
         Written::Appended(rows) => (rows, Some(count_rows(ctx, &model, &out).await?)),
+        Written::Rewrote {
+            rows,
+            rewrote,
+            partitions,
+        } => {
+            partitions_rewritten = Some((rewrote, partitions));
+            // Reading an output with no files is an error.
+            let total = match partitions {
+                0 => 0,
+                _ => count_rows(ctx, &model, &out).await?,
+            };
+            (rows, Some(total))
+        }
     };
     if !out.exists(ctx).await? {
         bail!("model '{}' produced no output", model.name);
@@ -541,8 +822,15 @@ async fn build_model(
         bytes: out.size(ctx).await?,
         elapsed: t.elapsed(),
         view: false,
+        partitions: partitions_rewritten,
     };
     Ok((model, model_stats))
+}
+
+/// True if the output directory holds at least one file; an empty one (left
+/// by a lookback run that removed every partition) counts as no output.
+async fn has_data(ctx: &SessionContext, out: &Location) -> Result<bool> {
+    Ok(!out.files(ctx).await?.is_empty())
 }
 
 async fn count_rows(ctx: &SessionContext, model: &Model, out: &Location) -> Result<u64> {

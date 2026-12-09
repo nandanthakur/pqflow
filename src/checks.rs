@@ -146,7 +146,7 @@ pub fn report(outcomes: &[Outcome]) -> String {
     out
 }
 
-fn quote_ident(name: &str) -> String {
+pub(crate) fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 

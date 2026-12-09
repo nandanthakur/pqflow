@@ -19,6 +19,9 @@ pub struct ModelStats {
     pub elapsed: Duration,
     /// A view writes nothing; `location` is where a table would be written.
     pub view: bool,
+    /// `(rewritten, total)` partitions of a lookback model's incremental run;
+    /// `None` for every other run.
+    pub partitions: Option<(u64, u64)>,
 }
 
 impl ModelStats {
@@ -36,13 +39,14 @@ impl ModelStats {
             .trim_end()
             .to_string();
         }
-        let rows = match self.total_rows {
-            Some(total) => format!(
+        let rows = match (self.partitions, self.total_rows) {
+            (Some((rewrote, total)), _) => format!("rewrote {rewrote} of {total} partitions"),
+            (None, Some(total)) => format!(
                 "+{} of {} rows",
                 thousands(self.rows_written),
                 thousands(total)
             ),
-            None => format!("{} rows", thousands(self.rows_written)),
+            (None, None) => format!("{} rows", thousands(self.rows_written)),
         };
         format!(
             "✓ {:<name_width$}  {rows:>20}  {:>9}  {:>7}  -> {}",
@@ -128,6 +132,7 @@ mod tests {
             bytes,
             elapsed: Duration::from_millis(12),
             view,
+            partitions: None,
         }
     }
 
