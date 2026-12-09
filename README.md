@@ -228,7 +228,8 @@ that output: ordinary runs, lookback rewrites and compaction. Every file holds a
 Without it, compaction writes one file per partition (one file in total for an
 unpartitioned output). Setting it on a single-file table is an error. DataFusion has no
 per-file row cap for partitioned writes, so pqflow numbers the rows and writes them in
-passes; the model's result is held in memory once per run.
+passes; the model's result is held in memory once per run, and each pass scans it, so
+a very small target on a large partition makes the write slower.
 
 Compaction is not automatic, and it must not run at the same time as `pqflow run` for the
 same project. Rows inside files are not sorted. If the model's `partition_by` no longer

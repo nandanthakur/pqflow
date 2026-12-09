@@ -200,13 +200,17 @@ const CHUNK_COLUMN: &str = "__pqflow_chunk";
 /// writes. Each pass adds its own files to `staging`.
 pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Location) -> Result<u64> {
     let url = output_url(model, staging);
-    let Some(target) = model.target_rows_per_file else {
-        let options = if model.partition_by.is_empty() {
+    let options = || {
+        if model.partition_by.is_empty() {
             DataFrameWriteOptions::new().with_single_file_output(!model.writes_directory())
         } else {
             DataFrameWriteOptions::new().with_partition_by(model.partition_by.clone())
-        };
-        return Ok(written_rows(&df.write_parquet(&url, options, None).await?));
+        }
+    };
+    let Some(target) = model.target_rows_per_file else {
+        return Ok(written_rows(
+            &df.write_parquet(&url, options(), None).await?,
+        ));
     };
     let partition = if model.partition_by.is_empty() {
         String::new()
@@ -233,12 +237,20 @@ pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Locatio
             .clone()
             .filter(ident(CHUNK_COLUMN).eq(lit(k)))?
             .drop_columns(&[CHUNK_COLUMN])?;
-        let options = if model.partition_by.is_empty() {
-            DataFrameWriteOptions::new()
+        // An unpartitioned write spreads its first batches over up to four
+        // files, so a pass could write several; one writer keeps it to one.
+        // The option is changed on the DataFrame's own copy of the state.
+        let pass = if model.partition_by.is_empty() {
+            let (mut state, plan) = pass.into_parts();
+            state
+                .config_mut()
+                .options_mut()
+                .set("datafusion.execution.minimum_parallel_output_files", "1")?;
+            DataFrame::new(state, plan)
         } else {
-            DataFrameWriteOptions::new().with_partition_by(model.partition_by.clone())
+            pass
         };
-        rows += written_rows(&pass.write_parquet(&url, options, None).await?);
+        rows += written_rows(&pass.write_parquet(&url, options(), None).await?);
     }
     Ok(rows)
 }
@@ -267,6 +279,12 @@ fn check_columns(model: &Model, df: &DataFrame) -> Result<()> {
                 columns.join(", ")
             );
         }
+    }
+    if model.target_rows_per_file.is_some() && columns.contains(&CHUNK_COLUMN) {
+        bail!(
+            "model '{}' has a column named '{CHUNK_COLUMN}', which target_rows_per_file uses",
+            model.name
+        );
     }
     if model.lookback_days.is_some() {
         let [column] = model.partition_by.as_slice() else {

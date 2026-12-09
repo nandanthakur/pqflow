@@ -42,21 +42,13 @@ impl Model {
         let settings = merge(&self.name, &self.header, config)?;
         let materialization = materialization(&self.name, &settings)?;
         let lookback_days = lookback_days(&self.name, &settings)?;
-        let model = Self {
+        Ok(Self {
             partition_by: settings.partition_by.unwrap_or_default(),
             materialization,
             lookback_days,
             target_rows_per_file: settings.target_rows_per_file,
             ..self
-        };
-        if model.target_rows_per_file.is_some() && !model.writes_directory() {
-            bail!(
-                "model '{}' sets target_rows_per_file but writes a single file; \
-                 it needs partition_by or materialized = incremental",
-                model.name
-            );
-        }
-        Ok(model)
+        })
     }
 }
 
@@ -146,7 +138,18 @@ impl Dag {
                 Some(config) => m.resolve(config),
                 None => Ok(m),
             })
-            .collect::<Result<_>>()?;
+            .collect::<Result<Vec<Model>>>()?;
+        // Checked here, once the header and config settings are merged.
+        if let Some(m) = models
+            .iter()
+            .find(|m| m.target_rows_per_file.is_some() && !m.writes_directory())
+        {
+            bail!(
+                "model '{}' sets target_rows_per_file but writes a single file; \
+                 it needs partition_by or materialized = incremental",
+                m.name
+            );
+        }
         Ok(Self { models })
     }
 

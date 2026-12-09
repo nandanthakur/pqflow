@@ -466,3 +466,43 @@ async fn lookback_after_compaction() {
     assert_eq!(stats[0].partitions, Some((1, 3)));
     assert_eq!(ids(&project.path().join("out/m")).await, [1, 2, 3, 4]);
 }
+
+#[tokio::test]
+async fn header_target_with_config_partitioning_loads_and_caps() {
+    let project = project(
+        &[("m", format!("-- pqflow: target_rows_per_file=10\n{SELECT}"))],
+        &rows_25(),
+    )
+    .await;
+    project.write(
+        "pqflow.toml",
+        "output_dir = \"out\"\n[sources]\nsrc = \"data/src.parquet\"\n\
+         [models.m]\npartition_by = [\"country\"]\n",
+    );
+    run(&project).await.unwrap();
+    assert_capped(&project.path().join("out/m/country=SE"), 10, 25).await;
+}
+
+#[tokio::test]
+async fn unpartitioned_target_writes_one_file_per_pass() {
+    let project = project(&[("m", format!("{INCREMENTAL}{SELECT}"))], &[(1, 1, SE)]).await;
+    for last in [5, 10, 25] {
+        let rows: Vec<Row> = (1..=last).map(|id| (id, id as u32, SE)).collect();
+        write_src(&project, &rows).await;
+        run(&project).await.unwrap();
+    }
+    let out = project.path().join("out/m");
+    assert_eq!(parquet_files(&out).len(), 3);
+    let sql = format!("{INCREMENTAL}-- pqflow: target_rows_per_file=10\n{SELECT}");
+    project.write("models/m.sql", &sql);
+
+    compact_models(&project, Some("m")).await.unwrap();
+
+    // 25 rows at 10 per file: exactly three passes, one file each.
+    let files = parquet_files(&out);
+    assert_eq!(files.len(), 3);
+    for file in &files {
+        assert!(rows_in(file).await <= 10);
+    }
+    assert_eq!(ids(&out).await, (1..=25).collect::<Vec<_>>());
+}
