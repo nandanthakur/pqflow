@@ -112,16 +112,21 @@ async fn s3_project(bucket: &Bucket) -> TempProject {
     project
 }
 
-async fn run(project: &TempProject, selector: Option<&str>) -> Vec<pqflow::report::ModelStats> {
-    let (cfg, dag) = load_project(project.path()).unwrap();
+async fn try_run(
+    project: &TempProject,
+    selector: Option<&str>,
+) -> anyhow::Result<Vec<pqflow::report::ModelStats>> {
+    let (cfg, dag) = load_project(project.path())?;
     let picked = selector.map(|s| dag.select(&s.parse::<Selector>().unwrap()).unwrap());
     let options = RunOptions {
         selected: picked.as_ref(),
         ..RunOptions::default()
     };
-    runner::run_with(project.path(), &cfg, &dag, &options)
-        .await
-        .unwrap()
+    runner::run_with(project.path(), &cfg, &dag, &options).await
+}
+
+async fn run(project: &TempProject, selector: Option<&str>) -> Vec<pqflow::report::ModelStats> {
+    try_run(project, selector).await.unwrap()
 }
 
 #[tokio::test]
@@ -213,6 +218,72 @@ async fn switching_layout_removes_the_old_s3_object() {
     run(&project, Some("all_customers")).await;
     assert!(!bucket.exists("out/all_customers.parquet").await);
     assert!(!bucket.objects("out/all_customers").await.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+async fn failed_write_keeps_the_previous_s3_output() {
+    let bucket = Bucket::new();
+    let project = s3_project(&bucket).await;
+    run(&project, None).await;
+    let table = bucket.objects("out/all_customers.parquet").await;
+    let partitions = bucket.objects("out/by_country").await;
+
+    // Casting a country to INT fails at runtime, after the write has started.
+    project.write(
+        "models/all_customers.sql",
+        "SELECT customer_id, CAST(country AS INT) AS n FROM customers",
+    );
+    project.write(
+        "models/by_country.sql",
+        "-- pqflow: partition_by=country\nSELECT CAST(country AS INT) AS n, country FROM customers",
+    );
+    for model in ["all_customers", "by_country"] {
+        let err = try_run(&project, Some(model)).await.unwrap_err();
+        assert!(format!("{err:#}").contains("writing model"), "{err:#}");
+    }
+
+    assert_eq!(bucket.objects("out/all_customers.parquet").await, table);
+    assert_eq!(bucket.objects("out/by_country").await, partitions);
+    assert!(bucket
+        .objects("out/.all_customers.staging")
+        .await
+        .is_empty());
+    assert!(bucket.objects("out/.by_country.staging").await.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+async fn successful_swap_replaces_the_s3_output_and_removes_staging() {
+    let bucket = Bucket::new();
+    let project = s3_project(&bucket).await;
+    run(&project, None).await;
+
+    project.write(
+        "models/all_customers.sql",
+        "SELECT customer_id FROM customers WHERE customer_id <= 2",
+    );
+    project.write(
+        "models/by_country.sql",
+        "-- pqflow: partition_by=country\n\
+         SELECT customer_id, country FROM customers WHERE country = 'SE'",
+    );
+    let stats = run(&project, None).await;
+    assert_eq!(stats[0].rows_written, 2);
+
+    assert!(bucket.exists("out/all_customers.parquet").await);
+    let keys = bucket.objects("out/by_country").await;
+    assert!(!keys.is_empty());
+    assert!(
+        keys.iter().all(|(k, _)| k.contains("country=SE")),
+        "{keys:?}"
+    );
+    assert!(bucket
+        .objects("out/.all_customers.staging")
+        .await
+        .is_empty());
+    assert!(!bucket.exists("out/.all_customers.staging").await);
+    assert!(bucket.objects("out/.by_country.staging").await.is_empty());
 }
 
 #[tokio::test]

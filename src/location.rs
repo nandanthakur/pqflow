@@ -5,7 +5,7 @@
 use anyhow::{bail, Context, Result};
 use datafusion::execution::object_store::ObjectStoreUrl;
 use datafusion::prelude::SessionContext;
-use object_store::path::Path as ObjectPath;
+use object_store::path::{Path as ObjectPath, PathPart};
 use object_store::{ObjectStore, ObjectStoreExt};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -167,6 +167,90 @@ impl Location {
         }
     }
 
+    /// Move the file/object or directory/prefix here to `dest`, replacing what
+    /// is there. Locally it is a rename. On S3 it is copy-then-delete: the
+    /// staged objects are copied under `dest`, old objects that were not
+    /// replaced are deleted, then the source is deleted. Not atomic for a
+    /// directory. Both must be in the same bucket.
+    pub async fn rename_to(&self, ctx: &SessionContext, dest: &Location) -> Result<()> {
+        match (self, dest) {
+            (Self::Local(from), Self::Local(to)) => {
+                if to.is_dir() {
+                    std::fs::remove_dir_all(to)
+                        .with_context(|| format!("removing {}", to.display()))?;
+                }
+                std::fs::rename(from, to)
+                    .with_context(|| format!("moving {} to {}", from.display(), to.display()))
+            }
+            (Self::S3 { .. }, Self::S3 { .. }) => {
+                let (store, from) = self.store(ctx)?;
+                let (_, to) = dest.store(ctx)?;
+                if self.head_size(&store, &from).await?.is_some() {
+                    store
+                        .copy(&from, &to)
+                        .await
+                        .with_context(|| format!("copying {self} to {dest}"))?;
+                    return store
+                        .delete(&from)
+                        .await
+                        .with_context(|| format!("deleting {self}"));
+                }
+                let old = list_under(&store, &to).await?;
+                let staged = list_under(&store, &from).await?;
+                let mut replaced = Vec::new();
+                for (object, _) in &staged {
+                    let target = rebase(object, &from, &to);
+                    store
+                        .copy(object, &target)
+                        .await
+                        .with_context(|| format!("copying {object} to {target}"))?;
+                    replaced.push(target);
+                }
+                for (object, _) in old.iter().filter(|(o, _)| !replaced.contains(o)) {
+                    store
+                        .delete(object)
+                        .await
+                        .with_context(|| format!("deleting {object}"))?;
+                }
+                self.remove(ctx).await
+            }
+            _ => bail!("cannot move {self} to {dest}: not the same kind of location"),
+        }
+    }
+
+    /// Move every file under this directory/prefix into the directory `dest`,
+    /// keeping sub-directory paths, then remove this directory. Existing
+    /// files in `dest` are kept. Does nothing if there is no directory here.
+    pub async fn move_into(&self, ctx: &SessionContext, dest: &Location) -> Result<()> {
+        match (self, dest) {
+            (Self::Local(from), Self::Local(to)) => {
+                if from.is_dir() {
+                    move_files(from, to)?;
+                    std::fs::remove_dir_all(from)
+                        .with_context(|| format!("removing {}", from.display()))?;
+                }
+                Ok(())
+            }
+            (Self::S3 { .. }, Self::S3 { .. }) => {
+                let (store, from) = self.store(ctx)?;
+                let (_, to) = dest.store(ctx)?;
+                for (object, _) in list_under(&store, &from).await? {
+                    let target = rebase(&object, &from, &to);
+                    store
+                        .copy(&object, &target)
+                        .await
+                        .with_context(|| format!("copying {object} to {target}"))?;
+                    store
+                        .delete(&object)
+                        .await
+                        .with_context(|| format!("deleting {object}"))?;
+                }
+                Ok(())
+            }
+            _ => bail!("cannot move {self} into {dest}: not the same kind of location"),
+        }
+    }
+
     fn bucket_name(&self) -> &str {
         self.bucket().unwrap_or_default()
     }
@@ -222,6 +306,31 @@ async fn list_under(
         todo.extend(listing.common_prefixes);
     }
     Ok(objects)
+}
+
+/// `object` (somewhere under `from`) at the same relative path under `to`.
+fn rebase(object: &ObjectPath, from: &ObjectPath, to: &ObjectPath) -> ObjectPath {
+    let relative: Vec<PathPart> = object
+        .prefix_match(from)
+        .expect("listed objects are under the listed prefix")
+        .collect();
+    to.parts().chain(relative).collect()
+}
+
+/// Rename every file under `from` to the same relative path under `to`.
+fn move_files(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
+    for entry in std::fs::read_dir(from).with_context(|| format!("listing {}", from.display()))? {
+        let path = entry?.path();
+        let target = to.join(path.file_name().expect("directory entries have names"));
+        if path.is_dir() {
+            move_files(&path, &target)?;
+        } else {
+            std::fs::rename(&path, &target)
+                .with_context(|| format!("moving {} to {}", path.display(), target.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Register an S3 store for every bucket in `locations`, configured only from

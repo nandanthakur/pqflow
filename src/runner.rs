@@ -69,12 +69,36 @@ pub(crate) fn model_output(project: &Path, cfg: &Config, model: &Model) -> Resul
     })
 }
 
-/// Delete a model's previous output in either layout, so stale partitions
-/// are never read and a layout switch leaves no second copy. Touches only
-/// `<output_dir>/<name>.parquet` and `<output_dir>/<name>/`.
-async fn clear_output(ctx: &SessionContext, root: &Location, name: &str) -> Result<()> {
-    root.join(&format!("{name}.parquet")).remove(ctx).await?;
-    root.join(name).remove(ctx).await
+/// Where a model is written before it replaces (or is added to) its output:
+/// `<output_dir>/.<name>.staging`. The dot keeps it from ever being
+/// `<name>.parquet` or `<name>/` of any model, so nothing reads it as an output.
+fn staging_output(root: &Location, name: &str) -> Location {
+    root.join(&format!(".{name}.staging"))
+}
+
+/// A finished rebuild replaces the previous output, so stale partitions are
+/// never read. The staged output is moved to `out`, then the other layout
+/// (`<name>.parquet` or `<name>/`) is removed, so a layout switch leaves no
+/// second copy. Touches only those two paths.
+async fn swap_in(
+    ctx: &SessionContext,
+    root: &Location,
+    model: &Model,
+    staging: &Location,
+    out: &Location,
+) -> Result<()> {
+    let name = &model.name;
+    // Nothing is staged when the query returned no rows in a directory layout.
+    if staging.exists(ctx).await? {
+        staging.rename_to(ctx, out).await?;
+    } else {
+        out.remove(ctx).await?;
+    }
+    if model.writes_directory() {
+        root.join(&format!("{name}.parquet")).remove(ctx).await
+    } else {
+        root.join(name).remove(ctx).await
+    }
 }
 
 /// What a model run wrote.
@@ -97,6 +121,9 @@ async fn write_model(
     full_refresh: bool,
 ) -> Result<Written> {
     let name = &model.name;
+    let staging = staging_output(root, name);
+    // Left behind by a run that was interrupted.
+    staging.remove(ctx).await?;
     let df = ctx
         .sql(&model.sql)
         .await
@@ -107,7 +134,8 @@ async fn write_model(
         && !full_refresh
         && out.exists(ctx).await?;
     if let (true, Some(days)) = (append, model.lookback_days) {
-        return rewrite_window(ctx, model, df, out, days).await;
+        check_append_schema(ctx, model, out, &df).await?;
+        return rewrite_window(ctx, model, df, out, &staging, days).await;
     }
     let df = match &model.materialization {
         Materialization::Incremental { updated_at } if append => {
@@ -120,13 +148,13 @@ async fn write_model(
             } else {
                 column.gt(lit(newest))
             };
+            check_append_schema(ctx, model, out, &df).await?;
             df.filter(filter)?
         }
         _ => {
             if model.lookback_days.is_some() {
-                produced_days(&df, model).await?;
+                check_no_null_days(&df, model).await?;
             }
-            clear_output(ctx, root, name).await?;
             df
         }
     };
@@ -136,11 +164,25 @@ async fn write_model(
     } else {
         DataFrameWriteOptions::new().with_partition_by(model.partition_by.clone())
     };
-    let result = df
-        .write_parquet(&output_url(model, out), options, None)
+    let result = match df
+        .write_parquet(&output_url(model, &staging), options, None)
         .await
-        .with_context(|| format!("writing model '{name}'"))?;
+    {
+        Ok(result) => result,
+        Err(e) => {
+            let e = anyhow::Error::from(e).context(format!("writing model '{name}'"));
+            return Err(match staging.remove(ctx).await {
+                Ok(()) => e,
+                Err(cleanup) => e.context(format!("and could not remove {staging}: {cleanup:#}")),
+            });
+        }
+    };
     let rows = written_rows(&result);
+    if append {
+        staging.move_into(ctx, out).await?;
+    } else {
+        swap_in(ctx, root, model, &staging, out).await?;
+    }
     Ok(if append {
         Written::Appended(rows)
     } else {
@@ -221,23 +263,37 @@ type Day = i32;
 enum Partition {
     Kept,
     Removed,
-    Written(u64),
+    Replaced(u64),
 }
 
-/// A lookback run: rebuild every date partition from `newest - days` on and
-/// replace the ones whose row count or content hash changed. Older partitions
-/// and rows are left alone.
+/// The SELECT's rows inside a lookback window, computed once, and the
+/// partitions of the output before the run.
+struct Window<'a> {
+    ctx: &'a SessionContext,
+    model: &'a Model,
+    out: &'a Location,
+    staging: &'a Location,
+    /// The SELECT's rows dated inside the window (and any with a NULL date).
+    rows: DataFrame,
+    existing: BTreeSet<Day>,
+    produced: BTreeSet<Day>,
+}
+
+/// A lookback run: run the SELECT once, then for every date partition from
+/// `newest - days` on replace the ones whose row count or content hash
+/// changed. Older partitions and rows are left alone.
 async fn rewrite_window(
     ctx: &SessionContext,
     model: &Model,
     df: DataFrame,
     out: &Location,
+    staging: &Location,
     days: u32,
 ) -> Result<Written> {
     let name = &model.name;
     let column = &model.partition_by[0];
     // The partition column reads back as text; cast it to compare dates.
-    let (mut existing, _) = day_set(
+    let mut existing = distinct_days(
         ctx.read_parquet(output_url(model, out), read_options(model))
             .await?
             .select(vec![cast(ident(column), DataType::Date32)])?,
@@ -247,135 +303,139 @@ async fn rewrite_window(
     let start = existing
         .last()
         .map_or(Day::MIN, |newest| newest.saturating_sub(days as Day));
-    let produced = produced_days(&df, model).await?;
+    let in_window = ident(column).gt_eq(lit(ScalarValue::Date32(Some(start))));
+    let rows = df
+        .filter(in_window.or(ident(column).is_null()))?
+        .cache()
+        .await
+        .with_context(|| format!("running model '{name}'"))?;
+    check_no_null_days(&rows, model).await?;
+    let produced = distinct_days(rows.clone().select(vec![ident(column)])?).await?;
 
-    let window: BTreeSet<Day> = existing
+    let window_days: BTreeSet<Day> = existing
         .iter()
-        .chain(&produced)
         .filter(|day| **day >= start)
+        .chain(&produced)
         .copied()
         .collect();
-    let (mut rows, mut rewrote) = (0, 0);
-    for day in window {
-        let partition = rewrite_partition(ctx, model, &df, out, day, &existing, &produced)
-            .await
-            .with_context(|| {
-                format!(
-                    "rewriting partition {column}={} of model '{name}'",
-                    day_text(day)
-                )
-            })?;
+    let window = Window {
+        ctx,
+        model,
+        out,
+        staging,
+        rows,
+        existing: existing.clone(),
+        produced,
+    };
+    let (mut rows_written, mut rewrote) = (0, 0);
+    for day in window_days {
+        let partition = window.rewrite_partition(day).await.with_context(|| {
+            format!(
+                "rewriting partition {column}={} of model '{name}'",
+                day_text(day)
+            )
+        })?;
         match partition {
             Partition::Kept => {}
             Partition::Removed => {
                 existing.remove(&day);
                 rewrote += 1;
             }
-            Partition::Written(written) => {
+            Partition::Replaced(written) => {
                 existing.insert(day);
-                rows += written;
+                rows_written += written;
                 rewrote += 1;
             }
         }
     }
     Ok(Written::Rewrote {
-        rows,
+        rows: rows_written,
         rewrote,
         partitions: existing.len() as u64,
     })
 }
 
-/// Replace one partition with the SELECT's rows for that day. The new files
-/// are written before the old ones are deleted, so a failed write leaves the
-/// old partition as it was.
-async fn rewrite_partition(
-    ctx: &SessionContext,
-    model: &Model,
-    df: &DataFrame,
-    out: &Location,
-    day: Day,
-    existing: &BTreeSet<Day>,
-    produced: &BTreeSet<Day>,
-) -> Result<Partition> {
-    let column = &model.partition_by[0];
-    let dir = out.join(&format!("{column}={}", day_text(day)));
-    if !produced.contains(&day) {
-        dir.remove(ctx).await?;
-        return Ok(Partition::Removed);
-    }
-    let rows = df
-        .clone()
-        .filter(ident(column).eq(lit(ScalarValue::Date32(Some(day)))))?;
-    if existing.contains(&day) {
-        let new = fingerprint(rows.clone().drop_columns(&[column])?).await?;
-        let old = ctx
-            .read_parquet(format!("{}/", dir.url()), ParquetReadOptions::default())
-            .await?;
-        if new == fingerprint(old).await? {
-            return Ok(Partition::Kept);
+impl Window<'_> {
+    /// Replace one partition with the SELECT's rows for that day. The new
+    /// files are staged and moved in before the old ones are deleted, so a
+    /// failed write leaves the old partition as it was.
+    async fn rewrite_partition(&self, day: Day) -> Result<Partition> {
+        let (ctx, model, out) = (self.ctx, self.model, self.out);
+        let column = &model.partition_by[0];
+        let dir = out.join(&format!("{column}={}", day_text(day)));
+        if !self.produced.contains(&day) {
+            dir.remove(ctx).await?;
+            return Ok(Partition::Removed);
         }
-    }
+        let rows = self
+            .rows
+            .clone()
+            .filter(ident(column).eq(lit(ScalarValue::Date32(Some(day)))))?;
+        if self.existing.contains(&day) {
+            let new = fingerprint(rows.clone().drop_columns(&[column])?).await?;
+            let old = ctx
+                .read_parquet(format!("{}/", dir.url()), ParquetReadOptions::default())
+                .await?;
+            if new == fingerprint(old).await? {
+                return Ok(Partition::Kept);
+            }
+        }
 
-    let old_files = dir.files(ctx).await?;
-    let options = DataFrameWriteOptions::new().with_partition_by(vec![column.clone()]);
-    match rows
-        .write_parquet(&output_url(model, out), options, None)
-        .await
-    {
-        Ok(result) => {
-            for file in &old_files {
-                file.remove(ctx).await?;
-            }
-            Ok(Partition::Written(written_rows(&result)))
+        let old_files = dir.files(ctx).await?;
+        let options = DataFrameWriteOptions::new().with_partition_by(vec![column.clone()]);
+        let staged = async {
+            let result = rows
+                .write_parquet(&output_url(model, self.staging), options, None)
+                .await?;
+            self.staging.move_into(ctx, out).await?;
+            Ok::<_, anyhow::Error>(written_rows(&result))
         }
-        Err(e) => {
-            // Drop what the failed write left behind; the old files stay.
-            let cleanup = async {
-                for file in dir.files(ctx).await? {
-                    if !old_files.contains(&file) {
-                        file.remove(ctx).await?;
-                    }
-                }
-                if old_files.is_empty() {
-                    dir.remove(ctx).await?;
-                }
-                Ok::<_, anyhow::Error>(())
-            };
-            match cleanup.await {
-                Ok(()) => Err(e.into()),
-                Err(c) => Err(anyhow::Error::from(e).context(format!("cleaning up failed: {c:#}"))),
+        .await;
+        let written = match staged {
+            Ok(written) => written,
+            Err(e) => {
+                return Err(match self.staging.remove(ctx).await {
+                    Ok(()) => e,
+                    Err(c) => e.context(format!("and could not remove {}: {c:#}", self.staging)),
+                })
             }
+        };
+        for file in &old_files {
+            file.remove(ctx).await?;
         }
+        Ok(Partition::Replaced(written))
     }
 }
 
-/// The distinct partition dates a lookback model's SELECT produces.
-async fn produced_days(df: &DataFrame, model: &Model) -> Result<BTreeSet<Day>> {
+/// A lookback model's partition column must be a date in every row.
+async fn check_no_null_days(df: &DataFrame, model: &Model) -> Result<()> {
     let (name, column) = (&model.name, &model.partition_by[0]);
-    let (days, has_null) = day_set(df.clone().select(vec![ident(column)])?)
+    let nulls = df
+        .clone()
+        .filter(ident(column).is_null())?
+        .limit(0, Some(1))?
+        .count()
         .await
         .with_context(|| format!("reading the {column} values of model '{name}'"))?;
-    if has_null {
+    if nulls > 0 {
         bail!("model '{name}' produced a NULL {column}, but lookback needs a date in every row");
     }
-    Ok(days)
+    Ok(())
 }
 
-/// The distinct dates in a single date column, and whether any value is NULL.
-async fn day_set(df: DataFrame) -> Result<(BTreeSet<Day>, bool)> {
+/// The distinct non-NULL dates in a single date column.
+async fn distinct_days(df: DataFrame) -> Result<BTreeSet<Day>> {
     let mut days = BTreeSet::new();
-    let mut has_null = false;
     for batch in df.distinct()?.collect().await? {
-        for day in batch.column(0).as_primitive::<Date32Type>() {
-            match day {
-                Some(day) => {
-                    days.insert(day);
-                }
-                None => has_null = true,
-            }
-        }
+        days.extend(
+            batch
+                .column(0)
+                .as_primitive::<Date32Type>()
+                .iter()
+                .flatten(),
+        );
     }
-    Ok((days, has_null))
+    Ok(days)
 }
 
 /// `2026-01-31`, the text of a partition directory name.
@@ -417,6 +477,69 @@ async fn fingerprint(df: DataFrame) -> Result<Vec<ScalarValue>> {
     (0..batch.num_columns())
         .map(|i| Ok(ScalarValue::try_from_array(batch.column(i), 0)?))
         .collect()
+}
+
+/// An append must not change the output's columns: names and types must match
+/// (order and nullability do not matter). Partition columns are compared by
+/// name only, because the existing output reads them back as text.
+async fn check_append_schema(
+    ctx: &SessionContext,
+    model: &Model,
+    out: &Location,
+    new: &DataFrame,
+) -> Result<()> {
+    let existing = ctx
+        .read_parquet(output_url(model, out), read_options(model))
+        .await
+        .with_context(|| format!("reading the schema of model '{}'", model.name))?;
+    let is_partition = |c: &str| model.partition_by.iter().any(|p| p == c);
+    let mut problems = Vec::new();
+    for field in new.schema().fields() {
+        match existing.schema().field_with_name(None, field.name()) {
+            Err(_) => problems.push(format!(
+                "column '{}' is not in the existing output",
+                field.name()
+            )),
+            Ok(old)
+                if !is_partition(field.name())
+                    && comparable(old.data_type()) != comparable(field.data_type()) =>
+            {
+                problems.push(format!(
+                    "column '{}' changed type from {} to {}",
+                    field.name(),
+                    old.data_type(),
+                    field.data_type()
+                ));
+            }
+            Ok(_) => {}
+        }
+    }
+    for field in existing.schema().fields() {
+        if new.schema().field_with_name(None, field.name()).is_err() {
+            problems.push(format!(
+                "column '{}' is missing from the new rows",
+                field.name()
+            ));
+        }
+    }
+    if !problems.is_empty() {
+        bail!(
+            "model '{}' cannot append to its output: {}; run `pqflow run --full-refresh` to rebuild it",
+            model.name,
+            problems.join("; ")
+        );
+    }
+    Ok(())
+}
+
+/// Parquet reads text and binary back as the view types, so a model that
+/// produces `Utf8` must not look changed.
+fn comparable(t: &DataType) -> DataType {
+    match t {
+        DataType::LargeUtf8 | DataType::Utf8View => DataType::Utf8,
+        DataType::LargeBinary | DataType::BinaryView => DataType::Binary,
+        other => other.clone(),
+    }
 }
 
 /// `write_parquet` returns one batch with a single `count` column.
