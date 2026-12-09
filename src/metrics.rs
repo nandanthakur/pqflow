@@ -19,7 +19,7 @@ pub fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
             bail!("metric '{name}' has an invalid name: use only letters, digits, '_' and '-'");
         }
         let table = metric.table.as_deref().unwrap_or("");
-        if table.is_empty() {
+        if table.trim().is_empty() {
             bail!("metric '{name}' has no table");
         }
         if metric.expression.as_deref().unwrap_or("").trim().is_empty() {
@@ -89,8 +89,6 @@ pub fn sql(name: &str, metric: &Metric, by: &[String]) -> Result<String> {
 
 pub async fn run(project: &Path, cfg: &Config, dag: &Dag, name: &str, by: &[String]) -> Result<()> {
     let metric = lookup(cfg, name)?;
-    let sql = sql(name, metric, by)?;
-    let ctx = runner::context_with_models(project, cfg, dag).await?;
-    ctx.sql(&sql).await?.show().await?;
-    Ok(())
+    let query = sql(name, metric, by)?;
+    runner::query(project, cfg, dag, &query).await
 }

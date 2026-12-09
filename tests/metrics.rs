@@ -9,8 +9,8 @@ use std::process::{Command, Output};
 
 const ROWS: [Row; 4] = [(1, 1, "SE"), (2, 1, "SE"), (3, 2, "SE"), (4, 2, "DK")];
 
-fn config(metrics: &str) -> String {
-    format!("output_dir = \"out\"\n[sources]\nevents = \"data/events.parquet\"\n{metrics}")
+fn config(extra: &str) -> String {
+    format!("output_dir = \"out\"\n[sources]\nevents = \"data/events.parquet\"\n{extra}")
 }
 
 const COUNT: &str = "[metrics.events_total]\ntable = \"events\"\nexpression = \"COUNT(*)\"\ndimensions = [\"country\", \"ts\"]\n";
@@ -117,7 +117,14 @@ async fn by_groups_and_names_columns() {
 async fn two_by_options_group_by_both() {
     let project = project(COUNT).await;
     let rows = metric_rows(&project, "events_total", &["country", "ts"]).await;
-    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        rows,
+        vec![
+            vec!["DK", "2026-01-02T00:00:00", "1"],
+            vec!["SE", "2026-01-01T00:00:00", "2"],
+            vec!["SE", "2026-01-02T00:00:00", "1"],
+        ]
+    );
 }
 
 #[tokio::test]
@@ -161,8 +168,8 @@ async fn unknown_metric_names_it_and_lists_known_ones() {
     );
 }
 
-#[tokio::test]
-async fn disallowed_dimension_fails_before_any_query() {
+#[test]
+fn disallowed_dimension_fails_before_any_query() {
     let project = TempProject::new();
     project.write("pqflow.toml", &config(COUNT));
     let out = cli(&project, &["metric", "events_total", "--by", "secret"]);
@@ -216,6 +223,12 @@ async fn cli_prints_the_result() {
 async fn missing_table_fails_at_load() {
     let project = project("[metrics.m]\nexpression = \"COUNT(*)\"\n").await;
     assert!(load_error(&project).contains("metric 'm'"));
+}
+
+#[tokio::test]
+async fn blank_table_fails_at_load() {
+    let project = project("[metrics.m]\ntable = \" \"\nexpression = \"COUNT(*)\"\n").await;
+    assert!(load_error(&project).contains("metric 'm' has no table"));
 }
 
 #[tokio::test]
