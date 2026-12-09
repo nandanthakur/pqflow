@@ -196,10 +196,11 @@ pub fn measure(project: &Path, cfg: &Config, dag: &Dag, model: &Model) -> Result
     let Reads { sources, tables } = reads(dag, model);
     let mut inputs = Inputs::default();
     for name in sources {
-        let text = cfg
+        let text = &cfg
             .sources
             .get(name)
-            .with_context(|| format!("model '{}' reads unknown source '{name}'", model.name))?;
+            .with_context(|| format!("model '{}' reads unknown source '{name}'", model.name))?
+            .path;
         let location =
             Location::parse(project, text).with_context(|| format!("source '{name}'"))?;
         match location.local_path() {

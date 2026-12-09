@@ -3,13 +3,16 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::Duration;
 
 #[derive(Debug, Deserialize)]
 pub struct Config {
     #[serde(default = "default_output_dir")]
     pub output_dir: String,
-    /// table name -> Parquet path (relative to project dir)
-    pub sources: BTreeMap<String, String>,
+    /// table name -> Parquet path (relative to project dir), as a string or
+    /// `{ path, freshness }`
+    #[serde(deserialize_with = "sources")]
+    pub sources: BTreeMap<String, Source>,
     /// Per-model settings as `[models.<name>]`, plus the pre-M2 `order` list.
     #[serde(default)]
     pub models: Models,
@@ -19,6 +22,105 @@ pub struct Config {
     /// Named aggregates as `[metrics.<name>]`, run by `pqflow metric`.
     #[serde(default)]
     pub metrics: BTreeMap<String, Metric>,
+}
+
+/// A `[sources]` entry: a path, and how old its newest file may be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub path: String,
+    pub freshness: Option<Freshness>,
+}
+
+/// A `freshness` limit, with the text as written for the report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Freshness {
+    pub limit: Duration,
+    pub text: String,
+}
+
+impl Freshness {
+    /// `24h`, `6 hours`, `1 hour`, `3 days` or `1 day`: a whole number above zero.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (n, unit) = match text.strip_suffix('h') {
+            Some(n) => (n, "h"),
+            None => text.split_once(' ')?,
+        };
+        if !n.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let n: u64 = n.parse().ok().filter(|n| *n > 0)?;
+        let unit_secs: u64 = match unit {
+            "h" | "hours" => 3600,
+            "hour" if n == 1 => 3600,
+            "days" => 86400,
+            "day" if n == 1 => 86400,
+            _ => return None,
+        };
+        Some(Self {
+            limit: Duration::from_secs(n.checked_mul(unit_secs)?),
+            text: text.to_string(),
+        })
+    }
+}
+
+fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
+    let err = |msg: String| format!("source '{name}': {msg}");
+    let table = match value {
+        toml::Value::String(path) => {
+            return Ok(Source {
+                path,
+                freshness: None,
+            })
+        }
+        toml::Value::Table(table) => table,
+        other => {
+            return Err(err(format!(
+                "expected a path or a table, got {}",
+                other.type_str()
+            )))
+        }
+    };
+    if let Some(key) = table.keys().find(|k| *k != "path" && *k != "freshness") {
+        return Err(err(format!(
+            "unknown key \"{key}\"; expected path or freshness"
+        )));
+    }
+    let path = match table.get("path") {
+        Some(toml::Value::String(path)) => path.clone(),
+        Some(other) => {
+            return Err(err(format!(
+                "path must be a string, got {}",
+                other.type_str()
+            )))
+        }
+        None => return Err(err("a source table needs a path".into())),
+    };
+    let freshness = match table.get("freshness") {
+        None => None,
+        Some(toml::Value::String(text)) => Some(Freshness::parse(text).ok_or_else(|| {
+            err(format!(
+                "freshness \"{text}\" is not a duration; use a whole number above zero with \
+                 h, hours, day or days, such as \"24h\" or \"3 days\""
+            ))
+        })?),
+        Some(other) => {
+            return Err(err(format!(
+                "freshness must be a string, got {}",
+                other.type_str()
+            )))
+        }
+    };
+    Ok(Source { path, freshness })
+}
+
+fn sources<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Source>, D::Error> {
+    BTreeMap::<String, toml::Value>::deserialize(d)?
+        .into_iter()
+        .map(|(name, value)| {
+            let source = parse_source(&name, value).map_err(D::Error::custom)?;
+            Ok((name, source))
+        })
+        .collect()
 }
 
 /// One `[metrics.<name>]`. `table` and `expression` are `Option` so a missing

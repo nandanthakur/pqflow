@@ -49,8 +49,9 @@ pub(crate) fn session() -> Result<SessionContext> {
 fn source_locations<'a>(project: &Path, cfg: &'a Config) -> Result<Vec<(&'a String, Location)>> {
     cfg.sources
         .iter()
-        .map(|(name, text)| {
-            let loc = Location::parse(project, text).with_context(|| format!("source '{name}'"))?;
+        .map(|(name, source)| {
+            let loc = Location::parse(project, &source.path)
+                .with_context(|| format!("source '{name}'"))?;
             Ok((name, loc))
         })
         .collect()
