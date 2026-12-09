@@ -6,14 +6,15 @@ Parquet sources → SQL models (`models/*.sql`) → one Parquet file per model.
 It is a learning and portfolio project. Keep it small, readable and fast to build.
 
 ## Layout
-- `pqflow.toml` — project config: `output_dir`, `[sources]` (table → parquet path), `[tests.<table>]` column checks. A legacy `[models].order` is ignored with a warning
-- `models/<name>.sql` — one SELECT per model; it can reference sources and other models by name
+- `pqflow.toml` — project config: `output_dir`, `[sources]` (table → parquet path), `[tests.<table>]` column checks, `[models.<name>]` settings (`partition_by`). A legacy `[models].order` is ignored with a warning
+- `models/<name>.sql` — one SELECT per model; it can reference sources and other models by name. An optional `-- pqflow: partition_by=col` header sets per-model settings
 - `src/main.rs` — clap CLI: `gen-data`, `run [--select]`, `query "<sql>"`, `dag`, `test`
 - `src/checks.rs` — compiles `not_null` / `unique` / `accepted_values` checks to SQL (quoted identifiers and literals), runs them, formats the report
-- `src/lib.rs` — exposes the modules to `tests/`
+- `src/lib.rs` — exposes the modules to `tests/`; `load_project` loads config + DAG with settings applied
+- `src/settings.rs` — parses `-- pqflow:` model headers; `Dag::with_settings` merges `[models.<name>]` and rejects conflicts
 - `src/dag.rs` — discovers `models/*.sql`, parses table references with sqlparser, topologically sorts, detects cycles; `Selector` + `Dag::select` for `--select`
 - `src/config.rs` — loads pqflow.toml with serde
-- `src/runner.rs` — registers sources, runs models in DAG order, writes Parquet, registers each output as a table; `render_dag` for `pqflow dag`
+- `src/runner.rs` — registers sources, runs models in DAG order, writes Parquet (one file, or Hive directories for `partition_by`, replacing the previous output), registers each output as a table; `render_dag` for `pqflow dag`
 - `src/gen.rs` — sample data built with DataFusion `COPY (...) TO ... STORED AS PARQUET`
 - `data/` — generated inputs (gitignored); `target/pqflow/` — model outputs
 
@@ -39,7 +40,7 @@ It is a learning and portfolio project. Keep it small, readable and fast to buil
 - [x] **M2 — Automatic DAG.** Parse each model with `datafusion::sql::sqlparser`, collect the table references, topologically sort them, detect cycles and drop `[models].order` from the config. Add `pqflow dag` to print the graph.
 - [x] **M3 — Selection.** `--select model+` runs the model and everything downstream; `+model` runs it and everything upstream.
 - [x] **M4 — Tests (dbt-style).** A `tests/` section in the config with `not_null`, `unique` and `accepted_values` checks per column, run with `pqflow test`. Each check compiles to a SQL query that must return 0 rows.
-- [ ] **M5 — Partitioned output.** A per-model `partition_by = ["country"]` writes Hive-style directories. Model files support a TOML header comment (`-- pqflow: partition_by=country`).
+- [x] **M5 — Partitioned output.** A per-model `partition_by = ["country"]` writes Hive-style directories. Model files support a TOML header comment (`-- pqflow: partition_by=country`).
 - [ ] **M6 — Incremental models.** `materialized = "incremental"` with an `updated_at` watermark; append only new rows.
 - [ ] **M7 — Observability.** Row counts, output size and timings per model, plus `--explain` to print each model's physical plan.
 - [ ] **M8 — Object storage.** Read and write `s3://` paths through `object_store` (test against MinIO in docker-compose).

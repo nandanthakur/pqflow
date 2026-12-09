@@ -10,6 +10,13 @@ customers = "data/customers.parquet"
 # Models: every models/<name>.sql, written to <output_dir>/<name>.parquet and
 # registered as a table so other models can select from it. Run order is
 # inferred from the tables each model reads (see `pqflow dag`).
+#
+# Per-model settings go under [models.<name>] or in a `-- pqflow:` header at the
+# top of the model file (not both). partition_by writes Hive-style
+# <output_dir>/<name>/<col>=<value>/ directories; top_customers sets it in its
+# header. For example:
+#   [models.customer_revenue]
+#   partition_by = ["country"]
 
 # Column checks, run with `pqflow test`. Each compiles to a query that must
 # return no rows: not_null, unique, or { accepted_values = [...] } (compared as

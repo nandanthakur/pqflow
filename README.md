@@ -54,3 +54,25 @@ Each check compiles to a SQL query that returns the bad rows; it passes when tha
 nothing. `unique` and `accepted_values` ignore NULLs (pair them with `not_null`), and
 `accepted_values` compares as text, so numeric columns use `["1", "2"]`. Failures print
 the query, and `pqflow test` exits non-zero if any check fails.
+
+## Partitioned output
+Set `partition_by` to write a model as Hive-style directories
+(`<output_dir>/<name>/country=SE/…parquet`) instead of one file, either in `pqflow.toml`:
+
+```toml
+[models.top_customers]
+partition_by = ["country"]
+```
+
+or in a header comment at the top of the model (`partition_by=country,region` and
+`partition_by = ["country", "region"]` also work):
+
+```sql
+-- pqflow: partition_by=country
+SELECT ...
+```
+
+Setting it in both places is an error. Each run replaces the model's previous output, so
+stale partitions don't linger. Downstream models, `query` and `test` read the directory as
+one table; partition columns come back from the directory names, so they're read as text
+and appear last.

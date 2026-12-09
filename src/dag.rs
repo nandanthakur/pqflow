@@ -1,6 +1,8 @@
 //! Model dependency graph: every `models/*.sql` is a model, its dependencies
 //! are the other models its SQL reads, and models run in topological order.
 
+use crate::config::ModelSettings;
+use crate::settings::parse_header;
 use anyhow::{bail, Context, Result};
 use datafusion::sql::sqlparser::ast::{ObjectName, ObjectNamePart, Query, Visit, Visitor};
 use datafusion::sql::sqlparser::dialect::GenericDialect;
@@ -18,6 +20,8 @@ pub struct Model {
     pub deps: Vec<String>,
     /// Sources this one reads, sorted.
     pub sources: Vec<String>,
+    /// Hive partition columns; empty means a single Parquet file.
+    pub partition_by: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -57,11 +61,13 @@ impl Dag {
                 bail!("model '{name}' has the same name as a source");
             }
             let refs = table_refs(&text).with_context(|| format!("parsing model '{name}'"))?;
-            nodes.insert(name, (text, refs));
+            let header = parse_header(&text)
+                .with_context(|| format!("reading the header of model '{name}'"))?;
+            nodes.insert(name, (text, refs, header.partition_by.unwrap_or_default()));
         }
 
         let mut models = BTreeMap::new();
-        for (name, (text, refs)) in nodes.iter() {
+        for (name, (text, refs, partition_by)) in nodes.iter() {
             let deps = refs
                 .iter()
                 .filter(|r| nodes.contains_key(*r))
@@ -79,12 +85,37 @@ impl Dag {
                     sql: text.clone(),
                     deps,
                     sources: srcs,
+                    partition_by: partition_by.clone(),
                 },
             );
         }
         Ok(Self {
             models: topo_sort(models)?,
         })
+    }
+
+    /// Apply `[models.<name>]` settings from pqflow.toml. A setting given both
+    /// there and in the model's header is an error, so neither silently wins.
+    pub fn with_settings(self, settings: &BTreeMap<String, ModelSettings>) -> Result<Self> {
+        if let Some(name) = settings.keys().find(|n| self.get(n).is_none()) {
+            bail!("[models.{name}] in pqflow.toml names no model (no models/{name}.sql)");
+        }
+        let models = self
+            .models
+            .into_iter()
+            .map(
+                |m| match settings.get(&m.name).and_then(|s| s.partition_by.clone()) {
+                    None => Ok(m),
+                    Some(_) if !m.partition_by.is_empty() => bail!(
+                        "model '{}' sets partition_by in both its header and [models.{}]; keep one",
+                        m.name,
+                        m.name
+                    ),
+                    Some(partition_by) => Ok(Model { partition_by, ..m }),
+                },
+            )
+            .collect::<Result<_>>()?;
+        Ok(Self { models })
     }
 
     pub fn models(&self) -> &[Model] {

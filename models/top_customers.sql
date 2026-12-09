@@ -1,3 +1,4 @@
+-- pqflow: partition_by=country
 -- Top 3 customers by revenue in each country
 SELECT *
 FROM (

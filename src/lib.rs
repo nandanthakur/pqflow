@@ -5,3 +5,14 @@ pub mod config;
 pub mod dag;
 pub mod gen;
 pub mod runner;
+pub mod settings;
+
+use anyhow::Result;
+use std::path::Path;
+
+/// Load pqflow.toml and build the model DAG with its settings applied.
+pub fn load_project(project: &Path) -> Result<(config::Config, dag::Dag)> {
+    let cfg = config::Config::load(project)?;
+    let dag = dag::Dag::load(project, &cfg.source_names())?.with_settings(&cfg.models.settings)?;
+    Ok((cfg, dag))
+}

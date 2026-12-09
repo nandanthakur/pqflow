@@ -82,8 +82,8 @@ pub fn cases(cfg: &Config) -> Vec<Case> {
 pub async fn run(project: &Path, cfg: &Config, dag: &Dag) -> Result<Vec<Outcome>> {
     let cases = cases(cfg);
     for table in cfg.tests.keys() {
-        if dag.get(table).is_some() {
-            if !model_output(project, cfg, table).exists() {
+        if let Some(model) = dag.get(table) {
+            if !model_output(project, cfg, model).exists() {
                 bail!("model '{table}' has not been built; run `pqflow run` first");
             }
         } else if !cfg.sources.contains_key(table) {

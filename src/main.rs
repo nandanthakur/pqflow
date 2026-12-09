@@ -1,12 +1,7 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
-use pqflow::{
-    checks,
-    config::Config,
-    dag::{Dag, Selector},
-    gen, runner,
-};
-use std::path::{Path, PathBuf};
+use pqflow::{checks, dag::Selector, gen, load_project, runner};
+use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(name = "pqflow", version, about)]
@@ -51,21 +46,21 @@ async fn main() -> Result<()> {
     match cli.cmd {
         Cmd::GenData { orders, customers } => gen::generate(project, orders, customers).await,
         Cmd::Run { select } => {
-            let (cfg, dag) = load(project)?;
+            let (cfg, dag) = load_project(project)?;
             let selected = select.map(|s| dag.select(&s)).transpose()?;
             runner::run(project, &cfg, &dag, selected.as_ref()).await
         }
         Cmd::Query { sql } => {
-            let (cfg, dag) = load(project)?;
+            let (cfg, dag) = load_project(project)?;
             runner::query(project, &cfg, &dag, &sql).await
         }
         Cmd::Dag => {
-            let (_, dag) = load(project)?;
+            let (_, dag) = load_project(project)?;
             print!("{}", runner::render_dag(&dag));
             Ok(())
         }
         Cmd::Test => {
-            let (cfg, dag) = load(project)?;
+            let (cfg, dag) = load_project(project)?;
             let outcomes = checks::run(project, &cfg, &dag).await?;
             print!("{}", checks::report(&outcomes));
             let failed = outcomes.iter().filter(|o| !o.passed()).count();
@@ -76,10 +71,4 @@ async fn main() -> Result<()> {
             Ok(())
         }
     }
-}
-
-fn load(project: &Path) -> Result<(Config, Dag)> {
-    let cfg = Config::load(project)?;
-    let dag = Dag::load(project, &cfg.source_names())?;
-    Ok((cfg, dag))
 }

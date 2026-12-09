@@ -9,9 +9,9 @@ pub struct Config {
     pub output_dir: String,
     /// table name -> Parquet path (relative to project dir)
     pub sources: BTreeMap<String, String>,
-    /// Pre-M2 configs listed the run order here; it is now inferred.
+    /// Per-model settings as `[models.<name>]`, plus the pre-M2 `order` list.
     #[serde(default)]
-    pub models: Option<LegacyModels>,
+    pub models: Models,
     /// table -> column -> checks, e.g. `[tests.stg_orders] order_id = ["not_null"]`
     #[serde(default)]
     pub tests: BTreeMap<String, BTreeMap<String, Vec<Check>>>,
@@ -27,10 +27,23 @@ pub enum Check {
     AcceptedValues(Vec<String>),
 }
 
-#[derive(Debug, Deserialize)]
-pub struct LegacyModels {
+#[derive(Debug, Default, Deserialize)]
+pub struct Models {
+    /// Pre-M2 configs listed the run order here; it is now inferred and ignored.
     #[serde(default)]
     pub order: Option<Vec<String>>,
+    #[serde(flatten)]
+    pub settings: BTreeMap<String, ModelSettings>,
+}
+
+/// Settings for one model, from `[models.<name>]` or the model's
+/// `-- pqflow:` header.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelSettings {
+    /// Write Hive-style `<col>=<value>/` directories instead of one file.
+    #[serde(default)]
+    pub partition_by: Option<Vec<String>>,
 }
 
 fn default_output_dir() -> String {
@@ -55,7 +68,7 @@ impl Config {
     }
 
     pub fn has_legacy_order(&self) -> bool {
-        self.models.as_ref().is_some_and(|m| m.order.is_some())
+        self.models.order.is_some()
     }
 
     pub fn source_names(&self) -> BTreeSet<String> {
