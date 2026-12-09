@@ -117,7 +117,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Compaction](#compaction) | merge small files; cap rows per file |
 | [Data tests](#data-tests) | column checks and source freshness |
 | [Metrics](#metrics) | named aggregates, grouped on demand |
-| [Catalog](#catalog) | JSON of every source and model |
+| [Catalog](#catalog) | JSON of every source, model and metric |
 | [Output safety](#output-safety) | staged writes; raw data can't be overwritten |
 | [Run stats and query plans](#run-stats-and-query-plans) | rows, size, time and `--explain` |
 | [Exact money](#exact-money) | `DECIMAL` amounts |
@@ -407,11 +407,22 @@ pqflow catalog
       "tests": [],
       "reason": null
     }
+  ],
+  "metrics": [
+    {
+      "name": "revenue",
+      "table": "customer_revenue",
+      "expression": "SUM(revenue)",
+      "dimensions": ["country"],
+      "sql": "SELECT SUM(revenue) AS \"revenue\" FROM \"customer_revenue\""
+    }
   ]
 }
 ```
 
 - `sources` and `models` are sorted by name; the output is the same on every run.
+- `metrics` lists each `[metrics.<name>]` sorted by name. `sql` is the ungrouped SQL that
+  `pqflow metric <name>` runs without `--by`.
 - `columns` come from the built output (partition columns last, as text). A model that
   isn't built is planned instead, in run order, so models reading other unbuilt models
   still get columns. A view is always planned.
