@@ -1,0 +1,262 @@
+//! `pqflow catalog`: a JSON description of every source and model, read-only.
+//! Columns come from built outputs, or from planning the model's SQL when it
+//! isn't built. A source or model that fails is listed with a `reason`.
+
+use crate::checks::cases;
+use crate::config::{Check, Config};
+use crate::dag::{Dag, Model};
+use crate::location::{register_s3_stores, Location};
+use crate::runner::{has_data, model_output, output_root, register_model, register_view, session};
+use crate::settings::Materialization;
+use anyhow::{Context, Result};
+use datafusion::prelude::*;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+#[derive(Serialize)]
+pub struct Catalog {
+    sources: Vec<SourceEntry>,
+    models: Vec<ModelEntry>,
+}
+
+#[derive(Serialize)]
+struct SourceEntry {
+    name: String,
+    location: Option<String>,
+    exists: Option<bool>,
+    columns: Option<Vec<ColumnEntry>>,
+    tests: Vec<TestEntry>,
+    reason: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ModelEntry {
+    name: String,
+    sql: String,
+    reads: Reads,
+    settings: Settings,
+    output: Option<String>,
+    built: bool,
+    columns: Option<Vec<ColumnEntry>>,
+    tests: Vec<TestEntry>,
+    reason: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Reads {
+    models: Vec<String>,
+    sources: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct Settings {
+    materialized: &'static str,
+    partition_by: Option<Vec<String>>,
+    updated_at: Option<String>,
+    lookback: Option<u32>,
+    target_rows_per_file: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct ColumnEntry {
+    name: String,
+    #[serde(rename = "type")]
+    data_type: String,
+    nullable: bool,
+}
+
+#[derive(Serialize)]
+struct TestEntry {
+    column: String,
+    checks: Vec<CheckEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum CheckEntry {
+    NotNull,
+    Unique,
+    AcceptedValues { values: Vec<String> },
+}
+
+/// The error chain on one line.
+fn reason(e: &anyhow::Error) -> String {
+    format!("{e:#}").replace('\n', " ")
+}
+
+async fn columns(ctx: &SessionContext, name: &str) -> Result<Vec<ColumnEntry>> {
+    let schema = ctx.table_provider(name).await?.schema();
+    Ok(schema
+        .fields()
+        .iter()
+        .map(|f| ColumnEntry {
+            name: f.name().clone(),
+            data_type: format!("{:?}", f.data_type()),
+            nullable: f.is_nullable(),
+        })
+        .collect())
+}
+
+fn tests_for(cfg: &Config, table: &str) -> Vec<TestEntry> {
+    let mut entries: Vec<TestEntry> = Vec::new();
+    for case in cases(cfg).into_iter().filter(|c| c.table == table) {
+        let check = match case.check {
+            Check::NotNull => CheckEntry::NotNull,
+            Check::Unique => CheckEntry::Unique,
+            Check::AcceptedValues(values) => CheckEntry::AcceptedValues { values },
+        };
+        match entries.last_mut().filter(|e| e.column == case.column) {
+            Some(entry) => entry.checks.push(check),
+            None => entries.push(TestEntry {
+                column: case.column,
+                checks: vec![check],
+            }),
+        }
+    }
+    entries
+}
+
+async fn source_entry(
+    ctx: &SessionContext,
+    cfg: &Config,
+    name: &str,
+    loc: &Result<Location>,
+) -> SourceEntry {
+    let mut entry = SourceEntry {
+        name: name.to_string(),
+        location: None,
+        exists: None,
+        columns: None,
+        tests: tests_for(cfg, name),
+        reason: None,
+    };
+    let loc = match loc {
+        Ok(loc) => loc,
+        Err(e) => {
+            entry.reason = Some(reason(e));
+            return entry;
+        }
+    };
+    entry.location = Some(loc.url());
+    match loc.exists(ctx).await {
+        Ok(exists) => entry.exists = Some(exists),
+        Err(e) => {
+            entry.reason = Some(reason(&e));
+            return entry;
+        }
+    }
+    if entry.exists == Some(false) {
+        return entry;
+    }
+    let registered = async {
+        ctx.register_parquet(name, &loc.url(), ParquetReadOptions::default())
+            .await
+            .with_context(|| format!("registering source '{name}'"))?;
+        columns(ctx, name).await
+    }
+    .await;
+    match registered {
+        Ok(cols) => entry.columns = Some(cols),
+        Err(e) => entry.reason = Some(reason(&e)),
+    }
+    entry
+}
+
+/// Register the model (its output if built, else its planned SQL) and return
+/// its columns, and whether it is built.
+async fn register(
+    ctx: &SessionContext,
+    model: &Model,
+    out: Option<&Location>,
+) -> (bool, Result<Vec<ColumnEntry>>) {
+    let mut built = false;
+    let result = async {
+        if let Some(out) = out {
+            built = out.exists(ctx).await?;
+            if built && model.writes_directory() {
+                built = has_data(ctx, out).await?;
+            }
+            if built {
+                register_model(ctx, model, out).await?;
+                return columns(ctx, &model.name).await;
+            }
+        }
+        register_view(ctx, model).await?;
+        columns(ctx, &model.name).await
+    }
+    .await;
+    (built, result)
+}
+
+pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog> {
+    let root = output_root(project, cfg)?;
+    let locations: BTreeMap<&String, Result<Location>> = cfg
+        .sources
+        .iter()
+        .map(|(name, text)| {
+            let loc = Location::parse(project, text).with_context(|| format!("source '{name}'"));
+            (name, loc)
+        })
+        .collect();
+    let ctx = session()?;
+    register_s3_stores(
+        &ctx,
+        locations
+            .values()
+            .filter_map(|l| l.as_ref().ok())
+            .chain([&root]),
+    )?;
+
+    let mut sources = Vec::new();
+    for (name, loc) in &locations {
+        sources.push(source_entry(&ctx, cfg, name, loc).await);
+    }
+
+    let mut models = Vec::new();
+    for model in dag.models() {
+        let out = if model.has_output() {
+            Some(model_output(project, cfg, model)?)
+        } else {
+            None
+        };
+        let (built, result) = register(&ctx, model, out.as_ref()).await;
+        let (columns, failure) = match result {
+            Ok(cols) => (Some(cols), None),
+            Err(e) => (None, Some(reason(&e))),
+        };
+        let (materialized, updated_at) = match &model.materialization {
+            Materialization::Table => ("table", None),
+            Materialization::Incremental { updated_at } => {
+                ("incremental", Some(updated_at.clone()))
+            }
+            Materialization::View => ("view", None),
+        };
+        models.push(ModelEntry {
+            name: model.name.clone(),
+            sql: model.sql.clone(),
+            reads: Reads {
+                models: model.deps.clone(),
+                sources: model.sources.clone(),
+            },
+            settings: Settings {
+                materialized,
+                partition_by: (!model.partition_by.is_empty()).then(|| model.partition_by.clone()),
+                updated_at,
+                lookback: model.lookback_days,
+                target_rows_per_file: model.target_rows_per_file,
+            },
+            output: out.as_ref().map(|o| o.url()),
+            built,
+            columns,
+            tests: tests_for(cfg, &model.name),
+            reason: failure,
+        });
+    }
+    models.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(Catalog { sources, models })
+}
+
+pub fn to_json(catalog: &Catalog) -> Result<String> {
+    Ok(serde_json::to_string_pretty(catalog)?)
+}

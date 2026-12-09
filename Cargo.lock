@@ -2708,6 +2708,7 @@ dependencies = [
  "datafusion",
  "object_store",
  "serde",
+ "serde_json",
  "tokio",
  "toml",
 ]

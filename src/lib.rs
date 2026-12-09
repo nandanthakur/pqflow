@@ -1,5 +1,6 @@
 //! pqflow — Parquet -> SQL -> Parquet, dbt-style, on Apache DataFusion.
 
+pub mod catalog;
 pub mod checks;
 pub mod compact;
 pub mod config;
