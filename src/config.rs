@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -53,6 +54,27 @@ pub struct ModelSettings {
     /// `"N days"`: rebuild the newest N days of date partitions on every run.
     #[serde(default)]
     pub lookback: Option<String>,
+    /// Most rows in one Parquet file of a directory output.
+    #[serde(default, deserialize_with = "positive_rows")]
+    pub target_rows_per_file: Option<usize>,
+}
+
+/// A whole number above zero. Serde's own error would not name the setting.
+fn positive_rows<'de, D: Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Error> {
+    let invalid = |got: &dyn std::fmt::Display| {
+        D::Error::custom(format!(
+            "target_rows_per_file must be a positive whole number, got {got}"
+        ))
+    };
+    Option::<i64>::deserialize(d)
+        .map_err(|e| invalid(&e))?
+        .map(|n| {
+            usize::try_from(n)
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| invalid(&n))
+        })
+        .transpose()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

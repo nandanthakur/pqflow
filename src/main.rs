@@ -1,6 +1,6 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
-use pqflow::{checks, dag::Selector, gen, load_project, runner};
+use pqflow::{checks, compact, dag::Selector, gen, load_project, runner};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -48,6 +48,9 @@ enum Cmd {
     Query { sql: String },
     /// Print the models in run order with the tables each one reads
     Dag,
+    /// Rewrite directory outputs (partitioned or incremental) into fewer files;
+    /// all of them, or just MODEL
+    Compact { model: Option<String> },
     /// Run the column checks in [tests.<table>] against built models and sources
     Test,
 }
@@ -87,6 +90,11 @@ async fn main() -> Result<()> {
         Cmd::Dag => {
             let (_, dag) = load_project(project)?;
             print!("{}", runner::render_dag(&dag));
+            Ok(())
+        }
+        Cmd::Compact { model } => {
+            let (cfg, dag) = load_project(project)?;
+            compact::compact(project, &cfg, &dag, model.as_deref()).await?;
             Ok(())
         }
         Cmd::Test => {

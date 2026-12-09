@@ -25,6 +25,8 @@ pub struct Model {
     pub materialization: Materialization,
     /// Days of date partitions an incremental model rebuilds on every run.
     pub lookback_days: Option<u32>,
+    /// Most rows in one file of a directory output; `None` leaves it to DataFusion.
+    pub target_rows_per_file: Option<usize>,
     /// Settings from the model's `-- pqflow:` header, kept so config
     /// settings can be merged in later.
     header: ModelSettings,
@@ -40,12 +42,21 @@ impl Model {
         let settings = merge(&self.name, &self.header, config)?;
         let materialization = materialization(&self.name, &settings)?;
         let lookback_days = lookback_days(&self.name, &settings)?;
-        Ok(Self {
+        let model = Self {
             partition_by: settings.partition_by.unwrap_or_default(),
             materialization,
             lookback_days,
+            target_rows_per_file: settings.target_rows_per_file,
             ..self
-        })
+        };
+        if model.target_rows_per_file.is_some() && !model.writes_directory() {
+            bail!(
+                "model '{}' sets target_rows_per_file but writes a single file; \
+                 it needs partition_by or materialized = incremental",
+                model.name
+            );
+        }
+        Ok(model)
     }
 }
 
@@ -111,6 +122,7 @@ impl Dag {
                 partition_by: Vec::new(),
                 materialization: Materialization::Table,
                 lookback_days: None,
+                target_rows_per_file: None,
                 header: header.clone(),
             }
             .resolve(&ModelSettings::default())?;

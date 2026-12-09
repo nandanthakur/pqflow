@@ -53,9 +53,26 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
                 }
                 settings.lookback = Some(parse_string(value)?);
             }
+            "target_rows_per_file" => {
+                if settings.target_rows_per_file.is_some() {
+                    return Err(twice());
+                }
+                settings.target_rows_per_file = Some(
+                    value
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .with_context(|| {
+                            format!(
+                                "target_rows_per_file must be a positive whole number, \
+                                 got '{value}'"
+                            )
+                        })?,
+                );
+            }
             other => bail!(
-                "unknown setting '{other}' in header \
-                 (expected partition_by, materialized, updated_at or lookback)"
+                "unknown setting '{other}' in header (expected partition_by, materialized, \
+                 updated_at, lookback or target_rows_per_file)"
             ),
         }
     }
@@ -141,6 +158,12 @@ pub fn merge(name: &str, header: &ModelSettings, config: &ModelSettings) -> Resu
         )?,
         updated_at: pick(name, "updated_at", &header.updated_at, &config.updated_at)?,
         lookback: pick(name, "lookback", &header.lookback, &config.lookback)?,
+        target_rows_per_file: pick(
+            name,
+            "target_rows_per_file",
+            &header.target_rows_per_file,
+            &config.target_rows_per_file,
+        )?,
     })
 }
 
