@@ -1,7 +1,7 @@
 {
   "concurrency": 1,
   "max_rounds": 4,
-  "budgets": { "job_usd": 8, "job_hours": 6, "daily_usd": 40, "job_runs": null, "daily_runs": null },
+  "budgets": { "job_usd": 8, "job_hours": 6, "daily_usd": 60, "job_runs": null, "daily_runs": null },
   "learning": {
     "threshold": 3,
     "window_days": 30,
