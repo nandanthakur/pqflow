@@ -194,8 +194,9 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
     let locations: BTreeMap<&String, Result<Location>> = cfg
         .sources
         .iter()
-        .map(|(name, text)| {
-            let loc = Location::parse(project, text).with_context(|| format!("source '{name}'"));
+        .map(|(name, source)| {
+            let loc =
+                Location::parse(project, &source.path).with_context(|| format!("source '{name}'"));
             (name, loc)
         })
         .collect();

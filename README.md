@@ -130,6 +130,18 @@ Run them with `pqflow test` after `pqflow run`. Each check becomes a SQL query t
 returns the bad rows, and it passes when that query returns nothing. A failure prints its
 query so you can run it yourself, and `pqflow test` exits non-zero so CI notices.
 
+A source can also set a `freshness` limit (see Configuration). `pqflow test` then checks
+that the newest file under the source is no older than the limit, with no `[tests]` entry
+and no `pqflow run` needed. Each checked source gets a line before the column checks:
+
+```
+✓ freshness  orders  age 3h, limit 24h
+✗ freshness  customers  age 48h, limit 24h
+```
+
+A missing source or one with no files fails too. A file dated in the future counts as age
+zero. Freshness checks count in the `N of M tests failed` total.
+
 Good to know: `unique` and `accepted_values` ignore NULLs, so pair them with `not_null`.
 `accepted_values` compares as text, so a numeric column uses `["1", "2"]`.
 
@@ -444,6 +456,8 @@ output_dir = "target/pqflow"
 [sources]
 orders    = "data/orders.parquet"
 customers = "data/customers.parquet"
+# or a table with a freshness limit for `pqflow test`
+events    = { path = "data/events.parquet", freshness = "24h" }
 
 # Optional per-model settings (or put them in a `-- pqflow:` header in the model)
 [models.customer_revenue]
@@ -453,6 +467,10 @@ partition_by = ["country"]
 [tests.customer_revenue]
 customer_id = ["not_null", "unique"]
 ```
+
+A source is a path string or a table with `path` and an optional `freshness`; no other key
+is allowed. `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
+`1 day` for one). A bad value fails every command that loads the project.
 
 | Model setting | Values | Default |
 |---------------|--------|---------|

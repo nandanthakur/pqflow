@@ -68,7 +68,7 @@ fn loads_a_config_with_s3_paths() {
     .unwrap();
     assert_eq!(cfg.output_dir, "s3://lake/out");
     assert_eq!(
-        Location::parse(Path::new("."), &cfg.sources["orders"]).unwrap(),
+        Location::parse(Path::new("."), &cfg.sources["orders"].path).unwrap(),
         s3("lake", "raw/orders.parquet")
     );
 }

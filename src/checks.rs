@@ -4,9 +4,11 @@
 
 use crate::config::{Check, Config};
 use crate::dag::Dag;
-use crate::runner::{context_with_models, model_output};
+use crate::location::Location;
+use crate::runner::{base_context, context_with_models, model_output};
 use anyhow::{bail, Context, Result};
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Case {
@@ -81,6 +83,9 @@ pub fn cases(cfg: &Config) -> Vec<Case> {
 /// failing checks are reported in the outcomes, not as an error.
 pub async fn run(project: &Path, cfg: &Config, dag: &Dag) -> Result<Vec<Outcome>> {
     let cases = cases(cfg);
+    if cases.is_empty() {
+        return Ok(Vec::new());
+    }
     if let Some(table) = cfg
         .tests
         .keys()
@@ -143,6 +148,92 @@ pub fn report(outcomes: &[Outcome]) -> String {
             out.push_str(&format!("    {}\n", o.case.sql()));
         }
     }
+    out
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum FreshnessStatus {
+    /// Age of the newest file, within the limit.
+    Fresh(Duration),
+    Stale(Duration),
+    Missing(String),
+    NoFiles(String),
+}
+
+#[derive(Debug)]
+pub struct FreshnessOutcome {
+    pub source: String,
+    /// The limit as written in the config.
+    pub limit: String,
+    pub status: FreshnessStatus,
+}
+
+impl FreshnessOutcome {
+    pub fn passed(&self) -> bool {
+        matches!(self.status, FreshnessStatus::Fresh(_))
+    }
+}
+
+/// Check every source that sets `freshness`, against one `now`. Needs no
+/// models and no tables; a failed read of a source is an error, not a failure.
+pub async fn run_freshness(
+    project: &Path,
+    cfg: &Config,
+    now: SystemTime,
+) -> Result<Vec<FreshnessOutcome>> {
+    let checked: Vec<_> = cfg
+        .sources
+        .iter()
+        .filter_map(|(name, s)| Some((name, s, s.freshness.as_ref()?)))
+        .collect();
+    if checked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ctx = base_context(project, cfg)?;
+    let mut outcomes = Vec::with_capacity(checked.len());
+    for (name, source, freshness) in checked {
+        let label = || format!("source '{name}'");
+        let loc = Location::parse(project, &source.path).with_context(label)?;
+        let status = if !loc.exists(&ctx).await.with_context(label)? {
+            FreshnessStatus::Missing(loc.to_string())
+        } else {
+            match loc.newest_modified(&ctx).await.with_context(label)? {
+                None => FreshnessStatus::NoFiles(loc.to_string()),
+                Some(newest) => {
+                    // A time in the future (clock skew) counts as age zero.
+                    let age = now.duration_since(newest).unwrap_or(Duration::ZERO);
+                    if age <= freshness.limit {
+                        FreshnessStatus::Fresh(age)
+                    } else {
+                        FreshnessStatus::Stale(age)
+                    }
+                }
+            }
+        };
+        outcomes.push(FreshnessOutcome {
+            source: name.clone(),
+            limit: freshness.text.clone(),
+            status,
+        });
+    }
+    Ok(outcomes)
+}
+
+/// Freshness lines first, then the column-check report.
+pub fn full_report(freshness: &[FreshnessOutcome], outcomes: &[Outcome]) -> String {
+    let mut out = String::new();
+    for o in freshness {
+        let mark = if o.passed() { '✓' } else { '✗' };
+        let detail = match &o.status {
+            FreshnessStatus::Fresh(age) | FreshnessStatus::Stale(age) => {
+                format!("age {}h, limit {}", age.as_secs() / 3600, o.limit)
+            }
+            FreshnessStatus::Missing(loc) => format!("missing at {loc}"),
+            FreshnessStatus::NoFiles(loc) => format!("no files at {loc}"),
+        };
+        out.push_str(&format!("{mark} freshness  {}  {detail}\n", o.source));
+    }
+    out.push_str(&report(outcomes));
     out
 }
 

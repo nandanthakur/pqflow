@@ -125,13 +125,16 @@ async fn main() -> Result<()> {
         }
         Cmd::Test => {
             let (cfg, dag) = load_project(project)?;
+            let fresh = checks::run_freshness(project, &cfg, std::time::SystemTime::now()).await?;
             let outcomes = checks::run(project, &cfg, &dag).await?;
-            print!("{}", checks::report(&outcomes));
-            let failed = outcomes.iter().filter(|o| !o.passed()).count();
+            print!("{}", checks::full_report(&fresh, &outcomes));
+            let total = fresh.len() + outcomes.len();
+            let failed = fresh.iter().filter(|o| !o.passed()).count()
+                + outcomes.iter().filter(|o| !o.passed()).count();
             if failed > 0 {
-                bail!("{failed} of {} tests failed", outcomes.len());
+                bail!("{failed} of {total} tests failed");
             }
-            println!("all {} tests passed", outcomes.len());
+            println!("all {total} tests passed");
             Ok(())
         }
     }

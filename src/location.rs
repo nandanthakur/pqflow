@@ -6,10 +6,11 @@ use anyhow::{bail, Context, Result};
 use datafusion::execution::object_store::ObjectStoreUrl;
 use datafusion::prelude::SessionContext;
 use object_store::path::{Path as ObjectPath, PathPart};
-use object_store::{ObjectStore, ObjectStoreExt};
+use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Location {
@@ -127,6 +128,34 @@ impl Location {
                     return Ok(size);
                 }
                 Ok(list_under(&store, &key).await?.iter().map(|(_, s)| s).sum())
+            }
+        }
+    }
+
+    /// The newest modification time of the file/object here, or of any file
+    /// under a directory/prefix; `None` when there are no files.
+    pub async fn newest_modified(&self, ctx: &SessionContext) -> Result<Option<SystemTime>> {
+        match self {
+            Self::Local(path) if path.is_file() => Ok(Some(modified(path)?)),
+            Self::Local(_) => {
+                let mut newest = None;
+                for file in self.files(ctx).await? {
+                    if let Self::Local(path) = file {
+                        newest = newest.max(Some(modified(&path)?));
+                    }
+                }
+                Ok(newest)
+            }
+            Self::S3 { .. } => {
+                let (store, key) = self.store(ctx)?;
+                if let Some(meta) = self.head(&store, &key).await? {
+                    return Ok(Some(meta.last_modified.into()));
+                }
+                Ok(list_meta(&store, &key)
+                    .await?
+                    .into_iter()
+                    .map(|m| SystemTime::from(m.last_modified))
+                    .max())
             }
         }
     }
@@ -301,11 +330,19 @@ impl Location {
         store: &Arc<dyn ObjectStore>,
         key: &ObjectPath,
     ) -> Result<Option<u64>> {
+        Ok(self.head(store, key).await?.map(|meta| meta.size))
+    }
+
+    async fn head(
+        &self,
+        store: &Arc<dyn ObjectStore>,
+        key: &ObjectPath,
+    ) -> Result<Option<ObjectMeta>> {
         if key.as_ref().is_empty() {
             return Ok(None);
         }
         match store.head(key).await {
-            Ok(meta) => Ok(Some(meta.size)),
+            Ok(meta) => Ok(Some(meta)),
             Err(object_store::Error::NotFound { .. }) => Ok(None),
             Err(e) => Err(e).with_context(|| format!("reading {self}")),
         }
@@ -352,6 +389,15 @@ async fn list_under(
     store: &Arc<dyn ObjectStore>,
     prefix: &ObjectPath,
 ) -> Result<Vec<(ObjectPath, u64)>> {
+    Ok(list_meta(store, prefix)
+        .await?
+        .into_iter()
+        .map(|m| (m.location, m.size))
+        .collect())
+}
+
+/// Like `list_under`, with each object's full metadata.
+async fn list_meta(store: &Arc<dyn ObjectStore>, prefix: &ObjectPath) -> Result<Vec<ObjectMeta>> {
     let mut objects = Vec::new();
     let mut todo = vec![prefix.clone()];
     while let Some(dir) = todo.pop() {
@@ -359,10 +405,16 @@ async fn list_under(
             .list_with_delimiter(Some(&dir))
             .await
             .with_context(|| format!("listing {dir}"))?;
-        objects.extend(listing.objects.into_iter().map(|m| (m.location, m.size)));
+        objects.extend(listing.objects);
         todo.extend(listing.common_prefixes);
     }
     Ok(objects)
+}
+
+fn modified(path: &Path) -> Result<SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .with_context(|| format!("reading the modification time of {}", path.display()))
 }
 
 /// `object` (somewhere under `from`) at the same relative path under `to`.

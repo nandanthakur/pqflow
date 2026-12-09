@@ -312,3 +312,51 @@ async fn reports_a_missing_s3_source() {
         )
     );
 }
+
+#[tokio::test]
+#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+async fn checks_freshness_of_s3_sources() {
+    let bucket = Bucket::new();
+    let project = TempProject::new();
+    gen::generate(project.path(), 10, 8).await.unwrap();
+    bucket
+        .upload(
+            &project.path().join("data/customers.parquet"),
+            "data/customers.parquet",
+        )
+        .await;
+    project.write(
+        "pqflow.toml",
+        &format!(
+            "output_dir = \"{}\"\n[sources]\n\
+             customers = {{ path = \"{}\", freshness = \"24h\" }}\n",
+            bucket.url("out"),
+            bucket.url("data/customers.parquet"),
+        ),
+    );
+    let (cfg, _) = load_project(project.path()).unwrap();
+    let outcomes = checks::run_freshness(project.path(), &cfg, SystemTime::now())
+        .await
+        .unwrap();
+    assert!(outcomes[0].passed());
+    assert_eq!(
+        checks::full_report(&outcomes, &[]),
+        "✓ freshness  customers  age 0h, limit 24h\n"
+    );
+
+    project.write(
+        "pqflow.toml",
+        &format!(
+            "output_dir = \"{}\"\n[sources]\n\
+             customers = {{ path = \"{}\", freshness = \"24h\" }}\n",
+            bucket.url("out"),
+            bucket.url("raw/customers"),
+        ),
+    );
+    let (cfg, _) = load_project(project.path()).unwrap();
+    let outcomes = checks::run_freshness(project.path(), &cfg, SystemTime::now())
+        .await
+        .unwrap();
+    assert!(!outcomes[0].passed());
+    assert!(checks::full_report(&outcomes, &[]).contains("missing at"));
+}

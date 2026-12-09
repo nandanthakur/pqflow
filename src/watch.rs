@@ -38,8 +38,8 @@ fn models_dir(project: &Path) -> PathBuf {
 fn source_paths(project: &Path, cfg: &Config) -> BTreeMap<String, PathBuf> {
     cfg.sources
         .iter()
-        .filter_map(|(name, text)| {
-            let loc = Location::parse(project, text).ok()?;
+        .filter_map(|(name, source)| {
+            let loc = Location::parse(project, &source.path).ok()?;
             Some((name.clone(), loc.local_path()?.to_path_buf()))
         })
         .collect()
