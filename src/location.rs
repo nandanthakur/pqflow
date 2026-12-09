@@ -8,7 +8,7 @@ use datafusion::prelude::SessionContext;
 use object_store::path::{Path as ObjectPath, PathPart};
 use object_store::{ObjectStore, ObjectStoreExt};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +73,35 @@ impl Location {
         match self {
             Self::Local(path) => Some(path),
             Self::S3 { .. } => None,
+        }
+    }
+
+    /// True when both are the same place or one contains the other. Local
+    /// paths are compared after resolving `..` and symlinks; S3 keys by
+    /// bucket and whole `/`-separated parts. A local path never overlaps S3.
+    pub fn overlaps(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Local(a), Self::Local(b)) => {
+                let (a, b) = (resolve_path(a), resolve_path(b));
+                a.starts_with(&b) || b.starts_with(&a)
+            }
+            (
+                Self::S3 {
+                    bucket: b1,
+                    key: k1,
+                },
+                Self::S3 {
+                    bucket: b2,
+                    key: k2,
+                },
+            ) => {
+                b1 == b2
+                    && (k1.is_empty()
+                        || k2.is_empty()
+                        || Path::new(k1).starts_with(k2)
+                        || Path::new(k2).starts_with(k1))
+            }
+            _ => false,
         }
     }
 
@@ -287,6 +316,34 @@ impl fmt::Display for Location {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.url())
     }
+}
+
+/// An absolute path with `..` and symlinks resolved in its longest existing
+/// part; the components after that are normalised lexically, so a path that
+/// does not exist yet can still be compared.
+fn resolve_path(path: &Path) -> PathBuf {
+    let components: Vec<_> = path.components().collect();
+    let (mut resolved, rest) = (0..=components.len())
+        .rev()
+        .find_map(|n| {
+            let prefix: PathBuf = if n == 0 {
+                PathBuf::from(".")
+            } else {
+                components[..n].iter().collect()
+            };
+            Some((std::fs::canonicalize(prefix).ok()?, &components[n..]))
+        })
+        .unwrap_or_else(|| (path.to_path_buf(), &[]));
+    for component in rest {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            other => resolved.push(other),
+        }
+    }
+    resolved
 }
 
 /// Every object strictly under `prefix/`, with its size. Walks one level at a
