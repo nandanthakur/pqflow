@@ -97,6 +97,7 @@ run order to maintain by hand.
 | `pqflow query "<sql>"` | Runs any SQL against sources and built models |
 | `pqflow metric <name> [--by <dimension>]...` | Runs a named aggregate from `pqflow.toml`, optionally grouped ([metrics](#metrics)) |
 | `pqflow dag` | Shows the run order and what each model reads |
+| `pqflow catalog` | Prints JSON describing every source and model ([catalog](#catalog)) |
 
 To work on a project outside the current directory, put `-p <dir>` before the command:
 `pqflow -p ../my-project run`.
@@ -280,6 +281,61 @@ after the new ones are written, so a failed compaction leaves the output as it w
 path, overlaps a source (the same path, or one inside the other, local or `s3://`; `..`
 and symlinks are resolved). It checks paths only, before anything is written or removed,
 so a mistyped `output_dir` can't delete your raw data.
+
+### Catalog
+`pqflow catalog` prints one JSON document describing the project, for editors, docs
+and LLM tools. It is read-only: it writes no file, runs no model and runs no check.
+
+```
+pqflow catalog
+```
+
+```json
+{
+  "sources": [
+    {
+      "name": "orders",
+      "location": "data/orders.parquet",
+      "exists": true,
+      "columns": [{ "name": "order_id", "type": "Int64", "nullable": true }],
+      "tests": [{ "column": "order_id", "checks": [{ "kind": "unique" }] }],
+      "reason": null
+    }
+  ],
+  "models": [
+    {
+      "name": "top_customers",
+      "sql": "SELECT ...",
+      "reads": { "models": ["stg_orders"], "sources": [] },
+      "settings": {
+        "materialized": "table",
+        "partition_by": null,
+        "updated_at": null,
+        "lookback": null,
+        "target_rows_per_file": null
+      },
+      "output": "target/pqflow/top_customers.parquet",
+      "built": true,
+      "columns": [{ "name": "customer_id", "type": "Int64", "nullable": true }],
+      "tests": [],
+      "reason": null
+    }
+  ]
+}
+```
+
+- `sources` and `models` are sorted by name; the output is the same on every run.
+- `columns` come from the built output (partition columns last, as text). A model that
+  isn't built is planned instead, in run order, so models reading other unbuilt models
+  still get columns. A view is always planned.
+- `built` is true only for a table or incremental model whose output exists. `output`
+  is `null` for a view.
+- `settings.lookback` is a number of days. `tests` lists the checks from `pqflow.toml`
+  (`not_null`, `unique`, `accepted_values` with its `values`); they are not run.
+- A source that doesn't exist has `exists: false`, `columns: null` and no `reason`.
+  Any other failure (a model that doesn't plan, a source that can't be read) leaves
+  `columns` as `null` and puts the error on one line in `reason`; the command still
+  succeeds. Only a project that fails to load, as for `pqflow dag`, makes it fail.
 
 ### Compaction
 Each incremental run adds a file, so a directory output slowly fills with small files.
