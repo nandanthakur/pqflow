@@ -65,11 +65,11 @@ fn formats_lines_and_summary() {
     );
     let all = [stats("a", 1_000, None, 1_024, 5), stats("b", 6, None, 0, 5)];
     assert_eq!(
-        summary(&all, Duration::from_millis(190)),
+        summary(&all, 0, Duration::from_millis(190)),
         "done: 2 models, 1,006 rows written, 1.0 KB, 190ms"
     );
     assert_eq!(
-        summary(&all[..1], Duration::from_secs(2)),
+        summary(&all[..1], 0, Duration::from_secs(2)),
         "done: 1 model, 1,000 rows written, 1.0 KB, 2.00s"
     );
 }

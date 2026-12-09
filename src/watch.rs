@@ -47,7 +47,7 @@ fn source_paths(project: &Path, cfg: &Config) -> BTreeMap<String, PathBuf> {
 
 /// Record a file, or every file under a directory. Missing paths are skipped:
 /// a file that disappears shows up as a change.
-fn record(path: &Path, snapshot: &mut Snapshot) {
+pub(crate) fn record(path: &Path, snapshot: &mut Snapshot) {
     let Ok(meta) = std::fs::metadata(path) else {
         return;
     };

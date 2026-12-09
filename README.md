@@ -89,6 +89,7 @@ run order to maintain by hand.
 | `pqflow run -s <selector>` | Builds part of the graph ([selectors](#run-part-of-the-graph)) |
 | `pqflow run -j <N>` | Builds at most N models at once (default: one per CPU) |
 | `pqflow run --watch` | Rebuilds what changes until you press Ctrl-C |
+| `pqflow run --full` | Rebuilds every selected model, even one that is up to date |
 | `pqflow run --full-refresh` | Rebuilds incremental models from scratch |
 | `pqflow run --explain` | Prints each model's physical plan before running it |
 | `pqflow compact [model]` | Rewrites directory outputs into fewer files ([compaction](#compaction)) |
@@ -130,6 +131,36 @@ query so you can run it yourself, and `pqflow test` exits non-zero so CI notices
 Good to know: `unique` and `accepted_values` ignore NULLs, so pair them with `not_null`.
 `accepted_values` compares as text, so a numeric column uses `["1", "2"]`.
 
+### Skipping up-to-date models
+After a run, pqflow writes `.pqflow-state.toml` into `output_dir`. The next `pqflow run`
+skips a model (printing `- name  up to date`) when all of this still holds:
+
+- its SQL and settings (`partition_by`, `materialized` with `updated_at`, `lookback`,
+  `target_rows_per_file`) are the same;
+- every local source it reads has the same path in `pqflow.toml` and the same files, each
+  with the same modification time and size;
+- the outputs of the models it reads have the same files, modification times and sizes,
+  and none of them was rebuilt in this run;
+- its own output still exists.
+
+A view is never skipped: it is planned on every run, and the models that read it are
+skipped or rebuilt by what is under it. A model that fails loses its entry, so it runs
+again next time. `--select` only considers the selected models and leaves the other
+entries in the file as they are.
+
+`pqflow run --full` ignores the state: every selected model is rebuilt and the file is
+replaced with this run's entries. If the state file can't be parsed (or comes from another
+version), `pqflow run` stops before building anything; `--full` or deleting the file
+rebuilds everything and fixes it.
+
+Good to know:
+
+- Models that read a source on S3 always rebuild, and an `output_dir` on S3 keeps no state.
+- Only modification time and size are compared, not contents. A file whose timestamp is
+  put back to an older value with the same size (`cp -p`, `rsync -t`) is not noticed; use
+  `--full` after that.
+- `--full` is separate from `--full-refresh`, which only restarts incremental models.
+
 ### Parallel runs
 Models that don't depend on each other run at the same time, up to `--jobs` (`-j`,
 default one per CPU). Their lines can print in any order. If a model fails, the models
@@ -145,9 +176,12 @@ run one model at a time.
 | a local source file | the models that read it, and everything downstream |
 | `pqflow.toml`, or delete a model | everything |
 
+Watch mode never skips a model, but it records what it builds in `.pqflow-state.toml`,
+so a later `pqflow run` can skip them.
+
 A failing run prints its error and keeps watching, so you can fix the SQL and save
 again. Sources on S3 aren't watched. `--watch` works with `--jobs`, but not with
-`--select`, `--full-refresh` or `--explain`.
+`--select`, `--full`, `--full-refresh` or `--explain`.
 
 ### Partitioned output
 Set `partition_by` to write a model as Hive-style directories
@@ -240,7 +274,8 @@ incremental). A single-file table has nothing to merge, so it and a model that h
 been built are reported with a `- name  nothing to compact (...)` line and left alone.
 `pqflow compact <name>` fails if that model was never built (run `pqflow run` first).
 Only that model's files change: nothing upstream or downstream is rebuilt, and sources
-are not read.
+are not read. The next `pqflow run` does rebuild the models that read a compacted output,
+because its files changed.
 
 Set `target_rows_per_file` (header or `[models.<name>]`, a positive whole number) on a
 model that writes a directory to cap the size of its files. It applies to every write of
