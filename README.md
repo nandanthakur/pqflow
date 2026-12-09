@@ -100,7 +100,7 @@ run order to maintain by hand.
 | `pqflow rollback <model>` | Restores a model's newest snapshot as its output ([snapshots](#snapshots-and-rollback)) |
 | `pqflow metric <name> [--by <dimension>]...` | Runs a named aggregate from `pqflow.toml`, optionally grouped ([metrics](#metrics)) |
 | `pqflow dag` | Shows the run order and what each model reads |
-| `pqflow catalog` | Prints JSON describing every source and model ([catalog](#catalog)) |
+| `pqflow catalog` | Prints JSON describing every source, model and metric ([catalog](#catalog)) |
 | `pqflow compile [--substrait]` | Prints each model's reads and optimised plan; `--substrait` also writes Substrait plans ([compile](#compile)) |
 
 To work on a project outside the current directory, put `-p <dir>` before the command:
@@ -113,9 +113,11 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Run part of the graph](#run-part-of-the-graph) | `--select model+`, `+model` and friends |
 | [Skipping up-to-date models](#skipping-up-to-date-models) | unchanged models aren't rebuilt |
 | [Parallel runs](#parallel-runs) | independent models run at once |
+| [Memory limits](#memory-limits) | cap memory per run or model; spill instead of crash |
 | [Watch mode](#watch-mode) | rebuild on save |
 | [Partitioned output](#partitioned-output) | Hive-style `col=value/` directories |
 | [Incremental models](#incremental-models) | append only new rows |
+| [Adding columns](#adding-columns-on_schema_change) | incremental appends may add columns |
 | [Late-arriving data: lookback](#late-arriving-data-lookback) | rewrite the last N days' partitions |
 | [Tiered refresh](#tiered-refresh-refresh) | rewrite old partitions less often, freeze the oldest |
 | [Views](#views) | computed on read, nothing written |
@@ -756,6 +758,20 @@ is nothing to compact yet. Build the model first.
 
 **`unknown metric 'x'; known metrics: ...`.** Check the name under `[metrics.<name>]` in
 `pqflow.toml`. `--by` values must be listed in that metric's `dimensions`.
+
+**`model 'x' cannot append to its output: ...`.** The new rows' columns don't match the
+existing output. Run `pqflow run --full-refresh` (a `refresh` model: delete its output),
+or set `on_schema_change = "append_new_columns"` if the change only adds columns.
+
+**`model 'x' exceeded its memory_limit of ...`.** An operator that can't spill (often a
+hash join) hit the limit. Raise `memory_limit`, or reshape the SQL to join less at once.
+The model keeps its previous output.
+
+**`model 'x' has no snapshots to roll back to`.** `keep_snapshots` was 0 when the output
+was last replaced, so nothing was kept. Set it before the run you may want to undo.
+
+**`no model has a snapshot for run id '...'`** (from `query --as-of`). Run ids are printed
+by `pqflow run`; old ones are pruned once more than `keep_snapshots` exist.
 
 **`warning: [models].order is ignored`.** Run order is now worked out from the SQL.
 Delete the old `[models] order = [...]` line.
