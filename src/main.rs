@@ -1,6 +1,7 @@
-use anyhow::Result;
+use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use pqflow::{
+    checks,
     config::Config,
     dag::{Dag, Selector},
     gen, runner,
@@ -39,6 +40,8 @@ enum Cmd {
     Query { sql: String },
     /// Print the models in run order with the tables each one reads
     Dag,
+    /// Run the column checks in [tests.<table>] against built models and sources
+    Test,
 }
 
 #[tokio::main]
@@ -59,6 +62,17 @@ async fn main() -> Result<()> {
         Cmd::Dag => {
             let (_, dag) = load(project)?;
             print!("{}", runner::render_dag(&dag));
+            Ok(())
+        }
+        Cmd::Test => {
+            let (cfg, dag) = load(project)?;
+            let outcomes = checks::run(project, &cfg, &dag).await?;
+            print!("{}", checks::report(&outcomes));
+            let failed = outcomes.iter().filter(|o| !o.passed()).count();
+            if failed > 0 {
+                bail!("{failed} of {} tests failed", outcomes.len());
+            }
+            println!("all {} tests passed", outcomes.len());
             Ok(())
         }
     }

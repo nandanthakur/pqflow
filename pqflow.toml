@@ -10,3 +10,19 @@ customers = "data/customers.parquet"
 # Models: every models/<name>.sql, written to <output_dir>/<name>.parquet and
 # registered as a table so other models can select from it. Run order is
 # inferred from the tables each model reads (see `pqflow dag`).
+
+# Column checks, run with `pqflow test`. Each compiles to a query that must
+# return no rows: not_null, unique, or { accepted_values = [...] } (compared as
+# text; unique and accepted_values ignore NULLs). Tables can be models or sources.
+[tests.orders]
+order_id = ["not_null", "unique"]
+
+[tests.stg_orders]
+order_id = ["not_null", "unique"]
+status   = ["not_null", { accepted_values = ["complete", "pending"] }]
+
+[tests.customer_revenue]
+customer_id = ["not_null", "unique"]
+
+[tests.top_customers]
+country = ["not_null", { accepted_values = ["SE", "NO", "DK", "FI"] }]

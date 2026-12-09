@@ -6,9 +6,10 @@ Parquet sources → SQL models (`models/*.sql`) → one Parquet file per model.
 It is a learning and portfolio project. Keep it small, readable and fast to build.
 
 ## Layout
-- `pqflow.toml` — project config: `output_dir`, `[sources]` (table → parquet path). A legacy `[models].order` is ignored with a warning
+- `pqflow.toml` — project config: `output_dir`, `[sources]` (table → parquet path), `[tests.<table>]` column checks. A legacy `[models].order` is ignored with a warning
 - `models/<name>.sql` — one SELECT per model; it can reference sources and other models by name
-- `src/main.rs` — clap CLI: `gen-data`, `run [--select]`, `query "<sql>"`, `dag`
+- `src/main.rs` — clap CLI: `gen-data`, `run [--select]`, `query "<sql>"`, `dag`, `test`
+- `src/checks.rs` — compiles `not_null` / `unique` / `accepted_values` checks to SQL (quoted identifiers and literals), runs them, formats the report
 - `src/lib.rs` — exposes the modules to `tests/`
 - `src/dag.rs` — discovers `models/*.sql`, parses table references with sqlparser, topologically sorts, detects cycles; `Selector` + `Dag::select` for `--select`
 - `src/config.rs` — loads pqflow.toml with serde
@@ -22,6 +23,7 @@ It is a learning and portfolio project. Keep it small, readable and fast to buil
 - Run pipeline: `cargo run -- run`; part of it with `--select model`, `model+`, `+model` or `+model+`
 - Query: `cargo run -- query "SELECT * FROM top_customers LIMIT 10"`
 - Show the DAG: `cargo run -- dag`
+- Data tests: `cargo run -- test` (after `run`)
 - Before you call a task done: `cargo fmt && cargo clippy -- -D warnings && cargo test`
 
 ## Conventions
@@ -36,7 +38,7 @@ It is a learning and portfolio project. Keep it small, readable and fast to buil
 - [x] **M1** — Ordered model runs, Parquet in/out, `gen-data`, `query`
 - [x] **M2 — Automatic DAG.** Parse each model with `datafusion::sql::sqlparser`, collect the table references, topologically sort them, detect cycles and drop `[models].order` from the config. Add `pqflow dag` to print the graph.
 - [x] **M3 — Selection.** `--select model+` runs the model and everything downstream; `+model` runs it and everything upstream.
-- [ ] **M4 — Tests (dbt-style).** A `tests/` section in the config with `not_null`, `unique` and `accepted_values` checks per column, run with `pqflow test`. Each check compiles to a SQL query that must return 0 rows.
+- [x] **M4 — Tests (dbt-style).** A `tests/` section in the config with `not_null`, `unique` and `accepted_values` checks per column, run with `pqflow test`. Each check compiles to a SQL query that must return 0 rows.
 - [ ] **M5 — Partitioned output.** A per-model `partition_by = ["country"]` writes Hive-style directories. Model files support a TOML header comment (`-- pqflow: partition_by=country`).
 - [ ] **M6 — Incremental models.** `materialized = "incremental"` with an `updated_at` watermark; append only new rows.
 - [ ] **M7 — Observability.** Row counts, output size and timings per model, plus `--explain` to print each model's physical plan.

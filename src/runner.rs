@@ -29,7 +29,7 @@ async fn context(project: &Path, cfg: &Config) -> Result<SessionContext> {
     Ok(ctx)
 }
 
-fn model_output(project: &Path, cfg: &Config, name: &str) -> PathBuf {
+pub(crate) fn model_output(project: &Path, cfg: &Config, name: &str) -> PathBuf {
     project
         .join(&cfg.output_dir)
         .join(format!("{name}.parquet"))
@@ -109,7 +109,12 @@ fn check_upstream_built(
     Ok(())
 }
 
-pub async fn query(project: &Path, cfg: &Config, dag: &Dag, sql: &str) -> Result<()> {
+/// A context with every source and every model output built so far.
+pub(crate) async fn context_with_models(
+    project: &Path,
+    cfg: &Config,
+    dag: &Dag,
+) -> Result<SessionContext> {
     let ctx = context(project, cfg).await?;
     for model in dag.models() {
         let name = &model.name;
@@ -120,9 +125,15 @@ pub async fn query(project: &Path, cfg: &Config, dag: &Dag, sql: &str) -> Result
                 out.to_str().unwrap(),
                 ParquetReadOptions::default(),
             )
-            .await?;
+            .await
+            .with_context(|| format!("registering model '{name}'"))?;
         }
     }
+    Ok(ctx)
+}
+
+pub async fn query(project: &Path, cfg: &Config, dag: &Dag, sql: &str) -> Result<()> {
+    let ctx = context_with_models(project, cfg, dag).await?;
     ctx.sql(sql).await?.show().await?;
     Ok(())
 }

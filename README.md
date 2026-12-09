@@ -16,6 +16,7 @@ cargo run -- gen-data           # 100k orders + 1k customers as Parquet
 cargo run -- dag                # shows run order and what each model reads
 cargo run -- run                # runs every model in dependency order
 cargo run -- run -s stg_orders+  # one model and everything downstream of it
+cargo run -- test               # column checks from [tests.*] in pqflow.toml
 cargo run -- query "SELECT country, SUM(revenue) FROM customer_revenue GROUP BY 1"
 ```
 
@@ -38,3 +39,18 @@ See `CLAUDE.md` for the architecture and the roadmap.
 
 Models outside the selection aren't rebuilt; their last outputs are read instead. If one
 hasn't been built yet, pqflow stops before running anything and suggests `+model`.
+
+## Tests
+Declare column checks per table (model or source) in `pqflow.toml` and run them with
+`pqflow test` after `pqflow run`:
+
+```toml
+[tests.stg_orders]
+order_id = ["not_null", "unique"]
+status   = [{ accepted_values = ["complete", "pending"] }]
+```
+
+Each check compiles to a SQL query that returns the bad rows; it passes when that returns
+nothing. `unique` and `accepted_values` ignore NULLs (pair them with `not_null`), and
+`accepted_values` compares as text, so numeric columns use `["1", "2"]`. Failures print
+the query, and `pqflow test` exits non-zero if any check fails.

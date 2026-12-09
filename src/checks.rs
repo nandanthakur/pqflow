@@ -1,0 +1,145 @@
+//! dbt-style column checks from `[tests.<table>]` in pqflow.toml. Each check
+//! compiles to a SQL query that returns the offending rows; it passes when
+//! that query returns none.
+
+use crate::config::{Check, Config};
+use crate::dag::Dag;
+use crate::runner::{context_with_models, model_output};
+use anyhow::{bail, Context, Result};
+use std::path::Path;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Case {
+    pub table: String,
+    pub column: String,
+    pub check: Check,
+}
+
+impl Case {
+    pub fn kind(&self) -> &'static str {
+        match self.check {
+            Check::NotNull => "not_null",
+            Check::Unique => "unique",
+            Check::AcceptedValues(_) => "accepted_values",
+        }
+    }
+
+    /// The query that returns this check's failing rows.
+    pub fn sql(&self) -> String {
+        let t = quote_ident(&self.table);
+        let c = quote_ident(&self.column);
+        match &self.check {
+            Check::NotNull => format!("SELECT * FROM {t} WHERE {c} IS NULL"),
+            Check::Unique => format!(
+                "SELECT {c}, COUNT(*) AS n FROM {t} WHERE {c} IS NOT NULL \
+                 GROUP BY {c} HAVING COUNT(*) > 1"
+            ),
+            Check::AcceptedValues(values) => {
+                let list = values
+                    .iter()
+                    .map(|v| quote_literal(v))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "SELECT {c}, COUNT(*) AS n FROM {t} WHERE {c} IS NOT NULL \
+                     AND CAST({c} AS VARCHAR) NOT IN ({list}) GROUP BY {c}"
+                )
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Outcome {
+    pub case: Case,
+    pub failing_rows: usize,
+}
+
+impl Outcome {
+    pub fn passed(&self) -> bool {
+        self.failing_rows == 0
+    }
+}
+
+/// Every configured check, ordered by table, then column, then as listed.
+pub fn cases(cfg: &Config) -> Vec<Case> {
+    cfg.tests
+        .iter()
+        .flat_map(|(table, columns)| {
+            columns.iter().flat_map(move |(column, checks)| {
+                checks.iter().map(move |check| Case {
+                    table: table.clone(),
+                    column: column.clone(),
+                    check: check.clone(),
+                })
+            })
+        })
+        .collect()
+}
+
+/// Run every check. Fails early if a table is unknown or a model is unbuilt;
+/// failing checks are reported in the outcomes, not as an error.
+pub async fn run(project: &Path, cfg: &Config, dag: &Dag) -> Result<Vec<Outcome>> {
+    let cases = cases(cfg);
+    for table in cfg.tests.keys() {
+        if dag.get(table).is_some() {
+            if !model_output(project, cfg, table).exists() {
+                bail!("model '{table}' has not been built; run `pqflow run` first");
+            }
+        } else if !cfg.sources.contains_key(table) {
+            bail!("tests name '{table}', which is neither a model nor a source");
+        }
+    }
+
+    let ctx = context_with_models(project, cfg, dag).await?;
+    let mut outcomes = Vec::with_capacity(cases.len());
+    for case in cases {
+        let label = || format!("{} test on {}.{}", case.kind(), case.table, case.column);
+        let failing_rows = ctx
+            .sql(&case.sql())
+            .await
+            .with_context(label)?
+            .count()
+            .await
+            .with_context(label)?;
+        outcomes.push(Outcome { case, failing_rows });
+    }
+    Ok(outcomes)
+}
+
+/// One line per check, plus the query under each failure.
+pub fn report(outcomes: &[Outcome]) -> String {
+    let kind_w = outcomes
+        .iter()
+        .map(|o| o.case.kind().len())
+        .max()
+        .unwrap_or(0);
+    let target = |o: &Outcome| format!("{}.{}", o.case.table, o.case.column);
+    let target_w = outcomes.iter().map(|o| target(o).len()).max().unwrap_or(0);
+    let mut out = String::new();
+    for o in outcomes {
+        let mark = if o.passed() { '✓' } else { '✗' };
+        let line = format!(
+            "{mark} {:<kind_w$}  {:<target_w$}",
+            o.case.kind(),
+            target(o)
+        );
+        if o.passed() {
+            out.push_str(line.trim_end());
+            out.push('\n');
+        } else {
+            let rows = if o.failing_rows == 1 { "row" } else { "rows" };
+            out.push_str(&format!("{line}  {} failing {rows}\n", o.failing_rows));
+            out.push_str(&format!("    {}\n", o.case.sql()));
+        }
+    }
+    out
+}
+
+fn quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn quote_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}

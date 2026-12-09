@@ -12,6 +12,19 @@ pub struct Config {
     /// Pre-M2 configs listed the run order here; it is now inferred.
     #[serde(default)]
     pub models: Option<LegacyModels>,
+    /// table -> column -> checks, e.g. `[tests.stg_orders] order_id = ["not_null"]`
+    #[serde(default)]
+    pub tests: BTreeMap<String, BTreeMap<String, Vec<Check>>>,
+}
+
+/// A column check. Each compiles to a query that must return no rows.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Check {
+    NotNull,
+    Unique,
+    /// Compared as text, so numeric columns take values like `["1", "2"]`.
+    AcceptedValues(Vec<String>),
 }
 
 #[derive(Debug, Deserialize)]
