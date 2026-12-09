@@ -235,6 +235,10 @@ Limitations of `lookback`:
 - it needs exactly one `DATE` partition column; a NULL date is an error;
 - the SELECT runs once and the rows inside the window are held in memory, so keep the
   window small.
+- if moving a partition's new files in fails halfway, that partition briefly holds old and
+  new rows; the next run sees the difference and rewrites it.
+- if the SELECT returns nothing for a window that covers the whole output, every partition
+  is removed (`rewrote 7 of 0 partitions`) and the next run with rows rebuilds the output.
 
 ### Run stats and query plans
 Each model line shows the rows this run wrote (`+146 of 1,146 rows` for an incremental

@@ -132,7 +132,7 @@ async fn write_model(
 
     let append = matches!(model.materialization, Materialization::Incremental { .. })
         && !full_refresh
-        && out.exists(ctx).await?;
+        && has_data(ctx, out).await?;
     if let (true, Some(days)) = (append, model.lookback_days) {
         check_append_schema(ctx, model, out, &df).await?;
         return rewrite_window(ctx, model, df, out, &staging, days).await;
@@ -449,12 +449,14 @@ fn day_text(day: Day) -> String {
 async fn fingerprint(df: DataFrame) -> Result<Vec<ScalarValue>> {
     // Each value is length-prefixed and NULL is its own marker, so no two
     // different rows give the same text.
-    let pieces: Vec<String> = df
-        .schema()
-        .fields()
-        .iter()
-        .map(|f| {
-            let text = format!("CAST({} AS VARCHAR)", quote_ident(f.name()));
+    // In column-name order, so a SELECT that only reorders columns matches
+    // the existing partition, which reads them back in its written order.
+    let mut names: Vec<&String> = df.schema().fields().iter().map(|f| f.name()).collect();
+    names.sort();
+    let pieces: Vec<String> = names
+        .into_iter()
+        .map(|name| {
+            let text = format!("CAST({} AS VARCHAR)", quote_ident(name));
             format!(
                 "CASE WHEN {text} IS NULL THEN '~' ELSE CONCAT(LENGTH({text}), ':', {text}) END"
             )
@@ -573,8 +575,13 @@ fn read_options(model: &Model) -> ParquetReadOptions<'static> {
 }
 
 /// Make a model's output queryable by name. Partition columns come back from
-/// the directory names, so they are read as text.
+/// the directory names, so they are read as text. An output directory with no
+/// files (every partition removed by a lookback run) has no schema to read, so
+/// it is not registered and models reading it fail as if it were unbuilt.
 async fn register_model(ctx: &SessionContext, model: &Model, out: &Location) -> Result<()> {
+    if model.writes_directory() && !has_data(ctx, out).await? {
+        return Ok(());
+    }
     ctx.register_parquet(
         model.name.as_str(),
         &output_url(model, out),
@@ -735,7 +742,12 @@ async fn build_model(
             partitions,
         } => {
             partitions_rewritten = Some((rewrote, partitions));
-            (rows, Some(count_rows(ctx, &model, &out).await?))
+            // Reading an output with no files is an error.
+            let total = match partitions {
+                0 => 0,
+                _ => count_rows(ctx, &model, &out).await?,
+            };
+            (rows, Some(total))
         }
     };
     if !out.exists(ctx).await? {
@@ -751,6 +763,12 @@ async fn build_model(
         partitions: partitions_rewritten,
     };
     Ok((model, model_stats))
+}
+
+/// True if the output directory holds at least one file; an empty one (left
+/// by a lookback run that removed every partition) counts as no output.
+async fn has_data(ctx: &SessionContext, out: &Location) -> Result<bool> {
+    Ok(!out.files(ctx).await?.is_empty())
 }
 
 async fn count_rows(ctx: &SessionContext, model: &Model, out: &Location) -> Result<u64> {

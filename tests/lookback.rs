@@ -448,3 +448,43 @@ async fn keeps_the_old_partition_when_replacing_it_fails() {
     assert!(rows.contains(&(6, "60".to_string())), "{rows:?}");
     assert!(rows.contains(&(5, "55".to_string())), "{rows:?}");
 }
+
+#[tokio::test]
+async fn an_emptied_output_is_rebuilt_by_the_next_run() {
+    let header =
+        format!("{INCREMENTAL}-- pqflow: partition_by=day\n-- pqflow: lookback=\"10 days\"\n");
+    let project = project(&header, MODEL).await;
+    run(&project, false).await.unwrap();
+
+    // The window covers every partition and the SELECT now returns nothing.
+    project.write(
+        "models/events_clean.sql",
+        &format!("{header}{MODEL} WHERE id < 0"),
+    );
+    let line = run(&project, false).await.unwrap();
+    assert!(line.contains("rewrote 7 of 0 partitions"), "{line}");
+    assert!(snapshot(&project).is_empty());
+
+    project.write("models/events_clean.sql", &format!("{header}{MODEL}"));
+    let line = run(&project, false).await.unwrap();
+    assert!(
+        line.contains("7 rows") && !line.contains("rewrote"),
+        "{line}"
+    );
+    assert_eq!(output_rows(&project).await.len(), 7);
+}
+
+#[tokio::test]
+async fn a_reordered_select_does_not_rewrite_partitions() {
+    let project = standard().await;
+    run(&project, false).await.unwrap();
+    let before = snapshot(&project);
+
+    project.write(
+        "models/events_clean.sql",
+        &format!("{INCREMENTAL}{LOOKBACK}SELECT ts, amount, id, day FROM events"),
+    );
+    let line = run(&project, false).await.unwrap();
+    assert!(line.contains("rewrote 0 of 7 partitions"), "{line}");
+    assert_eq!(snapshot(&project), before);
+}
