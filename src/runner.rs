@@ -2,8 +2,9 @@ use crate::checks::quote_ident;
 use crate::config::Config;
 use crate::dag::{Dag, Model};
 use crate::location::{register_s3_stores, Location};
-use crate::report::{summary, ModelStats};
+use crate::report::{skipped_line, summary, ModelStats};
 use crate::settings::Materialization;
+use crate::state::{self, Inputs, State};
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::array::{AsArray, RecordBatch};
 use datafusion::arrow::datatypes::{DataType, Date32Type, Int64Type, UInt64Type};
@@ -690,6 +691,10 @@ pub struct RunOptions<'a> {
     pub explain: bool,
     /// Most models to build at the same time; 0 means one per CPU.
     pub jobs: usize,
+    /// Skip a selected model whose definition and inputs match its last build.
+    pub skip_up_to_date: bool,
+    /// Ignore the saved run state and replace it with this run's.
+    pub reset_state: bool,
 }
 
 impl RunOptions<'_> {
@@ -738,7 +743,20 @@ pub async fn run_with(
         .unwrap_or(0);
 
     let root = output_root(project, cfg)?;
+    // Only a local output_dir keeps state; with S3 every model is rebuilt.
+    let state_path = State::path(&root);
+    let mut state = match &state_path {
+        Some(path) if !options.reset_state => State::load(path)?,
+        _ => State::default(),
+    };
+    // What the file holds, once known; a reset has to write it at least once.
+    let mut saved = (state_path.is_some() && !options.reset_state).then(|| state.clone());
+    state.retain_models(dag);
     let mut stats = Vec::new();
+    let mut skipped = 0;
+    let mut measured: BTreeMap<String, Inputs> = BTreeMap::new();
+    // The models with an output that were built, not skipped, in this run.
+    let mut rebuilt = BTreeSet::new();
     // Unselected views that do not plan; an error only if a selected model reads one.
     let mut broken_views = BTreeMap::new();
     for stage in dag.stages() {
@@ -771,9 +789,38 @@ pub async fn run_with(
             }
             let out = model_output(project, cfg, model)?;
             if is_selected(&model.name) {
+                // Sources are measured before the build, so one changed while
+                // the model runs is seen as changed next time.
+                let inputs = match state_path {
+                    Some(_) => Some(state::measure(project, cfg, dag, model)?),
+                    None => None,
+                };
+                if let Some(inputs) = &inputs {
+                    let upstream_rebuilt = state::reads(dag, model)
+                        .tables
+                        .keys()
+                        .any(|t| rebuilt.contains(*t));
+                    // `--full-refresh` asks for incremental models to restart.
+                    let restart = options.full_refresh
+                        && matches!(model.materialization, Materialization::Incremental { .. });
+                    if options.skip_up_to_date
+                        && !restart
+                        && !upstream_rebuilt
+                        && state.is_up_to_date(model, inputs)
+                        && out.exists(&ctx).await?
+                    {
+                        println!("{}", skipped_line(&model.name, name_width));
+                        register_model(&ctx, model, &out).await?;
+                        skipped += 1;
+                        continue;
+                    }
+                }
                 if options.explain {
                     let plan = explain_model(&ctx, model).await?;
                     println!("── plan: {} ──\n{plan}", model.name);
+                }
+                if let Some(inputs) = inputs {
+                    measured.insert(model.name.clone(), inputs);
                 }
                 to_build.push((model.clone(), out));
             } else if out.exists(&ctx).await? {
@@ -781,13 +828,38 @@ pub async fn run_with(
                 register_model(&ctx, model, &out).await?;
             }
         }
-        let built = build_stage(&ctx, &root, to_build, options, name_width).await?;
+        let names: Vec<String> = to_build.iter().map(|(m, _)| m.name.clone()).collect();
+        let (built, failure) = build_stage(&ctx, &root, to_build, options, name_width).await;
+        // A model that did not finish loses its entry, so it is rebuilt next time.
+        for model in names.iter().filter_map(|n| dag.get(n)) {
+            match (
+                built.iter().any(|s| s.name == model.name),
+                measured.remove(&model.name),
+            ) {
+                (true, Some(inputs)) => state.record(model, inputs),
+                _ => state.forget(&model.name),
+            }
+        }
+        rebuilt.extend(built.iter().map(|s| s.name.clone()));
         stats.extend(built);
+        let result = match &state_path {
+            Some(path) if saved.as_ref() != Some(&state) => {
+                state.save(path).map(|()| saved = Some(state.clone()))
+            }
+            _ => Ok(()),
+        };
+        match (failure, result) {
+            (Some(e), Ok(())) => return Err(e),
+            (Some(e), Err(save)) => {
+                return Err(e.context(format!("and could not save the run state: {save:#}")))
+            }
+            (None, result) => result?,
+        }
     }
     // Stats in run order, whatever order the models finished in.
     let order = |name: &str| dag.models().iter().position(|m| m.name == name);
     stats.sort_by_key(|s| order(&s.name));
-    println!("{}", summary(&stats, started.elapsed()));
+    println!("{}", summary(&stats, skipped, started.elapsed()));
     Ok(stats)
 }
 
@@ -827,14 +899,15 @@ async fn build_view(ctx: &SessionContext, root: &Location, model: &Model) -> Res
 
 /// Build one stage's models, at most `options.max_jobs()` at a time, and
 /// register each output as it finishes. After a failure the models already
-/// running finish, nothing new starts, and the first error is returned.
+/// running finish, nothing new starts, and the first error is returned along
+/// with the stats of the models that did build.
 async fn build_stage(
     ctx: &SessionContext,
     root: &Location,
     models: Vec<(Model, Location)>,
     options: &RunOptions<'_>,
     name_width: usize,
-) -> Result<Vec<ModelStats>> {
+) -> (Vec<ModelStats>, Option<anyhow::Error>) {
     let mut pending = models.into_iter();
     let mut running = JoinSet::new();
     let mut stats = Vec::new();
@@ -863,10 +936,7 @@ async fn build_stage(
             failure.get_or_insert(e);
         }
     }
-    match failure {
-        Some(e) => Err(e),
-        None => Ok(stats),
-    }
+    (stats, failure)
 }
 
 /// Write one model and measure it.

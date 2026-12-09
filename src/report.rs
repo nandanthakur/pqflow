@@ -58,13 +58,23 @@ impl ModelStats {
     }
 }
 
-/// `done: 3 models, 99,006 rows written, 2.0 MB, 0.19s`
-pub fn summary(stats: &[ModelStats], elapsed: Duration) -> String {
+/// `- name  up to date`, for a model `run` did not rebuild.
+pub fn skipped_line(name: &str, name_width: usize) -> String {
+    format!("- {name:<name_width$}  up to date")
+}
+
+/// `done: 3 models, 99,006 rows written, 2.0 MB, 0.19s`, plus `, 2 skipped`
+/// when models were up to date.
+pub fn summary(stats: &[ModelStats], skipped: usize, elapsed: Duration) -> String {
     let rows: u64 = stats.iter().map(|s| s.rows_written).sum();
     let bytes: u64 = stats.iter().map(|s| s.bytes).sum();
     let models = if stats.len() == 1 { "model" } else { "models" };
+    let skipped = match skipped {
+        0 => String::new(),
+        n => format!(", {n} skipped"),
+    };
     format!(
-        "done: {} {models}, {} rows written, {}, {}",
+        "done: {} {models}, {} rows written, {}, {}{skipped}",
         stats.len(),
         thousands(rows),
         human_bytes(bytes),
@@ -147,6 +157,18 @@ mod tests {
     #[test]
     fn summary_counts_a_view_as_a_model() {
         let all = [stats(false, 5, 2048), stats(true, 0, 0)];
-        assert!(summary(&all, Duration::from_secs(2)).starts_with("done: 2 models, 5 rows"));
+        assert!(summary(&all, 0, Duration::from_secs(2)).starts_with("done: 2 models, 5 rows"));
+    }
+
+    #[test]
+    fn summary_reports_skipped_models_only_when_there_are_some() {
+        let none = summary(&[], 0, Duration::from_millis(5));
+        assert_eq!(none, "done: 0 models, 0 rows written, 0 B, 5ms");
+        assert!(summary(&[], 2, Duration::from_millis(5)).ends_with("5ms, 2 skipped"));
+    }
+
+    #[test]
+    fn skipped_line_is_aligned_with_the_model_lines() {
+        assert_eq!(skipped_line("a", 4), "- a     up to date");
     }
 }
