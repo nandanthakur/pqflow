@@ -56,7 +56,16 @@ fn dag_error(sql: &str) -> String {
 
 #[test]
 fn rejects_invalid_lookback() {
-    for value in ["3 weeks", "0 days", "x days", "3", "3 days ago", "2 day"] {
+    for value in [
+        "3 weeks",
+        "0 days",
+        "x days",
+        "3",
+        "3 days ago",
+        "2 day",
+        "+3 days",
+        "3000000000 days",
+    ] {
         let err = dag_error(&format!(
             "{INCREMENTAL}-- pqflow: lookback=\"{value}\"\nSELECT 1"
         ));
@@ -384,12 +393,12 @@ async fn rejects_unsupported_partitioning() {
 const CASTING: &str = "SELECT id, day, CAST(amount AS INT) AS amount, ts FROM events";
 
 #[tokio::test]
-async fn keeps_the_old_partition_when_rewriting_it_fails() {
+async fn a_failing_select_leaves_the_output_alone() {
     let project = project(&format!("{INCREMENTAL}{LOOKBACK}"), CASTING).await;
     run(&project, false).await.unwrap();
     let before = snapshot(&project);
 
-    // Day 5 changes fine; day 6 cannot be cast.
+    // Day 5 would change fine; day 6 cannot be cast, so nothing is written.
     let values: Vec<String> = WEEK
         .iter()
         .map(|(id, day, amount)| {
@@ -404,45 +413,38 @@ async fn keeps_the_old_partition_when_rewriting_it_fails() {
     write_values(&project, &values).await;
 
     let err = format!("{:#}", run(&project, false).await.unwrap_err());
+    assert!(err.contains("model 'events_clean'"), "{err}");
+    assert_eq!(snapshot(&project), before);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn keeps_the_old_partition_when_replacing_it_fails() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = standard().await;
+    run(&project, false).await.unwrap();
+    let before = snapshot(&project);
+
+    let mut rows = WEEK.to_vec();
+    rows[4].2 = 55; // day 5 is replaced first and stays replaced
+    rows[5].2 = 61; // day 6 cannot be written into
+    write_events(&project, &rows).await;
+    let locked = project.path().join("out/events_clean/day=2026-01-06");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let result = run(&project, false).await;
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let err = format!("{:#}", result.unwrap_err());
     assert!(
         err.contains("model 'events_clean'") && err.contains("day=2026-01-06"),
         "{err}"
     );
     let after = snapshot(&project);
     assert_eq!(after["day=2026-01-06"], before["day=2026-01-06"]);
-    assert_eq!(after["day=2026-01-04"], before["day=2026-01-04"]);
-    // Partitions rewritten before the failure stay rewritten.
     assert_ne!(after["day=2026-01-05"], before["day=2026-01-05"]);
+    assert!(!project.path().join("out/.events_clean.staging").exists());
     let rows = output_rows(&project).await;
     assert!(rows.contains(&(6, "60".to_string())), "{rows:?}");
     assert!(rows.contains(&(5, "55".to_string())), "{rows:?}");
-}
-
-#[tokio::test]
-async fn failed_write_of_a_new_partition_leaves_no_files() {
-    let project = project(&format!("{INCREMENTAL}{LOOKBACK}"), CASTING).await;
-    run(&project, false).await.unwrap();
-    let before = snapshot(&project);
-
-    let mut rows = WEEK.to_vec();
-    rows.push((8, 8, 80));
-    let values: Vec<String> = rows
-        .iter()
-        .map(|(id, day, amount)| {
-            let amount = if *day == 8 {
-                "oops".to_string()
-            } else {
-                amount.to_string()
-            };
-            event(*id, *day, &amount)
-        })
-        .collect();
-    write_values(&project, &values).await;
-
-    let err = format!("{:#}", run(&project, false).await.unwrap_err());
-    assert!(
-        err.contains("model 'events_clean'") && err.contains("day=2026-01-08"),
-        "{err}"
-    );
-    assert_eq!(snapshot(&project), before);
 }

@@ -175,8 +175,13 @@ pub fn lookback_days(name: &str, settings: &ModelSettings) -> Result<Option<u32>
     let mut words = text.split_whitespace();
     match (words.next(), words.next(), words.next()) {
         (Some(n), Some(unit), None) => {
+            if !n.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(invalid());
+            }
             let days: u32 = n.parse().map_err(|_| invalid())?;
-            if days == 0 || !(unit == "days" || (unit == "day" && days == 1)) {
+            // The window is subtracted from an `i32` day number.
+            let unit_ok = unit == "days" || (unit == "day" && days == 1);
+            if days == 0 || i32::try_from(days).is_err() || !unit_ok {
                 return Err(invalid());
             }
             Ok(Some(days))

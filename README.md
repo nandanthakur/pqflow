@@ -223,8 +223,9 @@ the newest `updated_at` therefore land exactly once. The run line reports it as
 `rewrote 2 of 7 partitions`: partitions written or removed, out of all partitions in the
 output. The first run and `--full-refresh` build everything as usual.
 
-A partition is replaced by writing the new files and then deleting the old ones, so a
-failed write keeps the old partition (the run fails and names it). `updated_at` is still
+A partition is replaced by staging the new files, moving them in and then deleting the old
+ones, so a failed write keeps the old partition (the run fails and names it; partitions
+already replaced stay replaced). If the SELECT itself fails, nothing is written. `updated_at` is still
 required but a lookback run does not filter on it.
 
 Limitations of `lookback`:
@@ -232,7 +233,8 @@ Limitations of `lookback`:
   `--full-refresh`;
 - the window is relative to the newest partition in the output, not to today's date;
 - it needs exactly one `DATE` partition column; a NULL date is an error;
-- the SELECT runs once per partition in the window, so keep the window small.
+- the SELECT runs once and the rows inside the window are held in memory, so keep the
+  window small.
 
 ### Run stats and query plans
 Each model line shows the rows this run wrote (`+146 of 1,146 rows` for an incremental
