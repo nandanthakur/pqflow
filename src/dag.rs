@@ -147,7 +147,7 @@ impl Dag {
         // Checked here, once the header and config settings are merged.
         if let Some(m) = models
             .iter()
-            .find(|m| m.target_rows_per_file.is_some() && !m.writes_directory())
+            .find(|m| m.target_rows_per_file.is_some() && !(m.writes_directory() && m.has_output()))
         {
             bail!(
                 "model '{}' sets target_rows_per_file but writes a single file; \

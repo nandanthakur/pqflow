@@ -506,3 +506,25 @@ async fn unpartitioned_target_writes_one_file_per_pass() {
     }
     assert_eq!(ids(&out).await, (1..=25).collect::<Vec<_>>());
 }
+
+#[test]
+fn oversized_target_is_rejected() {
+    let value = "9223372036854775808";
+    let header = format!("{PARTITIONED}-- pqflow: target_rows_per_file={value}\nSELECT 1");
+    let models = BTreeMap::from([("m".to_string(), header)]);
+    let err = Dag::from_sql(models, &BTreeSet::new()).unwrap_err();
+    assert!(failure(&err).contains("target_rows_per_file"), "{err:#}");
+    let toml = format!("[sources]\n[models.m]\ntarget_rows_per_file = {value}\n");
+    assert!(toml::from_str::<Config>(&toml).is_err());
+}
+
+#[test]
+fn compact_line_uses_thousands_separators() {
+    let outcome = Outcome::Compacted {
+        name: "m".into(),
+        files_before: 14,
+        files_after: 3,
+        rows: 98_214,
+    };
+    assert_eq!(outcome.line(), "✓ m  14 -> 3 files  98,214 rows");
+}

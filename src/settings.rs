@@ -62,8 +62,9 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
                 }
                 settings.target_rows_per_file = Some(
                     value
-                        .parse::<usize>()
+                        .parse::<i64>()
                         .ok()
+                        .and_then(|n| usize::try_from(n).ok())
                         .filter(|n| *n > 0)
                         .with_context(|| {
                             format!(

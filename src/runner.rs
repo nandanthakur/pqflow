@@ -237,22 +237,27 @@ pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Locatio
             .clone()
             .filter(ident(CHUNK_COLUMN).eq(lit(k)))?
             .drop_columns(&[CHUNK_COLUMN])?;
-        // An unpartitioned write spreads its first batches over up to four
-        // files, so a pass could write several; one writer keeps it to one.
-        // The option is changed on the DataFrame's own copy of the state.
+        // One writer keeps a pass to one file.
         let pass = if model.partition_by.is_empty() {
-            let (mut state, plan) = pass.into_parts();
-            state
-                .config_mut()
-                .options_mut()
-                .set("datafusion.execution.minimum_parallel_output_files", "1")?;
-            DataFrame::new(state, plan)
+            one_writer(pass)?
         } else {
             pass
         };
         rows += written_rows(&pass.write_parquet(&url, options(), None).await?);
     }
     Ok(rows)
+}
+
+/// `df` with DataFusion's unpartitioned writer limited to one file at a time
+/// (it spreads the first batches over up to four). The option is changed on
+/// the DataFrame's own copy of the session state, so a shared context is untouched.
+pub(crate) fn one_writer(df: DataFrame) -> Result<DataFrame> {
+    let (mut state, plan) = df.into_parts();
+    state
+        .config_mut()
+        .options_mut()
+        .set("datafusion.execution.minimum_parallel_output_files", "1")?;
+    Ok(DataFrame::new(state, plan))
 }
 
 /// Partition and watermark columns must be among the model's columns.

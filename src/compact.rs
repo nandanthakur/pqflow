@@ -3,9 +3,10 @@
 use crate::config::Config;
 use crate::dag::{Dag, Model};
 use crate::location::Location;
+use crate::report::thousands;
 use crate::runner::{
-    base_context, count_rows, model_output, output_root, output_url, read_options, staging_output,
-    swap_in, write_staged,
+    base_context, count_rows, model_output, one_writer, output_root, output_url, read_options,
+    staging_output, swap_in, write_staged,
 };
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::*;
@@ -33,7 +34,10 @@ impl Outcome {
                 files_before,
                 files_after,
                 rows,
-            } => format!("✓ {name}  {files_before} -> {files_after} files  {rows} rows"),
+            } => format!(
+                "✓ {name}  {files_before} -> {files_after} files  {} rows",
+                thousands(*rows)
+            ),
             Self::Skipped { name, reason } => format!("- {name}  nothing to compact ({reason})"),
         }
     }
@@ -80,6 +84,9 @@ async fn compact_model(
         name: name.clone(),
         reason: reason.to_string(),
     };
+    if !model.has_output() {
+        return Ok(skipped("view"));
+    }
     if !model.writes_directory() {
         return Ok(skipped("single-file table"));
     }
@@ -122,22 +129,14 @@ async fn rewrite(
     out: &Location,
     staging: &Location,
 ) -> Result<()> {
-    // A plain unpartitioned write spreads over up to four files at once. The
-    // option is changed on a copy of the state, because models of a run share
-    // the original context.
-    let session = if model.target_rows_per_file.is_none() && model.partition_by.is_empty() {
-        let mut state = ctx.state();
-        state
-            .config_mut()
-            .options_mut()
-            .set("datafusion.execution.minimum_parallel_output_files", "1")?;
-        SessionContext::new_with_state(state)
-    } else {
-        ctx.clone()
-    };
-    let df = session
+    let mut df = ctx
         .read_parquet(output_url(model, out), read_options(model))
         .await?;
+    // Without a target, an unpartitioned output must come out as one file;
+    // with one, `write_staged` limits each pass itself.
+    if model.target_rows_per_file.is_none() && model.partition_by.is_empty() {
+        df = one_writer(df)?;
+    }
     if let Some(column) = model
         .partition_by
         .iter()
