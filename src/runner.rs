@@ -230,7 +230,7 @@ pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Locatio
         "(CAST(ROW_NUMBER() OVER ({partition}) AS BIGINT) - 1) / {target}"
     ))?;
     // Cached so every pass sees the same row numbers.
-    let numbered = df.with_column(CHUNK_COLUMN, chunk)?.cache().await?;
+    let numbered = df.clone().with_column(CHUNK_COLUMN, chunk)?.cache().await?;
     let last = numbered
         .clone()
         .aggregate(vec![], vec![max(ident(CHUNK_COLUMN))])?
@@ -240,7 +240,18 @@ pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Locatio
         .flat_map(|b| b.column(0).as_primitive::<Int64Type>().iter().flatten())
         .max();
     let mut rows = 0;
-    for k in 0..=last.unwrap_or(-1) {
+    let Some(last) = last else {
+        // An empty unpartitioned output still gets one (empty) file, so
+        // models that read it can run. A directory write of no rows creates
+        // no file, so the file is written by name.
+        if model.partition_by.is_empty() {
+            let file = format!("{url}empty.parquet");
+            let single = DataFrameWriteOptions::new().with_single_file_output(true);
+            return Ok(written_rows(&df.write_parquet(&file, single, None).await?));
+        }
+        return Ok(0);
+    };
+    for k in 0..=last {
         let pass = numbered
             .clone()
             .filter(ident(CHUNK_COLUMN).eq(lit(k)))?

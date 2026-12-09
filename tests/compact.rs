@@ -552,3 +552,36 @@ async fn compact_rejects_a_column_named_like_the_chunk_column() {
     );
     assert_eq!(listing(&out), before);
 }
+
+#[tokio::test]
+async fn empty_unpartitioned_target_output_is_still_readable() {
+    let header = format!("{INCREMENTAL}-- pqflow: target_rows_per_file=10\n");
+    let project = project(
+        &[
+            (
+                "m",
+                format!("{header}SELECT id, ts FROM src WHERE id < 100"),
+            ),
+            ("d", "SELECT id FROM m".to_string()),
+        ],
+        &[(1, 1, SE), (2, 2, SE)],
+    )
+    .await;
+    run(&project).await.unwrap();
+    project.write(
+        "models/m.sql",
+        &format!("{header}SELECT id, ts FROM src WHERE id > 100"),
+    );
+    let (cfg, dag) = load_project(project.path()).unwrap();
+    let options = RunOptions {
+        full_refresh: true,
+        ..RunOptions::default()
+    };
+
+    runner::run_with(project.path(), &cfg, &dag, &options)
+        .await
+        .unwrap();
+
+    assert_eq!(parquet_files(&project.path().join("out/m")).len(), 1);
+    assert_eq!(rows_in(&project.path().join("out/d.parquet")).await, 0);
+}
