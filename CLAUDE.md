@@ -72,6 +72,14 @@ https://funnel.io/devblog/the-data-that-wont-sit-still-engineering-at-the-edge-o
 - [x] **M16 — Metrics.** A small semantic layer: `[metrics.<name>]` in pqflow.toml with a table, an aggregate expression (`revenue = "SUM(amount)"`) and allowed dimensions; `pqflow metric revenue --by country` compiles it to SQL and runs it. Include metrics in the M15 catalog.
 - [ ] **M17 — Substrait plans (optional).** `pqflow compile --substrait` writes each model's plan as Substrait via the `datafusion-substrait` crate, a portable plan any engine can run. Needs a new dependency: ask first, and skip it if the crate doesn't match DataFusion 56.
 
+M16b and M18–M21 come from a summary of Funnel's platform (restated data, tiered refresh, Iceberg-style storage, resource limits).
+
+- [ ] **M16b — Metrics in the catalog.** M16 left metrics out of `pqflow catalog`. Add a sorted `metrics` array: name, table, expression, dimensions and the SQL the ungrouped metric runs, so the catalog is complete schema context for editors and LLM tools.
+- [ ] **M18 — Tiered refresh.** `lookback` rebuilds one fixed window every run. Add a per-model `refresh` setting with age tiers (e.g. partitions up to 3 days old every run, up to 30 days every 7 days, older frozen), keep each partition's last-refreshed time in `.pqflow-state.toml`, and leave frozen partitions alone even on `--full-refresh` unless `--include-frozen` is passed. The run line reports partitions checked, rewritten and skipped as unchanged.
+- [ ] **M19 — Schema evolution.** `on_schema_change = "fail"` (default) or `"append_new_columns"` for incremental models: an append whose rows add nullable columns writes them, and older files read them as NULL; dropped or retyped columns still fail with the `--full-refresh` hint.
+- [ ] **M20 — Memory limits.** `memory_limit = "2GB"` in pqflow.toml (and per model) through DataFusion's memory pool, with spill to a temp dir, so a runaway model fails with a message naming it instead of exhausting the machine.
+- [ ] **M21 — Snapshots and rollback (optional).** Keep the last N outputs of a model (`keep_snapshots = 3`), `pqflow rollback <model>` restores the previous one, and `pqflow query --as-of <run>` reads an older snapshot. Local outputs first; say what S3 does.
+
 ## Software factory
 
 `/factory run` builds every open GitHub issue labeled `factory` through
