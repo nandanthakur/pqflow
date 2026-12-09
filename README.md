@@ -221,6 +221,11 @@ swapped atomically, so a crash in the middle can leave a mix of old and new file
 `pqflow compact` writes to the same staging directory and replaces the old files only
 after the new ones are written, so a failed compaction leaves the output as it was.
 
+`pqflow run` also refuses to start when `output_dir`, or any model's output or staging
+path, overlaps a source (the same path, or one inside the other, local or `s3://`; `..`
+and symlinks are resolved). It checks paths only, before anything is written or removed,
+so a mistyped `output_dir` can't delete your raw data.
+
 ### Compaction
 Each incremental run adds a file, so a directory output slowly fills with small files.
 `pqflow compact` rewrites them into fewer, keeping the partitions and the rows:
