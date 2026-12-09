@@ -51,6 +51,20 @@ It is a learning and portfolio project. Keep it small, readable and fast to buil
 - [x] **M8 — Object storage.** Read and write `s3://` paths through `object_store` (test against MinIO in docker-compose).
 - [x] **Nice to have** — use DECIMAL for money columns (revenue currently prints float noise); run independent models in parallel; add a `--watch` mode.
 
+M9–M17 are inspired by Funnel's engineering posts
+(https://funnel.io/devblog/building-funnels-data-platform-for-marketing-analytics and
+https://funnel.io/devblog/the-data-that-wont-sit-still-engineering-at-the-edge-of-marketing-data).
+
+- [ ] **M14 — Safe outputs.** Today `write_model` deletes a model's old output before writing, so a runtime failure (a bad cast, say) loses the last good output. Write to a temporary location next to the output and swap it in only after the write succeeds, locally and on `s3://`; a failed model keeps its previous output. Before an incremental append, check the new rows' schema matches the existing output and fail with a message suggesting `--full-refresh`. Regression tests for both. (Snapshot isolation and schema checks without the Iceberg crates.)
+- [ ] **M9 — Late-arriving data.** A `lookback` setting (e.g. `lookback = "3 days"`) for incremental models partitioned by a date column: each run rebuilds every partition inside the window and replaces it whole instead of appending, so corrected and same-timestamp rows land exactly once (dbt's insert_overwrite). Only partitions whose contents changed are rewritten (compare row count and a content hash with the existing partition), and the run line reports it (`rewrote 2 of 7 partitions`). Plain appends stay the default; update the README's incremental limitations.
+- [ ] **M10 — Views.** `materialized = "view"` registers the model as a DataFusion view instead of writing Parquet; downstream models, `query` and `test` compute it on read. `run` reports it without rows or size, and switching to a view removes the old output.
+- [ ] **M11 — Compaction and file sizes.** `pqflow compact [model]` rewrites a directory output (incremental appends add one file per run) into few files, keeping partitions; a per-model `target_rows_per_file`/row-group setting passed through DataFusion's Parquet write options.
+- [ ] **M12 — Skip up-to-date models and source freshness.** After a run, store a state file in `output_dir` with each model's SQL/settings hash and its inputs' modification times; `pqflow run` skips models whose state is unchanged (`--full` forces all), reusing the change detection in `src/watch.rs`. An optional per-source `freshness = "24h"` makes `pqflow test` fail when a source is older than that.
+- [ ] **M13 — Guard the raw data.** Refuse to run when `output_dir`, or any model output, overlaps a source path (local or `s3://`), before anything is deleted; add a regression test.
+- [ ] **M15 — Catalog export.** `pqflow catalog` prints JSON describing every source and model: columns and types, what it reads, settings, tests and output location, for editors, docs and LLM tools (like dbt's manifest). Read schemas from built outputs, or plan the SQL when a model isn't built.
+- [ ] **M16 — Metrics.** A small semantic layer: `[metrics.<name>]` in pqflow.toml with a table, an aggregate expression (`revenue = "SUM(amount)"`) and allowed dimensions; `pqflow metric revenue --by country` compiles it to SQL and runs it. Include metrics in the M15 catalog.
+- [ ] **M17 — Substrait plans (optional).** `pqflow compile --substrait` writes each model's plan as Substrait via the `datafusion-substrait` crate, a portable plan any engine can run. Needs a new dependency: ask first, and skip it if the crate doesn't match DataFusion 56.
+
 ## Software factory
 
 `/factory run` builds every open GitHub issue labeled `factory` through
