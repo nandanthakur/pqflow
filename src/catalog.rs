@@ -7,7 +7,7 @@ use crate::config::{Check, Config};
 use crate::dag::{Dag, Model};
 use crate::location::{register_s3_stores, Location};
 use crate::runner::{has_data, model_output, output_root, register_model, register_view, session};
-use crate::settings::Materialization;
+use crate::settings::{Every, Materialization};
 use anyhow::{Context, Result};
 use datafusion::prelude::*;
 use serde::Serialize;
@@ -65,7 +65,15 @@ struct Settings {
     partition_by: Option<Vec<String>>,
     updated_at: Option<String>,
     lookback: Option<u32>,
+    refresh: Option<Vec<TierEntry>>,
     target_rows_per_file: Option<usize>,
+}
+
+/// One `refresh` tier; `every_days` is `null` for every run.
+#[derive(Serialize)]
+struct TierEntry {
+    within_days: u32,
+    every_days: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -255,6 +263,18 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
                 partition_by: (!model.partition_by.is_empty()).then(|| model.partition_by.clone()),
                 updated_at,
                 lookback: model.lookback_days,
+                refresh: model.refresh.as_ref().map(|tiers| {
+                    tiers
+                        .iter()
+                        .map(|t| TierEntry {
+                            within_days: t.within_days,
+                            every_days: match t.every {
+                                Every::Run => None,
+                                Every::Days(days) => Some(days),
+                            },
+                        })
+                        .collect()
+                }),
                 target_rows_per_file: model.target_rows_per_file,
             },
             output: out.as_ref().map(|o| o.url()),

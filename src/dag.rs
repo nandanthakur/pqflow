@@ -2,7 +2,9 @@
 //! are the other models its SQL reads, and models run in topological order.
 
 use crate::config::{ModelSettings, OnSchemaChange};
-use crate::settings::{lookback_days, materialization, merge, parse_header, Materialization};
+use crate::settings::{
+    lookback_days, materialization, merge, parse_header, refresh_tiers, Materialization, Tier,
+};
 use anyhow::{bail, Context, Result};
 use datafusion::sql::sqlparser::ast::{ObjectName, ObjectNamePart, Query, Visit, Visitor};
 use datafusion::sql::sqlparser::dialect::GenericDialect;
@@ -25,6 +27,8 @@ pub struct Model {
     pub materialization: Materialization,
     /// Days of date partitions an incremental model rebuilds on every run.
     pub lookback_days: Option<u32>,
+    /// Age tiers an incremental model's date partitions are rebuilt by.
+    pub refresh: Option<Vec<Tier>>,
     /// Most rows in one file of a directory output; `None` leaves it to DataFusion.
     pub target_rows_per_file: Option<usize>,
     /// Whether an incremental append may add columns to the output.
@@ -49,10 +53,12 @@ impl Model {
         let settings = merge(&self.name, &self.header, config)?;
         let materialization = materialization(&self.name, &settings)?;
         let lookback_days = lookback_days(&self.name, &settings)?;
+        let refresh = refresh_tiers(&self.name, &settings)?;
         Ok(Self {
             partition_by: settings.partition_by.unwrap_or_default(),
             materialization,
             lookback_days,
+            refresh,
             target_rows_per_file: settings.target_rows_per_file,
             on_schema_change: settings.on_schema_change.unwrap_or_default(),
             ..self
@@ -122,6 +128,7 @@ impl Dag {
                 partition_by: Vec::new(),
                 materialization: Materialization::Table,
                 lookback_days: None,
+                refresh: None,
                 target_rows_per_file: None,
                 on_schema_change: OnSchemaChange::Fail,
                 header: header.clone(),

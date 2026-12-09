@@ -1,7 +1,8 @@
 //! Per-model settings from a `-- pqflow: key=value` header in the model file.
 
-use crate::config::{Materialized, ModelSettings, OnSchemaChange};
+use crate::config::{Materialized, ModelSettings, OnSchemaChange, RefreshTier};
 use anyhow::{bail, Context, Result};
+use serde::Deserialize;
 
 const PREFIX: &str = "pqflow:";
 
@@ -56,6 +57,12 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
                 }
                 settings.lookback = Some(parse_string(value)?);
             }
+            "refresh" => {
+                if settings.refresh.is_some() {
+                    return Err(twice());
+                }
+                settings.refresh = Some(parse_tiers(value)?);
+            }
             "target_rows_per_file" => {
                 if settings.target_rows_per_file.is_some() {
                     return Err(twice());
@@ -88,7 +95,7 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
             }
             other => bail!(
                 "unknown setting '{other}' in header (expected partition_by, materialized, \
-                 updated_at, lookback, target_rows_per_file or on_schema_change)"
+                 updated_at, lookback, refresh, target_rows_per_file or on_schema_change)"
             ),
         }
     }
@@ -118,6 +125,18 @@ fn parse_list(value: &str) -> Result<Vec<String>> {
         bail!("partition_by '{value}' has an empty column name");
     }
     Ok(items)
+}
+
+/// `[{ within = "3 days", every = "run" }, ...]`, as in `pqflow.toml`.
+fn parse_tiers(value: &str) -> Result<Vec<RefreshTier>> {
+    #[derive(Deserialize)]
+    struct Tiers {
+        v: Vec<RefreshTier>,
+    }
+    let tiers: Tiers = toml::from_str(&format!("v = {value}")).with_context(|| {
+        format!("'{value}' is not a TOML array of {{ within = \"N days\", every = ... }} tables")
+    })?;
+    Ok(tiers.v)
 }
 
 /// `name` or `"name"`.
@@ -176,6 +195,7 @@ pub fn merge(name: &str, header: &ModelSettings, config: &ModelSettings) -> Resu
         )?,
         updated_at: pick(name, "updated_at", &header.updated_at, &config.updated_at)?,
         lookback: pick(name, "lookback", &header.lookback, &config.lookback)?,
+        refresh: pick(name, "refresh", &header.refresh, &config.refresh)?,
         target_rows_per_file: pick(
             name,
             "target_rows_per_file",
@@ -210,6 +230,21 @@ pub fn materialization(name: &str, settings: &ModelSettings) -> Result<Materiali
     }
 }
 
+/// `3 days` or `1 day`: a whole number of days above zero that fits an `i32`
+/// day number.
+fn whole_days(text: &str) -> Option<u32> {
+    let mut words = text.split_whitespace();
+    let (Some(n), Some(unit), None) = (words.next(), words.next(), words.next()) else {
+        return None;
+    };
+    if !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let days: u32 = n.parse().ok()?;
+    let unit_ok = unit == "days" || (unit == "day" && days == 1);
+    (days != 0 && i32::try_from(days).is_ok() && unit_ok).then_some(days)
+}
+
 /// The window of a `lookback = "N days"` setting, in days.
 pub fn lookback_days(name: &str, settings: &ModelSettings) -> Result<Option<u32>> {
     let Some(text) = &settings.lookback else {
@@ -218,25 +253,80 @@ pub fn lookback_days(name: &str, settings: &ModelSettings) -> Result<Option<u32>
     if settings.materialized != Some(Materialized::Incremental) {
         bail!("model '{name}' sets lookback but is not materialized = incremental");
     }
-    let invalid = || {
-        anyhow::anyhow!(
+    whole_days(text).map(Some).with_context(|| {
+        format!(
             "model '{name}' has lookback '{text}'; expected a whole number of days like \"3 days\""
         )
+    })
+}
+
+/// How often a refresh tier's partitions are rebuilt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Every {
+    /// On every run.
+    Run,
+    /// When their last refresh is at least this many days old.
+    Days(u32),
+}
+
+/// Partitions up to `within_days` older than the newest partition are
+/// rebuilt `every`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tier {
+    pub within_days: u32,
+    pub every: Every,
+}
+
+/// The tiers of a `refresh` setting, in the order written.
+pub fn refresh_tiers(name: &str, settings: &ModelSettings) -> Result<Option<Vec<Tier>>> {
+    let Some(tiers) = &settings.refresh else {
+        return Ok(None);
     };
-    let mut words = text.split_whitespace();
-    match (words.next(), words.next(), words.next()) {
-        (Some(n), Some(unit), None) => {
-            if !n.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(invalid());
-            }
-            let days: u32 = n.parse().map_err(|_| invalid())?;
-            // The window is subtracted from an `i32` day number.
-            let unit_ok = unit == "days" || (unit == "day" && days == 1);
-            if days == 0 || i32::try_from(days).is_err() || !unit_ok {
-                return Err(invalid());
-            }
-            Ok(Some(days))
-        }
-        _ => Err(invalid()),
+    if settings.lookback.is_some() {
+        bail!("model '{name}' sets both lookback and refresh; they cannot be combined");
     }
+    if settings.materialized != Some(Materialized::Incremental) {
+        bail!("model '{name}' sets refresh but is not materialized = incremental");
+    }
+    let columns = settings.partition_by.as_ref().map_or(0, Vec::len);
+    if columns != 1 {
+        bail!(
+            "model '{name}' sets refresh, which needs exactly one partition_by column, got {columns}"
+        );
+    }
+    if tiers.is_empty() {
+        bail!("model '{name}' sets refresh with no tiers");
+    }
+    let mut resolved: Vec<Tier> = Vec::new();
+    for tier in tiers {
+        let within_days = whole_days(&tier.within).with_context(|| {
+            format!(
+                "model '{name}' has refresh within '{}'; expected a whole number of days like \
+                 \"3 days\"",
+                tier.within
+            )
+        })?;
+        let every = match tier.every.as_str() {
+            "run" => Every::Run,
+            text => Every::Days(whole_days(text).with_context(|| {
+                format!(
+                    "model '{name}' has refresh every '{text}'; expected \"run\" or a whole \
+                     number of days like \"7 days\""
+                )
+            })?),
+        };
+        if resolved
+            .last()
+            .is_some_and(|t| t.within_days >= within_days)
+        {
+            bail!(
+                "model '{name}' has refresh within '{}' after a tier of {} days; within values \
+                 must be strictly ascending",
+                tier.within,
+                resolved.last().map_or(0, |t| t.within_days)
+            );
+        }
+        resolved.push(Tier { within_days, every });
+    }
+    Ok(Some(resolved))
 }
