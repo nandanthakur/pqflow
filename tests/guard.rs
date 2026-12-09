@@ -4,7 +4,7 @@ use common::{write_events, TempProject};
 use pqflow::load_project;
 use pqflow::location::Location;
 use pqflow::runner::{self, RunOptions};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 fn s3(bucket: &str, key: &str) -> Location {
@@ -114,12 +114,41 @@ async fn refuses_a_model_staging_path_that_is_a_source() {
 
 #[tokio::test]
 async fn refuses_dotdot_spellings() {
-    let project = project("data/../data", "data/events.parquet").await;
-    let message = refused(&project).await;
+    let output_dotdot = project("data/../data", "data/events.parquet").await;
+    let message = refused(&output_dotdot).await;
     assert!(message.contains("source 'events'"), "{message}");
 
-    let project = self::project("data", "data/../data/events.parquet").await;
-    refused(&project).await;
+    let source_dotdot = project("data", "data/../data/events.parquet").await;
+    refused(&source_dotdot).await;
+}
+
+#[tokio::test]
+async fn guards_models_the_selection_leaves_out() {
+    let project = project("out", "out/other.parquet").await;
+    project.write("models/other.sql", "SELECT * FROM events");
+    let (cfg, dag) = load_project(project.path()).unwrap();
+    let selected = BTreeSet::from(["m".to_string()]);
+    let options = RunOptions {
+        selected: Some(&selected),
+        ..RunOptions::default()
+    };
+    let err = runner::run_with(project.path(), &cfg, &dag, &options)
+        .await
+        .expect_err("run should be refused");
+    let message = format!("{err:#}");
+    assert!(message.contains("model 'other' output"), "{message}");
+    assert!(!project.path().join("out").exists());
+}
+
+#[tokio::test]
+async fn guards_views() {
+    let project = project("out", "out/v.parquet").await;
+    project.write(
+        "models/v.sql",
+        "-- pqflow: materialized=view\nSELECT * FROM events",
+    );
+    let message = refused(&project).await;
+    assert!(message.contains("model 'v' output"), "{message}");
 }
 
 #[cfg(unix)]
