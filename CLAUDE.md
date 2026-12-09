@@ -8,8 +8,9 @@ It is a learning and portfolio project. Keep it small, readable and fast to buil
 ## Layout
 - `pqflow.toml` — project config: `output_dir`, `[sources]` (table → parquet path, or `{ path, freshness = "24h" }`; both may be local or `s3://`), `[tests.<table>]` column checks, `[metrics.<name>]` (`table`, `expression`, `dimensions`), `[models.<name>]` settings (`partition_by`, `materialized` = table / incremental / view, `updated_at`, `lookback`). A legacy `[models].order` is ignored with a warning
 - `models/<name>.sql` — one SELECT per model; it can reference sources and other models by name. Optional `-- pqflow: key=value` header lines (`partition_by`, `materialized`, `updated_at`, `lookback`) set per-model settings; a view can't set `partition_by`
-- `src/main.rs` — clap CLI: `gen-data`, `run [--select] [--jobs N] [--watch]`, `query "<sql>"`, `dag`, `catalog`, `test`, `compact [model]`
+- `src/main.rs` — clap CLI: `gen-data`, `run [--select] [--jobs N] [--watch]`, `query "<sql>"`, `dag`, `catalog`, `compile [--substrait]`, `test`, `compact [model]`
 - `src/catalog.rs` — `pqflow catalog`: JSON of every source and model (columns and types, reads, settings, tests, output, `built`); read-only, with its own context: columns come from a built output or from planning the SQL in run order, and a failing source or model gets a one-line `reason` instead of stopping the command
+- `src/compile.rs` — `pqflow compile`: plans every model in run order in one context (sources registered, each model's plan printed then registered as a view; never reads outputs, writes nothing) and returns a `Report` (text, failed, total); a model that fails to plan prints its error in place. `--substrait` needs the optional Cargo feature `substrait` (`datafusion-substrait`, off by default, not built by `factory/checks.sh`): it checks the feature, then that `output_dir` is local, then writes `<output_dir>/substrait/<model>.substrait` via a temp file + rename, so a failed model keeps its old file. Tests: `tests/compile.rs`, and `tests/substrait.rs` (feature build only, `cargo test --features substrait`)
 - `src/checks.rs` — compiles `not_null` / `unique` / `accepted_values` checks to SQL (quoted identifiers and literals), runs them, formats the report; also `run_freshness` (each source with `freshness`: newest file age vs limit, needs only `base_context`) and `full_report` (freshness lines first)
 - `src/lib.rs` — exposes the modules to `tests/`; `load_project` loads config + DAG with settings applied
 - `src/location.rs` — `Location` (local path or `s3://bucket/key`): `overlaps` (same place or one inside the other; local paths resolved through `..` and symlinks, S3 by bucket and `/` boundary), exists / size / `newest_modified` (newest mtime of a file, directory or S3 prefix, for freshness) / files / remove / `rename_to` / `move_into` (rename locally, copy-then-delete on S3) through the bucket's object store; `register_s3_stores` builds S3 clients from `AWS_*` env vars only
@@ -35,6 +36,7 @@ It is a learning and portfolio project. Keep it small, readable and fast to buil
 - Metric: `cargo run -- metric revenue --by country`
 - Show the DAG: `cargo run -- dag`
 - Catalog JSON: `cargo run -- catalog`
+- Plans: `cargo run -- compile`; Substrait files: `cargo run --features substrait -- compile --substrait`
 - Data tests: `cargo run -- test` (column checks need `run` first; source freshness checks need no `run`)
 - S3 tests: `docker compose up -d && scripts/s3-test.sh`
 - Before you call a task done: `cargo fmt && cargo clippy -- -D warnings && cargo test`
@@ -70,7 +72,7 @@ https://funnel.io/devblog/the-data-that-wont-sit-still-engineering-at-the-edge-o
 - [x] **M13 — Guard the raw data.** Refuse to run when `output_dir`, or any model output, overlaps a source path (local or `s3://`), before anything is deleted; add a regression test.
 - [x] **M15 — Catalog export.** `pqflow catalog` prints JSON describing every source and model: columns and types, what it reads, settings, tests and output location, for editors, docs and LLM tools (like dbt's manifest). Read schemas from built outputs, or plan the SQL when a model isn't built.
 - [x] **M16 — Metrics.** A small semantic layer: `[metrics.<name>]` in pqflow.toml with a table, an aggregate expression (`revenue = "SUM(amount)"`) and allowed dimensions; `pqflow metric revenue --by country` compiles it to SQL and runs it. Include metrics in the M15 catalog.
-- [ ] **M17 — Substrait plans (optional).** `pqflow compile --substrait` writes each model's plan as Substrait via the `datafusion-substrait` crate, a portable plan any engine can run. Needs a new dependency: ask first, and skip it if the crate doesn't match DataFusion 56.
+- [x] **M17 — Substrait plans (optional).** `pqflow compile --substrait` writes each model's plan as Substrait via the `datafusion-substrait` crate, a portable plan any engine can run. Needs a new dependency: ask first, and skip it if the crate doesn't match DataFusion 56.
 
 ## Software factory
 
