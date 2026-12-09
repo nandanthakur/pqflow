@@ -25,17 +25,25 @@ use tokio::task::JoinSet;
 /// A SessionContext with S3 stores for every bucket in the config; no table
 /// is registered yet.
 pub(crate) fn base_context(project: &Path, cfg: &Config) -> Result<SessionContext> {
+    let ctx = session()?;
+    let sources = source_locations(project, cfg)?;
+    let root = output_root(project, cfg)?;
+    register_s3_stores(&ctx, sources.iter().map(|(_, l)| l).chain([&root]))?;
+    Ok(ctx)
+}
+
+/// A SessionContext with no tables and no object stores registered.
+pub(crate) fn session() -> Result<SessionContext> {
     // DataFusion caches directory listings forever by default; pqflow appends
     // to model directories and re-reads them in the same session, so a cached
     // listing would hide the new files.
     let runtime = RuntimeEnvBuilder::new()
         .with_cache_manager(CacheManagerConfig::default().with_list_files_cache_limit(0))
         .build_arc()?;
-    let ctx = SessionContext::new_with_config_rt(SessionConfig::new(), runtime);
-    let sources = source_locations(project, cfg)?;
-    let root = output_root(project, cfg)?;
-    register_s3_stores(&ctx, sources.iter().map(|(_, l)| l).chain([&root]))?;
-    Ok(ctx)
+    Ok(SessionContext::new_with_config_rt(
+        SessionConfig::new(),
+        runtime,
+    ))
 }
 
 fn source_locations<'a>(project: &Path, cfg: &'a Config) -> Result<Vec<(&'a String, Location)>> {
@@ -665,7 +673,11 @@ pub(crate) fn read_options(model: &Model) -> ParquetReadOptions<'static> {
 /// the directory names, so they are read as text. An output directory with no
 /// files (every partition removed by a lookback run) has no schema to read, so
 /// it is not registered and models reading it fail as if it were unbuilt.
-async fn register_model(ctx: &SessionContext, model: &Model, out: &Location) -> Result<()> {
+pub(crate) async fn register_model(
+    ctx: &SessionContext,
+    model: &Model,
+    out: &Location,
+) -> Result<()> {
     if model.writes_directory() && !has_data(ctx, out).await? {
         return Ok(());
     }
@@ -897,7 +909,7 @@ pub async fn run_with(
 
 /// Plan a view's SQL and register it by name; it is read, not stored, so every
 /// query sees the current rows of its inputs.
-async fn register_view(ctx: &SessionContext, model: &Model) -> Result<()> {
+pub(crate) async fn register_view(ctx: &SessionContext, model: &Model) -> Result<()> {
     let df = ctx
         .sql(&model.sql)
         .await
@@ -1017,7 +1029,7 @@ async fn build_model(
 
 /// True if the output directory holds at least one file; an empty one (left
 /// by a lookback run that removed every partition) counts as no output.
-async fn has_data(ctx: &SessionContext, out: &Location) -> Result<bool> {
+pub(crate) async fn has_data(ctx: &SessionContext, out: &Location) -> Result<bool> {
     Ok(!out.files(ctx).await?.is_empty())
 }
 
