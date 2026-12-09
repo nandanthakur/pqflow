@@ -179,7 +179,28 @@ Good to know:
 Models that don't depend on each other run at the same time, up to `--jobs` (`-j`,
 default one per CPU). Their lines can print in any order. If a model fails, the models
 already running finish, nothing new starts, and you get the first error. Use `-j 1` to
-run one model at a time.
+run one model at a time. To cap their memory, see [Memory limits](#memory-limits).
+
+### Memory limits
+`memory_limit = "2GB"` at the top of `pqflow.toml` caps the memory `pqflow run` gives
+DataFusion's operators. A model can set its own with `memory_limit` in `[models.<name>]`
+or a `-- pqflow: memory_limit="512MB"` header (not both; not on a view). A limit is a whole
+number above zero and `MB` or `GB` (1024-based), such as `"512MB"` or `"2 GB"`.
+
+- Sorts and aggregates that outgrow the limit spill to the OS temp directory and
+  finish. Operators that can't spill, such as the build side of a hash join, fail when
+  they reach the limit. A limited run uses one partition per operator, so it is slower.
+- A model that fails on its limit stops the run with
+  `model '<name>' exceeded its memory_limit of <limit>` (or `the memory_limit of` for the
+  run-wide limit) and keeps its previous output.
+- The limit covers the memory DataFusion's operators and the Parquet writer track. It
+  doesn't cover S3 uploads or the process as a whole, and a limit of a few MB is too
+  small for the Parquet writer.
+- Models without their own limit run in parallel (`--jobs`) and share the run-wide limit.
+- A model with its own limit gets a separate pool, so the total can exceed the run-wide
+  limit while it runs next to other models.
+- Only `run` (and `run --watch`) applies the limit; `query`, `test`, `metric`, `catalog`,
+  `compile` and `compact` don't.
 
 ### Watch mode
 `pqflow run --watch` builds everything once, then checks once a second for changes:
@@ -609,6 +630,9 @@ A project is a folder with a `pqflow.toml` and a `models/` directory:
 # Where model outputs go: a local folder or s3://bucket/prefix
 output_dir = "target/pqflow"
 
+# Optional: cap the memory `pqflow run` uses, in MB or GB (see "Memory limits")
+memory_limit = "2GB"
+
 # Each source becomes a table models can select from
 [sources]
 orders    = "data/orders.parquet"
@@ -638,6 +662,7 @@ is allowed. `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days`
 | `refresh` | `[{ within = "N days", every = "run" or "N days" }, ...]`: age tiers for a date partition ([tiered refresh](#tiered-refresh-refresh)) | none; not with `lookback` |
 | `target_rows_per_file` | most rows in one file (directory outputs only) | none: DataFusion decides |
 | `on_schema_change` | `fail` or `append_new_columns`: whether an incremental append may add columns | `fail` |
+| `memory_limit` | a quoted size in MB or GB, such as `"512MB"`: this model's own memory pool ([memory limits](#memory-limits)) | none: the run-wide limit, if any; not with `view` |
 
 Metrics for `pqflow metric` go in `[metrics.<name>]`. A name uses letters, digits, `_` and `-`.
 A bad entry fails every command that loads the project.

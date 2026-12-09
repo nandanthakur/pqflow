@@ -1,5 +1,5 @@
 use crate::checks::quote_ident;
-use crate::config::{Config, OnSchemaChange};
+use crate::config::{Config, MemoryLimit, OnSchemaChange};
 use crate::dag::{Dag, Model};
 use crate::location::{register_s3_stores, Location};
 use crate::report::{skipped_line, summary, ModelStats};
@@ -10,8 +10,11 @@ use datafusion::arrow::array::{AsArray, RecordBatch};
 use datafusion::arrow::datatypes::{DataType, Date32Type, Int64Type, UInt64Type};
 use datafusion::common::ScalarValue;
 use datafusion::dataframe::DataFrameWriteOptions;
+use datafusion::error::DataFusionError;
 use datafusion::execution::cache::cache_manager::CacheManagerConfig;
+use datafusion::execution::memory_pool::FairSpillPool;
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
+use datafusion::execution::SessionStateBuilder;
 use datafusion::functions_aggregate::expr_fn::{count, max};
 use datafusion::functions_aggregate::string_agg::string_agg_udaf;
 use datafusion::logical_expr::ExprFunctionExt;
@@ -19,13 +22,23 @@ use datafusion::physical_plan::displayable;
 use datafusion::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::task::JoinSet;
 
 /// A SessionContext with S3 stores for every bucket in the config; no table
 /// is registered yet.
 pub(crate) fn base_context(project: &Path, cfg: &Config) -> Result<SessionContext> {
-    let ctx = session()?;
+    limited_base_context(project, cfg, None)
+}
+
+/// `base_context`, with a spilling memory pool of `limit` when one is given.
+fn limited_base_context(
+    project: &Path,
+    cfg: &Config,
+    limit: Option<&MemoryLimit>,
+) -> Result<SessionContext> {
+    let ctx = session_with(limit)?;
     let sources = source_locations(project, cfg)?;
     let root = output_root(project, cfg)?;
     register_s3_stores(&ctx, sources.iter().map(|(_, l)| l).chain([&root]))?;
@@ -34,16 +47,44 @@ pub(crate) fn base_context(project: &Path, cfg: &Config) -> Result<SessionContex
 
 /// A SessionContext with no tables and no object stores registered.
 pub(crate) fn session() -> Result<SessionContext> {
+    session_with(None)
+}
+
+fn session_with(limit: Option<&MemoryLimit>) -> Result<SessionContext> {
+    let runtime = runtime_builder(limit).build_arc()?;
+    let mut config = SessionConfig::new();
+    if let Some(limit) = limit {
+        limit_sort_reservation(&mut config, limit);
+    }
+    Ok(SessionContext::new_with_config_rt(config, runtime))
+}
+
+/// Partitions of one operator each take an equal share of a fair pool and a
+/// sort reserves 10 MB for its merge by default, so under a small pool many
+/// partitions leave nothing for each other's merge and fail instead of
+/// spilling. One partition gets the whole pool; the reservation is capped at
+/// a quarter of it.
+fn limit_sort_reservation(config: &mut SessionConfig, limit: &MemoryLimit) {
+    let execution = &mut config.options_mut().execution;
+    execution.target_partitions = 1;
+    let quarter = usize::try_from(limit.bytes / 4).unwrap_or(usize::MAX);
+    execution.sort_spill_reservation_bytes = execution.sort_spill_reservation_bytes.min(quarter);
+}
+
+fn runtime_builder(limit: Option<&MemoryLimit>) -> RuntimeEnvBuilder {
     // DataFusion caches directory listings forever by default; pqflow appends
     // to model directories and re-reads them in the same session, so a cached
     // listing would hide the new files.
-    let runtime = RuntimeEnvBuilder::new()
-        .with_cache_manager(CacheManagerConfig::default().with_list_files_cache_limit(0))
-        .build_arc()?;
-    Ok(SessionContext::new_with_config_rt(
-        SessionConfig::new(),
-        runtime,
-    ))
+    let builder = RuntimeEnvBuilder::new()
+        .with_cache_manager(CacheManagerConfig::default().with_list_files_cache_limit(0));
+    match limit {
+        // Not `with_memory_limit`: its pool never spills.
+        Some(limit) => {
+            let bytes = usize::try_from(limit.bytes).unwrap_or(usize::MAX);
+            builder.with_memory_pool(Arc::new(FairSpillPool::new(bytes)))
+        }
+        None => builder,
+    }
 }
 
 fn source_locations<'a>(project: &Path, cfg: &'a Config) -> Result<Vec<(&'a String, Location)>> {
@@ -60,7 +101,15 @@ fn source_locations<'a>(project: &Path, cfg: &'a Config) -> Result<Vec<(&'a Stri
 /// A SessionContext with S3 stores for every bucket in the config and
 /// all sources registered.
 pub(crate) async fn context(project: &Path, cfg: &Config) -> Result<SessionContext> {
-    let ctx = base_context(project, cfg)?;
+    limited_context(project, cfg, None).await
+}
+
+async fn limited_context(
+    project: &Path,
+    cfg: &Config,
+    limit: Option<&MemoryLimit>,
+) -> Result<SessionContext> {
+    let ctx = limited_base_context(project, cfg, limit)?;
     for (name, loc) in source_locations(project, cfg)? {
         if !loc.exists(&ctx).await? {
             bail!("source '{name}' not found at {loc} (try `pqflow gen-data` first)");
@@ -966,7 +1015,7 @@ pub async fn run_with(
         i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
     });
     let is_selected = |name: &str| options.selected.is_none_or(|s| s.contains(name));
-    let ctx = context(project, cfg).await?;
+    let ctx = limited_context(project, cfg, cfg.memory_limit.as_ref()).await?;
     check_upstream_built(&ctx, project, cfg, dag, &is_selected).await?;
     if let Some(dir) = output_root(project, cfg)?.local_path() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -1073,8 +1122,15 @@ pub async fn run_with(
             }
         }
         let names: Vec<String> = to_build.iter().map(|(m, _, _)| m.name.clone()).collect();
-        let (built, mut refreshed, failure) =
-            build_stage(&ctx, &root, to_build, options, name_width).await;
+        let (built, mut refreshed, failure) = build_stage(
+            &ctx,
+            &root,
+            to_build,
+            options,
+            name_width,
+            cfg.memory_limit.as_ref(),
+        )
+        .await;
         // A model that did not finish loses its entry, so it is rebuilt next time.
         for model in names.iter().filter_map(|n| dag.get(n)) {
             match (
@@ -1157,6 +1213,7 @@ async fn build_stage(
     models: Vec<(Model, Location, RefreshRun)>,
     options: &RunOptions<'_>,
     name_width: usize,
+    run_limit: Option<&MemoryLimit>,
 ) -> (
     Vec<ModelStats>,
     BTreeMap<String, BTreeMap<String, i64>>,
@@ -1173,8 +1230,23 @@ async fn build_stage(
                 break;
             };
             let (ctx, root, full_refresh) = (ctx.clone(), root.clone(), options.full_refresh);
+            let run_limit = run_limit.cloned();
             running.spawn(async move {
-                build_model(&ctx, &root, model, out, full_refresh, &refresh).await
+                let built = match model_context(&ctx, &model) {
+                    Ok(model_ctx) => {
+                        build_model(
+                            &model_ctx,
+                            &root,
+                            model.clone(),
+                            out,
+                            full_refresh,
+                            &refresh,
+                        )
+                        .await
+                    }
+                    Err(e) => Err(e),
+                };
+                built.map_err(|e| name_limit(e, &model, run_limit.as_ref()))
             });
         }
         let Some(joined) = running.join_next().await else {
@@ -1195,6 +1267,49 @@ async fn build_stage(
         }
     }
     (stats, refreshed, failure)
+}
+
+/// The context a model builds in: the shared one, or for a model with its own
+/// `memory_limit` a copy with its own pool. The copy shares the catalog and
+/// the object store registry, so it sees every table registered so far.
+fn model_context(ctx: &SessionContext, model: &Model) -> Result<SessionContext> {
+    let Some(limit) = &model.memory_limit else {
+        return Ok(ctx.clone());
+    };
+    let runtime = runtime_builder(Some(limit))
+        .with_object_store_registry(ctx.runtime_env().object_store_registry.clone())
+        .build_arc()?;
+    let mut state = SessionStateBuilder::new_from_existing(ctx.state())
+        .with_runtime_env(runtime)
+        .build();
+    limit_sort_reservation(state.config_mut(), limit);
+    Ok(SessionContext::new_with_state(state))
+}
+
+/// Say which model and limit a `ResourcesExhausted` failure hit.
+fn name_limit(e: anyhow::Error, model: &Model, run_limit: Option<&MemoryLimit>) -> anyhow::Error {
+    let exhausted = e.chain().any(|cause| {
+        cause
+            .downcast_ref::<DataFusionError>()
+            .is_some_and(|d| matches!(d.find_root(), DataFusionError::ResourcesExhausted(_)))
+    });
+    if !exhausted {
+        return e;
+    }
+    match (&model.memory_limit, run_limit) {
+        (Some(limit), _) => anyhow::anyhow!(
+            "model '{}' exceeded its memory_limit of {}: {e:#}",
+            model.name,
+            limit.text
+        ),
+        (None, Some(limit)) => anyhow::anyhow!(
+            "model '{}' exceeded the memory_limit of {}: {e:#}",
+            model.name,
+            limit.text
+        ),
+        // No limit anywhere: not a limit failure, so leave the error alone.
+        (None, None) => e,
+    }
 }
 
 /// Write one model and measure it.

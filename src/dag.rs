@@ -1,9 +1,10 @@
 //! Model dependency graph: every `models/*.sql` is a model, its dependencies
 //! are the other models its SQL reads, and models run in topological order.
 
-use crate::config::{ModelSettings, OnSchemaChange};
+use crate::config::{MemoryLimit, ModelSettings, OnSchemaChange};
 use crate::settings::{
-    lookback_days, materialization, merge, parse_header, refresh_tiers, Materialization, Tier,
+    lookback_days, materialization, memory_limit, merge, parse_header, refresh_tiers,
+    Materialization, Tier,
 };
 use anyhow::{bail, Context, Result};
 use datafusion::sql::sqlparser::ast::{ObjectName, ObjectNamePart, Query, Visit, Visitor};
@@ -33,6 +34,8 @@ pub struct Model {
     pub target_rows_per_file: Option<usize>,
     /// Whether an incremental append may add columns to the output.
     pub on_schema_change: OnSchemaChange,
+    /// The model's own memory pool; `None` uses the run-wide one.
+    pub memory_limit: Option<MemoryLimit>,
     /// Settings from the model's `-- pqflow:` header, kept so config
     /// settings can be merged in later.
     header: ModelSettings,
@@ -54,6 +57,7 @@ impl Model {
         let materialization = materialization(&self.name, &settings)?;
         let lookback_days = lookback_days(&self.name, &settings)?;
         let refresh = refresh_tiers(&self.name, &settings)?;
+        let memory_limit = memory_limit(&self.name, &settings)?;
         Ok(Self {
             partition_by: settings.partition_by.unwrap_or_default(),
             materialization,
@@ -61,6 +65,7 @@ impl Model {
             refresh,
             target_rows_per_file: settings.target_rows_per_file,
             on_schema_change: settings.on_schema_change.unwrap_or_default(),
+            memory_limit,
             ..self
         })
     }
@@ -131,6 +136,7 @@ impl Dag {
                 refresh: None,
                 target_rows_per_file: None,
                 on_schema_change: OnSchemaChange::Fail,
+                memory_limit: None,
                 header: header.clone(),
             }
             .resolve(&ModelSettings::default())?;

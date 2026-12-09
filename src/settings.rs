@@ -1,6 +1,9 @@
 //! Per-model settings from a `-- pqflow: key=value` header in the model file.
 
-use crate::config::{Materialized, ModelSettings, OnSchemaChange, RefreshTier};
+use crate::config::{
+    bad_memory_limit, Materialized, MemoryLimit, ModelSettings, OnSchemaChange, RawLimit,
+    RefreshTier,
+};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
@@ -93,9 +96,16 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
                     }
                 });
             }
+            "memory_limit" => {
+                if settings.memory_limit.is_some() {
+                    return Err(twice());
+                }
+                settings.memory_limit = Some(RawLimit::Text(parse_string(value)?));
+            }
             other => bail!(
                 "unknown setting '{other}' in header (expected partition_by, materialized, \
-                 updated_at, lookback, refresh, target_rows_per_file or on_schema_change)"
+                 updated_at, lookback, refresh, target_rows_per_file, on_schema_change or \
+                 memory_limit)"
             ),
         }
     }
@@ -208,6 +218,12 @@ pub fn merge(name: &str, header: &ModelSettings, config: &ModelSettings) -> Resu
             &header.on_schema_change,
             &config.on_schema_change,
         )?,
+        memory_limit: pick(
+            name,
+            "memory_limit",
+            &header.memory_limit,
+            &config.memory_limit,
+        )?,
     })
 }
 
@@ -258,6 +274,22 @@ pub fn lookback_days(name: &str, settings: &ModelSettings) -> Result<Option<u32>
             "model '{name}' has lookback '{text}'; expected a whole number of days like \"3 days\""
         )
     })
+}
+
+/// The model's own `memory_limit`, if it sets one.
+pub fn memory_limit(name: &str, settings: &ModelSettings) -> Result<Option<MemoryLimit>> {
+    let Some(raw) = &settings.memory_limit else {
+        return Ok(None);
+    };
+    let limit = match raw {
+        RawLimit::Text(text) => MemoryLimit::parse(text).ok_or_else(|| text.clone()),
+        RawLimit::Other(got) => Err(got.clone()),
+    }
+    .map_err(|got| anyhow::anyhow!("model '{name}': {}", bad_memory_limit(&got)))?;
+    if settings.materialized == Some(Materialized::View) {
+        bail!("model '{name}' is a view and cannot set memory_limit");
+    }
+    Ok(Some(limit))
 }
 
 /// How often a refresh tier's partitions are rebuilt.
