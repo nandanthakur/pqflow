@@ -8,6 +8,7 @@ pub mod location;
 pub mod report;
 pub mod runner;
 pub mod settings;
+pub mod state;
 pub mod watch;
 
 use anyhow::Result;

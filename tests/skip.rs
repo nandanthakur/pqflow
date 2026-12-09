@@ -1,0 +1,388 @@
+mod common;
+
+use common::TempProject;
+use pqflow::runner::{self, RunOptions};
+use pqflow::state::{State, STATE_FILE};
+use pqflow::watch::{step, Snapshot};
+use pqflow::{gen, load_project};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::process::Command;
+
+const TOML: &str = r#"
+output_dir = "out"
+[sources]
+orders = "data/orders.parquet"
+customers = "data/customers.parquet"
+"#;
+
+/// customers -> by_country -> summary; orders -> big_orders.
+async fn project() -> TempProject {
+    let project = TempProject::new();
+    gen::generate(project.path(), 30, 10).await.unwrap();
+    project.write("pqflow.toml", TOML);
+    project.write(
+        "models/by_country.sql",
+        "SELECT country, COUNT(*) AS n FROM customers GROUP BY country",
+    );
+    project.write("models/summary.sql", "SELECT SUM(n) AS n FROM by_country");
+    project.write(
+        "models/big_orders.sql",
+        "SELECT * FROM orders WHERE amount > 100",
+    );
+    project
+}
+
+fn skipping() -> RunOptions<'static> {
+    RunOptions {
+        skip_up_to_date: true,
+        ..RunOptions::default()
+    }
+}
+
+/// The tables built by a run, not counting views.
+async fn built(
+    project: &TempProject,
+    options: &RunOptions<'_>,
+) -> anyhow::Result<BTreeSet<String>> {
+    let (cfg, dag) = load_project(project.path())?;
+    let stats = runner::run_with(project.path(), &cfg, &dag, options).await?;
+    Ok(stats
+        .into_iter()
+        .filter(|s| !s.view)
+        .map(|s| s.name)
+        .collect())
+}
+
+fn names(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|s| s.to_string()).collect()
+}
+
+fn state_file(project: &TempProject) -> PathBuf {
+    project.path().join("out").join(STATE_FILE)
+}
+
+/// Overwrite `data/customers.parquet` with a file of a different size.
+async fn replace_customers(project: &TempProject) {
+    let other = TempProject::new();
+    gen::generate(other.path(), 30, 12).await.unwrap();
+    std::fs::copy(
+        other.path().join("data/customers.parquet"),
+        project.path().join("data/customers.parquet"),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn first_run_builds_everything_and_saves_state() {
+    let project = project().await;
+    let all = names(&["big_orders", "by_country", "summary"]);
+    assert_eq!(built(&project, &skipping()).await.unwrap(), all);
+    State::load(&state_file(&project)).expect("the state file parses");
+    assert!(std::fs::read_to_string(state_file(&project))
+        .unwrap()
+        .contains("[models.by_country"));
+}
+
+#[tokio::test]
+async fn unchanged_models_are_skipped() {
+    let project = project().await;
+    built(&project, &skipping()).await.unwrap();
+    assert!(built(&project, &skipping()).await.unwrap().is_empty());
+    // The skipped outputs are still there to read.
+    let (cfg, dag) = load_project(project.path()).unwrap();
+    let ctx = runner::context_with_models(project.path(), &cfg, &dag)
+        .await
+        .unwrap();
+    let rows = ctx.sql("SELECT * FROM summary").await.unwrap();
+    assert_eq!(rows.count().await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn full_and_default_options_rebuild_everything() {
+    let project = project().await;
+    let all = names(&["big_orders", "by_country", "summary"]);
+    built(&project, &skipping()).await.unwrap();
+    assert_eq!(built(&project, &RunOptions::default()).await.unwrap(), all);
+    let full = RunOptions {
+        reset_state: true,
+        ..RunOptions::default()
+    };
+    assert_eq!(built(&project, &full).await.unwrap(), all);
+    // The state those runs wrote lets the next skipping run skip.
+    assert!(built(&project, &skipping()).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_changed_source_rebuilds_its_readers_and_what_is_downstream() {
+    let project = project().await;
+    built(&project, &skipping()).await.unwrap();
+    replace_customers(&project).await;
+    assert_eq!(
+        built(&project, &skipping()).await.unwrap(),
+        names(&["by_country", "summary"])
+    );
+    assert!(built(&project, &skipping()).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_edited_model_rebuilds_with_what_is_downstream() {
+    let project = project().await;
+    built(&project, &skipping()).await.unwrap();
+    project.write(
+        "models/by_country.sql",
+        "SELECT country, COUNT(*) AS n FROM customers WHERE customer_id > 1 GROUP BY country",
+    );
+    assert_eq!(
+        built(&project, &skipping()).await.unwrap(),
+        names(&["by_country", "summary"])
+    );
+}
+
+#[tokio::test]
+async fn changed_settings_rebuild_the_model() {
+    let project = project().await;
+    built(&project, &skipping()).await.unwrap();
+
+    project.write(
+        "pqflow.toml",
+        &format!("{TOML}\n[models.by_country]\npartition_by = [\"country\"]\n"),
+    );
+    assert_eq!(
+        built(&project, &skipping()).await.unwrap(),
+        names(&["by_country", "summary"])
+    );
+    assert!(built(&project, &skipping()).await.unwrap().is_empty());
+
+    // The same setting moved into the header changes the file, not the effect.
+    project.write("pqflow.toml", TOML);
+    project.write(
+        "models/by_country.sql",
+        "-- pqflow: partition_by=country\nSELECT country, COUNT(*) AS n FROM customers GROUP BY country",
+    );
+    assert_eq!(
+        built(&project, &skipping()).await.unwrap(),
+        names(&["by_country", "summary"])
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_output_is_rebuilt() {
+    let project = project().await;
+    built(&project, &skipping()).await.unwrap();
+    std::fs::remove_file(project.path().join("out/big_orders.parquet")).unwrap();
+    assert_eq!(
+        built(&project, &skipping()).await.unwrap(),
+        names(&["big_orders"])
+    );
+
+    project.write(
+        "pqflow.toml",
+        &format!("{TOML}\n[models.by_country]\npartition_by = [\"country\"]\n"),
+    );
+    built(&project, &skipping()).await.unwrap();
+    std::fs::remove_dir_all(project.path().join("out/by_country")).unwrap();
+    assert_eq!(
+        built(&project, &skipping()).await.unwrap(),
+        names(&["by_country", "summary"])
+    );
+}
+
+#[tokio::test]
+async fn a_changed_source_path_rebuilds_its_readers() {
+    let project = project().await;
+    built(&project, &skipping()).await.unwrap();
+    let data = project.path().join("data");
+    std::fs::copy(data.join("customers.parquet"), data.join("people.parquet")).unwrap();
+    project.write(
+        "pqflow.toml",
+        &TOML.replace("data/customers.parquet", "data/people.parquet"),
+    );
+    assert_eq!(
+        built(&project, &skipping()).await.unwrap(),
+        names(&["by_country", "summary"])
+    );
+}
+
+#[tokio::test]
+async fn a_failed_model_loses_its_entry_and_keeps_its_output() {
+    let project = project().await;
+    project.write(
+        "models/risky.sql",
+        "SELECT CAST(country AS INT) AS n FROM customers WHERE customer_id < 0",
+    );
+    let all = names(&["big_orders", "by_country", "risky", "summary"]);
+    assert_eq!(built(&project, &skipping()).await.unwrap(), all);
+    let risky = project.path().join("out/risky.parquet");
+    let before = std::fs::read(&risky).unwrap();
+
+    // Now every row is cast, and the countries are not numbers.
+    project.write(
+        "models/risky.sql",
+        "SELECT CAST(country AS INT) AS n FROM customers",
+    );
+    let err = built(&project, &skipping()).await.unwrap_err();
+    assert!(format!("{err:#}").contains("risky"), "{err:#}");
+    assert_eq!(std::fs::read(&risky).unwrap(), before);
+    let text = std::fs::read_to_string(state_file(&project)).unwrap();
+    assert!(!text.contains("models.risky"), "{text}");
+    assert!(text.contains("models.big_orders"), "{text}");
+
+    // Nothing changed, but the failed model runs (and fails) again.
+    let err = built(&project, &skipping()).await.unwrap_err();
+    assert!(format!("{err:#}").contains("risky"), "{err:#}");
+}
+
+/// The lines of a state file that belong to every model but `name`.
+fn without(text: &str, name: &str) -> String {
+    let mut current = None;
+    let mut kept = String::new();
+    for line in text.lines() {
+        if let Some(header) = line.strip_prefix('[') {
+            let header = header.trim_start_matches('[');
+            current = header.strip_prefix("models.").map(|rest| {
+                rest.split(['.', ']'])
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            });
+        }
+        if current.as_deref() != Some(name) {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    kept
+}
+
+#[tokio::test]
+async fn select_only_considers_selected_models_and_keeps_other_entries() {
+    let project = project().await;
+    built(&project, &skipping()).await.unwrap();
+    let before = std::fs::read_to_string(state_file(&project)).unwrap();
+
+    replace_customers(&project).await;
+    gen::generate(project.path(), 40, 12).await.unwrap();
+    let selected = names(&["big_orders"]);
+    let options = RunOptions {
+        selected: Some(&selected),
+        ..skipping()
+    };
+    assert_eq!(built(&project, &options).await.unwrap(), selected);
+
+    let after = std::fs::read_to_string(state_file(&project)).unwrap();
+    assert_ne!(before, after);
+    assert_eq!(
+        without(&before, "big_orders"),
+        without(&after, "big_orders")
+    );
+    // The models that were not selected still see their sources as changed.
+    assert_eq!(
+        built(&project, &skipping()).await.unwrap(),
+        names(&["by_country", "summary"])
+    );
+}
+
+#[tokio::test]
+async fn unreadable_state_stops_the_run_until_full() {
+    for text in ["this is not toml [", "version = 999\n"] {
+        let project = project().await;
+        std::fs::create_dir_all(project.path().join("out")).unwrap();
+        std::fs::write(state_file(&project), text).unwrap();
+
+        let err = built(&project, &skipping()).await.unwrap_err();
+        let message = format!("{err:#}");
+        assert!(message.contains(STATE_FILE), "{message}");
+        assert!(message.contains("--full"), "{message}");
+        assert!(!project.path().join("out/big_orders.parquet").exists());
+
+        let full = RunOptions {
+            reset_state: true,
+            ..RunOptions::default()
+        };
+        assert_eq!(built(&project, &full).await.unwrap().len(), 3);
+        State::load(&state_file(&project)).unwrap();
+        assert!(built(&project, &skipping()).await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn full_discards_entries_for_unselected_models() {
+    let project = project().await;
+    built(&project, &skipping()).await.unwrap();
+    let selected = names(&["big_orders"]);
+    let full = RunOptions {
+        selected: Some(&selected),
+        reset_state: true,
+        ..RunOptions::default()
+    };
+    built(&project, &full).await.unwrap();
+    let text = std::fs::read_to_string(state_file(&project)).unwrap();
+    assert!(!text.contains("models.by_country"), "{text}");
+    assert!(text.contains("models.big_orders"), "{text}");
+}
+
+#[tokio::test]
+async fn views_are_never_skipped_but_what_reads_them_is() {
+    let project = project().await;
+    project.write(
+        "models/people.sql",
+        "-- pqflow: materialized=view\nSELECT * FROM customers",
+    );
+    project.write("models/people_n.sql", "SELECT COUNT(*) AS n FROM people");
+    let (cfg, dag) = load_project(project.path()).unwrap();
+    let options = skipping();
+    let run = || runner::run_with(project.path(), &cfg, &dag, &options);
+
+    let first = run().await.unwrap();
+    assert!(first.iter().any(|s| s.name == "people" && s.view));
+    // The view is planned again; the models that read nothing new are skipped.
+    let second = run().await.unwrap();
+    let ran: Vec<_> = second.iter().map(|s| (s.name.as_str(), s.view)).collect();
+    assert_eq!(ran, [("people", true)]);
+
+    replace_customers(&project).await;
+    let third = run().await.unwrap();
+    let ran: BTreeSet<_> = third.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(ran, ["by_country", "people", "people_n", "summary"].into());
+}
+
+#[tokio::test]
+async fn watch_steps_record_state_for_the_models_they_build() {
+    let project = project().await;
+    let (_, result) = step(project.path(), &Snapshot::new(), 2).await;
+    assert_eq!(result.unwrap().unwrap().len(), 3);
+    assert!(built(&project, &skipping()).await.unwrap().is_empty());
+}
+
+fn pqflow(project: &TempProject, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_pqflow"))
+        .arg("-p")
+        .arg(project.path())
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_cli_skips_unless_full() {
+    let project = project().await;
+    let stdout = |args: &[&str]| {
+        let out = pqflow(&project, args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert!(!stdout(&["run"]).contains("up to date"));
+    let second = stdout(&["run"]);
+    assert_eq!(second.matches("up to date").count(), 3, "{second}");
+    assert!(second.contains("3 skipped"), "{second}");
+    assert!(!stdout(&["run", "--full"]).contains("up to date"));
+
+    let out = pqflow(&project, &["run", "--full", "--watch"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot be used with"));
+}
