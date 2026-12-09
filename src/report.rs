@@ -17,18 +17,22 @@ pub struct ModelStats {
     /// Bytes on disk, summed over every file for directory outputs.
     pub bytes: u64,
     pub elapsed: Duration,
+    /// `(rewritten, total)` partitions of a lookback model's incremental run;
+    /// `None` for every other run.
+    pub partitions: Option<(u64, u64)>,
 }
 
 impl ModelStats {
     /// `✓ name   97,994 rows   1.9 MB   133ms  -> path`
     pub fn line(&self, name_width: usize) -> String {
-        let rows = match self.total_rows {
-            Some(total) => format!(
+        let rows = match (self.partitions, self.total_rows) {
+            (Some((rewrote, total)), _) => format!("rewrote {rewrote} of {total} partitions"),
+            (None, Some(total)) => format!(
                 "+{} of {} rows",
                 thousands(self.rows_written),
                 thousands(total)
             ),
-            None => format!("{} rows", thousands(self.rows_written)),
+            (None, None) => format!("{} rows", thousands(self.rows_written)),
         };
         format!(
             "✓ {:<name_width$}  {rows:>20}  {:>9}  {:>7}  -> {}",

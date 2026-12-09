@@ -48,6 +48,7 @@ fn stats(name: &str, rows: u64, total: Option<u64>, bytes: u64, ms: u64) -> Mode
         total_rows: total,
         bytes,
         elapsed: Duration::from_millis(ms),
+        partitions: None,
     }
 }
 

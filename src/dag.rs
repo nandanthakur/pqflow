@@ -2,7 +2,7 @@
 //! are the other models its SQL reads, and models run in topological order.
 
 use crate::config::ModelSettings;
-use crate::settings::{materialization, merge, parse_header, Materialization};
+use crate::settings::{lookback_days, materialization, merge, parse_header, Materialization};
 use anyhow::{bail, Context, Result};
 use datafusion::sql::sqlparser::ast::{ObjectName, ObjectNamePart, Query, Visit, Visitor};
 use datafusion::sql::sqlparser::dialect::GenericDialect;
@@ -23,6 +23,8 @@ pub struct Model {
     /// Hive partition columns; empty means a single Parquet file.
     pub partition_by: Vec<String>,
     pub materialization: Materialization,
+    /// Days of date partitions an incremental model rebuilds on every run.
+    pub lookback_days: Option<u32>,
     /// Settings from the model's `-- pqflow:` header, kept so config
     /// settings can be merged in later.
     header: ModelSettings,
@@ -37,9 +39,11 @@ impl Model {
     fn resolve(self, config: &ModelSettings) -> Result<Self> {
         let settings = merge(&self.name, &self.header, config)?;
         let materialization = materialization(&self.name, &settings)?;
+        let lookback_days = lookback_days(&self.name, &settings)?;
         Ok(Self {
             partition_by: settings.partition_by.unwrap_or_default(),
             materialization,
+            lookback_days,
             ..self
         })
     }
@@ -106,6 +110,7 @@ impl Dag {
                 sources: srcs,
                 partition_by: Vec::new(),
                 materialization: Materialization::Table,
+                lookback_days: None,
                 header: header.clone(),
             }
             .resolve(&ModelSettings::default())?;
