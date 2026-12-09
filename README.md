@@ -1,52 +1,120 @@
 # pqflow
 
-A tiny **dbt-for-Parquet** written in Rust on [Apache DataFusion](https://datafusion.apache.org/).
-You point it at Parquet files, write SQL models, and get Parquet back. It needs no warehouse, JVM or Python.
+**Turn Parquet files into clean, tested Parquet tables with nothing but SQL.**
 
-```
-data/orders.parquet ─┐
-                     ├─▶ stg_orders ─▶ customer_revenue ─▶ top_customers
-data/customers.parquet ┘                (each model → target/pqflow/<model>.parquet)
-```
+pqflow is a small, dbt-style transformation runner written in Rust on
+[Apache DataFusion](https://datafusion.apache.org/). You write one `SELECT` per model,
+and pqflow works out the order, runs the models and writes each result as Parquet. It
+needs no database, warehouse, JVM or Python: one binary and your files.
+
+![How pqflow works: you write sources, models and pqflow.toml; pqflow builds the DAG, runs the models stage by stage, and writes Parquet outputs](docs/workflow.svg)
+
+## Contents
+- [Quick start](#quick-start)
+- [Your first model](#your-first-model)
+- [Commands](#commands)
+- [Features](#features)
+- [Configuration](#configuration)
+- [Troubleshooting](#troubleshooting)
+- [Development](#development)
 
 ## Quick start
+You need a [Rust toolchain](https://rustup.rs). Then, from the repository root:
+
 ```bash
-cargo build                     # the first build takes ~4 min (DataFusion is big)
-cargo run -- gen-data           # 100k orders + 1k customers as Parquet
-cargo run -- dag                # shows run order and what each model reads
-cargo run -- run                # runs every model in dependency order
-cargo run -- run -s stg_orders+  # one model and everything downstream of it
-cargo run -- run --full-refresh  # rebuild incremental models from scratch
-cargo run -- run --explain      # print each model's physical plan before running it
-cargo run -- run -j 1           # one model at a time (default: one per CPU)
-cargo run -- run --watch        # rerun what changes until Ctrl-C
-cargo run -- test               # column checks from [tests.*] in pqflow.toml
-cargo run -- query "SELECT country, SUM(revenue) FROM customer_revenue GROUP BY 1"
+cargo build              # the first build takes about 4 minutes (DataFusion is big)
+cargo run -- gen-data    # sample data: 100k orders and 1k customers
+cargo run -- run         # build every model
 ```
 
-## Add a model
-Write `models/my_model.sql`. It can select from any source or any other model; pqflow
-parses the SQL, works out the dependencies and runs models in order. A dependency cycle
-is an error that names the models involved.
+You'll see one line per model and a summary:
 
-See `CLAUDE.md` for the architecture and the roadmap.
+```
+✓ stg_orders                 94,948 rows   827.3 KB    143ms  -> ./target/pqflow/stg_orders.parquet
+✓ customer_revenue            1,000 rows    13.7 KB     39ms  -> ./target/pqflow/customer_revenue.parquet
+✓ top_customers                  12 rows     9.9 KB     11ms  -> ./target/pqflow/top_customers
+done: 3 models, 95,960 rows written, 850.8 KB, 218ms
+```
 
-## Run part of the DAG
+Then check the data and look at it:
+
+```bash
+cargo run -- test
+cargo run -- query "SELECT country, SUM(revenue) AS revenue FROM customer_revenue GROUP BY 1"
+```
+
+> **Tip:** `cargo install --path .` puts a `pqflow` binary on your `PATH`, so you can
+> type `pqflow run` instead of `cargo run -- run`. The rest of this README uses `pqflow`.
+
+## Your first model
+A model is a file in `models/` holding a single `SELECT`. Its file name is its table name.
+
+1. Create `models/orders_by_status.sql`:
+
+   ```sql
+   -- Orders and revenue per status
+   SELECT status, COUNT(*) AS orders, SUM(amount) AS revenue
+   FROM stg_orders
+   GROUP BY status
+   ```
+
+2. Check where it fits. pqflow reads the SQL, sees `stg_orders`, and places the new
+   model after it:
+
+   ```bash
+   pqflow dag
+   ```
+
+3. Build it, plus anything it needs that hasn't been built yet:
+
+   ```bash
+   pqflow run --select +orders_by_status
+   ```
+
+4. Query it like any other table:
+
+   ```bash
+   pqflow query "SELECT * FROM orders_by_status"
+   ```
+
+That's the whole loop. A model can read sources, other models, or both, and there is no
+run order to maintain by hand.
+
+## Commands
+
+| Command | What it does |
+|---------|--------------|
+| `pqflow gen-data` | Writes sample `orders` and `customers` Parquet files to `data/` |
+| `pqflow run` | Builds every model in dependency order |
+| `pqflow run -s <selector>` | Builds part of the graph ([selectors](#run-part-of-the-graph)) |
+| `pqflow run -j <N>` | Builds at most N models at once (default: one per CPU) |
+| `pqflow run --watch` | Rebuilds what changes until you press Ctrl-C |
+| `pqflow run --full-refresh` | Rebuilds incremental models from scratch |
+| `pqflow run --explain` | Prints each model's physical plan before running it |
+| `pqflow test` | Runs the column checks from `pqflow.toml` |
+| `pqflow query "<sql>"` | Runs any SQL against sources and built models |
+| `pqflow dag` | Shows the run order and what each model reads |
+
+To work on a project outside the current directory, put `-p <dir>` before the command:
+`pqflow -p ../my-project run`.
+
+## Features
+
+### Run part of the graph
 `--select` (`-s`) takes one selector:
 
-| Selector    | Runs |
-|-------------|------|
-| `model`     | just that model |
-| `model+`    | the model and everything downstream of it |
-| `+model`    | the model and everything upstream of it |
-| `+model+`   | both |
+| Selector  | Runs |
+|-----------|------|
+| `model`   | just that model |
+| `model+`  | the model and everything downstream of it |
+| `+model`  | the model and everything upstream of it |
+| `+model+` | both |
 
 Models outside the selection aren't rebuilt; their last outputs are read instead. If one
-hasn't been built yet, pqflow stops before running anything and suggests `+model`.
+of them hasn't been built yet, pqflow stops before running anything and suggests `+model`.
 
-## Tests
-Declare column checks per table (model or source) in `pqflow.toml` and run them with
-`pqflow test` after `pqflow run`:
+### Data tests
+Declare column checks per table (a model or a source) in `pqflow.toml`:
 
 ```toml
 [tests.stg_orders]
@@ -54,35 +122,56 @@ order_id = ["not_null", "unique"]
 status   = [{ accepted_values = ["complete", "pending"] }]
 ```
 
-Each check compiles to a SQL query that returns the bad rows; it passes when that returns
-nothing. `unique` and `accepted_values` ignore NULLs (pair them with `not_null`), and
-`accepted_values` compares as text, so numeric columns use `["1", "2"]`. Failures print
-the query, and `pqflow test` exits non-zero if any check fails.
+Run them with `pqflow test` after `pqflow run`. Each check becomes a SQL query that
+returns the bad rows, and it passes when that query returns nothing. A failure prints its
+query so you can run it yourself, and `pqflow test` exits non-zero so CI notices.
 
-## Partitioned output
+Good to know: `unique` and `accepted_values` ignore NULLs, so pair them with `not_null`.
+`accepted_values` compares as text, so a numeric column uses `["1", "2"]`.
+
+### Parallel runs
+Models that don't depend on each other run at the same time, up to `--jobs` (`-j`,
+default one per CPU). Their lines can print in any order. If a model fails, the models
+already running finish, nothing new starts, and you get the first error. Use `-j 1` to
+run one model at a time.
+
+### Watch mode
+`pqflow run --watch` builds everything once, then checks once a second for changes:
+
+| You change | pqflow reruns |
+|------------|---------------|
+| a model, or add a new one | that model and everything downstream |
+| a local source file | the models that read it, and everything downstream |
+| `pqflow.toml`, or delete a model | everything |
+
+A failing run prints its error and keeps watching, so you can fix the SQL and save
+again. Sources on S3 aren't watched. `--watch` works with `--jobs`, but not with
+`--select`, `--full-refresh` or `--explain`.
+
+### Partitioned output
 Set `partition_by` to write a model as Hive-style directories
-(`<output_dir>/<name>/country=SE/…parquet`) instead of one file, either in `pqflow.toml`:
-
-```toml
-[models.top_customers]
-partition_by = ["country"]
-```
-
-or in a header comment at the top of the model (`partition_by=country,region` and
-`partition_by = ["country", "region"]` also work):
+(`<output_dir>/<name>/country=SE/…parquet`) instead of one file. Put it in a header
+comment at the top of the model:
 
 ```sql
 -- pqflow: partition_by=country
 SELECT ...
 ```
 
-Setting it in both places is an error. Each run replaces the model's previous output, so
-stale partitions don't linger. Downstream models, `query` and `test` read the directory as
-one table; partition columns come back from the directory names, so they're read as text
-and appear last.
+or in `pqflow.toml`:
 
-## Incremental models
-An incremental model appends only new rows instead of rebuilding:
+```toml
+[models.top_customers]
+partition_by = ["country"]
+```
+
+Use one place or the other, not both. `partition_by=country,region` and
+`partition_by = ["country", "region"]` both work for several columns. Each run replaces
+the previous output, so stale partitions don't linger. Partition columns are read back
+from the directory names, so they come back as text and appear last.
+
+### Incremental models
+An incremental model appends new rows instead of rebuilding everything:
 
 ```sql
 -- pqflow: materialized=incremental
@@ -90,52 +179,28 @@ An incremental model appends only new rows instead of rebuilding:
 SELECT id, ts, country FROM events
 ```
 
-(or `materialized = "incremental"` and `updated_at = "ts"` under `[models.<name>]`). The
-first run builds everything into `<output_dir>/<name>/`. Later runs find the newest `ts`
-already written and append only rows with a strictly greater `ts`, as a new file in that
-directory. It combines with `partition_by`.
+(or `materialized = "incremental"` and `updated_at = "ts"` under `[models.<name>]`).
+
+The first run builds the whole model into `<output_dir>/<name>/`. Each later run finds
+the newest `ts` already written and appends only rows with a strictly greater `ts`, as a
+new file in that directory. It works together with `partition_by`.
 
 This is append-only, like dbt's basic incremental mode:
-- a changed row with a newer `updated_at` is appended again, not merged in place;
-- rows whose `updated_at` equals the current maximum, or is NULL, are not picked up;
-- existing files are never rewritten, so after changing the model's SQL or columns run
-  `pqflow run --full-refresh` to rebuild incremental models from scratch.
+- a changed row with a newer `updated_at` is appended again, not updated in place;
+- rows whose `updated_at` equals the current maximum, or is NULL, aren't picked up;
+- existing files are never rewritten, so after changing a model's SQL or columns run
+  `pqflow run --full-refresh`.
 
-## Run output
-Each model prints a line as it finishes, then a summary:
-
-```
-✓ stg_orders                 94,961 rows   861.3 KB    132ms  -> ./target/pqflow/stg_orders.parquet
-✓ customer_revenue            1,000 rows    14.7 KB     37ms  -> ./target/pqflow/customer_revenue.parquet
-✓ top_customers                  12 rows     9.8 KB     11ms  -> ./target/pqflow/top_customers
-done: 3 models, 95,973 rows written, 885.8 KB, 206ms
-```
-
-Models that don't depend on each other run at the same time, up to `--jobs` (`-j`,
-default one per CPU), so their lines can print in any order. If a model fails, the ones
-already running finish, nothing new starts, and the run reports the first error.
-
-Rows are what this run wrote (`+146 of 1,146 rows` for an incremental append), size is
-bytes on disk across every file of the output, and time covers planning and writing.
+### Run stats and query plans
+Each model line shows the rows this run wrote (`+146 of 1,146 rows` for an incremental
+append), its size on disk across every file, and the time spent planning and writing.
 `--explain` prints DataFusion's physical plan for each selected model before it runs.
 
-## Watch mode
-`pqflow run --watch` runs every model, then checks once a second for changes to
-`pqflow.toml`, `models/*.sql` and local source files:
+### Exact money
+The sample `amount` column is `DECIMAL(10, 2)`, so revenue sums exactly, with no
+`33288.019999999` float noise.
 
-- a changed or new model reruns with everything downstream of it (`model+`);
-- a changed source reruns the models that read it, and everything downstream;
-- a changed `pqflow.toml` or a deleted model reruns everything.
-
-A failing run prints its error and keeps watching. Sources on S3 aren't watched.
-`--watch` combines with `--jobs` but not with `--select`, `--full-refresh` or `--explain`.
-
-## Money is DECIMAL
-`gen-data` writes `amount` as `DECIMAL(10, 2)`, so `revenue` sums exactly instead of
-printing float noise. Data generated by an older pqflow has a float `amount`; run
-`pqflow gen-data` again.
-
-## Object storage (S3)
+### Object storage (S3)
 Sources and `output_dir` can be `s3://bucket/key` instead of local paths:
 
 ```toml
@@ -145,20 +210,82 @@ output_dir = "s3://my-lake/pqflow"
 orders = "s3://my-lake/raw/orders.parquet"
 ```
 
-Everything works the same on S3: selection, partitioned and incremental models, `test`,
-`query`, `--explain` and the run stats. Credentials and endpoint come only from the
+Everything works the same on S3. Credentials and the endpoint come only from the
 standard `AWS_*` environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-`AWS_REGION`, and for S3-compatible servers `AWS_ENDPOINT` plus `AWS_ALLOW_HTTP=true`);
-pqflow.toml has no place for them. Other schemes (`gs://`, `az://`) aren't supported yet.
+`AWS_REGION`, plus `AWS_ENDPOINT` and `AWS_ALLOW_HTTP=true` for S3-compatible servers
+such as MinIO). `pqflow.toml` has no place for secrets. Other schemes (`gs://`, `az://`)
+aren't supported yet.
 
-### Testing against MinIO
-`tests/s3.rs` runs against a local MinIO and is ignored by a plain `cargo test`:
+## Configuration
+A project is a folder with a `pqflow.toml` and a `models/` directory:
+
+```toml
+# Where model outputs go: a local folder or s3://bucket/prefix
+output_dir = "target/pqflow"
+
+# Each source becomes a table models can select from
+[sources]
+orders    = "data/orders.parquet"
+customers = "data/customers.parquet"
+
+# Optional per-model settings (or put them in a `-- pqflow:` header in the model)
+[models.customer_revenue]
+partition_by = ["country"]
+
+# Optional column checks for `pqflow test`
+[tests.customer_revenue]
+customer_id = ["not_null", "unique"]
+```
+
+| Model setting | Values | Default |
+|---------------|--------|---------|
+| `partition_by` | column names | none: one `.parquet` file |
+| `materialized` | `table` or `incremental` | `table` |
+| `updated_at` | the timestamp column incremental runs filter on | required when incremental |
+
+## Troubleshooting
+
+**``source 'orders' not found at ./data/orders.parquet (try `pqflow gen-data` first)``**
+The sample data isn't generated yet. Run `pqflow gen-data`, or point `[sources]` at your
+own files.
+
+**`model 'x' reads 'y', which is not selected and has not been built; try --select +x`.**
+You selected a model whose input has never been built. Add `+` in front of the selector
+to build the inputs too.
+
+**`cycle detected: a -> b -> a`.** Two or more models read each other. Break the loop,
+usually by moving the shared logic into a new model that both read.
+
+**A model can't find a table you know exists.** SQL folds unquoted names to lower case,
+so `SELECT * FROM In_DK` looks for `in_dk`. Use lowercase model file names.
+
+**`sets partition_by in both its header and [models.x]`.** Each setting lives in one
+place. Delete it from the header or from `pqflow.toml`.
+
+**Revenue prints float noise like `1234.5699999`.** Your `data/` was generated by an older
+pqflow that wrote `amount` as a float. Run `pqflow gen-data` again.
+
+**`warning: [models].order is ignored`.** Run order is now worked out from the SQL.
+Delete the old `[models] order = [...]` line.
+
+## Development
 
 ```bash
-docker compose up -d        # MinIO on :9000 plus a pqflow-test bucket
-scripts/s3-test.sh          # sets MinIO's local defaults and runs the S3 tests
+cargo fmt && cargo clippy -- -D warnings && cargo test
+```
+
+Tests live in `tests/`. Each one builds a throwaway project from small generated Parquet
+files, so there are no binary fixtures. The S3 tests run against a local MinIO and are
+skipped by a plain `cargo test`:
+
+```bash
+docker compose up -d     # MinIO on :9000 plus a pqflow-test bucket
+scripts/s3-test.sh       # sets MinIO's local defaults and runs the S3 tests
 ```
 
 MinIO no longer publishes public images, so `docker-compose.yml` uses a release that must
 already be in your Docker cache. CI (`.github/workflows/s3-tests.yml`) builds that same
 release from source instead.
+
+`CLAUDE.md` describes the code layout, conventions and roadmap. The diagram at the top
+is `docs/workflow.svg`; edit it as text.
