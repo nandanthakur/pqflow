@@ -119,6 +119,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Data tests](#data-tests) | column checks and source freshness |
 | [Metrics](#metrics) | named aggregates, grouped on demand |
 | [Catalog](#catalog) | JSON of every source, model and metric |
+| [Compile](#compile) | plans without running; optional Substrait export |
 | [Output safety](#output-safety) | staged writes; raw data can't be overwritten |
 | [Run stats and query plans](#run-stats-and-query-plans) | rows, size, time and `--explain` |
 | [Exact money](#exact-money) | `DECIMAL` amounts |
