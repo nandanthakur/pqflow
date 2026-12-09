@@ -12,6 +12,7 @@ pub mod metrics;
 pub mod report;
 pub mod runner;
 pub mod settings;
+pub mod snapshot;
 pub mod state;
 pub mod watch;
 
