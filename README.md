@@ -234,9 +234,34 @@ By default this is append-only, like dbt's basic incremental mode:
   files), so after changing a model's SQL or columns run
   `pqflow run --full-refresh`. An append checks that the new rows have the same column
   names and types as the existing output (order and nullability don't matter) and
-  fails before writing anything, naming the column, if they don't.
+  fails before writing anything, naming the column, if they don't. To let a model grow
+  new columns instead, see `on_schema_change` below.
 
 A model can't be both a view and incremental.
+
+#### Adding columns: `on_schema_change`
+With the default `on_schema_change = "fail"`, an append whose SELECT adds a column fails.
+Set `on_schema_change = "append_new_columns"` (header, or `[models.<name>]`; not both) and
+the append writes the added columns instead:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=ts
+-- pqflow: on_schema_change=append_new_columns
+SELECT id, ts, country, channel FROM events
+```
+
+Limits:
+- Only added columns are allowed. A column missing from the new rows, or one that changed
+  type, still fails with the `--full-refresh` hint, and the output is left untouched.
+- Rows in older files read the added column as NULL, even if the SELECT declares it
+  `NOT NULL`. Queries, later models, `pqflow catalog`, `lookback` runs and
+  `pqflow compact` all see the merged columns.
+- With `partition_by`, newly written partitions carry the column and older ones read NULL.
+  With `lookback`, the rewritten window carries it and partitions outside the window
+  read NULL until they are rewritten.
+- On a model that is not incremental the setting has no effect, and `--full-refresh`
+  rebuilds with the new columns under either value.
 
 ### Late-arriving data: `lookback`
 Add `lookback` to an incremental model partitioned by one date column and each run
@@ -538,6 +563,7 @@ is allowed. `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days`
 | `updated_at` | the timestamp column incremental runs filter on | required when incremental |
 | `lookback` | `"N days"`: rebuild the newest N days of a date partition | none: plain append |
 | `target_rows_per_file` | most rows in one file (directory outputs only) | none: DataFusion decides |
+| `on_schema_change` | `fail` or `append_new_columns`: whether an incremental append may add columns | `fail` |
 
 Metrics for `pqflow metric` go in `[metrics.<name>]`. A name uses letters, digits, `_` and `-`.
 A bad entry fails every command that loads the project.

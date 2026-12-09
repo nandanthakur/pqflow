@@ -177,6 +177,9 @@ pub struct ModelSettings {
     /// Most rows in one Parquet file of a directory output.
     #[serde(default, deserialize_with = "positive_rows")]
     pub target_rows_per_file: Option<usize>,
+    /// What an incremental append does when its SELECT adds columns.
+    #[serde(default)]
+    pub on_schema_change: Option<OnSchemaChange>,
 }
 
 /// A whole number above zero. Serde's own error would not name the setting.
@@ -203,6 +206,17 @@ pub enum Materialized {
     Table,
     Incremental,
     View,
+}
+
+/// How an incremental append treats columns that are not in the output yet.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnSchemaChange {
+    /// An added column fails the append.
+    #[default]
+    Fail,
+    /// An added column is written; older rows read it as NULL.
+    AppendNewColumns,
 }
 
 fn default_output_dir() -> String {

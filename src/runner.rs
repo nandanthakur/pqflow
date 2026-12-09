@@ -1,5 +1,5 @@
 use crate::checks::quote_ident;
-use crate::config::Config;
+use crate::config::{Config, OnSchemaChange};
 use crate::dag::{Dag, Model};
 use crate::location::{register_s3_stores, Location};
 use crate::report::{skipped_line, summary, ModelStats};
@@ -594,6 +594,7 @@ async fn check_append_schema(
     let mut problems = Vec::new();
     for field in new.schema().fields() {
         match existing.schema().field_with_name(None, field.name()) {
+            Err(_) if model.on_schema_change == OnSchemaChange::AppendNewColumns => {}
             Err(_) => problems.push(format!(
                 "column '{}' is not in the existing output",
                 field.name()

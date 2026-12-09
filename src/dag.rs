@@ -1,7 +1,7 @@
 //! Model dependency graph: every `models/*.sql` is a model, its dependencies
 //! are the other models its SQL reads, and models run in topological order.
 
-use crate::config::ModelSettings;
+use crate::config::{ModelSettings, OnSchemaChange};
 use crate::settings::{lookback_days, materialization, merge, parse_header, Materialization};
 use anyhow::{bail, Context, Result};
 use datafusion::sql::sqlparser::ast::{ObjectName, ObjectNamePart, Query, Visit, Visitor};
@@ -27,6 +27,8 @@ pub struct Model {
     pub lookback_days: Option<u32>,
     /// Most rows in one file of a directory output; `None` leaves it to DataFusion.
     pub target_rows_per_file: Option<usize>,
+    /// Whether an incremental append may add columns to the output.
+    pub on_schema_change: OnSchemaChange,
     /// Settings from the model's `-- pqflow:` header, kept so config
     /// settings can be merged in later.
     header: ModelSettings,
@@ -52,6 +54,7 @@ impl Model {
             materialization,
             lookback_days,
             target_rows_per_file: settings.target_rows_per_file,
+            on_schema_change: settings.on_schema_change.unwrap_or_default(),
             ..self
         })
     }
@@ -120,6 +123,7 @@ impl Dag {
                 materialization: Materialization::Table,
                 lookback_days: None,
                 target_rows_per_file: None,
+                on_schema_change: OnSchemaChange::Fail,
                 header: header.clone(),
             }
             .resolve(&ModelSettings::default())?;
