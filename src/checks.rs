@@ -2,7 +2,7 @@
 //! compiles to a SQL query that returns the offending rows; it passes when
 //! that query returns none.
 
-use crate::config::{Check, Config};
+use crate::config::{Check, Config, Freshness};
 use crate::dag::Dag;
 use crate::location::Location;
 use crate::runner::{base_context, context_with_models, model_output};
@@ -163,8 +163,7 @@ pub enum FreshnessStatus {
 #[derive(Debug)]
 pub struct FreshnessOutcome {
     pub source: String,
-    /// The limit as written in the config.
-    pub limit: String,
+    pub limit: Freshness,
     pub status: FreshnessStatus,
 }
 
@@ -212,7 +211,7 @@ pub async fn run_freshness(
         };
         outcomes.push(FreshnessOutcome {
             source: name.clone(),
-            limit: freshness.text.clone(),
+            limit: freshness.clone(),
             status,
         });
     }
@@ -226,7 +225,7 @@ pub fn full_report(freshness: &[FreshnessOutcome], outcomes: &[Outcome]) -> Stri
         let mark = if o.passed() { '✓' } else { '✗' };
         let detail = match &o.status {
             FreshnessStatus::Fresh(age) | FreshnessStatus::Stale(age) => {
-                format!("age {}h, limit {}", age.as_secs() / 3600, o.limit)
+                format!("age {}h, limit {}", age.as_secs() / 3600, o.limit.text)
             }
             FreshnessStatus::Missing(loc) => format!("missing at {loc}"),
             FreshnessStatus::NoFiles(loc) => format!("no files at {loc}"),

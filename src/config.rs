@@ -43,13 +43,7 @@ impl Freshness {
     pub fn parse(text: &str) -> Option<Self> {
         let (n, unit) = match text.strip_suffix('h') {
             Some(n) => (n, "h"),
-            None => {
-                let mut words = text.split_whitespace();
-                match (words.next(), words.next(), words.next()) {
-                    (Some(n), Some(unit), None) if text.matches(' ').count() == 1 => (n, unit),
-                    _ => return None,
-                }
-            }
+            None => text.split_once(' ')?,
         };
         if !n.bytes().all(|b| b.is_ascii_digit()) {
             return None;

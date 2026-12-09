@@ -76,6 +76,9 @@ fn parses_the_duration_grammar() {
         "1.5h",
         "",
         "2  days",
+        "3 days ",
+        "3 days\t",
+        " 3 days",
         "99999999999999999999h",
         "18446744073709551615h",
         "18446744073709551615 days",
@@ -211,8 +214,17 @@ async fn sources_without_freshness_are_not_checked() {
     assert!(freshness(&p).await.is_empty());
 }
 
+fn cli_test(p: &TempProject) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_pqflow"))
+        .arg("-p")
+        .arg(p.path())
+        .arg("test")
+        .output()
+        .unwrap()
+}
+
 #[tokio::test]
-async fn freshness_counts_with_column_checks() {
+async fn pqflow_test_counts_freshness_with_column_checks() {
     let p = project(
         "orders = { path = \"data/orders.parquet\", freshness = \"24h\" }\n\
          customers = { path = \"data/customers.parquet\", freshness = \"24h\" }",
@@ -232,13 +244,39 @@ async fn freshness_counts_with_column_checks() {
     pqflow::runner::run(p.path(), &cfg, &dag, None)
         .await
         .unwrap();
-    let columns = checks::run(p.path(), &cfg, &dag).await.unwrap();
-    let fresh = freshness(&p).await;
-    let failed = fresh.iter().filter(|o| !o.passed()).count()
-        + columns.iter().filter(|o| !o.passed()).count();
-    assert_eq!((failed, fresh.len() + columns.len()), (1, 3));
-    let text = checks::full_report(&fresh, &columns);
-    assert!(text.starts_with("✗ freshness  customers"), "{text}");
-    assert!(text.contains("✓ freshness  orders"), "{text}");
-    assert!(text.ends_with("✓ not_null  m.customer_id\n"), "{text}");
+
+    let out = cli_test(&p);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        stdout.starts_with("✗ freshness  customers  age 48h, limit 24h\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("✓ freshness  orders  age 1h, limit 24h\n"),
+        "{stdout}"
+    );
+    assert!(stdout.ends_with("✓ not_null  m.customer_id\n"), "{stdout}");
+    assert!(stderr.contains("1 of 3 tests failed"), "{stderr}");
+}
+
+#[test]
+fn pqflow_test_reports_a_missing_source_without_tests() {
+    let p = project("c = { path = \"data/c.parquet\", freshness = \"24h\" }", "");
+    let out = cli_test(&p);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success());
+    assert!(stdout.contains("✗ freshness  c  missing at"), "{stdout}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("1 of 1 tests failed"));
+}
+
+#[test]
+fn pqflow_test_passes_a_fresh_source() {
+    let p = project("c = { path = \"data/c.parquet\", freshness = \"24h\" }", "");
+    touch(&p, "data/c.parquet", HOUR);
+    let out = cli_test(&p);
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.ends_with("all 1 tests passed\n"), "{stdout}");
 }
