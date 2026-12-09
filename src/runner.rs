@@ -6,7 +6,7 @@ use crate::report::{summary, ModelStats};
 use crate::settings::Materialization;
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::array::{AsArray, RecordBatch};
-use datafusion::arrow::datatypes::{DataType, Date32Type, UInt64Type};
+use datafusion::arrow::datatypes::{DataType, Date32Type, Int64Type, UInt64Type};
 use datafusion::common::ScalarValue;
 use datafusion::dataframe::DataFrameWriteOptions;
 use datafusion::execution::cache::cache_manager::CacheManagerConfig;
@@ -21,9 +21,9 @@ use std::path::Path;
 use std::time::Instant;
 use tokio::task::JoinSet;
 
-/// Build a SessionContext with S3 stores for every bucket in the config and
-/// all sources registered.
-async fn context(project: &Path, cfg: &Config) -> Result<SessionContext> {
+/// A SessionContext with S3 stores for every bucket in the config; no table
+/// is registered yet.
+pub(crate) fn base_context(project: &Path, cfg: &Config) -> Result<SessionContext> {
     // DataFusion caches directory listings forever by default; pqflow appends
     // to model directories and re-reads them in the same session, so a cached
     // listing would hide the new files.
@@ -31,19 +31,27 @@ async fn context(project: &Path, cfg: &Config) -> Result<SessionContext> {
         .with_cache_manager(CacheManagerConfig::default().with_list_files_cache_limit(0))
         .build_arc()?;
     let ctx = SessionContext::new_with_config_rt(SessionConfig::new(), runtime);
+    let sources = source_locations(project, cfg)?;
+    let root = output_root(project, cfg)?;
+    register_s3_stores(&ctx, sources.iter().map(|(_, l)| l).chain([&root]))?;
+    Ok(ctx)
+}
 
-    let sources = cfg
-        .sources
+fn source_locations<'a>(project: &Path, cfg: &'a Config) -> Result<Vec<(&'a String, Location)>> {
+    cfg.sources
         .iter()
         .map(|(name, text)| {
             let loc = Location::parse(project, text).with_context(|| format!("source '{name}'"))?;
             Ok((name, loc))
         })
-        .collect::<Result<Vec<_>>>()?;
-    let root = output_root(project, cfg)?;
-    register_s3_stores(&ctx, sources.iter().map(|(_, l)| l).chain([&root]))?;
+        .collect()
+}
 
-    for (name, loc) in &sources {
+/// A SessionContext with S3 stores for every bucket in the config and
+/// all sources registered.
+async fn context(project: &Path, cfg: &Config) -> Result<SessionContext> {
+    let ctx = base_context(project, cfg)?;
+    for (name, loc) in source_locations(project, cfg)? {
         if !loc.exists(&ctx).await? {
             bail!("source '{name}' not found at {loc} (try `pqflow gen-data` first)");
         }
@@ -54,7 +62,7 @@ async fn context(project: &Path, cfg: &Config) -> Result<SessionContext> {
     Ok(ctx)
 }
 
-fn output_root(project: &Path, cfg: &Config) -> Result<Location> {
+pub(crate) fn output_root(project: &Path, cfg: &Config) -> Result<Location> {
     Location::parse(project, &cfg.output_dir).context("output_dir")
 }
 
@@ -72,7 +80,7 @@ pub(crate) fn model_output(project: &Path, cfg: &Config, model: &Model) -> Resul
 /// Where a model is written before it replaces (or is added to) its output:
 /// `<output_dir>/.<name>.staging`. The dot keeps it from ever being
 /// `<name>.parquet` or `<name>/` of any model, so nothing reads it as an output.
-fn staging_output(root: &Location, name: &str) -> Location {
+pub(crate) fn staging_output(root: &Location, name: &str) -> Location {
     root.join(&format!(".{name}.staging"))
 }
 
@@ -80,7 +88,7 @@ fn staging_output(root: &Location, name: &str) -> Location {
 /// never read. The staged output is moved to `out`, then the other layout
 /// (`<name>.parquet` or `<name>/`) is removed, so a layout switch leaves no
 /// second copy. Touches only those two paths.
-async fn swap_in(
+pub(crate) async fn swap_in(
     ctx: &SessionContext,
     root: &Location,
     model: &Model,
@@ -159,25 +167,16 @@ async fn write_model(
         }
     };
 
-    let options = if model.partition_by.is_empty() {
-        DataFrameWriteOptions::new().with_single_file_output(!model.writes_directory())
-    } else {
-        DataFrameWriteOptions::new().with_partition_by(model.partition_by.clone())
-    };
-    let result = match df
-        .write_parquet(&output_url(model, &staging), options, None)
-        .await
-    {
-        Ok(result) => result,
+    let rows = match write_staged(df, model, &staging).await {
+        Ok(rows) => rows,
         Err(e) => {
-            let e = anyhow::Error::from(e).context(format!("writing model '{name}'"));
+            let e = e.context(format!("writing model '{name}'"));
             return Err(match staging.remove(ctx).await {
                 Ok(()) => e,
                 Err(cleanup) => e.context(format!("and could not remove {staging}: {cleanup:#}")),
             });
         }
     };
-    let rows = written_rows(&result);
     if append {
         staging.move_into(ctx, out).await?;
     } else {
@@ -188,6 +187,96 @@ async fn write_model(
     } else {
         Written::Rebuilt(rows)
     })
+}
+
+/// Name of the column that numbers the files of a chunked write; it is never
+/// written.
+const CHUNK_COLUMN: &str = "__pqflow_chunk";
+
+/// Write `df` under `staging` and return the rows written: one file (a table),
+/// or the model's `partition_by` layout. With `target_rows_per_file`, the
+/// rows are numbered within each partition and written one chunk of that many
+/// rows per pass, because DataFusion has no per-file row cap for partitioned
+/// writes. Each pass adds its own files to `staging`.
+pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Location) -> Result<u64> {
+    let url = output_url(model, staging);
+    let options = || {
+        if model.partition_by.is_empty() {
+            DataFrameWriteOptions::new().with_single_file_output(!model.writes_directory())
+        } else {
+            DataFrameWriteOptions::new().with_partition_by(model.partition_by.clone())
+        }
+    };
+    let Some(target) = model.target_rows_per_file else {
+        return Ok(written_rows(
+            &df.write_parquet(&url, options(), None).await?,
+        ));
+    };
+    // `with_column` would replace a model column of this name, and it would
+    // then be dropped from the output.
+    if df.schema().has_column_with_unqualified_name(CHUNK_COLUMN) {
+        bail!(
+            "model '{}' has a column named '{CHUNK_COLUMN}', which target_rows_per_file uses",
+            model.name
+        );
+    }
+    let partition = if model.partition_by.is_empty() {
+        String::new()
+    } else {
+        let columns: Vec<String> = model.partition_by.iter().map(|c| quote_ident(c)).collect();
+        format!("PARTITION BY {}", columns.join(", "))
+    };
+    let chunk = df.parse_sql_expr(&format!(
+        "(CAST(ROW_NUMBER() OVER ({partition}) AS BIGINT) - 1) / {target}"
+    ))?;
+    // Cached so every pass sees the same row numbers.
+    let numbered = df.clone().with_column(CHUNK_COLUMN, chunk)?.cache().await?;
+    let last = numbered
+        .clone()
+        .aggregate(vec![], vec![max(ident(CHUNK_COLUMN))])?
+        .collect()
+        .await?
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int64Type>().iter().flatten())
+        .max();
+    let mut rows = 0;
+    let Some(last) = last else {
+        // An empty unpartitioned output still gets one (empty) file, so
+        // models that read it can run. A directory write of no rows creates
+        // no file, so the file is written by name.
+        if model.partition_by.is_empty() {
+            let file = format!("{url}empty.parquet");
+            let single = DataFrameWriteOptions::new().with_single_file_output(true);
+            return Ok(written_rows(&df.write_parquet(&file, single, None).await?));
+        }
+        return Ok(0);
+    };
+    for k in 0..=last {
+        let pass = numbered
+            .clone()
+            .filter(ident(CHUNK_COLUMN).eq(lit(k)))?
+            .drop_columns(&[CHUNK_COLUMN])?;
+        // One writer keeps a pass to one file.
+        let pass = if model.partition_by.is_empty() {
+            one_writer(pass)?
+        } else {
+            pass
+        };
+        rows += written_rows(&pass.write_parquet(&url, options(), None).await?);
+    }
+    Ok(rows)
+}
+
+/// `df` with DataFusion's unpartitioned writer limited to one file at a time
+/// (it spreads the first batches over up to four). The option is changed on
+/// the DataFrame's own copy of the session state, so a shared context is untouched.
+pub(crate) fn one_writer(df: DataFrame) -> Result<DataFrame> {
+    let (mut state, plan) = df.into_parts();
+    state
+        .config_mut()
+        .options_mut()
+        .set("datafusion.execution.minimum_parallel_output_files", "1")?;
+    Ok(DataFrame::new(state, plan))
 }
 
 /// Partition and watermark columns must be among the model's columns.
@@ -382,13 +471,10 @@ impl Window<'_> {
         }
 
         let old_files = dir.files(ctx).await?;
-        let options = DataFrameWriteOptions::new().with_partition_by(vec![column.clone()]);
         let staged = async {
-            let result = rows
-                .write_parquet(&output_url(model, self.staging), options, None)
-                .await?;
+            let written = write_staged(rows, model, self.staging).await?;
             self.staging.move_into(ctx, out).await?;
-            Ok::<_, anyhow::Error>(written_rows(&result))
+            Ok::<_, anyhow::Error>(written)
         }
         .await;
         let written = match staged {
@@ -545,7 +631,7 @@ fn comparable(t: &DataType) -> DataType {
 }
 
 /// `write_parquet` returns one batch with a single `count` column.
-fn written_rows(batches: &[RecordBatch]) -> u64 {
+pub(crate) fn written_rows(batches: &[RecordBatch]) -> u64 {
     batches
         .iter()
         .filter_map(|b| b.column(0).as_primitive_opt::<UInt64Type>())
@@ -556,7 +642,7 @@ fn written_rows(batches: &[RecordBatch]) -> u64 {
 /// The URL DataFusion reads or writes a model's output at. Directory outputs
 /// end in `/`: on object stores DataFusion cannot check whether a path is a
 /// directory, so without it the path is taken for a single file.
-fn output_url(model: &Model, out: &Location) -> String {
+pub(crate) fn output_url(model: &Model, out: &Location) -> String {
     let url = out.url();
     if model.writes_directory() {
         format!("{url}/")
@@ -565,7 +651,7 @@ fn output_url(model: &Model, out: &Location) -> String {
     }
 }
 
-fn read_options(model: &Model) -> ParquetReadOptions<'static> {
+pub(crate) fn read_options(model: &Model) -> ParquetReadOptions<'static> {
     let partition_cols = model
         .partition_by
         .iter()
@@ -833,7 +919,7 @@ async fn has_data(ctx: &SessionContext, out: &Location) -> Result<bool> {
     Ok(!out.files(ctx).await?.is_empty())
 }
 
-async fn count_rows(ctx: &SessionContext, model: &Model, out: &Location) -> Result<u64> {
+pub(crate) async fn count_rows(ctx: &SessionContext, model: &Model, out: &Location) -> Result<u64> {
     let rows = ctx
         .read_parquet(output_url(model, out), read_options(model))
         .await?
