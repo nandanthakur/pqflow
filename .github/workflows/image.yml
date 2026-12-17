@@ -1,0 +1,84 @@
+name: image
+
+# Builds the pqflow image and runs the sample pipeline inside it. On main and
+# on v* tags it also pushes to Amazon ECR, once these repository variables are
+# set (Settings > Secrets and variables > Actions > Variables):
+#   AWS_REGION      e.g. eu-north-1
+#   AWS_ROLE_ARN    an IAM role GitHub can assume through OIDC, allowed to push
+#                   to the repository below
+#   ECR_REPOSITORY  e.g. pqflow
+# No AWS keys are stored: the job gets short-lived credentials from the role.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  LOCAL_TAG: pqflow:ci
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.LOCAL_TAG }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Run the sample pipeline in the image
+        run: |
+          docker run --rm --entrypoint sh "$LOCAL_TAG" -c \
+            'pqflow gen-data && pqflow run && pqflow test'
+
+      - name: Decide whether to push
+        id: push
+        if: github.event_name == 'push'
+        env:
+          REGION: ${{ vars.AWS_REGION }}
+          ROLE: ${{ vars.AWS_ROLE_ARN }}
+          REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+        run: |
+          if [ -n "$REGION" ] && [ -n "$ROLE" ] && [ -n "$REPOSITORY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::AWS_REGION, AWS_ROLE_ARN or ECR_REPOSITORY is not set; not pushing"
+          fi
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        if: steps.push.outputs.enabled == 'true'
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - id: ecr
+        if: steps.push.outputs.enabled == 'true'
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Push to ECR
+        if: steps.push.outputs.enabled == 'true'
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}
+        run: |
+          tags=("$GITHUB_SHA")
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tags+=("$GITHUB_REF_NAME")
+          else
+            tags+=(latest)
+          fi
+          for tag in "${tags[@]}"; do
+            docker tag "$LOCAL_TAG" "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+          done

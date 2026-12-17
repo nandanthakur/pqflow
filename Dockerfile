@@ -1,0 +1,49 @@
+# syntax=docker/dockerfile:1
+#
+# pqflow as a batch-job image: the release binary plus this project's models and
+# pqflow.toml, run from /project. The default command is `pqflow run`; pass
+# another pqflow command to override it (`docker run IMAGE test`).
+#
+#   docker build -t pqflow .
+#   docker build --build-arg FEATURES=substrait -t pqflow .   # with compile --substrait
+
+ARG RUST_VERSION=1
+ARG DEBIAN_RELEASE=bookworm
+
+FROM rust:${RUST_VERSION}-${DEBIAN_RELEASE} AS build
+ARG FEATURES=""
+WORKDIR /src
+
+# Dependencies first, against stub sources, so DataFusion (most of the build time)
+# stays in a cached layer until Cargo.toml or Cargo.lock changes.
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir src \
+    && echo 'fn main() {}' > src/main.rs \
+    && touch src/lib.rs \
+    && cargo build --release --locked --features "${FEATURES}" \
+    && rm -rf src
+
+COPY src ./src
+# The stubs' build artefacts are newer than the real sources; touch them so
+# cargo rebuilds the crate itself.
+RUN touch src/main.rs src/lib.rs \
+    && cargo build --release --locked --features "${FEATURES}" \
+    && cp target/release/pqflow /usr/local/bin/pqflow
+
+FROM debian:${DEBIAN_RELEASE}-slim
+# ca-certificates: S3 over TLS uses the system roots. tini: pqflow doesn't
+# handle signals as PID 1, so tini forwards SIGTERM when a scheduler stops it.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates tini \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 10001 --create-home pqflow
+
+COPY --from=build /usr/local/bin/pqflow /usr/local/bin/pqflow
+WORKDIR /project
+COPY --chown=pqflow:pqflow pqflow.toml ./
+COPY --chown=pqflow:pqflow models ./models
+RUN chown pqflow:pqflow /project
+USER pqflow
+
+ENTRYPOINT ["/usr/bin/tini", "--", "pqflow"]
+CMD ["run"]

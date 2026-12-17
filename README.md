@@ -15,6 +15,7 @@ needs no database, warehouse, JVM or Python: one binary and your files.
 - [Commands](#commands)
 - [Features](#features)
 - [Configuration](#configuration)
+- [Deploying](#deploying)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
 
@@ -720,6 +721,45 @@ dimensions = ["country"]
 | `table` | a source or model name | required |
 | `expression` | an aggregate such as `SUM(amount)` | required |
 | `dimensions` | columns `--by` may group by, no repeats | none: only the ungrouped metric |
+
+## Deploying
+pqflow is a batch job: it starts, builds the models, writes Parquet and exits. In
+production you run it on a schedule from a container image.
+
+```bash
+docker build -t pqflow .                                  # release binary + models/ + pqflow.toml
+docker run --rm pqflow                                    # pqflow run
+docker run --rm pqflow test                               # any other pqflow command
+docker build --build-arg FEATURES=substrait -t pqflow .   # with compile --substrait
+```
+
+The image runs from `/project` as a non-root user. `models/` and `pqflow.toml` are built
+into it, so each release is one image; tag it with the git commit. For production, point
+`[sources]` and `output_dir` at `s3://` and give the container an IAM role (ECS task role,
+EKS service account or EC2 instance profile) instead of `AWS_*` keys. A local run needs
+the data mounted: `docker run --rm -v "$PWD/data:/project/data" pqflow`.
+
+`.github/workflows/image.yml` builds the image on every pull request and runs the sample
+pipeline inside it. On `main` and on `v*` tags it pushes to Amazon ECR, tagged with the
+commit (plus `latest`, or the tag name), once the repository variables `AWS_REGION`,
+`AWS_ROLE_ARN` (a role GitHub can assume through OIDC) and `ECR_REPOSITORY` are set.
+
+A typical setup runs `pqflow run && pqflow test` as an ECS Fargate task from EventBridge
+Scheduler, or as a Kubernetes CronJob, and alarms when the task exits non-zero. Plan
+for these:
+
+- **Never let two runs overlap.** pqflow takes no lock, and `compact` must not run next
+  to `run`. Use `concurrencyPolicy: Forbid` on a CronJob, or a schedule longer than a run.
+- **An `s3://` `output_dir` keeps no run state**, so every model rebuilds on every run, and
+  snapshots and rollback are unavailable. Use incremental models, `lookback` or `refresh`
+  to keep runs cheap, and S3 bucket versioning to recover old outputs.
+- **Directory outputs on S3 aren't swapped atomically** (see [output safety](#output-safety)).
+  Running `pqflow test` after each run catches a half-written output.
+- **Set `memory_limit` below the container's memory** (`"3GB"` in a 4 GB task) so a large
+  model spills or fails with a clear message instead of being killed.
+
+If the data fits on one machine and only pqflow reads the outputs, a VM with a local
+`output_dir` and a cron job is simpler, and keeps run state, snapshots and atomic swaps.
 
 ## Troubleshooting
 
