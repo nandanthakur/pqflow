@@ -744,9 +744,15 @@ pipeline inside it. On `main` and on `v*` tags it pushes to Amazon ECR, tagged w
 commit (plus `latest`, or the tag name), once the repository variables `AWS_REGION`,
 `AWS_ROLE_ARN` (a role GitHub can assume through OIDC) and `ECR_REPOSITORY` are set.
 
-A typical setup runs `pqflow run && pqflow test` as an ECS Fargate task from EventBridge
-Scheduler, or as a Kubernetes CronJob, and alarms when the task exits non-zero. Plan
-for these:
+A typical setup runs `pqflow run && pqflow test` on a schedule and alarms when the run
+exits non-zero. Examples, each overriding the image entrypoint to run both commands:
+
+- [Kubernetes CronJob](deploy/kubernetes/cronjob.yaml) (EKS, AKS, GKE identity examples)
+- [AWS ECS Fargate + EventBridge Scheduler](deploy/aws-ecs.md)
+- [Azure Container Apps Jobs](deploy/azure-container-apps.md)
+- [Google Cloud Run Jobs + Cloud Scheduler](deploy/gcp-cloud-run.md)
+
+Plan for these:
 
 - **Never let two runs overlap.** pqflow takes no lock, and `compact` must not run next
   to `run`. Use `concurrencyPolicy: Forbid` on a CronJob, or a schedule longer than a run.
