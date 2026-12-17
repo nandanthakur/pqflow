@@ -1,13 +1,29 @@
 name: image
 
 # Builds the pqflow image and runs the sample pipeline inside it. On main and
-# on v* tags it also pushes to Amazon ECR, once these repository variables are
-# set (Settings > Secrets and variables > Actions > Variables):
-#   AWS_REGION      e.g. eu-north-1
-#   AWS_ROLE_ARN    an IAM role GitHub can assume through OIDC, allowed to push
-#                   to the repository below
-#   ECR_REPOSITORY  e.g. pqflow
-# No AWS keys are stored: the job gets short-lived credentials from the role.
+# on v* tags it then pushes the same image, with the same tags, to:
+#   GHCR  always: ghcr.io/<owner>/pqflow, logged in with the workflow's GITHUB_TOKEN
+# and to each of these registries once all of its repository variables are set
+# (Settings > Secrets and variables > Actions > Variables):
+#   Amazon ECR
+#     AWS_REGION      e.g. eu-north-1
+#     AWS_ROLE_ARN    an IAM role GitHub can assume through OIDC, allowed to push
+#                     to the repository below
+#     ECR_REPOSITORY  e.g. pqflow
+#   Azure Container Registry
+#     AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID
+#                     an Entra app with a federated credential for this repository
+#                     and the AcrPush role on the registry
+#     ACR_NAME        the registry name, e.g. myregistry (myregistry.azurecr.io)
+#   Google Artifact Registry
+#     GCP_WORKLOAD_IDENTITY_PROVIDER
+#                     projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
+#     GCP_SERVICE_ACCOUNT
+#                     a service account with roles/artifactregistry.writer
+#     GAR_REPOSITORY  e.g. europe-north1-docker.pkg.dev/<project>/<repository>
+# A registry whose variables are incomplete is skipped with a notice. No cloud
+# keys are stored: every login is OIDC, so the job gets short-lived credentials.
+# Pull requests build and test only: they never log in or push.
 
 on:
   pull_request:
@@ -15,8 +31,11 @@ on:
     branches: [main]
     tags: ["v*"]
 
+# GitHub doesn't accept expressions in `permissions`, so these apply to pull
+# requests too; every step that uses them is guarded by the push event.
 permissions:
   contents: read
+  packages: write
   id-token: write
 
 env:
@@ -43,42 +62,137 @@ jobs:
           docker run --rm --entrypoint sh "$LOCAL_TAG" -c \
             'pqflow gen-data && pqflow run && pqflow test'
 
-      - name: Decide whether to push
+      - name: Choose the tags
+        id: tags
+        if: github.event_name == 'push'
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "list=$GITHUB_SHA $GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "list=$GITHUB_SHA latest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Decide which optional registries to push to
         id: push
         if: github.event_name == 'push'
         env:
-          REGION: ${{ vars.AWS_REGION }}
-          ROLE: ${{ vars.AWS_ROLE_ARN }}
-          REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          ACR_NAME: ${{ vars.ACR_NAME }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          GAR_REPOSITORY: ${{ vars.GAR_REPOSITORY }}
         run: |
-          if [ -n "$REGION" ] && [ -n "$ROLE" ] && [ -n "$REPOSITORY" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::AWS_REGION, AWS_ROLE_ARN or ECR_REPOSITORY is not set; not pushing"
-          fi
+          # decide <output> <label> <variable>...: enable <output> when every variable is set
+          decide() {
+            output=$1 label=$2
+            shift 2
+            missing=()
+            for name in "$@"; do
+              [ -n "${!name}" ] || missing+=("$name")
+            done
+            if [ "${#missing[@]}" -eq 0 ]; then
+              echo "$output=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::notice::${missing[*]} not set; not pushing to $label"
+            fi
+          }
+          decide ecr "Amazon ECR" AWS_REGION AWS_ROLE_ARN ECR_REPOSITORY
+          decide acr "Azure Container Registry" AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID ACR_NAME
+          decide gar "Google Artifact Registry" GCP_WORKLOAD_IDENTITY_PROVIDER GCP_SERVICE_ACCOUNT GAR_REPOSITORY
+
+      - uses: docker/login-action@v3
+        if: github.event_name == 'push'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push to GHCR
+        if: github.event_name == 'push'
+        env:
+          TAGS: ${{ steps.tags.outputs.list }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pqflow"
+          for tag in $TAGS; do
+            docker tag "$LOCAL_TAG" "$image:$tag"
+            docker push "$image:$tag"
+          done
 
       - uses: aws-actions/configure-aws-credentials@v4
-        if: steps.push.outputs.enabled == 'true'
+        if: steps.push.outputs.ecr == 'true'
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
       - id: ecr
-        if: steps.push.outputs.enabled == 'true'
+        if: steps.push.outputs.ecr == 'true'
         uses: aws-actions/amazon-ecr-login@v2
 
       - name: Push to ECR
-        if: steps.push.outputs.enabled == 'true'
+        if: steps.push.outputs.ecr == 'true'
         env:
           IMAGE: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}
+          TAGS: ${{ steps.tags.outputs.list }}
         run: |
-          tags=("$GITHUB_SHA")
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            tags+=("$GITHUB_REF_NAME")
-          else
-            tags+=(latest)
-          fi
-          for tag in "${tags[@]}"; do
+          for tag in $TAGS; do
+            docker tag "$LOCAL_TAG" "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+          done
+
+      - uses: azure/login@v2
+        if: steps.push.outputs.acr == 'true'
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Push to ACR
+        if: steps.push.outputs.acr == 'true'
+        env:
+          ACR_NAME: ${{ vars.ACR_NAME }}
+          TAGS: ${{ steps.tags.outputs.list }}
+        run: |
+          az acr login --name "$ACR_NAME"
+          image="$ACR_NAME.azurecr.io/pqflow"
+          for tag in $TAGS; do
+            docker tag "$LOCAL_TAG" "$image:$tag"
+            docker push "$image:$tag"
+          done
+
+      - id: gar-auth
+        if: steps.push.outputs.gar == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+
+      - name: Find the Artifact Registry host
+        id: gar-host
+        if: steps.push.outputs.gar == 'true'
+        env:
+          GAR_REPOSITORY: ${{ vars.GAR_REPOSITORY }}
+        run: echo "host=${GAR_REPOSITORY%%/*}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        if: steps.push.outputs.gar == 'true'
+        with:
+          registry: ${{ steps.gar-host.outputs.host }}
+          username: oauth2accesstoken
+          password: ${{ steps.gar-auth.outputs.access_token }}
+
+      - name: Push to Artifact Registry
+        if: steps.push.outputs.gar == 'true'
+        env:
+          IMAGE: ${{ vars.GAR_REPOSITORY }}/pqflow
+          TAGS: ${{ steps.tags.outputs.list }}
+        run: |
+          for tag in $TAGS; do
             docker tag "$LOCAL_TAG" "$IMAGE:$tag"
             docker push "$IMAGE:$tag"
           done

@@ -740,9 +740,46 @@ EKS service account or EC2 instance profile) instead of `AWS_*` keys. A local ru
 the data mounted: `docker run --rm -v "$PWD/data:/project/data" pqflow`.
 
 `.github/workflows/image.yml` builds the image on every pull request and runs the sample
-pipeline inside it. On `main` and on `v*` tags it pushes to Amazon ECR, tagged with the
-commit (plus `latest`, or the tag name), once the repository variables `AWS_REGION`,
-`AWS_ROLE_ARN` (a role GitHub can assume through OIDC) and `ECR_REPOSITORY` are set.
+pipeline inside it. Pull requests never log in or push. On `main` and on `v*` tags it pushes
+the one image it built to GitHub Container Registry, and to each of Amazon ECR, Azure
+Container Registry and Google Artifact Registry whose repository variables are all set
+(Settings > Secrets and variables > Actions > Variables). A registry with a variable missing
+is skipped with a notice naming it; an enabled registry that fails makes the run fail.
+Every registry gets the same tags: the commit SHA, plus the tag name on a `v*` tag or
+`latest` on `main`. No keys are stored: every cloud login is OIDC, so the job gets
+short-lived credentials.
+
+| Registry | Enabled by | Image |
+|----------|------------|-------|
+| GHCR | always | `ghcr.io/<owner>/pqflow` |
+| Amazon ECR | `AWS_REGION`, `AWS_ROLE_ARN`, `ECR_REPOSITORY` | `<account>.dkr.ecr.<region>.amazonaws.com/<ECR_REPOSITORY>` |
+| Azure Container Registry | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ACR_NAME` | `<ACR_NAME>.azurecr.io/pqflow` |
+| Google Artifact Registry | `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `GAR_REPOSITORY` | `<GAR_REPOSITORY>/pqflow` |
+
+One-off setup. For each cloud, trust GitHub's OIDC issuer
+(`https://token.actions.githubusercontent.com`) for this repository, with a subject that
+allows `ref:refs/heads/main` and `ref:refs/tags/v*`.
+
+- **GHCR:** nothing beyond the first push, which creates the package. It is private by
+  default; make it public in the package settings if you want. The repository (or
+  organisation) setting *Workflow permissions* must let the workflow's `GITHUB_TOKEN`
+  write packages.
+- **ECR:** create the repository (`aws ecr create-repository --repository-name pqflow`)
+  and an IAM role whose trust policy allows `sts:AssumeRoleWithWebIdentity` from GitHub's
+  OIDC provider for this repository. Give it push rights on the repository
+  (`ecr:GetAuthorizationToken` and the `ecr:BatchCheckLayerAvailability`,
+  `InitiateLayerUpload`, `UploadLayerPart`, `CompleteLayerUpload` and `PutImage` actions).
+  Set `AWS_REGION`, `AWS_ROLE_ARN` (the role's ARN) and `ECR_REPOSITORY`.
+- **ACR:** create the registry. Register a Microsoft Entra app with a federated
+  credential for this repository and assign it the `AcrPush` role on the registry. Set
+  `AZURE_CLIENT_ID` (the app), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` and `ACR_NAME`
+  (the registry name, without `.azurecr.io`).
+- **GAR:** create a Docker-format Artifact Registry repository. Create a workload
+  identity pool and provider for GitHub, and a service account with
+  `roles/artifactregistry.writer` on the repository that the provider's identities may
+  impersonate. Set `GCP_WORKLOAD_IDENTITY_PROVIDER` (the provider's full resource name),
+  `GCP_SERVICE_ACCOUNT` (its email) and `GAR_REPOSITORY`
+  (`<region>-docker.pkg.dev/<project>/<repository>`).
 
 A typical setup runs `pqflow run && pqflow test` as an ECS Fargate task from EventBridge
 Scheduler, or as a Kubernetes CronJob, and alarms when the task exits non-zero. Plan
