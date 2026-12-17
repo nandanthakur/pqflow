@@ -651,7 +651,7 @@ Sources and `output_dir` can be object storage URLs instead of local paths:
 | Cloud | URL | Credentials and endpoint from |
 |-------|-----|-------------------------------|
 | Amazon S3 | `s3://bucket/key` | `AWS_*`: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`; `AWS_ENDPOINT` and `AWS_ALLOW_HTTP=true` for S3-compatible servers such as MinIO |
-| Google Cloud Storage | `gs://bucket/key` | `GOOGLE_*`: `GOOGLE_SERVICE_ACCOUNT` or `GOOGLE_SERVICE_ACCOUNT_PATH`, `GOOGLE_APPLICATION_CREDENTIALS`; `GOOGLE_BASE_URL` and `GOOGLE_SKIP_SIGNATURE=true` for emulators |
+| Google Cloud Storage | `gs://bucket/key` | `GOOGLE_*`: `GOOGLE_SERVICE_ACCOUNT` or `GOOGLE_SERVICE_ACCOUNT_PATH`, `GOOGLE_APPLICATION_CREDENTIALS`; `GOOGLE_BASE_URL`, `GOOGLE_SKIP_SIGNATURE=true` and a `GOOGLE_SERVICE_ACCOUNT_KEY` with `"disable_oauth": true` for emulators |
 | Azure Blob Storage | `az://container/key` | `AZURE_*`: `AZURE_STORAGE_ACCOUNT_NAME`, `AZURE_STORAGE_ACCESS_KEY`; `AZURE_STORAGE_USE_EMULATOR=true` or `AZURE_STORAGE_ENDPOINT` for emulators |
 
 ```toml

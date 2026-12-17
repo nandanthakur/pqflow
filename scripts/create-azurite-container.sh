@@ -21,7 +21,9 @@ for _ in $(seq 1 30); do
   curl -s -o /dev/null "http://$endpoint/" && break
   sleep 1
 done
-status="$(curl -s -o /dev/null -w '%{http_code}' -X PUT -d '' \
+# `-H 'Content-Type:'` drops the form content type curl adds to `-d ''`: it is part
+# of the string to sign, which has an empty Content-Type line.
+status="$(curl -s -o /dev/null -w '%{http_code}' -X PUT -d '' -H 'Content-Type:' \
   -H "x-ms-date: $date" -H "x-ms-version: $version" \
   -H "Authorization: SharedKey $account:$signature" \
   "http://$endpoint/$account/$container?restype=container")"
