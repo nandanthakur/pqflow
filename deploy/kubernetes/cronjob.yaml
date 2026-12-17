@@ -1,0 +1,94 @@
+# pqflow as a Kubernetes CronJob: `pqflow run && pqflow test` on a schedule.
+#
+# - The config and models are baked into the image (/project/pqflow.toml), so build
+#   the image from a project whose [sources] and output_dir are on object storage
+#   (s3://, gs:// or az://). The sample pqflow.toml reads local data/ paths.
+# - Overlap guard: `concurrencyPolicy: Forbid` plus `activeDeadlineSeconds`. A hung pod
+#   blocks every later run until the deadline ends it. A manual
+#   `kubectl create job --from=cronjob/pqflow ...` can still overlap a scheduled run.
+#
+# Identity: pick one of the commented examples below, matching your cluster.
+#
+# --- EKS IRSA: annotate the ServiceAccount with the role ---
+# apiVersion: v1
+# kind: ServiceAccount
+# metadata:
+#   name: pqflow
+#   annotations:
+#     eks.amazonaws.com/role-arn: arn:aws:iam::<account-id>:role/<role-name>
+#
+# --- EKS Pod Identity: no ServiceAccount annotation; create an association ---
+# apiVersion: v1
+# kind: ServiceAccount
+# metadata:
+#   name: pqflow
+# aws eks create-pod-identity-association --cluster-name <cluster> \
+#   --namespace <namespace> --service-account pqflow \
+#   --role-arn arn:aws:iam::<account-id>:role/<role-name>
+#
+# --- AKS workload identity: annotate the ServiceAccount, label the pod template ---
+# apiVersion: v1
+# kind: ServiceAccount
+# metadata:
+#   name: pqflow
+#   annotations:
+#     azure.workload.identity/client-id: <client-id>
+# The pod template below also needs the label azure.workload.identity/use: "true".
+# Federated credential on the managed identity:
+# az identity federated-credential create --name pqflow --identity-name <identity-name> \
+#   --resource-group <resource-group> --issuer <aks-oidc-issuer-url> \
+#   --subject system:serviceaccount:<namespace>:pqflow
+#
+# --- GKE workload identity: annotate the ServiceAccount, then bind it ---
+# apiVersion: v1
+# kind: ServiceAccount
+# metadata:
+#   name: pqflow
+#   annotations:
+#     iam.gke.io/gcp-service-account: <gsa-name>@<project-id>.iam.gserviceaccount.com
+# gcloud iam service-accounts add-iam-policy-binding \
+#   <gsa-name>@<project-id>.iam.gserviceaccount.com \
+#   --role roles/iam.workloadIdentityUser \
+#   --member "serviceAccount:<project-id>.svc.id.goog[<namespace>/pqflow]"
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: pqflow
+spec:
+  schedule: "0 3 * * *" # change to your schedule (cron, cluster time zone)
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3 # keeps failed pods, so their logs stay available
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 7200 # must stay below the schedule interval (daily here)
+      template:
+        metadata:
+          labels:
+            app: pqflow
+            # azure.workload.identity/use: "true" # AKS workload identity only
+        spec:
+          restartPolicy: Never
+          # serviceAccountName: pqflow # uncomment with one of the identity examples
+          containers:
+            - name: pqflow
+              # <tag> is a commit SHA or release tag; don't use a floating tag.
+              image: ghcr.io/<owner>/pqflow:<tag>
+              # Overrides the image ENTRYPOINT (tini -- pqflow) so a shell runs both
+              # commands. Don't put the script in args: that replaces CMD and would
+              # reach pqflow, not a shell.
+              command: ["/usr/bin/tini", "--", "sh", "-c", "pqflow run && pqflow test"]
+              # env:
+              #   - name: AWS_REGION # EKS: pqflow reads only AWS_* variables
+              #     value: <region>
+              resources:
+                requests:
+                  cpu: "1"
+                  memory: 3Gi
+                limits:
+                  cpu: "2"
+                  memory: 4Gi
+              # The project's pqflow.toml must set memory_limit = "3GB" (or lower), below the
+              # container memory limit, so pqflow fails with its own message before the
+              # container is killed. The 1 GiB headroom covers uploads and the process itself.
