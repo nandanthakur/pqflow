@@ -1,0 +1,49 @@
+name: remote-tests
+
+# The Google Cloud Storage and Azure Blob Storage integration tests
+# (tests/gcs.rs, tests/azure.rs) against fake-gcs-server and Azurite.
+# Keep the image tags in step with docker-compose.yml.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  gcs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # A step, not a service: fake-gcs-server needs command-line flags.
+      - name: Start fake-gcs-server and create the test bucket
+        run: |
+          docker run -d --name fake-gcs -p 4443:4443 fsouza/fake-gcs-server:1.52.2 -scheme http -port 4443
+          until curl -s -o /dev/null "http://localhost:4443/storage/v1/b?project=test"; do sleep 1; done
+          curl -sf -X POST -H "Content-Type: application/json" -d '{"name": "pqflow-test"}' \
+            "http://localhost:4443/storage/v1/b?project=test"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run GCS tests
+        run: scripts/gcs-test.sh
+
+  azure:
+    runs-on: ubuntu-latest
+    services:
+      azurite:
+        image: mcr.microsoft.com/azure-storage/azurite:3.34.0
+        ports:
+          - 10000:10000
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create the test container
+        run: scripts/create-azurite-container.sh localhost:10000 pqflow-test
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run Azure tests
+        run: scripts/azure-test.sh

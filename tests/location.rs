@@ -3,14 +3,19 @@ mod common;
 use common::TempProject;
 use datafusion::prelude::SessionContext;
 use pqflow::config::Config;
-use pqflow::location::Location;
+use pqflow::location::{Location, Scheme};
 use std::path::{Path, PathBuf};
 
-fn s3(bucket: &str, key: &str) -> Location {
-    Location::S3 {
+fn remote(scheme: Scheme, bucket: &str, key: &str) -> Location {
+    Location::Remote {
+        scheme,
         bucket: bucket.into(),
         key: key.into(),
     }
+}
+
+fn s3(bucket: &str, key: &str) -> Location {
+    remote(Scheme::S3, bucket, key)
 }
 
 #[test]
@@ -38,23 +43,76 @@ fn parses_s3_urls() {
 }
 
 #[test]
-fn rejects_other_schemes_and_missing_buckets() {
+fn parses_gs_and_az_urls() {
     let p = Path::new(".");
-    let err = Location::parse(p, "gs://b/x").unwrap_err();
-    assert!(
-        err.to_string().contains("only local paths and s3://"),
-        "{err}"
+    assert_eq!(
+        Location::parse(p, "gs://b/a/c.parquet").unwrap(),
+        remote(Scheme::Gcs, "b", "a/c.parquet")
     );
-    let err = Location::parse(p, "s3:///x").unwrap_err();
-    assert!(err.to_string().contains("has no bucket"), "{err}");
+    assert_eq!(
+        Location::parse(p, "gs://b/out/").unwrap(),
+        remote(Scheme::Gcs, "b", "out")
+    );
+    assert_eq!(
+        Location::parse(p, "az://c/a/c.parquet").unwrap(),
+        remote(Scheme::Azure, "c", "a/c.parquet")
+    );
+    assert_eq!(
+        Location::parse(p, "az://c/out/").unwrap(),
+        remote(Scheme::Azure, "c", "out")
+    );
+    assert_eq!(
+        Location::parse(p, "az://c").unwrap(),
+        remote(Scheme::Azure, "c", "")
+    );
+}
+
+#[test]
+fn rejects_unsupported_schemes() {
+    let p = Path::new(".");
+    for text in ["abfss://c@acct.dfs.core.windows.net/x", "http://x"] {
+        let err = Location::parse(p, text).unwrap_err().to_string();
+        assert!(
+            err.contains(&format!("unsupported location '{text}'")),
+            "{err}"
+        );
+        for form in ["s3://", "gs://", "az://"] {
+            assert!(err.contains(form), "{err}");
+        }
+    }
+}
+
+#[test]
+fn rejects_missing_buckets_and_containers() {
+    let p = Path::new(".");
+    for text in ["s3:///x", "gs:///x"] {
+        let err = Location::parse(p, text).unwrap_err().to_string();
+        assert!(err.contains("has no bucket"), "{err}");
+    }
+    let err = Location::parse(p, "az:///x").unwrap_err().to_string();
+    assert!(err.contains("has no container"), "{err}");
 }
 
 #[test]
 fn joins_and_renders() {
     assert_eq!(s3("b", "").join("m.parquet"), s3("b", "m.parquet"));
     assert_eq!(s3("b", "out").join("m"), s3("b", "out/m"));
-    assert_eq!(s3("b", "out").join("m").url(), "s3://b/out/m");
     assert_eq!(s3("b", "out").bucket(), Some("b"));
+    for (scheme, prefix) in [
+        (Scheme::S3, "s3"),
+        (Scheme::Gcs, "gs"),
+        (Scheme::Azure, "az"),
+    ] {
+        let out = remote(scheme, "b", "out");
+        assert_eq!(out.join("m"), remote(scheme, "b", "out/m"));
+        assert_eq!(remote(scheme, "b", "").join("m"), remote(scheme, "b", "m"));
+        assert_eq!(out.join("m").url(), format!("{prefix}://b/out/m"));
+        assert_eq!(out.bucket(), Some("b"));
+        assert_eq!(
+            Location::parse(Path::new("."), &out.join("m").url()).unwrap(),
+            out.join("m")
+        );
+    }
     let local = Location::Local(PathBuf::from("/x"));
     assert_eq!(local.join("m.parquet").url(), "/x/m.parquet");
     assert_eq!(local.bucket(), None);

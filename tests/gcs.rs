@@ -1,0 +1,39 @@
+//! Google Cloud Storage integration tests against fake-gcs-server. They need a
+//! running server, so they are ignored by default: `docker compose up -d`,
+//! then `scripts/gcs-test.sh`.
+
+mod common;
+
+use common::remote::{self, Remote};
+use object_store::gcp::GoogleCloudStorageBuilder;
+use pqflow::location::Scheme;
+use std::sync::Arc;
+
+fn gcs() -> Remote {
+    Remote::new(Scheme::Gcs, "PQFLOW_GCS_TEST_BUCKET", |bucket| {
+        Arc::new(
+            GoogleCloudStorageBuilder::from_env()
+                .with_bucket_name(bucket)
+                .build()
+                .unwrap(),
+        )
+    })
+}
+
+#[tokio::test]
+#[ignore = "needs fake-gcs-server: docker compose up -d, then scripts/gcs-test.sh"]
+async fn runs_a_pipeline_on_gcs() {
+    remote::runs_a_pipeline(&gcs()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs fake-gcs-server: docker compose up -d, then scripts/gcs-test.sh"]
+async fn failed_write_keeps_the_previous_gcs_output() {
+    remote::failed_model_keeps_its_output(&gcs()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs fake-gcs-server: docker compose up -d, then scripts/gcs-test.sh"]
+async fn checks_freshness_of_gcs_sources() {
+    remote::checks_freshness(&gcs()).await;
+}

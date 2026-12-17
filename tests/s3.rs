@@ -7,7 +7,7 @@ use common::TempProject;
 use object_store::aws::{AmazonS3, AmazonS3Builder};
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt};
-use pqflow::location::Location;
+use pqflow::location::{Location, Scheme};
 use pqflow::runner::{self, RunOptions};
 use pqflow::{checks, dag::Selector, gen, load_project};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -140,7 +140,17 @@ async fn runs_a_pipeline_on_s3() {
     assert_eq!(names, ["all_customers", "by_country", "inc"]);
     for s in &stats {
         assert_eq!(s.rows_written, 8, "{}", s.name);
-        assert!(matches!(s.location, Location::S3 { .. }), "{}", s.location);
+        assert!(
+            matches!(
+                s.location,
+                Location::Remote {
+                    scheme: Scheme::S3,
+                    ..
+                }
+            ),
+            "{}",
+            s.location
+        );
     }
 
     // Objects landed where expected, and reported sizes match S3.

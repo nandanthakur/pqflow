@@ -1,6 +1,7 @@
-//! Where a source or output lives: a local path or an `s3://bucket/key`.
-//! Remote operations go through the object store registered on the
-//! SessionContext for that bucket.
+//! Where a source or output lives: a local path or a remote object
+//! (`s3://bucket/key`, `gs://bucket/key`, `az://container/key`). Remote
+//! operations go through the object store registered on the SessionContext
+//! for that scheme and bucket.
 
 use anyhow::{bail, Context, Result};
 use datafusion::execution::object_store::ObjectStoreUrl;
@@ -12,30 +13,74 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Scheme {
+    S3,
+    Gcs,
+    Azure,
+}
+
+impl Scheme {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::S3 => "s3",
+            Self::Gcs => "gs",
+            Self::Azure => "az",
+        }
+    }
+
+    /// What the cloud calls the top-level namespace.
+    fn bucket_word(self) -> &'static str {
+        match self {
+            Self::Azure => "container",
+            Self::S3 | Self::Gcs => "bucket",
+        }
+    }
+
+    /// The cloud's name, for messages.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::S3 => "S3",
+            Self::Gcs => "Google Cloud Storage",
+            Self::Azure => "Azure Blob Storage",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Location {
     Local(PathBuf),
-    /// `key` has no leading or trailing `/`; it is empty for the bucket root.
-    S3 {
+    /// `bucket` is the container for Azure. `key` has no leading or trailing
+    /// `/`; it is empty for the bucket root.
+    Remote {
+        scheme: Scheme,
         bucket: String,
         key: String,
     },
 }
 
 impl Location {
-    /// `s3://bucket/key`, or a local path relative to `project`.
+    /// `s3://bucket/key`, `gs://bucket/key`, `az://container/key`, or a local
+    /// path relative to `project`.
     pub fn parse(project: &Path, text: &str) -> Result<Self> {
         let Some((scheme, rest)) = text.split_once("://") else {
             return Ok(Self::Local(project.join(text)));
         };
-        if scheme != "s3" {
-            bail!("unsupported location '{text}': only local paths and s3:// are supported");
-        }
+        let scheme = match scheme {
+            "s3" => Scheme::S3,
+            "gs" => Scheme::Gcs,
+            "az" => Scheme::Azure,
+            _ => bail!(
+                "unsupported location '{text}': use a local path or one of \
+                 s3://bucket/key, gs://bucket/key, az://container/key"
+            ),
+        };
         let (bucket, key) = rest.split_once('/').unwrap_or((rest, ""));
         if bucket.is_empty() {
-            bail!("location '{text}' has no bucket");
+            bail!("location '{text}' has no {}", scheme.bucket_word());
         }
-        Ok(Self::S3 {
+        Ok(Self::Remote {
+            scheme,
             bucket: bucket.to_string(),
             key: key.trim_matches('/').to_string(),
         })
@@ -44,7 +89,12 @@ impl Location {
     pub fn join(&self, part: &str) -> Self {
         match self {
             Self::Local(path) => Self::Local(path.join(part)),
-            Self::S3 { bucket, key } => Self::S3 {
+            Self::Remote {
+                scheme,
+                bucket,
+                key,
+            } => Self::Remote {
+                scheme: *scheme,
                 bucket: bucket.clone(),
                 key: if key.is_empty() {
                     part.to_string()
@@ -55,31 +105,44 @@ impl Location {
         }
     }
 
-    /// The string DataFusion reads and writes: a path or an `s3://` URL.
+    /// The string DataFusion reads and writes: a path or a remote URL.
     pub fn url(&self) -> String {
         match self {
             Self::Local(path) => path.display().to_string(),
-            Self::S3 { bucket, key } => format!("s3://{bucket}/{key}"),
+            Self::Remote {
+                scheme,
+                bucket,
+                key,
+            } => format!("{}://{bucket}/{key}", scheme.as_str()),
         }
     }
 
+    /// The bucket (or Azure container) of a remote location.
     pub fn bucket(&self) -> Option<&str> {
         match self {
             Self::Local(_) => None,
-            Self::S3 { bucket, .. } => Some(bucket),
+            Self::Remote { bucket, .. } => Some(bucket),
+        }
+    }
+
+    pub fn scheme(&self) -> Option<Scheme> {
+        match self {
+            Self::Local(_) => None,
+            Self::Remote { scheme, .. } => Some(*scheme),
         }
     }
 
     pub fn local_path(&self) -> Option<&Path> {
         match self {
             Self::Local(path) => Some(path),
-            Self::S3 { .. } => None,
+            Self::Remote { .. } => None,
         }
     }
 
     /// True when both are the same place or one contains the other. Local
-    /// paths are compared after resolving `..` and symlinks; S3 keys by
-    /// bucket and whole `/`-separated parts. A local path never overlaps S3.
+    /// paths are compared after resolving `..` and symlinks; remote keys by
+    /// scheme, bucket and whole `/`-separated parts. A local path never
+    /// overlaps a remote one.
     pub fn overlaps(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Local(a), Self::Local(b)) => {
@@ -87,16 +150,19 @@ impl Location {
                 a.starts_with(&b) || b.starts_with(&a)
             }
             (
-                Self::S3 {
+                Self::Remote {
+                    scheme: s1,
                     bucket: b1,
                     key: k1,
                 },
-                Self::S3 {
+                Self::Remote {
+                    scheme: s2,
                     bucket: b2,
                     key: k2,
                 },
             ) => {
-                b1 == b2
+                s1 == s2
+                    && b1 == b2
                     && (k1.is_empty()
                         || k2.is_empty()
                         || Path::new(k1).starts_with(k2)
@@ -110,7 +176,7 @@ impl Location {
     pub async fn exists(&self, ctx: &SessionContext) -> Result<bool> {
         Ok(match self {
             Self::Local(path) => path.exists(),
-            Self::S3 { .. } => {
+            Self::Remote { .. } => {
                 let (store, key) = self.store(ctx)?;
                 self.head_size(&store, &key).await?.is_some()
                     || !list_under(&store, &key).await?.is_empty()
@@ -122,7 +188,7 @@ impl Location {
     pub async fn size(&self, ctx: &SessionContext) -> Result<u64> {
         match self {
             Self::Local(path) => crate::report::disk_size(path),
-            Self::S3 { .. } => {
+            Self::Remote { .. } => {
                 let (store, key) = self.store(ctx)?;
                 if let Some(size) = self.head_size(&store, &key).await? {
                     return Ok(size);
@@ -146,7 +212,7 @@ impl Location {
                 }
                 Ok(newest)
             }
-            Self::S3 { .. } => {
+            Self::Remote { .. } => {
                 let (store, key) = self.store(ctx)?;
                 if let Some(meta) = self.head(&store, &key).await? {
                     return Ok(Some(meta.last_modified.into()));
@@ -184,12 +250,13 @@ impl Location {
                 }
                 Ok(files)
             }
-            Self::S3 { bucket, .. } => {
+            Self::Remote { scheme, bucket, .. } => {
                 let (store, key) = self.store(ctx)?;
                 Ok(list_under(&store, &key)
                     .await?
                     .into_iter()
-                    .map(|(object, _)| Self::S3 {
+                    .map(|(object, _)| Self::Remote {
+                        scheme: *scheme,
                         bucket: bucket.clone(),
                         key: object.to_string(),
                     })
@@ -207,7 +274,7 @@ impl Location {
                 std::fs::remove_file(path).with_context(|| format!("removing {}", path.display()))
             }
             Self::Local(_) => Ok(()),
-            Self::S3 { .. } => {
+            Self::Remote { .. } => {
                 let (store, key) = self.store(ctx)?;
                 if self.head_size(&store, &key).await?.is_some() {
                     store
@@ -216,9 +283,10 @@ impl Location {
                         .with_context(|| format!("deleting {self}"))?;
                 }
                 for (object, _) in list_under(&store, &key).await? {
-                    store.delete(&object).await.with_context(|| {
-                        format!("deleting s3://{}/{object}", self.bucket_name())
-                    })?;
+                    store
+                        .delete(&object)
+                        .await
+                        .with_context(|| format!("deleting {object} in {self}"))?;
                 }
                 Ok(())
             }
@@ -226,10 +294,10 @@ impl Location {
     }
 
     /// Move the file/object or directory/prefix here to `dest`, replacing what
-    /// is there. Locally it is a rename. On S3 it is copy-then-delete: the
+    /// is there. Locally it is a rename. On a remote store it is copy-then-delete: the
     /// staged objects are copied under `dest`, old objects that were not
     /// replaced are deleted, then the source is deleted. Not atomic for a
-    /// directory. Both must be in the same bucket.
+    /// directory. Both must be in the same scheme and bucket.
     pub async fn rename_to(&self, ctx: &SessionContext, dest: &Location) -> Result<()> {
         match (self, dest) {
             (Self::Local(from), Self::Local(to)) => {
@@ -240,7 +308,8 @@ impl Location {
                 std::fs::rename(from, to)
                     .with_context(|| format!("moving {} to {}", from.display(), to.display()))
             }
-            (Self::S3 { .. }, Self::S3 { .. }) => {
+            (Self::Remote { .. }, Self::Remote { .. }) => {
+                self.check_same_store(dest, "to")?;
                 let (store, from) = self.store(ctx)?;
                 let (_, to) = dest.store(ctx)?;
                 if self.head_size(&store, &from).await?.is_some() {
@@ -289,7 +358,8 @@ impl Location {
                 }
                 Ok(())
             }
-            (Self::S3 { .. }, Self::S3 { .. }) => {
+            (Self::Remote { .. }, Self::Remote { .. }) => {
+                self.check_same_store(dest, "into")?;
                 let (store, from) = self.store(ctx)?;
                 let (_, to) = dest.store(ctx)?;
                 for (object, _) in list_under(&store, &from).await? {
@@ -309,19 +379,30 @@ impl Location {
         }
     }
 
-    fn bucket_name(&self) -> &str {
-        self.bucket().unwrap_or_default()
+    /// Refuse a move between two different stores: the copy would go to the
+    /// wrong one.
+    fn check_same_store(&self, dest: &Location, verb: &str) -> Result<()> {
+        if self.scheme() != dest.scheme() || self.bucket() != dest.bucket() {
+            bail!("cannot move {self} {verb} {dest}: they are not in the same bucket");
+        }
+        Ok(())
     }
 
     fn store(&self, ctx: &SessionContext) -> Result<(Arc<dyn ObjectStore>, ObjectPath)> {
-        let Self::S3 { bucket, key } = self else {
+        let Self::Remote {
+            scheme,
+            bucket,
+            key,
+        } = self
+        else {
             bail!("{self} is not an object store location");
         };
-        let url = ObjectStoreUrl::parse(format!("s3://{bucket}"))?;
+        let name = format!("{}://{bucket}", scheme.as_str());
+        let url = ObjectStoreUrl::parse(&name)?;
         let store = ctx
             .runtime_env()
             .object_store(&url)
-            .with_context(|| format!("no object store registered for s3://{bucket}"))?;
+            .with_context(|| format!("no object store registered for {name}"))?;
         Ok((store, ObjectPath::from(key.as_str())))
     }
 
@@ -442,23 +523,52 @@ fn move_files(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Register an S3 store for every bucket in `locations`, configured only from
-/// `AWS_*` environment variables (credentials never come from pqflow.toml).
-pub fn register_s3_stores<'a>(
+/// Register a store for every (scheme, bucket or container) in `locations`,
+/// configured only from that cloud's environment variables (`AWS_*`,
+/// `GOOGLE_*`, `AZURE_*`); credentials never come from pqflow.toml.
+pub fn register_object_stores<'a>(
     ctx: &SessionContext,
     locations: impl IntoIterator<Item = &'a Location>,
 ) -> Result<()> {
-    let buckets: std::collections::BTreeSet<&str> =
-        locations.into_iter().filter_map(Location::bucket).collect();
-    for bucket in buckets {
-        let store = object_store::aws::AmazonS3Builder::from_env()
-            .with_bucket_name(bucket)
-            .build()
-            .with_context(|| {
-                format!("configuring S3 for bucket '{bucket}' from AWS_* variables")
-            })?;
-        let url = ObjectStoreUrl::parse(format!("s3://{bucket}"))?;
-        ctx.register_object_store(url.as_ref(), Arc::new(store));
+    let stores: std::collections::BTreeSet<(Scheme, &str)> = locations
+        .into_iter()
+        .filter_map(|l| Some((l.scheme()?, l.bucket()?)))
+        .collect();
+    for (scheme, bucket) in stores {
+        let store: Arc<dyn ObjectStore> = match scheme {
+            Scheme::S3 => Arc::new(
+                object_store::aws::AmazonS3Builder::from_env()
+                    .with_bucket_name(bucket)
+                    .build()
+                    .with_context(|| {
+                        format!("configuring S3 for bucket '{bucket}' from AWS_* variables")
+                    })?,
+            ),
+            Scheme::Gcs => Arc::new(
+                object_store::gcp::GoogleCloudStorageBuilder::from_env()
+                    .with_bucket_name(bucket)
+                    .build()
+                    .with_context(|| {
+                        format!(
+                            "configuring Google Cloud Storage for bucket '{bucket}' \
+                             from GOOGLE_* variables"
+                        )
+                    })?,
+            ),
+            Scheme::Azure => Arc::new(
+                object_store::azure::MicrosoftAzureBuilder::from_env()
+                    .with_container_name(bucket)
+                    .build()
+                    .with_context(|| {
+                        format!(
+                            "configuring Azure Blob Storage for container '{bucket}' \
+                             from AZURE_* variables"
+                        )
+                    })?,
+            ),
+        };
+        let url = ObjectStoreUrl::parse(format!("{}://{bucket}", scheme.as_str()))?;
+        ctx.register_object_store(url.as_ref(), store);
     }
     Ok(())
 }
