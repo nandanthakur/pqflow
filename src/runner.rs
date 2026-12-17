@@ -1,7 +1,7 @@
 use crate::checks::quote_ident;
 use crate::config::{Config, MemoryLimit, OnSchemaChange};
 use crate::dag::{Dag, Model};
-use crate::location::{register_s3_stores, Location};
+use crate::location::{register_object_stores, Location};
 use crate::report::{skipped_line, summary, ModelStats};
 use crate::settings::{Every, Materialization, Tier};
 use crate::snapshot;
@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::task::JoinSet;
 
-/// A SessionContext with S3 stores for every bucket in the config; no table
+/// A SessionContext with object stores for every bucket in the config; no table
 /// is registered yet.
 pub(crate) fn base_context(project: &Path, cfg: &Config) -> Result<SessionContext> {
     limited_base_context(project, cfg, None)
@@ -42,7 +42,7 @@ fn limited_base_context(
     let ctx = session_with(limit)?;
     let sources = source_locations(project, cfg)?;
     let root = output_root(project, cfg)?;
-    register_s3_stores(&ctx, sources.iter().map(|(_, l)| l).chain([&root]))?;
+    register_object_stores(&ctx, sources.iter().map(|(_, l)| l).chain([&root]))?;
     Ok(ctx)
 }
 
@@ -99,7 +99,7 @@ fn source_locations<'a>(project: &Path, cfg: &'a Config) -> Result<Vec<(&'a Stri
         .collect()
 }
 
-/// A SessionContext with S3 stores for every bucket in the config and
+/// A SessionContext with object stores for every bucket in the config and
 /// all sources registered.
 pub(crate) async fn context(project: &Path, cfg: &Config) -> Result<SessionContext> {
     limited_context(project, cfg, None).await
@@ -1084,7 +1084,7 @@ pub async fn run_with(
         .unwrap_or(0);
 
     let root = output_root(project, cfg)?;
-    // Only a local output_dir keeps state; with S3 every model is rebuilt.
+    // Only a local output_dir keeps state; with a remote one every model is rebuilt.
     let state_path = State::path(&root);
     let mut state = match &state_path {
         Some(path) if !options.reset_state => State::load(path)?,

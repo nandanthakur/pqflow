@@ -131,7 +131,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Snapshots and rollback](#snapshots-and-rollback) | keep replaced outputs, restore one, query it |
 | [Run stats and query plans](#run-stats-and-query-plans) | rows, size, time and `--explain` |
 | [Exact money](#exact-money) | `DECIMAL` amounts |
-| [Object storage (S3)](#object-storage-s3) | `s3://` sources and outputs |
+| [Object storage](#object-storage) | `s3://`, `gs://` and `az://` sources and outputs |
 
 ### Run part of the graph
 `--select` (`-s`) takes one selector:
@@ -175,7 +175,7 @@ rebuilds everything and fixes it.
 
 Good to know:
 
-- Models that read a source on S3 always rebuild, and an `output_dir` on S3 keeps no state.
+- Models that read a remote source (`s3://`, `gs://`, `az://`) always rebuild, and a remote `output_dir` keeps no state.
 - Only modification time and size are compared, not contents. A file whose timestamp is
   put back to an older value with the same size (`cp -p`, `rsync -t`) is not noticed; use
   `--full` after that.
@@ -200,7 +200,7 @@ number above zero and `MB` or `GB` (1024-based), such as `"512MB"` or `"2 GB"`.
   `model '<name>' exceeded its memory_limit of <limit>` (or `the memory_limit of` for the
   run-wide limit) and keeps its previous output.
 - The limit covers the memory DataFusion's operators and the Parquet writer track. It
-  doesn't cover S3 uploads or the process as a whole, and a limit of a few MB is too
+  doesn't cover remote uploads or the process as a whole, and a limit of a few MB is too
   small for the Parquet writer.
 - Models without their own limit run in parallel (`--jobs`) and share the run-wide limit.
 - A model with its own limit gets a separate pool, so the total can exceed the run-wide
@@ -221,7 +221,7 @@ Watch mode never skips a model, but it records what it builds in `.pqflow-state.
 so a later `pqflow run` can skip them.
 
 A failing run prints its error and keeps watching, so you can fix the SQL and save
-again. Sources on S3 aren't watched. `--watch` works with `--jobs`, but not with
+again. Remote sources aren't watched. `--watch` works with `--jobs`, but not with
 `--select`, `--full`, `--full-refresh` or `--explain`.
 
 ### Partitioned output
@@ -379,7 +379,7 @@ whole days (`"1 day"` works); `every` can also be `"run"`. The `within` values m
 - **Times.** `.pqflow-state.toml` keeps each partition's last-refreshed time. Every due
   partition that still exists gets the run's time, whether or not it was rewritten. If
   the model's definition changed, the model failed last time, or you ran `--full`, the
-  times are unknown and every partition that is not frozen is due. An `output_dir` on S3
+  times are unknown and every partition that is not frozen is due. A remote `output_dir`
   keeps no state, so every partition that is not frozen is due on every run.
 - **`--full-refresh`** refreshes every partition that is not frozen, due or not, and
   never rebuilds the whole output or removes frozen partitions (the first run is the only
@@ -578,7 +578,7 @@ Aggregate: groupBy=[[orders.customer_id]], aggr=[[sum(orders.amount)]]
 `--substrait` also writes each model's plan (views too) as a binary
 [Substrait](https://substrait.io) file, `<output_dir>/substrait/<model>.substrait`, a
 portable plan other engines can run. A model that fails keeps its previous file. It is
-local only: with an `s3://` `output_dir` it fails. The default build does not include
+local only: with a remote `output_dir` it fails. The default build does not include
 it; build with the `substrait` feature, which pulls in `datafusion-substrait`:
 
 ```
@@ -593,14 +593,14 @@ plan back and checks it returns the same rows as the model's SQL.
 A model is written to `<output_dir>/.<name>.staging` first and moved into place only
 after the write succeeds, so a model that fails (a bad cast, say) keeps its previous
 output, and a failed append adds no files. Leftover staging from an interrupted run is
-removed the next time that model runs. On `s3://` the move is copy-then-delete: a single
+removed the next time that model runs. On `s3://`, `gs://` and `az://` the move is copy-then-delete: a single
 file is replaced in one put, but a directory output (partitioned or incremental) is not
 swapped atomically, so a crash in the middle can leave a mix of old and new files.
 `pqflow compact` writes to the same staging directory and replaces the old files only
 after the new ones are written, so a failed compaction leaves the output as it was.
 
 `pqflow run` also refuses to start when `output_dir`, or any model's output or staging
-path, overlaps a source (the same path, or one inside the other, local or `s3://`; `..`
+path, overlaps a source (the same path, or one inside the other, local or remote, with the same scheme and bucket; `..`
 and symlinks are resolved). It checks paths only, before anything is written or removed,
 so a mistyped `output_dir` can't delete your raw data.
 
@@ -632,8 +632,8 @@ Every run prints `run id: <id>` (a UTC timestamp with microseconds, such as
   fails when no model has a snapshot for the run id.
 
 Run ids and model names are checked before any path is built; one that is empty or
-contains `/`, `\` or `..` is refused. Snapshots are local only: with an `s3://`
-`output_dir`, a run that would keep snapshots, `rollback` and `query --as-of` fail with a
+contains `/`, `\` or `..` is refused. Snapshots are local only: with a remote
+`output_dir` (`s3://`, `gs://`, `az://`), a run that would keep snapshots, `rollback` and `query --as-of` fail with a
 message saying so. `pqflow run` also refuses to start when a source overlaps `.snapshots`.
 
 ### Run stats and query plans
@@ -645,27 +645,33 @@ append), its size on disk across every file, and the time spent planning and wri
 The sample `amount` column is `DECIMAL(10, 2)`, so revenue sums exactly, with no
 `33288.019999999` float noise.
 
-### Object storage (S3)
-Sources and `output_dir` can be `s3://bucket/key` instead of local paths:
+### Object storage
+Sources and `output_dir` can be object storage URLs instead of local paths:
+
+| Cloud | URL | Credentials and endpoint from |
+|-------|-----|-------------------------------|
+| Amazon S3 | `s3://bucket/key` | `AWS_*`: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`; `AWS_ENDPOINT` and `AWS_ALLOW_HTTP=true` for S3-compatible servers such as MinIO |
+| Google Cloud Storage | `gs://bucket/key` | `GOOGLE_*`: `GOOGLE_SERVICE_ACCOUNT` or `GOOGLE_SERVICE_ACCOUNT_PATH`, `GOOGLE_APPLICATION_CREDENTIALS`; `GOOGLE_BASE_URL`, `GOOGLE_SKIP_SIGNATURE=true` and a `GOOGLE_SERVICE_ACCOUNT_KEY` with `"disable_oauth": true` for emulators |
+| Azure Blob Storage | `az://container/key` | `AZURE_*`: `AZURE_STORAGE_ACCOUNT_NAME`, `AZURE_STORAGE_ACCESS_KEY`; `AZURE_STORAGE_USE_EMULATOR=true` or `AZURE_STORAGE_ENDPOINT` for emulators |
 
 ```toml
-output_dir = "s3://my-lake/pqflow"
+output_dir = "gs://my-lake/pqflow"
 
 [sources]
-orders = "s3://my-lake/raw/orders.parquet"
+orders = "gs://my-lake/raw/orders.parquet"
 ```
 
-Everything works the same on S3. Credentials and the endpoint come only from the
-standard `AWS_*` environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-`AWS_REGION`, plus `AWS_ENDPOINT` and `AWS_ALLOW_HTTP=true` for S3-compatible servers
-such as MinIO). `pqflow.toml` has no place for secrets. Other schemes (`gs://`, `az://`)
-aren't supported yet.
+Everything works the same on all three, and a project can mix them. Each bucket or
+container gets one store, built only from its own cloud's environment variables;
+`pqflow.toml` has no place for secrets. `abfss://` and other Azure forms are not
+supported. A remote `output_dir` keeps no run state (every model rebuilds) and no
+snapshots; see [output safety](#output-safety) for how swaps work there.
 
 ## Configuration
 A project is a folder with a `pqflow.toml` and a `models/` directory:
 
 ```toml
-# Where model outputs go: a local folder or s3://bucket/prefix
+# Where model outputs go: a local folder or s3://, gs://, az://
 output_dir = "target/pqflow"
 
 # Optional: cap the memory `pqflow run` uses, in MB or GB (see "Memory limits")
@@ -735,8 +741,12 @@ docker build --build-arg FEATURES=substrait -t pqflow .   # with compile --subst
 
 The image runs from `/project` as a non-root user. `models/` and `pqflow.toml` are built
 into it, so each release is one image; tag it with the git commit. For production, point
-`[sources]` and `output_dir` at `s3://` and give the container an IAM role (ECS task role,
-EKS service account or EC2 instance profile) instead of `AWS_*` keys. A local run needs
+`[sources]` and `output_dir` at `s3://`, `gs://` or `az://` and give the container a cloud
+identity instead of keys in config: on AWS an IAM role (ECS task role, EKS service account
+or EC2 instance profile) through the `AWS_*` environment; on Google Cloud a service
+account (Workload Identity on GKE, the attached account on Cloud Run) found through
+`GOOGLE_*` / `GOOGLE_APPLICATION_CREDENTIALS`; on Azure `AZURE_STORAGE_ACCOUNT_NAME` with
+its access key or a managed identity setup the `AZURE_*` variables describe. A local run needs
 the data mounted: `docker run --rm -v "$PWD/data:/project/data" pqflow`.
 
 `.github/workflows/image.yml` builds the image on every pull request and runs the sample
@@ -750,10 +760,10 @@ for these:
 
 - **Never let two runs overlap.** pqflow takes no lock, and `compact` must not run next
   to `run`. Use `concurrencyPolicy: Forbid` on a CronJob, or a schedule longer than a run.
-- **An `s3://` `output_dir` keeps no run state**, so every model rebuilds on every run, and
+- **A remote (`s3://`, `gs://`, `az://`) `output_dir` keeps no run state**, so every model rebuilds on every run, and
   snapshots and rollback are unavailable. Use incremental models, `lookback` or `refresh`
-  to keep runs cheap, and S3 bucket versioning to recover old outputs.
-- **Directory outputs on S3 aren't swapped atomically** (see [output safety](#output-safety)).
+  to keep runs cheap, and the bucket's object versioning to recover old outputs.
+- **Directory outputs on remote storage aren't swapped atomically** (see [output safety](#output-safety)).
   Running `pqflow test` after each run catches a half-written output.
 - **Set `memory_limit` below the container's memory** (`"3GB"` in a 4 GB task) so a large
   model spills or fails with a clear message instead of being killed.
@@ -770,6 +780,15 @@ own files.
 **`model 'x' reads 'y', which is not selected and has not been built; try --select +x`.**
 You selected a model whose input has never been built. Add `+` in front of the selector
 to build the inputs too.
+
+**`configuring S3 for bucket 'x' from AWS_* variables`** (or `Google Cloud Storage ... GOOGLE_*`,
+`Azure Blob Storage ... AZURE_*`). The store for that bucket or container could not be
+built, usually because a required variable is missing, such as `AWS_REGION`,
+`GOOGLE_SERVICE_ACCOUNT_PATH` or `AZURE_STORAGE_ACCOUNT_NAME`. Set it in the environment;
+pqflow.toml is never read for credentials.
+
+**`unsupported location '...': use a local path or one of s3://bucket/key, ...`.** The
+URL scheme isn't `s3`, `gs` or `az`. `abfss://` and `https://` forms aren't supported.
 
 **`cycle detected: a -> b -> a`.** Two or more models read each other. Break the loop,
 usually by moving the shared logic into a new model that both read.
@@ -823,17 +842,21 @@ cargo fmt && cargo clippy -- -D warnings && cargo test
 ```
 
 Tests live in `tests/`. Each one builds a throwaway project from small generated Parquet
-files, so there are no binary fixtures. The S3 tests run against a local MinIO and are
+files, so there are no binary fixtures. The object storage tests run against local emulators and are
 skipped by a plain `cargo test`:
 
 ```bash
-docker compose up -d     # MinIO on :9000 plus a pqflow-test bucket
-scripts/s3-test.sh       # sets MinIO's local defaults and runs the S3 tests
+docker compose up -d     # MinIO :9000, fake-gcs-server :4443, Azurite :10000, each with a pqflow-test bucket or container
+scripts/s3-test.sh       # MinIO (S3)
+scripts/gcs-test.sh      # fake-gcs-server (Google Cloud Storage)
+scripts/azure-test.sh    # Azurite (Azure Blob Storage)
 ```
 
-MinIO no longer publishes public images, so `docker-compose.yml` uses a release that must
-already be in your Docker cache. CI (`.github/workflows/s3-tests.yml`) builds that same
-release from source instead.
+Each script sets the emulator's local defaults for any variable you haven't set. MinIO no
+longer publishes public images, so `docker-compose.yml` uses a release that must already be
+in your Docker cache; CI (`.github/workflows/s3-tests.yml`) builds that same release from
+source instead. fake-gcs-server and Azurite are public images, run by
+`.github/workflows/remote-tests.yml`.
 
 `CLAUDE.md` describes the code layout, conventions and roadmap. The diagram at the top
 is `docs/workflow.svg`; edit it as text.

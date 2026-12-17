@@ -31,3 +31,49 @@ services:
           || curl -sf --user minioadmin:minioadmin \
                --aws-sigv4 "aws:amz:us-east-1:s3" -o /dev/null http://minio:9000/pqflow-test
         echo "bucket pqflow-test ready"
+
+  # Google Cloud Storage emulator on http://localhost:4443; run the tests with
+  # `scripts/gcs-test.sh`.
+  fake-gcs-server:
+    image: fsouza/fake-gcs-server:1.52.2
+    command: ["-scheme", "http", "-port", "4443"]
+    ports:
+      - "4443:4443"
+
+  create-gcs-bucket:
+    image: curlimages/curl:8.11.1
+    depends_on:
+      - fake-gcs-server
+    restart: "no"
+    entrypoint:
+      - sh
+      - -c
+      - |
+        until curl -s -o /dev/null http://fake-gcs-server:4443/storage/v1/b?project=test; do sleep 1; done
+        curl -sf -X POST -H "Content-Type: application/json" \
+          -d '{"name": "pqflow-test"}' \
+          "http://fake-gcs-server:4443/storage/v1/b?project=test" \
+          || curl -sf -o /dev/null http://fake-gcs-server:4443/storage/v1/b/pqflow-test
+        echo "bucket pqflow-test ready"
+
+  # Azure Blob Storage emulator on http://localhost:10000; run the tests with
+  # `scripts/azure-test.sh`.
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:3.34.0
+    command: ["azurite-blob", "--blobHost", "0.0.0.0"]
+    ports:
+      - "10000:10000"
+
+  create-azure-container:
+    image: alpine:3.20
+    depends_on:
+      - azurite
+    restart: "no"
+    volumes:
+      - ./scripts:/scripts:ro
+    entrypoint:
+      - sh
+      - -c
+      - |
+        apk add --no-cache bash curl openssl > /dev/null
+        /scripts/create-azurite-container.sh azurite:10000 pqflow-test
