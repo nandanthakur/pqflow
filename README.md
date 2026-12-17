@@ -775,9 +775,12 @@ allows `ref:refs/heads/main` and `ref:refs/tags/v*`.
   `AZURE_CLIENT_ID` (the app), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` and `ACR_NAME`
   (the registry name, without `.azurecr.io`).
 - **GAR:** create a Docker-format Artifact Registry repository. Create a workload
-  identity pool and provider for GitHub, and a service account with
-  `roles/artifactregistry.writer` on the repository that the provider's identities may
-  impersonate. Set `GCP_WORKLOAD_IDENTITY_PROVIDER` (the provider's full resource name),
+  identity pool and a GitHub OIDC provider in it, mapping `attribute.repository` from the
+  token's `repository` claim. Create a service account, give it
+  `roles/artifactregistry.writer` on the repository, and let GitHub impersonate it by
+  granting `roles/iam.workloadIdentityUser` on the service account to
+  `principalSet://iam.googleapis.com/<pool resource name>/attribute.repository/<owner>/<repo>`.
+  Set `GCP_WORKLOAD_IDENTITY_PROVIDER` (the provider's full resource name),
   `GCP_SERVICE_ACCOUNT` (its email) and `GAR_REPOSITORY`
   (`<region>-docker.pkg.dev/<project>/<repository>`).
 

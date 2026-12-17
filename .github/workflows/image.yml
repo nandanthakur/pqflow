@@ -89,9 +89,9 @@ jobs:
         run: |
           # decide <output> <label> <variable>...: enable <output> when every variable is set
           decide() {
-            output=$1 label=$2
+            local output=$1 label=$2 name
             shift 2
-            missing=()
+            local missing=()
             for name in "$@"; do
               [ -n "${!name}" ] || missing+=("$name")
             done
