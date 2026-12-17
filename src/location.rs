@@ -29,6 +29,11 @@ impl Scheme {
         }
     }
 
+    /// `s3://bucket`: the URL a bucket's store is registered under.
+    fn store_url(self, bucket: &str) -> String {
+        format!("{}://{bucket}", self.as_str())
+    }
+
     /// What the cloud calls the top-level namespace.
     fn bucket_word(self) -> &'static str {
         match self {
@@ -113,7 +118,7 @@ impl Location {
                 scheme,
                 bucket,
                 key,
-            } => format!("{}://{bucket}/{key}", scheme.as_str()),
+            } => format!("{}/{key}", scheme.store_url(bucket)),
         }
     }
 
@@ -383,7 +388,7 @@ impl Location {
     /// wrong one.
     fn check_same_store(&self, dest: &Location, verb: &str) -> Result<()> {
         if self.scheme() != dest.scheme() || self.bucket() != dest.bucket() {
-            bail!("cannot move {self} {verb} {dest}: they are not in the same bucket");
+            bail!("cannot move {self} {verb} {dest}: they are not in the same store");
         }
         Ok(())
     }
@@ -397,7 +402,7 @@ impl Location {
         else {
             bail!("{self} is not an object store location");
         };
-        let name = format!("{}://{bucket}", scheme.as_str());
+        let name = scheme.store_url(bucket);
         let url = ObjectStoreUrl::parse(&name)?;
         let store = ctx
             .runtime_env()
@@ -567,7 +572,7 @@ pub fn register_object_stores<'a>(
                     })?,
             ),
         };
-        let url = ObjectStoreUrl::parse(format!("{}://{bucket}", scheme.as_str()))?;
+        let url = ObjectStoreUrl::parse(scheme.store_url(bucket))?;
         ctx.register_object_store(url.as_ref(), store);
     }
     Ok(())

@@ -3,10 +3,12 @@
 //! `scripts/azure-test.sh`.
 
 mod common;
+#[path = "common/remote.rs"]
+mod remote;
 
-use common::remote::{self, Remote};
 use object_store::azure::MicrosoftAzureBuilder;
 use pqflow::location::Scheme;
+use remote::Remote;
 use std::sync::Arc;
 
 fn azure() -> Remote {

@@ -119,12 +119,9 @@ pub(crate) fn guarded_paths<'a>(
     paths
 }
 
-/// "gs:// (Google Cloud Storage)" for a remote location.
-fn label(root: &Location) -> String {
-    match root.scheme() {
-        Some(scheme) => format!("{}:// ({})", scheme.as_str(), scheme.label()),
-        None => root.to_string(),
-    }
+/// "Google Cloud Storage" for a remote location.
+fn label(root: &Location) -> &'static str {
+    root.scheme().map_or("local disk", |scheme| scheme.label())
 }
 
 /// Fail unless `output_dir` is local: snapshots are never kept on remote storage.

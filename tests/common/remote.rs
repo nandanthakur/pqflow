@@ -3,7 +3,7 @@
 //! and the scenarios each cloud runs. The emulator setup creates the bucket;
 //! the tests only write under their own prefix.
 
-use super::TempProject;
+use crate::common::TempProject;
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt};
 use pqflow::checks::FreshnessStatus;
@@ -104,7 +104,8 @@ async fn project(remote: &Remote) -> TempProject {
         "pqflow.toml",
         &format!(
             "output_dir = \"{}\"\n[sources]\ncustomers = \"{}\"\n\
-             [tests.by_country]\ncountry = [\"not_null\", {{ accepted_values = [\"SE\", \"NO\", \"DK\", \"FI\"] }}]\n",
+             [tests.by_country]\n\
+             country = [\"not_null\", {{ accepted_values = [\"SE\", \"NO\", \"DK\", \"FI\"] }}]\n",
             remote.url("out"),
             remote.url("data/customers.parquet"),
         ),

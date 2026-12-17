@@ -17,7 +17,10 @@ string_to_sign="$(printf 'PUT\n\n\n\n\n\n\n\n\n\n\n\nx-ms-date:%s\nx-ms-version:
 hex_key="$(printf '%s' "$key" | openssl base64 -d -A | od -An -vtx1 | tr -d ' \n')"
 signature="$(printf '%s' "$string_to_sign" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$hex_key" -binary | openssl base64 -A)"
 
-until curl -s -o /dev/null "http://$endpoint/"; do sleep 1; done
+for _ in $(seq 1 30); do
+  curl -s -o /dev/null "http://$endpoint/" && break
+  sleep 1
+done
 status="$(curl -s -o /dev/null -w '%{http_code}' -X PUT -d '' \
   -H "x-ms-date: $date" -H "x-ms-version: $version" \
   -H "Authorization: SharedKey $account:$signature" \

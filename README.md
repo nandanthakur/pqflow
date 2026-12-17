@@ -671,7 +671,7 @@ snapshots; see [output safety](#output-safety) for how swaps work there.
 A project is a folder with a `pqflow.toml` and a `models/` directory:
 
 ```toml
-# Where model outputs go: a local folder or s3://bucket/prefix
+# Where model outputs go: a local folder or s3://, gs://, az://
 output_dir = "target/pqflow"
 
 # Optional: cap the memory `pqflow run` uses, in MB or GB (see "Memory limits")

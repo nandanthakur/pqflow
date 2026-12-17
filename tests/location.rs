@@ -147,3 +147,26 @@ async fn local_exists_size_and_remove() {
     // Removing something that is not there is fine.
     dir.remove(&ctx).await.unwrap();
 }
+
+#[tokio::test]
+async fn moves_across_schemes_or_buckets_are_refused() {
+    let ctx = SessionContext::new();
+    let (gs, az) = (Scheme::Gcs, Scheme::Azure);
+    let cases = [
+        (s3("b", "x"), remote(gs, "b", "y")),
+        (s3("b", "x"), s3("c", "y")),
+        (remote(az, "c", "x"), remote(gs, "c", "x")),
+    ];
+    for (from, to) in cases {
+        for err in [
+            from.rename_to(&ctx, &to).await.unwrap_err(),
+            from.move_into(&ctx, &to).await.unwrap_err(),
+        ] {
+            let err = err.to_string();
+            assert!(
+                err.contains(&from.url()) && err.contains(&to.url()),
+                "{err}"
+            );
+        }
+    }
+}
