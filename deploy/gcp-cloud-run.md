@@ -31,7 +31,7 @@ On the runtime account: `roles/storage.objectViewer` on the source bucket and
 outputs use the `gs://<bucket>/<prefix>` form.
 
 ```bash
-gcloud storage buckets add-iam-policy-binding gs://<bucket> \
+gcloud storage buckets add-iam-policy-binding gs://<source-bucket> \
   --member "serviceAccount:pqflow-job@<project-id>.iam.gserviceaccount.com" \
   --role roles/storage.objectViewer
 gcloud storage buckets add-iam-policy-binding gs://<bucket> \
@@ -39,7 +39,7 @@ gcloud storage buckets add-iam-policy-binding gs://<bucket> \
   --role roles/storage.objectAdmin
 ```
 
-With separate buckets, bind each role on its own bucket. Cloud Run jobs give the container
+Sources live in `gs://<source-bucket>/<prefix>` and outputs in `gs://<bucket>/<prefix>`, so the job cannot write to its sources. Cloud Run jobs give the container
 the runtime account through the metadata server, which `object_store` uses; this was
 checked in its source, not run.
 
@@ -58,7 +58,7 @@ gcloud artifacts repositories add-iam-policy-binding <repository> --location <re
 ## Job
 
 2 vCPU and 4 GiB (a legal pair), one task, no retries, and a task timeout below the schedule
-interval. `--args` is one comma-separated list; the script is the last item.
+interval. `--args` is a comma-separated list; the script has no comma, so it stays one item.
 
 ```bash
 gcloud run jobs create pqflow --region <region> \
@@ -67,12 +67,11 @@ gcloud run jobs create pqflow --region <region> \
   --cpu 2 --memory 4Gi \
   --task-timeout 7200s --max-retries 0 --tasks 1 --parallelism 1 \
   --command /usr/bin/tini \
-  --args "^|^--|sh|-c|pqflow run && pqflow test"
+  --args "--,sh,-c,pqflow run && pqflow test"
 ```
 
 The flags were checked against `gcloud run jobs create --help` as documented; the command was
-not run. The `^|^` prefix switches gcloud's list delimiter to `|` so the script keeps its
-spaces.
+not run.
 
 ## Schedule
 
@@ -129,5 +128,5 @@ cat > alert.json <<'JSON'
   "notificationChannels": ["projects/<project-id>/notificationChannels/<channel-id>"]
 }
 JSON
-gcloud alpha monitoring policies create --policy-from-file alert.json --project <project-id>
+gcloud monitoring policies create --policy-from-file alert.json --project <project-id>
 ```

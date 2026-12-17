@@ -74,7 +74,7 @@ spec:
           containers:
             - name: pqflow
               # <tag> is a commit SHA or release tag; don't use a floating tag.
-              image: ghcr.io/<owner>/pqflow:<tag>
+              image: ghcr.io/<owner>/pqflow:<tag> # private package: add imagePullSecrets to the pod spec
               # Overrides the image ENTRYPOINT (tini -- pqflow) so a shell runs both
               # commands. Don't put the script in args: that replaces CMD and would
               # reach pqflow, not a shell.

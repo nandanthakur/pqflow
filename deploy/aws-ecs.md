@@ -76,7 +76,7 @@ on the container definition; the execution role then needs `secretsmanager:GetSe
 
 ## Job
 
-A Fargate task definition with 1 vCPU (`1024`) and 4 GiB (`4096`), a legal Fargate pair. The
+A Fargate task definition with 1 vCPU (`1024`) and 4 GiB (`4096`), a legal Fargate pair. The `timeout 7200` in `command` is the run deadline. The
 guide uses public IPs on public subnets for egress to S3 and the registry; NAT or VPC
 endpoints work too. Both `entryPoint` and `command` live in the task definition because ECS
 `containerOverrides` cannot set `entryPoint`.
@@ -99,7 +99,7 @@ cat > taskdef.json <<'JSON'
     "image": "ghcr.io/<owner>/pqflow:<tag>",
     "essential": true,
     "entryPoint": ["/usr/bin/tini", "--", "sh", "-c"],
-    "command": ["pqflow run && pqflow test"],
+    "command": ["timeout 7200 sh -c 'pqflow run && pqflow test'"],
     "environment": [{"name": "AWS_REGION", "value": "<region>"}],
     "logConfiguration": {
       "logDriver": "awslogs",
@@ -136,8 +136,9 @@ aws scheduler create-schedule --name pqflow-nightly \
 
 ECS `RunTask` has no concurrency policy, and pqflow takes no lock. Nothing stops a second
 task from starting while the first runs. Keep the schedule interval longer than the longest
-run, and make sure a stuck task is stopped in time: this guide adds no pre-run check, so
-watch run times and alert on long-running tasks (see Alerts).
+run. The task definition wraps the pipeline in `timeout 7200` (seconds; keep it below the
+schedule interval), so a stuck run exits non-zero and is stopped on time. This guide adds no
+pre-run check for a running task.
 
 ## Logs
 
@@ -169,5 +170,6 @@ aws events put-targets --rule pqflow-failed --targets "Id=sns,Arn=<topic-arn>"
 ```
 
 A task stopped without an exit code (for example one that failed to pull its image) has no
-`exitCode`; add a second pattern on `stopCode` values other than `EssentialContainerExited`.
+`exitCode`; optionally add a second rule matching `stopCode` values other than
+`EssentialContainerExited`.
 The SNS topic needs a policy that lets `events.amazonaws.com` publish to it.

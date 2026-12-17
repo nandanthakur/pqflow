@@ -35,12 +35,12 @@ container, `Storage Blob Data Contributor` (reads, writes, deletes) on the outpu
 ```bash
 SCOPE=/subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.Storage/storageAccounts/<storage-account>/blobServices/default/containers
 az role assignment create --assignee-object-id "$PRINCIPAL_ID" --assignee-principal-type ServicePrincipal \
-  --role "Storage Blob Data Reader" --scope "$SCOPE/<container>"
+  --role "Storage Blob Data Reader" --scope "$SCOPE/<source-container>"
 az role assignment create --assignee-object-id "$PRINCIPAL_ID" --assignee-principal-type ServicePrincipal \
   --role "Storage Blob Data Contributor" --scope "$SCOPE/<container>"
 ```
 
-If sources and outputs are in different containers, use two container names. The account
+Sources are read from `az://<source-container>/<key>`, outputs go to `az://<container>/<key>`. The account
 name and the managed-identity endpoint reach pqflow through environment variables that
 `object_store` reads (`AZURE_STORAGE_ACCOUNT_NAME`, and `IDENTITY_ENDPOINT` set by Container
 Apps); the env entry is in the job below. Managed-identity auth through Container Apps is not
@@ -79,7 +79,7 @@ az containerapp job create --name pqflow --resource-group <resource-group> --env
 ```
 
 The flags follow `az containerapp job create --help`; the CLI was not run for this guide.
-Check `--command` and `--args` quoting on your CLI version before relying on it.
+Check `--command` and `--args` quoting on your CLI version before relying on it. In particular, confirm the standalone `--` reaches the container and isn't consumed by the CLI's argument parser, and that the log column names (`ContainerJobName_s`, `JobName_s`) match your workspace schema.
 
 ## Schedule
 
