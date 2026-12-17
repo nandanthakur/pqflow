@@ -84,6 +84,12 @@ M16b and M18–M21 come from a summary of Funnel's platform (restated data, tier
 - [x] **M20 — Memory limits.** `memory_limit = "2GB"` in pqflow.toml (and per model) through DataFusion's memory pool, with spill to a temp dir, so a runaway model fails with a message naming it instead of exhausting the machine.
 - [x] **M21 — Snapshots and rollback (optional).** Keep the last N outputs of a model (`keep_snapshots = 3`), `pqflow rollback <model>` restores the previous one, and `pqflow query --as-of <run>` reads an older snapshot. Local outputs first; say what S3 does.
 
+M22–M24 make pqflow run on any cloud (AWS, Azure, GCP), not only AWS.
+
+- [ ] **M22 — Generic object storage.** Replace `Location::S3` with a remote variant holding the scheme (`s3`, `gs`, `az`), bucket or container and key; build each store from its own environment (`AmazonS3Builder` / `GoogleCloudStorageBuilder` / `MicrosoftAzureBuilder::from_env`) by turning on `object_store`'s `gcp` and `azure` features (same crate, no new dependency). Overlap guard, staged swaps, freshness and "no run state on remote outputs" behave as on S3. Integration tests against Azurite and fake-gcs-server, `#[ignore]`d like `tests/s3.rs`, run in CI.
+- [ ] **M23 — Registry-neutral image workflow.** `image.yml` always pushes to GHCR on main and `v*` tags; ECR, Azure Container Registry and Google Artifact Registry are each optional, enabled by their own repository variables and logged in through OIDC (no stored keys).
+- [ ] **M24 — Deployment examples.** A `deploy/` folder: a Kubernetes CronJob (`concurrencyPolicy: Forbid`, identity annotations for EKS / AKS / GKE) and short recipes for ECS Fargate + EventBridge Scheduler, Azure Container Apps Jobs and Cloud Run Jobs + Cloud Scheduler; README Deploying section updated.
+
 ## Software factory
 
 `/factory run` builds every open GitHub issue labeled `factory` through
