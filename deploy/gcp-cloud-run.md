@@ -16,13 +16,7 @@ gcloud iam service-accounts create pqflow-job --project <project-id>
 gcloud iam service-accounts create pqflow-scheduler --project <project-id>
 ```
 
-The scheduler account gets `roles/run.invoker` on the job (after the job exists, see Job):
-
-```bash
-gcloud run jobs add-iam-policy-binding pqflow --region <region> \
-  --member "serviceAccount:pqflow-scheduler@<project-id>.iam.gserviceaccount.com" \
-  --role roles/run.invoker
-```
+The scheduler account gets `roles/run.invoker` on the job; that binding is in Schedule, after the job exists.
 
 ## Storage permissions
 
@@ -74,6 +68,16 @@ The flags were checked against `gcloud run jobs create --help` as documented; th
 not run.
 
 ## Schedule
+
+The scheduler account needs `roles/run.invoker` on the job, so bind it first:
+
+```bash
+gcloud run jobs add-iam-policy-binding pqflow --region <region> \
+  --member "serviceAccount:pqflow-scheduler@<project-id>.iam.gserviceaccount.com" \
+  --role roles/run.invoker
+```
+
+Then create the schedule:
 
 ```bash
 gcloud scheduler jobs create http pqflow-nightly --location <region> \

@@ -43,7 +43,7 @@ az role assignment create --assignee-object-id "$PRINCIPAL_ID" --assignee-princi
 Sources are read from `az://<source-container>/<key>`, outputs go to `az://<container>/<key>`. The account
 name and the managed-identity endpoint reach pqflow through environment variables that
 `object_store` reads (`AZURE_STORAGE_ACCOUNT_NAME`, and `IDENTITY_ENDPOINT` set by Container
-Apps); the env entry is in the job below. Managed-identity auth through Container Apps is not
+Apps); the env entry is in the job below. `AZURE_CLIENT_ID=<client-id>` (the identity's `clientId`, from `az identity show --name <identity-name> --resource-group <resource-group> --query clientId -o tsv`) selects the user-assigned identity. Managed-identity auth through Container Apps is not
 verified end to end.
 
 ## Image
@@ -73,7 +73,7 @@ az containerapp job create --name pqflow --resource-group <resource-group> --env
   --mi-user-assigned $(az identity show --name <identity-name> --resource-group <resource-group> --query id -o tsv) \
   --registry-server <acr-name>.azurecr.io \
   --registry-identity $(az identity show --name <identity-name> --resource-group <resource-group> --query id -o tsv) \
-  --env-vars AZURE_STORAGE_ACCOUNT_NAME=<storage-account> \
+  --env-vars AZURE_STORAGE_ACCOUNT_NAME=<storage-account> AZURE_CLIENT_ID=<client-id> \
   --command "/usr/bin/tini" "--" "sh" "-c" \
   --args "pqflow run && pqflow test"
 ```
