@@ -163,12 +163,14 @@ skips a model (printing `- name  up to date`) when all of this still holds:
 - every local source it reads has the same path in `pqflow.toml` and the same files, each
   with the same modification time and size;
 - the outputs of the models it reads have the same files, modification times and sizes,
-  and none of them was rebuilt in this run;
+  and none of them was rebuilt in this run (a `refresh` model that rewrote no partition
+  does not count as rebuilt);
 - its own output still exists.
 
 A view is never skipped: it is planned on every run, and the models that read it are
 skipped or rebuilt by what is under it. A `refresh` model is never skipped either: its
-partitions come due as time passes. The file also keeps, for each `refresh` model, when
+partitions come due as time passes. A model downstream of a `refresh` model is skipped
+when its inputs are unchanged, and rebuilt when a partition of that model changed. The file also keeps, for each `refresh` model, when
 each of its partitions was last refreshed (a `refreshed` table of date to unix seconds).
 A model that fails loses its entry, so it runs again next time. `--select` only considers
 the selected models and leaves the other entries in the file as they are.
