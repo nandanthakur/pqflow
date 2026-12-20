@@ -2,16 +2,21 @@ mod common;
 
 use common::{write_events, TempProject};
 use pqflow::load_project;
-use pqflow::location::Location;
+use pqflow::location::{Location, Scheme};
 use pqflow::runner::{self, RunOptions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-fn s3(bucket: &str, key: &str) -> Location {
-    Location::S3 {
+fn remote(scheme: Scheme, bucket: &str, key: &str) -> Location {
+    Location::Remote {
+        scheme,
         bucket: bucket.into(),
         key: key.into(),
     }
+}
+
+fn s3(bucket: &str, key: &str) -> Location {
+    remote(Scheme::S3, bucket, key)
 }
 
 fn local(path: &str) -> Location {
@@ -184,9 +189,22 @@ fn s3_keys_overlap_at_slash_boundaries_in_the_same_bucket() {
 }
 
 #[test]
-fn local_and_s3_never_overlap() {
-    assert!(!local("/data").overlaps(&s3("b", "")));
-    assert!(!s3("b", "data").overlaps(&local("/data")));
+fn remote_locations_overlap_only_within_one_scheme() {
+    let (gs, az) = (Scheme::Gcs, Scheme::Azure);
+    assert!(!s3("b", "x").overlaps(&remote(gs, "b", "x")));
+    assert!(!remote(gs, "b", "").overlaps(&s3("b", "")));
+    assert!(remote(az, "b", "x").overlaps(&remote(az, "b", "x/y")));
+    assert!(!remote(az, "b", "x").overlaps(&remote(az, "b", "xy")));
+    assert!(remote(gs, "b", "").overlaps(&remote(gs, "b", "x")));
+    assert!(!remote(gs, "b", "x").overlaps(&remote(gs, "c", "x")));
+}
+
+#[test]
+fn local_and_remote_never_overlap() {
+    for scheme in [Scheme::S3, Scheme::Gcs, Scheme::Azure] {
+        assert!(!local("/data").overlaps(&remote(scheme, "b", "")));
+        assert!(!remote(scheme, "b", "data").overlaps(&local("/data")));
+    }
 }
 
 #[test]

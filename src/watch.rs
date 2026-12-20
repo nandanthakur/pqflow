@@ -34,7 +34,7 @@ fn models_dir(project: &Path) -> PathBuf {
     project.join("models")
 }
 
-/// The local file or directory each source reads; sources on S3 are not watched.
+/// The local file or directory each source reads; remote sources are not watched.
 fn source_paths(project: &Path, cfg: &Config) -> BTreeMap<String, PathBuf> {
     cfg.sources
         .iter()

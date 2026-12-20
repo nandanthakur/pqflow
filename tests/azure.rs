@@ -1,0 +1,41 @@
+//! Azure Blob Storage integration tests against Azurite. They need a running
+//! emulator, so they are ignored by default: `docker compose up -d`, then
+//! `scripts/azure-test.sh`.
+
+mod common;
+#[path = "common/remote.rs"]
+mod remote;
+
+use object_store::azure::MicrosoftAzureBuilder;
+use pqflow::location::Scheme;
+use remote::Remote;
+use std::sync::Arc;
+
+fn azure() -> Remote {
+    Remote::new(Scheme::Azure, "PQFLOW_AZURE_TEST_CONTAINER", |container| {
+        Arc::new(
+            MicrosoftAzureBuilder::from_env()
+                .with_container_name(container)
+                .build()
+                .unwrap(),
+        )
+    })
+}
+
+#[tokio::test]
+#[ignore = "needs Azurite: docker compose up -d, then scripts/azure-test.sh"]
+async fn runs_a_pipeline_on_azure() {
+    remote::runs_a_pipeline(&azure()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Azurite: docker compose up -d, then scripts/azure-test.sh"]
+async fn failed_write_keeps_the_previous_azure_output() {
+    remote::failed_model_keeps_its_output(&azure()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Azurite: docker compose up -d, then scripts/azure-test.sh"]
+async fn checks_freshness_of_azure_sources() {
+    remote::checks_freshness(&azure()).await;
+}

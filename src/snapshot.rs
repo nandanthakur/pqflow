@@ -119,16 +119,24 @@ pub(crate) fn guarded_paths<'a>(
     paths
 }
 
-/// Fail unless `output_dir` is local: snapshots are never kept on S3.
+/// "Google Cloud Storage" for a remote location.
+fn label(root: &Location) -> &'static str {
+    root.scheme().map_or("local disk", |scheme| scheme.label())
+}
+
+/// Fail unless `output_dir` is local: snapshots are never kept on remote storage.
 fn require_local(root: &Location, action: &str) -> Result<()> {
     if root.local_path().is_none() {
-        bail!("cannot {action}: output_dir {root} is on S3 and snapshots are local only");
+        bail!(
+            "cannot {action}: output_dir {root} is on {} and snapshots are local only",
+            label(root)
+        );
     }
     Ok(())
 }
 
 /// Fail before a run writes anything when a model that would be built keeps
-/// snapshots on an S3 `output_dir`.
+/// snapshots on a remote `output_dir`.
 pub(crate) fn check_run_local<'a>(
     cfg: &Config,
     root: &Location,
@@ -139,9 +147,10 @@ pub(crate) fn check_run_local<'a>(
     }
     if let Some(model) = models.filter(|m| m.has_output()).find(|m| keep(cfg, m) > 0) {
         bail!(
-            "model '{}' sets keep_snapshots but output_dir {root} is on S3; \
+            "model '{}' sets keep_snapshots but output_dir {root} is on {}; \
              snapshots are local only. Nothing was written",
-            model.name
+            model.name,
+            label(root)
         );
     }
     Ok(())

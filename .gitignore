@@ -1,4 +1,2 @@
 /target
 /data/*.parquet
-/factory/jobs/
-/.worktrees/
