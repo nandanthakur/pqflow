@@ -127,12 +127,15 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Variables](#variables) | `$key` in model SQL, set in `[vars]` or with `--vars` |
 | [Compaction](#compaction) | merge small files; cap rows per file |
 | [Data tests](#data-tests) | column checks and source freshness |
+| [Unit tests](#unit-tests) | test a model's SQL on rows written in `pqflow.toml` |
 | [Metrics](#metrics) | named aggregates, grouped on demand |
-| [Catalog](#catalog) | JSON of every source, model and metric |
+| [Catalog](#catalog) | JSON of every source, model and metric, with column lineage |
 | [Compile](#compile) | plans without running; optional Substrait export |
 | [Output safety](#output-safety) | staged writes; raw data can't be overwritten |
 | [Snapshots and rollback](#snapshots-and-rollback) | keep replaced outputs, restore one, query it |
 | [Run stats and query plans](#run-stats-and-query-plans) | rows, size, time, `--explain` and `--analyze` |
+| [Sorted outputs](#sorted-outputs-sort_by) | `sort_by` sorts every write |
+| [Parquet write options](#parquet-write-options) | compression, row-group size, bloom filters, statistics |
 | [Exact money](#exact-money) | `DECIMAL` amounts |
 | [Sources and formats](#sources-and-formats) | Parquet, CSV, JSON and Arrow sources |
 | [Object storage](#object-storage) | `s3://`, `gs://` and `az://` sources and outputs |
