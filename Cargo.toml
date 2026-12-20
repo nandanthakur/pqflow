@@ -2,6 +2,7 @@
 name = "pqflow"
 version = "0.1.0"
 edition = "2021"
+license = "Apache-2.0"
 description = "A tiny dbt-style runner: Parquet sources -> SQL models -> Parquet outputs, powered by DataFusion"
 
 [dependencies]

@@ -1126,3 +1126,7 @@ source instead. fake-gcs-server runs from the `tustvold/fake-gcs-server` fork, t
 
 `CLAUDE.md` describes the code layout, conventions and roadmap. The diagram at the top
 is `docs/workflow.svg`; edit it as text.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
