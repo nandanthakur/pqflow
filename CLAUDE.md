@@ -92,20 +92,13 @@ M22–M24 make pqflow run on any cloud (AWS, Azure, GCP), not only AWS.
 
 ## Software factory
 
-`/factory run` builds every open GitHub issue labeled `factory` through
-intake → spec → build → gate → review → approve, one PR per issue. State is in
-`factory/jobs/` (gitignored); `factory/bin/job` is its only writer. Checks:
-`factory/checks.sh`. Dashboard: `cd factory && python3 -m http.server`, then
-open http://localhost:8000/dashboard.html.
-
-Each job works in its own git worktree, a full checkout of the repo at
-`.worktrees/<job-id>` (gitignored). A tool run from the repo root that doesn't
-read `.gitignore` sees those copies too; exclude `.worktrees/` in its config.
-
-Issues labeled `factory:planned` carry a spec and plan approved before
-filing (with Superpowers or any other planning tool), usually filed with
-`/factory-handoff`. They skip intake and the spec writer: the factory
-copies the committed spec and plan, and the builder carries out the plan.
+The software factory is installed outside this repo, in its factory home
+(`factory-home` from the superpowers-factory plugin prints it). `/factory run`
+builds every open issue labeled `factory`, one PR per issue. Issues labeled
+`factory:planned` carry a spec and plan approved before filing, usually
+filed with `/factory-handoff`; they skip intake and the spec writer. The
+checks the factory runs are the home's `factory/checks.sh`; CI runs the same
+commands from `.github/workflows/factory-checks.yml`.
 
 A fresh checkout needs only a Rust toolchain: `cargo build`, then
 `cargo run -- gen-data` for sample inputs. There is no dev server.
