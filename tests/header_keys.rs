@@ -1,0 +1,82 @@
+//! The `-- pqflow:` header keys: the public list, a sample value for each key,
+//! and the `unknown setting` error that is built from the list.
+
+use pqflow::settings::{parse_header, HEADER_KEYS};
+
+const KEYS: [&str; 13] = [
+    "partition_by",
+    "materialized",
+    "updated_at",
+    "lookback",
+    "refresh",
+    "target_rows_per_file",
+    "on_schema_change",
+    "memory_limit",
+    "keep_snapshots",
+    "compression",
+    "max_row_group_size",
+    "bloom_filter_columns",
+    "statistics",
+];
+
+const SAMPLES: [(&str, &str); 13] = [
+    ("partition_by", "partition_by=country"),
+    ("materialized", "materialized=table"),
+    ("updated_at", "updated_at=ts"),
+    ("lookback", "lookback=\"3 days\""),
+    (
+        "refresh",
+        "refresh=[{ within = \"3 days\", every = \"run\" }]",
+    ),
+    ("target_rows_per_file", "target_rows_per_file=1000"),
+    ("on_schema_change", "on_schema_change=fail"),
+    ("memory_limit", "memory_limit=\"512MB\""),
+    ("keep_snapshots", "keep_snapshots=1"),
+    ("compression", "compression=zstd(6)"),
+    ("max_row_group_size", "max_row_group_size=100000"),
+    (
+        "bloom_filter_columns",
+        "bloom_filter_columns=[\"customer_id\"]",
+    ),
+    ("statistics", "statistics=chunk"),
+];
+
+const EXPECTED_LIST: &str = "partition_by, materialized, updated_at, lookback, refresh, \
+    target_rows_per_file, on_schema_change, memory_limit, keep_snapshots, compression, \
+    max_row_group_size, bloom_filter_columns or statistics";
+
+#[test]
+fn header_keys_are_the_thirteen_keys_in_parser_order() {
+    assert!(!HEADER_KEYS.is_empty());
+    assert_eq!(HEADER_KEYS, KEYS);
+}
+
+#[test]
+fn every_key_has_a_sample_that_parses() {
+    let sample_keys: Vec<&str> = SAMPLES.iter().map(|(key, _)| *key).collect();
+    assert_eq!(sample_keys, KEYS);
+    for (key, line) in SAMPLES {
+        let sql = format!("-- pqflow: {line}\nSELECT 1");
+        let result = parse_header(&sql);
+        assert!(result.is_ok(), "{key}: {:#}", result.unwrap_err());
+    }
+}
+
+#[test]
+fn unique_key_is_an_unknown_setting() {
+    let err = parse_header("-- pqflow: unique_key=id").unwrap_err();
+    assert!(
+        format!("{err:#}").contains("unknown setting 'unique_key'"),
+        "{err:#}"
+    );
+}
+
+#[test]
+fn unknown_setting_error_lists_exactly_the_header_keys() {
+    let err = parse_header("-- pqflow: unique_key=id").unwrap_err();
+    let message = format!("{err:#}");
+    assert!(
+        message.contains(&format!("expected {EXPECTED_LIST})")),
+        "{message}"
+    );
+}
