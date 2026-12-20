@@ -436,7 +436,11 @@ pub fn sort_by(name: &str, settings: &ModelSettings) -> Result<Vec<SortKey>> {
                     column: column.to_string(),
                     descending,
                 }),
-                _ => bail!("model '{name}' has an empty sort_by entry"),
+                [] => bail!("model '{name}' has an empty sort_by entry"),
+                _ => bail!(
+                    "model '{name}' has sort_by '{entry}'; expected one column and an optional \
+                     ASC or DESC"
+                ),
             }
         })
         .collect()

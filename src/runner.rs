@@ -1,6 +1,6 @@
 use crate::checks::quote_ident;
 use crate::config::{Config, MemoryLimit, OnSchemaChange};
-use crate::dag::{Dag, Model};
+use crate::dag::{Dag, Model, SortKey};
 use crate::location::{register_object_stores, Location};
 use crate::report::{skipped_line, summary, ModelStats};
 use crate::settings::{Every, Materialization, Tier};
@@ -418,18 +418,7 @@ pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Locatio
     let order = if model.sort_by.is_empty() {
         String::new()
     } else {
-        let keys: Vec<String> = model
-            .sort_by
-            .iter()
-            .map(|k| {
-                let (direction, nulls) = if k.descending {
-                    ("DESC", "FIRST")
-                } else {
-                    ("ASC", "LAST")
-                };
-                format!("{} {direction} NULLS {nulls}", quote_ident(&k.column))
-            })
-            .collect();
+        let keys: Vec<String> = model.sort_by.iter().map(SortKey::sql_order).collect();
         format!("ORDER BY {}", keys.join(", "))
     };
     let chunk = df.parse_sql_expr(&format!(
@@ -484,11 +473,7 @@ pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Locatio
 /// The `sort_by` keys as sort expressions: ASC puts NULLs last and DESC first,
 /// as `ORDER BY` does.
 pub(crate) fn sort_exprs(model: &Model) -> Vec<SortExpr> {
-    model
-        .sort_by
-        .iter()
-        .map(|k| ident(&k.column).sort(!k.descending, k.descending))
-        .collect()
+    model.sort_by.iter().map(SortKey::sort_expr).collect()
 }
 
 /// `df` sorted by `sort`, or as it is when `sort` is empty.
@@ -552,20 +537,18 @@ fn check_columns(model: &Model, df: &DataFrame) -> Result<()> {
         .map(|f| f.name().as_str())
         .collect();
     let missing = |c: &String| !columns.contains(&c.as_str());
-    if let Some(k) = model.sort_by.iter().find(|k| missing(&k.column)) {
-        bail!(
-            "model '{}' sorts by '{}', which is not one of its columns ({})",
+    let not_a_column = |verb: &str, c: &str| {
+        anyhow::anyhow!(
+            "model '{}' {verb} '{c}', which is not one of its columns ({})",
             model.name,
-            k.column,
             columns.join(", ")
-        );
+        )
+    };
+    if let Some(k) = model.sort_by.iter().find(|k| missing(&k.column)) {
+        return Err(not_a_column("sorts by", &k.column));
     }
     if let Some(c) = model.partition_by.iter().find(|c| missing(c)) {
-        bail!(
-            "model '{}' partitions by '{c}', which is not one of its columns ({})",
-            model.name,
-            columns.join(", ")
-        );
+        return Err(not_a_column("partitions by", c));
     }
     if let Materialization::Incremental { updated_at } = &model.materialization {
         if missing(updated_at) {
@@ -1629,12 +1612,14 @@ fn tables_behind<'a>(dag: &'a Dag, name: &str) -> impl Iterator<Item = &'a Model
     found.into_iter()
 }
 
-/// The saved run state, read-only; empty when `output_dir` is remote or has none.
-pub(crate) fn read_state(root: &Location) -> Result<State> {
-    match State::path(root) {
-        Some(path) => State::load(&path),
-        None => Ok(State::default()),
-    }
+/// The saved run state, for read-only commands that only use it to decide
+/// whether an output may claim its sort order. A state that is missing,
+/// remote or unreadable is empty, which makes no claim: the command still
+/// answers, and `run`, which writes the state, reports the error.
+pub(crate) fn read_state(root: &Location) -> State {
+    State::path(root)
+        .and_then(|path| State::load(&path).ok())
+        .unwrap_or_default()
 }
 
 /// A context with every source and every model output built so far.
@@ -1644,7 +1629,7 @@ pub async fn context_with_models(
     dag: &Dag,
 ) -> Result<SessionContext> {
     let ctx = context(project, cfg).await?;
-    let state = read_state(&output_root(project, cfg)?)?;
+    let state = read_state(&output_root(project, cfg)?);
     for model in dag.models().iter().filter(|m| m.has_output()) {
         let out = model_output(project, cfg, model)?;
         if out.exists(&ctx).await? {

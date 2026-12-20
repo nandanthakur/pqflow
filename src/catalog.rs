@@ -225,7 +225,7 @@ async fn register(
 
 pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog> {
     let root = output_root(project, cfg)?;
-    let state = read_state(&root)?;
+    let state = read_state(&root);
     let locations: BTreeMap<&String, Result<Location>> = cfg
         .sources
         .iter()
@@ -303,7 +303,7 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
                         .iter()
                         .map(|k| SortEntry {
                             column: k.column.clone(),
-                            direction: if k.descending { "DESC" } else { "ASC" },
+                            direction: k.direction(),
                         })
                         .collect()
                 }),

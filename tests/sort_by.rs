@@ -475,3 +475,41 @@ async fn catalog_lists_sort_by() {
     );
     assert!(setting("b").is_null());
 }
+
+#[tokio::test]
+async fn query_and_catalog_work_with_a_corrupt_state_file() {
+    let p = project("", &[("a", &model("sort_by = k"))], &rows()).await;
+    run(&p).await.unwrap();
+    p.write("out/.pqflow-state.toml", "not = [valid");
+    let (cfg, dag) = load_project(p.path()).unwrap();
+    let ctx = runner::context_with_models(p.path(), &cfg, &dag)
+        .await
+        .unwrap();
+    let count = ctx
+        .sql("SELECT * FROM a")
+        .await
+        .unwrap()
+        .count()
+        .await
+        .unwrap();
+    assert_eq!(count, 8);
+    let json = serde_json::to_value(
+        pqflow::catalog::catalog(p.path(), &cfg, &dag)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json["models"][0]["built"], true);
+}
+
+#[tokio::test]
+async fn two_direction_words_are_not_an_empty_entry() {
+    let p = project(
+        "[models.a]\nsort_by = [\"k DESC DESC\"]\n",
+        &[("a", SELECT)],
+        &rows(),
+    )
+    .await;
+    let e = load_error(&p);
+    assert!(e.contains("model 'a'") && !e.contains("empty"), "{e}");
+}
