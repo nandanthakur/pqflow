@@ -14,6 +14,7 @@ pub mod runner;
 pub mod settings;
 pub mod snapshot;
 pub mod state;
+pub mod unit_tests;
 pub mod vars;
 pub mod watch;
 
@@ -38,5 +39,6 @@ pub fn load_project_with(
         .with_parquet_defaults(&defaults)
         .with_vars(&cfg.resolved_vars);
     metrics::validate(&cfg, &dag)?;
+    unit_tests::validate(&cfg, &dag)?;
     Ok((cfg, dag))
 }

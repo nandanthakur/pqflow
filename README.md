@@ -97,7 +97,7 @@ run order to maintain by hand.
 | `pqflow run --explain` | Prints each model's physical plan before running it |
 | `pqflow run --analyze` | Prints each built model's executed plan with per-operator metrics after it writes |
 | `pqflow compact [model]` | Rewrites directory outputs into fewer files ([compaction](#compaction)) |
-| `pqflow test [--vars key=value]` | Runs the column checks and source freshness limits from `pqflow.toml` ([data tests](#data-tests)) |
+| `pqflow test [--unit] [--vars key=value]` | Runs the model unit tests, column checks and source freshness limits from `pqflow.toml`; `--unit` runs only the unit tests ([data tests](#data-tests), [unit tests](#unit-tests)) |
 | `pqflow query [--vars key=value] "<sql>"` | Runs any SQL against sources and built models |
 | `pqflow query --as-of <run-id> "<sql>"` | Same, with models read from their snapshot of that run ([snapshots](#snapshots-and-rollback)) |
 | `pqflow rollback <model>` | Restores a model's newest snapshot as its output ([snapshots](#snapshots-and-rollback)) |
@@ -529,6 +529,57 @@ zero. Freshness checks count in the `N of M tests failed` total.
 Good to know: `unique` and `accepted_values` ignore NULLs, so pair them with `not_null`.
 `accepted_values` compares as text, so a numeric column uses `["1", "2"]`.
 
+### Unit tests
+A unit test runs one model's SQL on rows you write in `pqflow.toml` and compares the output
+with the rows you expect. It reads no data files and no built outputs, and writes nothing.
+
+```toml
+[unit_tests.stg_orders_drops_cancelled]
+model = "stg_orders"
+ordered = false          # optional; true compares rows in sequence
+given.orders = [
+  { order_id = 1, customer_id = 10, order_ts = "2026-01-05", amount = 12.5, status = "COMPLETE" },
+  { order_id = 2, customer_id = 11, order_ts = "2026-01-06", amount = 7.0, status = "CANCELLED" },
+]
+expect = [
+  { order_id = 1, customer_id = 10, order_date = 2026-01-05, amount = 12.5, status = "complete" },
+]
+```
+
+`given.<table>` holds the rows of each source or model the model reads; a model it reads is
+only given rows, its own SQL is never run. A table with no `given` entry fails that case.
+Run the cases with `pqflow test --unit`, or with plain `pqflow test`, which prints them
+first and counts them in the same `N of M tests failed` total. `--unit` runs no freshness or
+column checks. `--vars` values bind a model's `$key` as in a run.
+
+**Types.** A cell is a string, integer, float, boolean or local date (`2026-01-05`); TOML
+has no null, so none can be written. A column's type comes from the source's files when they
+exist, or from the model planned in run order, so a `DECIMAL(10, 2)` column reads `12.5` as a
+decimal. Otherwise it comes from the values: integer, float (integer with float is float),
+string, boolean or date. With a known schema each given row must list exactly its columns.
+A value that does not fit its type fails that case, naming the column. This means the same
+case can type a column differently in a checkout with data files and one without.
+
+**Comparison.** Expected cells are cast to the output column's type, then both sides are
+printed the same way, so `"12.50"` matches a `DECIMAL(10, 2)` of 12.5. Output columns and
+expected keys must be the same set. Rows match as a multiset unless `ordered = true`.
+
+**Load errors.** A test with no `model` or no `expect`, an unknown model, a `given` table
+the model does not read, or a cell that is not one of the types above fails every command
+that loads the project, naming the test.
+
+**Output.**
+
+```
+✓ unit  stg_orders_drops_cancelled  (stg_orders)
+✗ unit  other  (stg_orders)
+    expected, not produced: {order_id: 1, ...}
+    produced, not expected: {order_id: 1, ...}
+```
+
+A failure lists the expected rows not produced and the produced rows not expected (with
+`ordered = true`, the first differing row), or the error that stopped the case.
+
 ### Metrics
 A metric is a named aggregate over a source or model, with the columns it may be grouped by:
 
@@ -813,6 +864,10 @@ partition_by = ["country"]
 # Optional column checks for `pqflow test`
 [tests.customer_revenue]
 customer_id = ["not_null", "unique"]
+
+# Optional model unit tests for `pqflow test` (see Unit tests)
+[unit_tests.stg_orders_drops_cancelled]
+model = "stg_orders"
 ```
 
 A source is a path string or a table with `path` and the optional keys `freshness`, `format`,

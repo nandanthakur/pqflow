@@ -22,6 +22,9 @@ pub struct Config {
     /// Named aggregates as `[metrics.<name>]`, run by `pqflow metric`.
     #[serde(default)]
     pub metrics: BTreeMap<String, Metric>,
+    /// Model unit tests as `[unit_tests.<name>]`, run by `pqflow test`.
+    #[serde(default)]
+    pub unit_tests: BTreeMap<String, UnitTest>,
     /// Memory `pqflow run` may use for DataFusion's operators, such as `"2GB"`.
     #[serde(default, deserialize_with = "memory_limit")]
     pub memory_limit: Option<MemoryLimit>,
@@ -352,6 +355,21 @@ pub struct Metric {
     /// Columns `--by` may group by.
     #[serde(default)]
     pub dimensions: Vec<String>,
+}
+
+/// One `[unit_tests.<name>]`. `model` and `expect` are `Option` so a missing key
+/// reaches `unit_tests::validate`, whose error names the test.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnitTest {
+    pub model: Option<String>,
+    /// Table name -> rows (column -> value) the model reads.
+    #[serde(default)]
+    pub given: BTreeMap<String, Vec<BTreeMap<String, toml::Value>>>,
+    pub expect: Option<Vec<BTreeMap<String, toml::Value>>>,
+    /// Compare rows in sequence instead of as a multiset.
+    #[serde(default)]
+    pub ordered: bool,
 }
 
 /// A column check. Each compiles to a query that must return no rows.

@@ -65,7 +65,7 @@ pub async fn compile_with(project: &Path, substrait: bool, cli_vars: &[String]) 
 
 /// The model's optimised logical plan, indented. The model is registered as a
 /// view afterwards so later models read it by name.
-async fn plan(ctx: &SessionContext, model: &Model) -> Result<String> {
+pub(crate) async fn plan(ctx: &SessionContext, model: &Model) -> Result<String> {
     let df = vars::bind(
         ctx.sql(&model.sql)
             .await
