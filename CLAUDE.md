@@ -27,6 +27,7 @@ It is a learning and portfolio project. Keep it small, readable and fast to buil
 - `src/watch.rs` — `run --watch`: polls file mtimes/sizes once a second (no `notify` crate), maps changes to models (`model+`, source readers, or everything for pqflow.toml / a deleted model) and reruns them; `step` is one testable iteration
 - `data/` — generated inputs (gitignored); `target/pqflow/` — model outputs
 - `Dockerfile` + `.github/workflows/image.yml` — release image (binary + `models/` + `pqflow.toml`, `ENTRYPOINT pqflow`, default `run`, non-root, tini); the workflow builds it once, runs the sample pipeline in it and, on main / `v*` tags, pushes that image with the same tags to GHCR (always) and to ECR (`AWS_REGION`, `AWS_ROLE_ARN`, `ECR_REPOSITORY`), Azure Container Registry (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ACR_NAME`) and Google Artifact Registry (`GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `GAR_REPOSITORY`) when all of that registry's repository variables are set; logins are OIDC, pull requests never push
+- `deploy/` — `kubernetes/cronjob.yaml` (CronJob running `pqflow run && pqflow test`, `Forbid`, commented identity examples for EKS, AKS and GKE) and `aws-ecs.md`, `azure-container-apps.md`, `gcp-cloud-run.md` (recipes, docs only)
 - `docker-compose.yml` + `scripts/s3-test.sh` — local MinIO and the S3 integration tests (`tests/s3.rs`, `#[ignore]`d by default); CI builds MinIO from source in `.github/workflows/s3-tests.yml`; fake-gcs-server and Azurite tests (`tests/gcs.rs`, `tests/azure.rs`, shared body in `tests/common/remote.rs`, run by `scripts/gcs-test.sh` / `scripts/azure-test.sh` and `.github/workflows/remote-tests.yml`; `scripts/create-azurite-container.sh` makes the container)
 
 ## Commands
@@ -88,7 +89,7 @@ M22–M24 make pqflow run on any cloud (AWS, Azure, GCP), not only AWS.
 
 - [x] **M22 — Generic object storage.** Replace `Location::S3` with a remote variant holding the scheme (`s3`, `gs`, `az`), bucket or container and key; build each store from its own environment (`AmazonS3Builder` / `GoogleCloudStorageBuilder` / `MicrosoftAzureBuilder::from_env`) by turning on `object_store`'s `gcp` and `azure` features (same crate, no new dependency). Overlap guard, staged swaps, freshness and "no run state on remote outputs" behave as on S3. Integration tests against Azurite and fake-gcs-server, `#[ignore]`d like `tests/s3.rs`, run in CI.
 - [x] **M23 — Registry-neutral image workflow.** `image.yml` always pushes to GHCR on main and `v*` tags; ECR, Azure Container Registry and Google Artifact Registry are each optional, enabled by their own repository variables and logged in through OIDC (no stored keys).
-- [ ] **M24 — Deployment examples.** A `deploy/` folder: a Kubernetes CronJob (`concurrencyPolicy: Forbid`, identity annotations for EKS / AKS / GKE) and short recipes for ECS Fargate + EventBridge Scheduler, Azure Container Apps Jobs and Cloud Run Jobs + Cloud Scheduler; README Deploying section updated.
+- [x] **M24 — Deployment examples.** A `deploy/` folder: a Kubernetes CronJob (`concurrencyPolicy: Forbid`, identity annotations for EKS / AKS / GKE) and short recipes for ECS Fargate + EventBridge Scheduler, Azure Container Apps Jobs and Cloud Run Jobs + Cloud Scheduler; README Deploying section updated.
 
 ## Software factory
 
