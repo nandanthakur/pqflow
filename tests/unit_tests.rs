@@ -172,6 +172,7 @@ async fn unreadable_source_fails_the_case() {
     let p = project(&format!(
         "[unit_tests.u]\nmodel = \"stg\"\n{GIVEN}expect = []\n"
     ));
+    std::fs::create_dir_all(p.path().join("data")).unwrap();
     p.write("data/orders.parquet", "not parquet");
     let outcomes = run(&p).await;
     assert!(
