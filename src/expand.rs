@@ -36,9 +36,13 @@ pub fn expand(
             if default.is_some_and(|d| d.contains("${")) {
                 bail!("{key} has a ${{ inside a default in ${{{inner}}}");
             }
-            let value = lookup(name).map_err(|_| {
-                anyhow::anyhow!("{key} uses ${{{name}}}, whose value is not valid Unicode")
-            })?;
+            let value = match lookup(name) {
+                Ok(value) => value,
+                Err(VarError::NotPresent) => None,
+                Err(VarError::NotUnicode(_)) => {
+                    bail!("{key} uses ${{{name}}}, whose value is not valid Unicode")
+                }
+            };
             match (value, default) {
                 (Some(v), Some(d)) => out.push_str(if v.is_empty() { d } else { &v }),
                 (Some(v), None) => out.push_str(&v),

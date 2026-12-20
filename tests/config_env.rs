@@ -1,7 +1,7 @@
 mod common;
 
 use common::TempProject;
-use pqflow::config::{Config, MemoryLimit};
+use pqflow::config::{Check, Config, MemoryLimit};
 use std::env::VarError;
 use std::ffi::OsString;
 
@@ -99,6 +99,7 @@ fn other_keys_keep_dollars_as_written() {
          [vars]\ncountry = \"${V} $$\"\n\
          [models.m]\nlookback = \"${N} days\"\n\
          [tests.events]\nid = [\"not_null\"]\n\
+         status = [{ accepted_values = [\"${V}\"] }]\n\
          [metrics.rev]\ntable = \"${T}\"\nexpression = \"SUM(${E})\"\ndimensions = [\"${D}\"]\n\
          [unit_tests.u]\nmodel = \"${M}\"\n",
     );
@@ -110,6 +111,10 @@ fn other_keys_keep_dollars_as_written() {
     assert_eq!(
         cfg.models.settings["m"].lookback.as_deref(),
         Some("${N} days")
+    );
+    assert_eq!(
+        cfg.tests["events"]["status"],
+        vec![Check::AcceptedValues(vec!["${V}".to_string()])]
     );
     let metric = &cfg.metrics["rev"];
     assert_eq!(metric.table.as_deref(), Some("${T}"));
