@@ -4,6 +4,7 @@ use crate::config::{
     bad_memory_limit, Config, Materialized, MemoryLimit, ModelSettings, OnSchemaChange, RawLimit,
     RawRows, RefreshTier,
 };
+use crate::dag::SortKey;
 use anyhow::{bail, Context, Result};
 use datafusion::common::config::TableParquetOptions;
 use datafusion::common::parquet_config::{DFParquetCompression, DFParquetStatistics};
@@ -28,6 +29,7 @@ pub const HEADER_KEYS: &[&str] = &[
     "max_row_group_size",
     "bloom_filter_columns",
     "statistics",
+    "sort_by",
 ];
 
 /// `a, b, c or d`: the header keys as the `unknown setting` error lists them.
@@ -166,6 +168,12 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
                     return Err(twice());
                 }
                 settings.statistics = Some(parse_string(value)?);
+            }
+            "sort_by" => {
+                if settings.sort_by.is_some() {
+                    return Err(twice());
+                }
+                settings.sort_by = Some(parse_list("sort_by", value)?);
             }
             other => bail!(
                 "unknown setting '{other}' in header (expected {})",
@@ -313,6 +321,7 @@ pub fn merge(name: &str, header: &ModelSettings, config: &ModelSettings) -> Resu
             &config.bloom_filter_columns,
         )?,
         statistics: pick(name, "statistics", &header.statistics, &config.statistics)?,
+        sort_by: pick(name, "sort_by", &header.sort_by, &config.sort_by)?,
     })
 }
 
@@ -387,6 +396,50 @@ pub fn keep_snapshots(name: &str, settings: &ModelSettings) -> Result<Option<u32
         bail!("model '{name}' is a view and cannot set keep_snapshots");
     }
     Ok(settings.keep_snapshots)
+}
+
+/// The model's `sort_by` keys, in the order written. A view writes nothing to sort.
+pub fn sort_by(name: &str, settings: &ModelSettings) -> Result<Vec<SortKey>> {
+    let Some(entries) = &settings.sort_by else {
+        return Ok(Vec::new());
+    };
+    if settings.materialized == Some(Materialized::View) {
+        bail!("model '{name}' is a view and cannot set sort_by");
+    }
+    if entries.is_empty() {
+        bail!("model '{name}' sets sort_by with no columns");
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            let entry = entry.trim();
+            let mut words: Vec<&str> = entry.split_whitespace().collect();
+            let mut descending = false;
+            if let (Some(last), true) = (words.last().copied(), words.len() > 1) {
+                if last.eq_ignore_ascii_case("DESC") {
+                    descending = true;
+                } else if !last.eq_ignore_ascii_case("ASC") {
+                    bail!(
+                        "model '{name}' has sort_by '{entry}' with unknown direction '{last}'; \
+                         expected ASC or DESC"
+                    );
+                }
+                words.pop();
+            } else if let Some(only) = words.first() {
+                // A lone direction word has no column.
+                if only.eq_ignore_ascii_case("DESC") || only.eq_ignore_ascii_case("ASC") {
+                    words.clear();
+                }
+            }
+            match words.as_slice() {
+                [column] => Ok(SortKey {
+                    column: column.to_string(),
+                    descending,
+                }),
+                _ => bail!("model '{name}' has an empty sort_by entry"),
+            }
+        })
+        .collect()
 }
 
 /// Parquet write settings, as parsed from a model or from `pqflow.toml`. A

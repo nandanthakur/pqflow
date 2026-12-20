@@ -18,7 +18,7 @@ use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::execution::SessionStateBuilder;
 use datafusion::functions_aggregate::expr_fn::{count, max};
 use datafusion::functions_aggregate::string_agg::string_agg_udaf;
-use datafusion::logical_expr::ExprFunctionExt;
+use datafusion::logical_expr::{ExprFunctionExt, SortExpr};
 use datafusion::physical_plan::displayable;
 use datafusion::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -376,6 +376,15 @@ pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Locatio
     check_bloom_columns(model, &df)?;
     let url = output_url(model, staging);
     let session = df.clone().into_parts().0;
+    let sort = sort_exprs(model);
+    let df = sorted(df, &sort)?;
+    // DataFusion spreads an unpartitioned write over several files; one writer
+    // keeps each file's rows in order.
+    let df = if sort.is_empty() || !model.partition_by.is_empty() {
+        df
+    } else {
+        one_writer(df)?
+    };
     let parquet = model
         .parquet
         .options(&session.default_table_options().parquet);
@@ -406,8 +415,25 @@ pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Locatio
         let columns: Vec<String> = model.partition_by.iter().map(|c| quote_ident(c)).collect();
         format!("PARTITION BY {}", columns.join(", "))
     };
+    let order = if model.sort_by.is_empty() {
+        String::new()
+    } else {
+        let keys: Vec<String> = model
+            .sort_by
+            .iter()
+            .map(|k| {
+                let (direction, nulls) = if k.descending {
+                    ("DESC", "FIRST")
+                } else {
+                    ("ASC", "LAST")
+                };
+                format!("{} {direction} NULLS {nulls}", quote_ident(&k.column))
+            })
+            .collect();
+        format!("ORDER BY {}", keys.join(", "))
+    };
     let chunk = df.parse_sql_expr(&format!(
-        "(CAST(ROW_NUMBER() OVER ({partition}) AS BIGINT) - 1) / {target}"
+        "(CAST(ROW_NUMBER() OVER ({partition} {order}) AS BIGINT) - 1) / {target}"
     ))?;
     // Cached so every pass sees the same row numbers.
     let numbered = df.clone().with_column(CHUNK_COLUMN, chunk)?.cache().await?;
@@ -438,6 +464,8 @@ pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Locatio
             .clone()
             .filter(ident(CHUNK_COLUMN).eq(lit(k)))?
             .drop_columns(&[CHUNK_COLUMN])?;
+        // The cache does not keep the order of the rows.
+        let pass = sorted(pass, &sort)?;
         // One writer keeps a pass to one file.
         let pass = if model.partition_by.is_empty() {
             one_writer(pass)?
@@ -451,6 +479,24 @@ pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Locatio
         );
     }
     Ok(rows)
+}
+
+/// The `sort_by` keys as sort expressions: ASC puts NULLs last and DESC first,
+/// as `ORDER BY` does.
+pub(crate) fn sort_exprs(model: &Model) -> Vec<SortExpr> {
+    model
+        .sort_by
+        .iter()
+        .map(|k| ident(&k.column).sort(!k.descending, k.descending))
+        .collect()
+}
+
+/// `df` sorted by `sort`, or as it is when `sort` is empty.
+fn sorted(df: DataFrame, sort: &[SortExpr]) -> Result<DataFrame> {
+    if sort.is_empty() {
+        return Ok(df);
+    }
+    Ok(df.sort(sort.to_vec())?)
 }
 
 /// `df` with DataFusion's unpartitioned writer limited to one file at a time
@@ -506,6 +552,14 @@ fn check_columns(model: &Model, df: &DataFrame) -> Result<()> {
         .map(|f| f.name().as_str())
         .collect();
     let missing = |c: &String| !columns.contains(&c.as_str());
+    if let Some(k) = model.sort_by.iter().find(|k| missing(&k.column)) {
+        bail!(
+            "model '{}' sorts by '{}', which is not one of its columns ({})",
+            model.name,
+            k.column,
+            columns.join(", ")
+        );
+    }
     if let Some(c) = model.partition_by.iter().find(|c| missing(c)) {
         bail!(
             "model '{}' partitions by '{c}', which is not one of its columns ({})",
@@ -985,21 +1039,28 @@ pub(crate) fn read_options(model: &Model) -> ParquetReadOptions<'static> {
 /// the directory names, so they are read as text. An output directory with no
 /// files (every partition removed by a lookback run) has no schema to read, so
 /// it is not registered and models reading it fail as if it were unbuilt.
+///
+/// `sorted` says the output was written with the model's current `sort_by`.
+/// Only then does a single-file table declare that order, so DataFusion can
+/// skip a sort; a stale output would otherwise be returned unsorted. A
+/// directory's files are sorted one by one, not across files, so it declares none.
 pub(crate) async fn register_model(
     ctx: &SessionContext,
     model: &Model,
     out: &Location,
+    sorted: bool,
 ) -> Result<()> {
+    let options = if sorted && !model.writes_directory() && !model.sort_by.is_empty() {
+        read_options(model).file_sort_order(vec![sort_exprs(model)])
+    } else {
+        read_options(model)
+    };
     if model.writes_directory() && !has_data(ctx, out).await? {
         return Ok(());
     }
-    ctx.register_parquet(
-        model.name.as_str(),
-        &output_url(model, out),
-        read_options(model),
-    )
-    .await
-    .with_context(|| format!("registering model '{}'", model.name))
+    ctx.register_parquet(model.name.as_str(), &output_url(model, out), options)
+        .await
+        .with_context(|| format!("registering model '{}'", model.name))
 }
 
 /// Run the models in `selected` (all of them when `None`) in DAG order.
@@ -1187,7 +1248,7 @@ pub async fn run_with(
                         && out.exists(&ctx).await?
                     {
                         println!("{}", skipped_line(&model.name, name_width));
-                        register_model(&ctx, model, &out).await?;
+                        register_model(&ctx, model, &out, true).await?;
                         skipped += 1;
                         continue;
                     }
@@ -1213,7 +1274,7 @@ pub async fn run_with(
                 to_build.push((model.clone(), out, refresh, snapshots));
             } else if out.exists(&ctx).await? {
                 // Unselected: read its existing output.
-                register_model(&ctx, model, &out).await?;
+                register_model(&ctx, model, &out, state.built_as_defined(model)).await?;
             }
         }
         let names: Vec<String> = to_build.iter().map(|(m, ..)| m.name.clone()).collect();
@@ -1352,7 +1413,7 @@ async fn build_stage(
             Ok((model, model_stats, times)) => {
                 println!("{}", model_stats.line(name_width));
                 refreshed.insert(model.name.clone(), times);
-                let registered = register_model(ctx, &model, &model_stats.location).await;
+                let registered = register_model(ctx, &model, &model_stats.location, true).await;
                 stats.push(model_stats);
                 registered
             }
@@ -1568,6 +1629,14 @@ fn tables_behind<'a>(dag: &'a Dag, name: &str) -> impl Iterator<Item = &'a Model
     found.into_iter()
 }
 
+/// The saved run state, read-only; empty when `output_dir` is remote or has none.
+pub(crate) fn read_state(root: &Location) -> Result<State> {
+    match State::path(root) {
+        Some(path) => State::load(&path),
+        None => Ok(State::default()),
+    }
+}
+
 /// A context with every source and every model output built so far.
 pub async fn context_with_models(
     project: &Path,
@@ -1575,10 +1644,11 @@ pub async fn context_with_models(
     dag: &Dag,
 ) -> Result<SessionContext> {
     let ctx = context(project, cfg).await?;
+    let state = read_state(&output_root(project, cfg)?)?;
     for model in dag.models().iter().filter(|m| m.has_output()) {
         let out = model_output(project, cfg, model)?;
         if out.exists(&ctx).await? {
-            register_model(&ctx, model, &out).await?;
+            register_model(&ctx, model, &out, state.built_as_defined(model)).await?;
         }
     }
     // A view that does not plan (an input is not built) stays unregistered, so

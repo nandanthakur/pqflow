@@ -300,6 +300,10 @@ pub struct ModelSettings {
     /// `none`, `chunk` or `page`; validated in `settings`.
     #[serde(default)]
     pub statistics: Option<String>,
+    /// Columns to sort every write by, each with an optional `ASC` / `DESC`;
+    /// validated in `settings`.
+    #[serde(default)]
+    pub sort_by: Option<Vec<String>>,
 }
 
 /// One `refresh` tier as written: partitions up to `within` days old are
