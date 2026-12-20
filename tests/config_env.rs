@@ -1,7 +1,7 @@
 mod common;
 
 use common::TempProject;
-use pqflow::config::{Check, Config, MemoryLimit};
+use pqflow::config::{Check, Config, MemoryLimit, RawLimit};
 use std::env::VarError;
 use std::ffi::OsString;
 
@@ -133,7 +133,7 @@ fn memory_limits_expand() {
     let expected = MemoryLimit::parse("512MB");
     assert_eq!(cfg.memory_limit, expected);
     let raw = cfg.models.settings["m"].memory_limit.as_ref().unwrap();
-    assert_eq!(format!("{raw:?}"), "Text(\"512MB\")");
+    assert!(matches!(raw, RawLimit::Text(t) if t == "512MB"), "{raw:?}");
 }
 
 #[test]
@@ -147,8 +147,13 @@ fn a_bad_expanded_limit_names_the_key_and_text() {
         "{SOURCES}[models.customer_revenue]\nmemory_limit = \"${{cfg_env_bad}}\"\n"
     ));
     let cfg = load(&p, &[("cfg_env_bad", "lots")]).unwrap();
-    let raw = cfg.models.settings["customer_revenue"].memory_limit.clone();
-    assert_eq!(format!("{raw:?}"), "Some(Text(\"lots\"))");
+    let raw = cfg.models.settings["customer_revenue"]
+        .memory_limit
+        .as_ref();
+    assert!(
+        matches!(raw, Some(RawLimit::Text(t)) if t == "lots"),
+        "{raw:?}"
+    );
 }
 
 #[test]
@@ -223,4 +228,14 @@ fn non_string_values_keep_their_type_errors() {
 fn a_syntax_error_still_names_the_file() {
     let p = project("output_dir = \n");
     assert!(error(&p, &[]).contains("pqflow.toml"));
+}
+
+#[test]
+fn a_bad_unexpanded_value_names_the_file_and_source_without_a_line() {
+    let p = project("[sources]\nevents = { path = \"e.parquet\", freshness = \"soon\" }\n");
+    let message = error(&p, &[]);
+    assert!(message.contains("pqflow.toml"), "{message}");
+    assert!(message.contains("source 'events'"), "{message}");
+    assert!(message.contains("freshness"), "{message}");
+    assert!(!message.contains("line"), "{message}");
 }

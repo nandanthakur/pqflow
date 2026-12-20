@@ -536,7 +536,9 @@ impl Config {
         expand_table(&mut table, &lookup).with_context(|| format!("parsing {}", path.display()))?;
         // Through text, not `Value::try_into`, which would turn a TOML date in
         // `[vars]` into a string and hide the error `vars` reports for it.
+        // The text is regenerated, so its line numbers mean nothing: keep the message only.
         let cfg: Self = toml::from_str(&toml::to_string(&table)?)
+            .map_err(|e| anyhow::anyhow!("{}", e.message()))
             .with_context(|| format!("parsing {}", path.display()))?;
         if cfg.has_legacy_order() {
             eprintln!(
@@ -557,16 +559,16 @@ impl Config {
     }
 }
 
-/// Expands a string at `key` of `table`, if there is one.
-fn expand_key(
-    table: &mut toml::Table,
-    key: &str,
+/// Expands `value` if it is a string; `label` names it in errors.
+fn expand_value(
+    value: &mut toml::Value,
     label: &str,
+    must_not_be_empty: bool,
     lookup: &impl Fn(&str) -> Result<Option<String>, VarError>,
 ) -> Result<()> {
-    if let Some(toml::Value::String(text)) = table.get_mut(key) {
+    if let toml::Value::String(text) = value {
         let expanded = expand(label, text, lookup)?;
-        if matches!(key, "output_dir" | "path") && expanded.is_empty() {
+        if must_not_be_empty && expanded.is_empty() {
             bail!("{label} is empty after expanding variables");
         }
         *text = expanded;
@@ -578,29 +580,30 @@ fn expand_table(
     table: &mut toml::Table,
     lookup: &impl Fn(&str) -> Result<Option<String>, VarError>,
 ) -> Result<()> {
-    expand_key(table, "output_dir", "output_dir", lookup)?;
-    expand_key(table, "memory_limit", "memory_limit", lookup)?;
+    if let Some(value) = table.get_mut("output_dir") {
+        expand_value(value, "output_dir", true, lookup)?;
+    }
+    if let Some(value) = table.get_mut("memory_limit") {
+        expand_value(value, "memory_limit", false, lookup)?;
+    }
     if let Some(toml::Value::Table(sources)) = table.get_mut("sources") {
         for (name, value) in sources.iter_mut() {
             let label = format!("source '{name}' path");
             match value {
-                toml::Value::String(text) => {
-                    let expanded = expand(&label, text, lookup)?;
-                    if expanded.is_empty() {
-                        bail!("{label} is empty after expanding variables");
+                toml::Value::Table(source) => {
+                    if let Some(path) = source.get_mut("path") {
+                        expand_value(path, &label, true, lookup)?;
                     }
-                    *text = expanded;
                 }
-                toml::Value::Table(source) => expand_key(source, "path", &label, lookup)?,
-                _ => {}
+                other => expand_value(other, &label, true, lookup)?,
             }
         }
     }
     if let Some(toml::Value::Table(models)) = table.get_mut("models") {
         for (name, value) in models.iter_mut() {
-            if let toml::Value::Table(model) = value {
+            if let Some(limit) = value.as_table_mut().and_then(|m| m.get_mut("memory_limit")) {
                 let label = format!("model '{name}' memory_limit");
-                expand_key(model, "memory_limit", &label, lookup)?;
+                expand_value(limit, &label, false, lookup)?;
             }
         }
     }

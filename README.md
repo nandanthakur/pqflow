@@ -901,29 +901,6 @@ A source is a path string or a table with `path` and the optional keys `freshnes
 `has_header` and `delimiter`; no other key is allowed. `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
 `1 day` for one). A bad value fails every command that loads the project.
 
-### Environment variables
-`output_dir`, each source `path` (short or table form), the top-level `memory_limit` and each
-`[models.<name>]` `memory_limit` expand environment variables, so one `pqflow.toml` can serve
-every environment:
-
-```toml
-output_dir = "${PQFLOW_OUTPUT_DIR:-target/pqflow}"
-
-[sources]
-orders = "${PQFLOW_SOURCE_ROOT}/orders.parquet"
-```
-
-- `${NAME}` is the variable's value. If it is unset, loading fails naming the key and the variable.
-- `${NAME:-default}` uses `default` when the variable is unset or empty. The default is literal
-  text up to the first `}`.
-- `$$` is a literal `$`; a `$` followed by anything else stays as written.
-- A value is inserted as text and never expanded again, and it can't change other keys.
-- An `output_dir` or source path that ends up empty fails loading.
-- Nothing else expands: model SQL, `[vars]` (use `--vars`), tests, unit tests, metrics and
-  `-- pqflow:` headers keep `$` and `${` as written.
-- Variables are read when the process starts, so `run --watch` does not pick up a changed one.
-- Credentials still come only from the `AWS_*`, `GOOGLE_*` and `AZURE_*` variables.
-
 | Model setting | Values | Default |
 |---------------|--------|---------|
 | `partition_by` | column names | none: one `.parquet` file |
@@ -940,6 +917,29 @@ orders = "${PQFLOW_SOURCE_ROOT}/orders.parquet"
 | `bloom_filter_columns` | non-empty list of output columns that get a bloom filter | the top-level value, else none; not with `view` |
 | `statistics` | `none`, `chunk` or `page` | the top-level value, else DataFusion's (`page`); not with `view` |
 | `sort_by` | non-empty list of output columns, each with an optional direction: `["col", "col DESC"]` ([sorted outputs](#sorted-outputs-sort_by)) | none; not with `view` |
+
+### Environment variables
+`output_dir`, each source `path` (short or table form), the top-level `memory_limit` and each
+`[models.<name>]` `memory_limit` expand environment variables, so one `pqflow.toml` can serve
+every environment:
+
+```toml
+output_dir = "${PQFLOW_OUTPUT_DIR:-target/pqflow}"
+
+[sources]
+orders = "${PQFLOW_SOURCE_ROOT}/orders/"
+```
+
+- `${NAME}` is the variable's value. If it is unset, loading fails naming the key and the variable.
+- `${NAME:-default}` uses `default` when the variable is unset or empty. The default is literal
+  text up to the first `}`.
+- `$$` is a literal `$`; a `$` followed by anything else stays as written.
+- A value is inserted as text and never expanded again, and it can't change other keys.
+- An `output_dir` or source path that ends up empty fails loading.
+- Nothing else expands: model SQL, `[vars]` (use `--vars`), tests, unit tests, metrics and
+  `-- pqflow:` headers keep `$` and `${` as written.
+- Variables are read when the process starts, so `run --watch` does not pick up a changed one.
+- Credentials still come only from the `AWS_*`, `GOOGLE_*` and `AZURE_*` variables.
 
 ### Parquet write options
 `compression`, `max_row_group_size`, `bloom_filter_columns` and `statistics` control how every
