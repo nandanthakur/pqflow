@@ -94,6 +94,7 @@ run order to maintain by hand.
 | `pqflow run --full-refresh` | Rebuilds incremental models from scratch (`refresh` models: refreshes every partition that is not frozen) |
 | `pqflow run --include-frozen` | Also rebuilds the frozen partitions of `refresh` models ([tiered refresh](#tiered-refresh-refresh)) |
 | `pqflow run --explain` | Prints each model's physical plan before running it |
+| `pqflow run --analyze` | Prints each built model's executed plan with per-operator metrics after it writes |
 | `pqflow compact [model]` | Rewrites directory outputs into fewer files ([compaction](#compaction)) |
 | `pqflow test` | Runs the column checks and source freshness limits from `pqflow.toml` ([data tests](#data-tests)) |
 | `pqflow query "<sql>"` | Runs any SQL against sources and built models |
@@ -129,7 +130,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Compile](#compile) | plans without running; optional Substrait export |
 | [Output safety](#output-safety) | staged writes; raw data can't be overwritten |
 | [Snapshots and rollback](#snapshots-and-rollback) | keep replaced outputs, restore one, query it |
-| [Run stats and query plans](#run-stats-and-query-plans) | rows, size, time and `--explain` |
+| [Run stats and query plans](#run-stats-and-query-plans) | rows, size, time, `--explain` and `--analyze` |
 | [Exact money](#exact-money) | `DECIMAL` amounts |
 | [Sources and formats](#sources-and-formats) | Parquet, CSV, JSON and Arrow sources |
 | [Object storage](#object-storage) | `s3://`, `gs://` and `az://` sources and outputs |
@@ -223,7 +224,7 @@ so a later `pqflow run` can skip them.
 
 A failing run prints its error and keeps watching, so you can fix the SQL and save
 again. Remote sources aren't watched. `--watch` works with `--jobs`, but not with
-`--select`, `--full`, `--full-refresh` or `--explain`.
+`--select`, `--full`, `--full-refresh`, `--explain` or `--analyze`.
 
 ### Partitioned output
 Set `partition_by` to write a model as Hive-style directories
@@ -642,6 +643,17 @@ message saying so. `pqflow run` also refuses to start when a source overlaps `.s
 Each model line shows the rows this run wrote (`+146 of 1,146 rows` for an incremental
 append), its size on disk across every file, and the time spent planning and writing.
 `--explain` prints DataFusion's physical plan for each selected model before it runs.
+
+`--analyze` prints, after each built model's run line, the plan that wrote it, with
+DataFusion's metrics per operator (output rows, elapsed compute, spill, `bytes_scanned`,
+`row_groups_pruned_statistics`, page pruning). Each block starts with
+`── analyze: <model> · <label> ──`. The label is `write` for a single write,
+`pass k of N` for a `target_rows_per_file` write, `partition <column>=<day>` for each
+partition a `lookback` or `refresh` run replaces, and `select` for the SELECT those models
+run first (and `target_rows_per_file` runs to number its rows); a partition that was kept
+prints nothing. The SELECT runs once, and the plan shown is the one that wrote the output, so
+a run with `--analyze` writes the same files as one without. Views and models skipped as up
+to date print no block, and a failed model prints none. It can't be combined with `--watch`.
 
 ### Sorted outputs: `sort_by`
 `sort_by = ["order_date", "customer_id DESC"]` (header or `[models.<name>]`, not both) sorts

@@ -6,7 +6,7 @@ use crate::location::Location;
 use crate::report::thousands;
 use crate::runner::{
     base_context, count_rows, model_output, one_writer, output_root, output_url, read_options,
-    staging_output, swap_in, write_staged,
+    staging_output, swap_in, write_staged, Plans,
 };
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::*;
@@ -151,6 +151,6 @@ async fn rewrite(
              to rebuild it"
         );
     }
-    write_staged(df, model, staging).await?;
+    write_staged(df, model, staging, &Plans::default(), "write").await?;
     Ok(())
 }

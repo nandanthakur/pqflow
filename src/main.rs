@@ -38,6 +38,9 @@ enum Cmd {
         /// Print each selected model's physical plan before running it
         #[arg(long)]
         explain: bool,
+        /// Print each built model's executed plan with its metrics after it writes
+        #[arg(long)]
+        analyze: bool,
         /// Rebuild every selected model, even one whose inputs are unchanged
         /// since its last run, and start the run state over
         #[arg(long)]
@@ -51,7 +54,7 @@ enum Cmd {
         jobs: Option<u16>,
         /// Keep running: rerun changed models and everything downstream when
         /// pqflow.toml, a model or a local source changes
-        #[arg(short, long, conflicts_with_all = ["select", "full_refresh", "explain", "full", "include_frozen"])]
+        #[arg(short, long, conflicts_with_all = ["select", "full_refresh", "explain", "analyze", "full", "include_frozen"])]
         watch: bool,
     },
     /// Run an ad-hoc SQL query against sources + built models and print the result
@@ -97,6 +100,7 @@ async fn main() -> Result<()> {
             select,
             full_refresh,
             explain,
+            analyze,
             full,
             include_frozen,
             jobs,
@@ -117,6 +121,7 @@ async fn main() -> Result<()> {
                 reset_state: full,
                 include_frozen,
                 now: None,
+                analyze,
             };
             runner::run_with(project, &cfg, &dag, &options).await?;
             Ok(())
