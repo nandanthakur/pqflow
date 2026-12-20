@@ -95,7 +95,13 @@ pub fn sql(name: &str, metric: &Metric, by: &[String]) -> Result<String> {
 pub async fn run(project: &Path, cfg: &Config, dag: &Dag, name: &str, by: &[String]) -> Result<()> {
     let metric = lookup(cfg, name)?;
     let query = sql(name, metric, by)?;
-    if let Some(model) = metric.table.as_deref().and_then(|t| dag.get(t)) {
+    // A built output is read as data, so its model's variables don't apply.
+    if let Some(model) = metric
+        .table
+        .as_deref()
+        .and_then(|t| dag.get(t))
+        .filter(|model| !model.has_output())
+    {
         crate::vars::check(dag, model)?;
     }
     runner::query(project, cfg, dag, &query).await
