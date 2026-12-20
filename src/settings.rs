@@ -11,6 +11,33 @@ use serde::Deserialize;
 
 const PREFIX: &str = "pqflow:";
 
+/// Every key the `-- pqflow:` header accepts, in the order `parse_header`
+/// matches them. Each `match` arm there needs an entry here; the
+/// `unknown setting` error is built from this list.
+pub const HEADER_KEYS: &[&str] = &[
+    "partition_by",
+    "materialized",
+    "updated_at",
+    "lookback",
+    "refresh",
+    "target_rows_per_file",
+    "on_schema_change",
+    "memory_limit",
+    "keep_snapshots",
+    "compression",
+    "max_row_group_size",
+    "bloom_filter_columns",
+    "statistics",
+];
+
+/// `a, b, c or d`: the header keys as the `unknown setting` error lists them.
+fn expected_keys() -> String {
+    match HEADER_KEYS.split_last() {
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
 /// Read `-- pqflow:` lines from the comment block at the top of a model.
 /// Parsing stops at the first line that is not blank or a `--` comment.
 pub fn parse_header(sql: &str) -> Result<ModelSettings> {
@@ -141,10 +168,8 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
                 settings.statistics = Some(parse_string(value)?);
             }
             other => bail!(
-                "unknown setting '{other}' in header (expected partition_by, materialized, \
-                 updated_at, lookback, refresh, target_rows_per_file, on_schema_change, \
-                 memory_limit, keep_snapshots, compression, max_row_group_size, \
-                 bloom_filter_columns or statistics)"
+                "unknown setting '{other}' in header (expected {})",
+                expected_keys()
             ),
         }
     }
