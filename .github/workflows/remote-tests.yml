@@ -18,16 +18,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # A step, not a service: fake-gcs-server needs command-line flags.
+      # A step, not a service: fake-gcs-server needs command-line flags. The
+      # image is the fork object_store's own CI uses (fsouza/fake-gcs-server#1164):
+      # upstream rejects the XML API PUT object_store sends (no uploadType), and
+      # serves the `/<bucket>/<object>` paths only when -public-host matches the
+      # request's Host header.
       - name: Start fake-gcs-server and create the test bucket
         run: |
-          docker run -d --name fake-gcs -p 4443:4443 fsouza/fake-gcs-server:1.52.2 -scheme http -port 4443
+          docker run -d --name fake-gcs -p 4443:4443 tustvold/fake-gcs-server -scheme http -port 4443 -backend memory -public-host localhost:4443
           for _ in $(seq 1 30); do
-            curl -s -o /dev/null "http://localhost:4443/storage/v1/b?project=test" && break
+            curl -sf -o /dev/null "http://localhost:4443/storage/v1/b?project=test" && break
             sleep 1
           done
           curl -sf -X POST -H "Content-Type: application/json" -d '{"name": "pqflow-test"}' \
             "http://localhost:4443/storage/v1/b?project=test"
+          curl -sf -o /dev/null "http://localhost:4443/storage/v1/b/pqflow-test"
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2

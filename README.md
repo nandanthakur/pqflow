@@ -855,7 +855,9 @@ scripts/azure-test.sh    # Azurite (Azure Blob Storage)
 Each script sets the emulator's local defaults for any variable you haven't set. MinIO no
 longer publishes public images, so `docker-compose.yml` uses a release that must already be
 in your Docker cache; CI (`.github/workflows/s3-tests.yml`) builds that same release from
-source instead. fake-gcs-server and Azurite are public images, run by
+source instead. fake-gcs-server runs from the `tustvold/fake-gcs-server` fork, the one
+`object_store`'s own CI uses, because upstream doesn't accept the XML API uploads
+`object_store` sends. It and Azurite are public images, run by
 `.github/workflows/remote-tests.yml`.
 
 `CLAUDE.md` describes the code layout, conventions and roadmap. The diagram at the top

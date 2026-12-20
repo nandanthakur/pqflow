@@ -35,8 +35,11 @@ services:
   # Google Cloud Storage emulator on http://localhost:4443; run the tests with
   # `scripts/gcs-test.sh`.
   fake-gcs-server:
-    image: fsouza/fake-gcs-server:1.52.2
-    command: ["-scheme", "http", "-port", "4443"]
+    # The fork object_store's CI uses: upstream rejects the XML API PUT that
+    # object_store sends (fsouza/fake-gcs-server#1164). -public-host must match
+    # the Host header the tests send, or `/<bucket>/<object>` paths are 404.
+    image: tustvold/fake-gcs-server
+    command: ["-scheme", "http", "-port", "4443", "-backend", "memory", "-public-host", "localhost:4443"]
     ports:
       - "4443:4443"
 
