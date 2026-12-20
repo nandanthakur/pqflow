@@ -635,7 +635,22 @@ pqflow catalog
       },
       "output": "target/pqflow/top_customers.parquet",
       "built": true,
-      "columns": [{ "name": "customer_id", "type": "Int64", "nullable": true }],
+      "columns": [
+        {
+          "name": "customer_id",
+          "type": "Int64",
+          "nullable": true,
+          "lineage": [{ "table": "stg_orders", "column": "customer_id" }],
+          "lineage_reason": null
+        },
+        {
+          "name": "rank",
+          "type": "UInt64",
+          "nullable": true,
+          "lineage": null,
+          "lineage_reason": "subquery in expression"
+        }
+      ],
       "tests": [],
       "reason": null
     }
@@ -658,6 +673,14 @@ pqflow catalog
 - `columns` come from the built output (partition columns last, as text). A model that
   isn't built is planned instead, in run order, so models reading other unbuilt models
   still get columns. A view is always planned.
+- Each model column has `lineage`: the `{ "table", "column" }` entries it reads, sorted,
+  one hop. A source or model is named as the table and the walk stops there, so a model
+  reading a view lists the view's columns, never the view's own sources. `[]` means no
+  column is read (a literal, `COUNT(*)`, `ROW_NUMBER() OVER ()`). `null` means it can't
+  be followed, with the one-line reason in `lineage_reason` (a subquery in an expression,
+  a node the walk doesn't handle, or a built model whose SQL no longer plans). Lineage
+  comes from planning the SQL, so built and unbuilt models agree. Source columns have
+  neither key.
 - `built` is true only for a table or incremental model whose output exists. `output`
   is `null` for a view.
 - `settings.lookback` is a number of days. `settings.refresh` is `null`, or the tiers in

@@ -7,6 +7,7 @@ pub mod compile;
 pub mod config;
 pub mod dag;
 pub mod gen;
+pub mod lineage;
 pub mod location;
 pub mod metrics;
 pub mod report;
