@@ -680,6 +680,12 @@ memory_limit = "2GB"
 # Optional: keep the last N replaced outputs of every model (see "Snapshots and rollback")
 keep_snapshots = 3
 
+# Optional: Parquet write defaults for every model (see "Parquet write options")
+compression = "zstd(3)"
+max_row_group_size = 100000
+bloom_filter_columns = ["customer_id"]
+statistics = "page"
+
 # Each source becomes a table models can select from
 [sources]
 orders    = "data/orders.parquet"
@@ -711,6 +717,38 @@ is allowed. `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days`
 | `on_schema_change` | `fail` or `append_new_columns`: whether an incremental append may add columns | `fail` |
 | `memory_limit` | a quoted size in MB or GB, such as `"512MB"`: this model's own memory pool ([memory limits](#memory-limits)) | none: the run-wide limit, if any; not with `view` |
 | `keep_snapshots` | whole number: replaced outputs to keep ([snapshots](#snapshots-and-rollback)) | the top-level `keep_snapshots`, else 0; not with `view` |
+| `compression` | a Parquet codec: `uncompressed`, `snappy`, `gzip(n)`, `brotli(n)`, `lz4`, `zstd(n)`, `lz4_raw` ([Parquet write options](#parquet-write-options)) | the top-level value, else DataFusion's (`zstd(3)`); not with `view` |
+| `max_row_group_size` | positive whole number: most rows in a row group | the top-level value, else DataFusion's (1,048,576); not with `view` |
+| `bloom_filter_columns` | non-empty list of output columns that get a bloom filter | the top-level value, else none; not with `view` |
+| `statistics` | `none`, `chunk` or `page` | the top-level value, else DataFusion's (`page`); not with `view` |
+
+### Parquet write options
+`compression`, `max_row_group_size`, `bloom_filter_columns` and `statistics` control how every
+Parquet file a model writes is built: whole, partitioned, appended, lookback and refresh
+rewrites, and `pqflow compact`. Set them in a model's header or `[models.<name>]` (not both), or
+as top-level keys in `pqflow.toml` for every model that doesn't set its own. Settings left unset
+anywhere keep DataFusion's defaults, and a view can't set them (it ignores the top-level ones).
+
+```sql
+-- pqflow: compression=zstd(6)
+-- pqflow: max_row_group_size=100000
+-- pqflow: bloom_filter_columns=["customer_id"]
+-- pqflow: statistics=chunk
+SELECT ...
+```
+
+```toml
+compression = "snappy"           # top level: every model without its own
+[models.customer_revenue]
+bloom_filter_columns = ["customer_id"]
+```
+
+A bloom column must be a column of the output and not a `partition_by` column, or the run
+fails naming the model; a top-level `bloom_filter_columns` therefore applies to every model,
+and a model without that column needs its own list. Changing a setting reruns the model, but
+only files written from then on use it: an incremental append keeps its older files as they
+are, and a `lookback` or `refresh` partition changes only when its rows do (`--full-refresh`
+rebuilds a `lookback` model).
 
 Metrics for `pqflow metric` go in `[metrics.<name>]`. A name uses letters, digits, `_` and `-`.
 A bad entry fails every command that loads the project.

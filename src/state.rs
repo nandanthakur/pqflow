@@ -6,6 +6,7 @@ use crate::config::Config;
 use crate::dag::{Dag, Model};
 use crate::location::Location;
 use crate::runner::model_output;
+use crate::settings::ParquetWrite;
 use crate::watch::{record, Snapshot};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -182,6 +183,10 @@ fn fingerprint(model: &Model) -> String {
         &model.target_rows_per_file,
     );
     format!("{definition:?}").hash(&mut hasher);
+    // Only when set, so models without these keep their fingerprint.
+    if model.parquet != ParquetWrite::default() {
+        format!("{:?}", model.parquet).hash(&mut hasher);
+    }
     format!("{:016x}", hasher.finish())
 }
 

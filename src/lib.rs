@@ -22,7 +22,10 @@ use std::path::Path;
 /// Load pqflow.toml and build the model DAG with its settings applied.
 pub fn load_project(project: &Path) -> Result<(config::Config, dag::Dag)> {
     let cfg = config::Config::load(project)?;
-    let dag = dag::Dag::load(project, &cfg.source_names())?.with_settings(&cfg.models.settings)?;
+    let defaults = settings::ParquetWrite::of_config(&cfg)?;
+    let dag = dag::Dag::load(project, &cfg.source_names())?
+        .with_settings(&cfg.models.settings)?
+        .with_parquet_defaults(&defaults);
     metrics::validate(&cfg, &dag)?;
     Ok((cfg, dag))
 }

@@ -28,6 +28,15 @@ pub struct Config {
     /// How many replaced outputs each model keeps; a model's own setting wins.
     #[serde(default, deserialize_with = "default_keep_snapshots")]
     pub keep_snapshots: u32,
+    /// Parquet write defaults for every model that doesn't set its own.
+    #[serde(default)]
+    pub compression: Option<String>,
+    #[serde(default, deserialize_with = "positive_row_group")]
+    pub max_row_group_size: Option<usize>,
+    #[serde(default)]
+    pub bloom_filter_columns: Option<Vec<String>>,
+    #[serde(default)]
+    pub statistics: Option<String>,
 }
 
 /// A `[sources]` entry: a path, and how old its newest file may be.
@@ -261,6 +270,18 @@ pub struct ModelSettings {
     /// Replaced outputs to keep under `.snapshots/`; 0 keeps none.
     #[serde(default, deserialize_with = "snapshot_count")]
     pub keep_snapshots: Option<u32>,
+    /// Parquet codec such as `zstd(6)`; validated in `settings`.
+    #[serde(default)]
+    pub compression: Option<String>,
+    /// Most rows in one Parquet row group.
+    #[serde(default, deserialize_with = "positive_row_group")]
+    pub max_row_group_size: Option<usize>,
+    /// Columns that get a bloom filter; validated in `settings`.
+    #[serde(default)]
+    pub bloom_filter_columns: Option<Vec<String>>,
+    /// `none`, `chunk` or `page`; validated in `settings`.
+    #[serde(default)]
+    pub statistics: Option<String>,
 }
 
 /// One `refresh` tier as written: partitions up to `within` days old are
@@ -277,6 +298,24 @@ fn positive_rows<'de, D: Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Er
     let invalid = |got: &dyn std::fmt::Display| {
         D::Error::custom(format!(
             "target_rows_per_file must be a positive whole number, got {got}"
+        ))
+    };
+    Option::<i64>::deserialize(d)
+        .map_err(|e| invalid(&e))?
+        .map(|n| {
+            usize::try_from(n)
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| invalid(&n))
+        })
+        .transpose()
+}
+
+/// A whole number above zero, for `max_row_group_size`.
+fn positive_row_group<'de, D: Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Error> {
+    let invalid = |got: &dyn std::fmt::Display| {
+        D::Error::custom(format!(
+            "max_row_group_size must be a positive whole number, got {got}"
         ))
     };
     Option::<i64>::deserialize(d)

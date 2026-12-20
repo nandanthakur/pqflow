@@ -277,6 +277,7 @@ async fn write_model(
         .await
         .with_context(|| format!("planning model '{name}'"))?;
     check_columns(model, &df)?;
+    check_bloom_columns(model, &df)?;
 
     let incremental = matches!(model.materialization, Materialization::Incremental { .. });
     let has_output = incremental && has_data(ctx, out).await?;
@@ -372,7 +373,12 @@ const CHUNK_COLUMN: &str = "__pqflow_chunk";
 /// rows per pass, because DataFusion has no per-file row cap for partitioned
 /// writes. Each pass adds its own files to `staging`.
 pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Location) -> Result<u64> {
+    check_bloom_columns(model, &df)?;
     let url = output_url(model, staging);
+    let session = df.clone().into_parts().0;
+    let parquet = model
+        .parquet
+        .options(&session.default_table_options().parquet);
     let options = || {
         if model.partition_by.is_empty() {
             DataFrameWriteOptions::new().with_single_file_output(!model.writes_directory())
@@ -382,7 +388,8 @@ pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Locatio
     };
     let Some(target) = model.target_rows_per_file else {
         return Ok(written_rows(
-            &df.write_parquet(&url, options(), None).await?,
+            &df.write_parquet(&url, options(), Some(parquet.clone()))
+                .await?,
         ));
     };
     // `with_column` would replace a model column of this name, and it would
@@ -420,7 +427,9 @@ pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Locatio
         if model.partition_by.is_empty() {
             let file = format!("{url}empty.parquet");
             let single = DataFrameWriteOptions::new().with_single_file_output(true);
-            return Ok(written_rows(&df.write_parquet(&file, single, None).await?));
+            return Ok(written_rows(
+                &df.write_parquet(&file, single, Some(parquet)).await?,
+            ));
         }
         return Ok(0);
     };
@@ -435,7 +444,11 @@ pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Locatio
         } else {
             pass
         };
-        rows += written_rows(&pass.write_parquet(&url, options(), None).await?);
+        rows += written_rows(
+            &pass
+                .write_parquet(&url, options(), Some(parquet.clone()))
+                .await?,
+        );
     }
     Ok(rows)
 }
@@ -459,6 +472,29 @@ fn date_setting(model: &Model) -> Option<&'static str> {
         (None, Some(_)) => Some("refresh"),
         (None, None) => None,
     }
+}
+
+/// Bloom filter columns must be columns of the output, so not a partition column.
+fn check_bloom_columns(model: &Model, df: &DataFrame) -> Result<()> {
+    let Some(columns) = &model.parquet.bloom_filter_columns else {
+        return Ok(());
+    };
+    for c in columns {
+        if model.partition_by.contains(c) {
+            bail!(
+                "model '{}' sets bloom_filter_columns '{c}', which is a partition_by column and \
+                 is not written to the files",
+                model.name
+            );
+        }
+        if df.schema().field_with_unqualified_name(c).is_err() {
+            bail!(
+                "model '{}' sets bloom_filter_columns '{c}', which is not one of its columns",
+                model.name
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Partition and watermark columns must be among the model's columns.
