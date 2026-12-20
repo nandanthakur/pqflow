@@ -534,8 +534,9 @@ impl Config {
         let mut table: toml::Table =
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         expand_table(&mut table, &lookup).with_context(|| format!("parsing {}", path.display()))?;
-        let cfg: Self = toml::Value::Table(table)
-            .try_into()
+        // Through text, not `Value::try_into`, which would turn a TOML date in
+        // `[vars]` into a string and hide the error `vars` reports for it.
+        let cfg: Self = toml::from_str(&toml::to_string(&table)?)
             .with_context(|| format!("parsing {}", path.display()))?;
         if cfg.has_legacy_order() {
             eprintln!(
