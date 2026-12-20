@@ -1,7 +1,9 @@
-use anyhow::{Context, Result};
+use crate::expand::expand;
+use anyhow::{bail, Context, Result};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::env::VarError;
 use std::path::Path;
 use std::time::Duration;
 
@@ -512,11 +514,34 @@ fn default_output_dir() -> String {
 
 impl Config {
     pub fn load(project: &Path) -> Result<Self> {
+        Self::load_with(project, |name| match std::env::var(name) {
+            Ok(value) => Ok(Some(value)),
+            Err(VarError::NotPresent) => Ok(None),
+            Err(e) => Err(e),
+        })
+    }
+
+    /// `load` with the variable lookup injected. `${NAME}` and `${NAME:-default}`
+    /// are expanded in `output_dir`, the source paths and the `memory_limit`s,
+    /// after parsing, so a value can't change the TOML around it.
+    pub fn load_with(
+        project: &Path,
+        lookup: impl Fn(&str) -> Result<Option<String>, VarError>,
+    ) -> Result<Self> {
         let path = project.join("pqflow.toml");
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
-        let cfg: Self =
+        let mut table: toml::Table =
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        expand_table(&mut table, &lookup).with_context(|| format!("parsing {}", path.display()))?;
+        // Through text, not `Value::try_into`, which would turn a TOML date in
+        // `[vars]` into a string and hide the error `vars` reports for it.
+        // The text is regenerated, so its line numbers mean nothing: keep the message only.
+        let expanded =
+            toml::to_string(&table).with_context(|| format!("parsing {}", path.display()))?;
+        let cfg: Self = toml::from_str(&expanded)
+            .map_err(|e| anyhow::anyhow!("{}", e.message()))
+            .with_context(|| format!("parsing {}", path.display()))?;
         if cfg.has_legacy_order() {
             eprintln!(
                 "warning: {}: [models].order is ignored; run order is now inferred from each \
@@ -534,4 +559,55 @@ impl Config {
     pub fn source_names(&self) -> BTreeSet<String> {
         self.sources.keys().cloned().collect()
     }
+}
+
+/// Expands `value` if it is a string; `label` names it in errors.
+fn expand_value(
+    value: &mut toml::Value,
+    label: &str,
+    must_not_be_empty: bool,
+    lookup: &impl Fn(&str) -> Result<Option<String>, VarError>,
+) -> Result<()> {
+    if let toml::Value::String(text) = value {
+        let expanded = expand(label, text, lookup)?;
+        if must_not_be_empty && expanded.is_empty() {
+            bail!("{label} is empty after expanding variables");
+        }
+        *text = expanded;
+    }
+    Ok(())
+}
+
+fn expand_table(
+    table: &mut toml::Table,
+    lookup: &impl Fn(&str) -> Result<Option<String>, VarError>,
+) -> Result<()> {
+    if let Some(value) = table.get_mut("output_dir") {
+        expand_value(value, "output_dir", true, lookup)?;
+    }
+    if let Some(value) = table.get_mut("memory_limit") {
+        expand_value(value, "memory_limit", false, lookup)?;
+    }
+    if let Some(toml::Value::Table(sources)) = table.get_mut("sources") {
+        for (name, value) in sources.iter_mut() {
+            let label = format!("source '{name}' path");
+            match value {
+                toml::Value::Table(source) => {
+                    if let Some(path) = source.get_mut("path") {
+                        expand_value(path, &label, true, lookup)?;
+                    }
+                }
+                other => expand_value(other, &label, true, lookup)?,
+            }
+        }
+    }
+    if let Some(toml::Value::Table(models)) = table.get_mut("models") {
+        for (name, value) in models.iter_mut() {
+            if let Some(limit) = value.as_table_mut().and_then(|m| m.get_mut("memory_limit")) {
+                let label = format!("model '{name}' memory_limit");
+                expand_value(limit, &label, false, lookup)?;
+            }
+        }
+    }
+    Ok(())
 }

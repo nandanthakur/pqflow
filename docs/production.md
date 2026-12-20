@@ -112,18 +112,19 @@ committed to the repository, or a read-only role on staging storage.
 
 ## 5. Separate dev, staging and prod
 
-`pqflow.toml` has no environment-variable expansion and no profiles, so one file can't point
-at different buckets per environment. Until it can:
+Keep one `pqflow.toml` and supply what differs per environment as environment variables:
+`output_dir`, each source path, and `memory_limit` accept `${NAME}` and `${NAME:-default}`
+(see the README's Configuration section). Unset variables without a default fail the run
+before anything is written.
 
-- **Dev** uses a local copy: `pqflow gen-data` or a sample of real data under `data/`, and
-  a local `output_dir`. Every feature works locally, including snapshots and skipping.
-- **Staging and prod** each get a complete `pqflow.toml` (for example `envs/staging.toml`
-  and `envs/prod.toml`) that differs only in `[sources]` paths, `output_dir` and limits. The
-  image build copies the right one into place, so each environment's image is built and
-  tested from the same commit.
-- **Keep the tests, unit tests and metrics identical across the files.** A diff between
-  them should show only paths and limits; review that diff in every pull request that
-  touches one of them.
+- **Dev** uses the defaults: `output_dir = "${PQFLOW_OUTPUT_DIR:-target/pqflow}"`, and a local
+  copy under `data/` from `pqflow gen-data` or a sample of real data. Every feature works
+  locally, including snapshots and skipping.
+- **Staging and prod** set the variables in the job definition, for example
+  `PQFLOW_OUTPUT_DIR=s3://staging-bucket/pqflow` and a source path variable such as
+  `PQFLOW_SOURCE_ROOT`, used as `orders = "${PQFLOW_SOURCE_ROOT}/orders/"`. The same image,
+  built from the same commit, runs in every environment.
+- **The tests, unit tests and metrics are the same everywhere**, because there is one file.
 
 Never point a dev or staging `output_dir` at production storage. pqflow refuses an output
 that overlaps a source, but it can't know that two different prefixes belong to the same
@@ -278,7 +279,7 @@ to rebuild it, or, if the change only adds columns, set
 - [ ] Each model's materialization chosen from the table in section 2
 - [ ] A unit test for every rule a model encodes, run on every pull request
 - [ ] `not_null` + `unique` on every key; `freshness` on every source
-- [ ] One `pqflow.toml` per environment, differing only in paths and limits
+- [ ] One `pqflow.toml`, with per-environment paths and limits supplied as environment variables
 - [ ] Your own image, `FROM` a pinned pqflow version, tagged with the commit SHA
 - [ ] `pqflow run && pqflow test` on a schedule that can't overlap, with an alert on failure
 - [ ] Local or remote `output_dir` chosen knowing what each gives up; versioning on a remote output bucket

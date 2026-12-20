@@ -6,6 +6,7 @@ pub mod compact;
 pub mod compile;
 pub mod config;
 pub mod dag;
+pub mod expand;
 pub mod gen;
 pub mod lineage;
 pub mod location;
