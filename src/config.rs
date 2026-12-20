@@ -537,7 +537,9 @@ impl Config {
         // Through text, not `Value::try_into`, which would turn a TOML date in
         // `[vars]` into a string and hide the error `vars` reports for it.
         // The text is regenerated, so its line numbers mean nothing: keep the message only.
-        let cfg: Self = toml::from_str(&toml::to_string(&table)?)
+        let expanded =
+            toml::to_string(&table).with_context(|| format!("parsing {}", path.display()))?;
+        let cfg: Self = toml::from_str(&expanded)
             .map_err(|e| anyhow::anyhow!("{}", e.message()))
             .with_context(|| format!("parsing {}", path.display()))?;
         if cfg.has_legacy_order() {
