@@ -18,6 +18,11 @@ pub fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
         if !valid_name {
             bail!("metric '{name}' has an invalid name: use only letters, digits, '_' and '-'");
         }
+        for text in [&metric.table, &metric.expression].into_iter().flatten() {
+            if text.contains('$') {
+                bail!("metric '{name}' contains '$': metric definitions do not take variables");
+            }
+        }
         let table = metric.table.as_deref().unwrap_or("");
         if table.trim().is_empty() {
             bail!("metric '{name}' has no table");
@@ -90,5 +95,8 @@ pub fn sql(name: &str, metric: &Metric, by: &[String]) -> Result<String> {
 pub async fn run(project: &Path, cfg: &Config, dag: &Dag, name: &str, by: &[String]) -> Result<()> {
     let metric = lookup(cfg, name)?;
     let query = sql(name, metric, by)?;
+    if let Some(model) = metric.table.as_deref().and_then(|t| dag.get(t)) {
+        crate::vars::check(dag, model)?;
+    }
     runner::query(project, cfg, dag, &query).await
 }

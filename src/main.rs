@@ -1,7 +1,8 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use pqflow::{
-    catalog, checks, compact, compile, dag::Selector, gen, load_project, metrics, runner, snapshot,
+    catalog, checks, compact, compile, dag::Selector, gen, load_project, load_project_with,
+    metrics, runner, snapshot, vars,
 };
 use std::path::PathBuf;
 
@@ -53,6 +54,9 @@ enum Cmd {
         /// pqflow.toml, a model or a local source changes
         #[arg(short, long, conflicts_with_all = ["select", "full_refresh", "explain", "full", "include_frozen"])]
         watch: bool,
+        /// Set a model variable `$key`, repeatable; typed by its `[vars]` default
+        #[arg(long = "vars", value_name = "KEY=VALUE")]
+        vars: Vec<String>,
     },
     /// Run an ad-hoc SQL query against sources + built models and print the result
     Query {
@@ -60,6 +64,9 @@ enum Cmd {
         /// Read each model from its snapshot of this run id where it has one
         #[arg(long, value_name = "RUN_ID")]
         as_of: Option<String>,
+        /// Set a model variable `$key`, repeatable; typed by its `[vars]` default
+        #[arg(long = "vars", value_name = "KEY=VALUE")]
+        vars: Vec<String>,
     },
     /// Restore the newest snapshot of MODEL as its output (see `keep_snapshots`)
     Rollback { model: String },
@@ -79,12 +86,19 @@ enum Cmd {
     Compile {
         #[arg(long)]
         substrait: bool,
+        /// Set a model variable `$key`, repeatable; typed by its `[vars]` default
+        #[arg(long = "vars", value_name = "KEY=VALUE")]
+        vars: Vec<String>,
     },
     /// Rewrite directory outputs (partitioned or incremental) into fewer files;
     /// all of them, or just MODEL
     Compact { model: Option<String> },
     /// Run the column checks in [tests.<table>] against built models and sources
-    Test,
+    Test {
+        /// Set a model variable `$key`, repeatable; typed by its `[vars]` default
+        #[arg(long = "vars", value_name = "KEY=VALUE")]
+        vars: Vec<String>,
+    },
 }
 
 #[tokio::main]
@@ -101,12 +115,21 @@ async fn main() -> Result<()> {
             include_frozen,
             jobs,
             watch,
+            vars,
         } => {
             let jobs = jobs.map_or(0, usize::from);
             if watch {
-                return pqflow::watch::watch(project, jobs).await;
+                // A broken pqflow.toml is tolerated at start, bad `--vars` are not.
+                if let Ok(cfg) = pqflow::config::Config::load(project) {
+                    vars::resolve(&vars::from_config(&cfg.vars)?, &vars)?;
+                }
+                if let Ok((_, dag)) = load_project_with(project, &vars) {
+                    vars::warn_unused(&vars, &dag, None);
+                }
+                return pqflow::watch::watch_with(project, jobs, &vars).await;
             }
-            let (cfg, dag) = load_project(project)?;
+            let (cfg, dag) = load_project_with(project, &vars)?;
+            vars::warn_unused(&vars, &dag, None);
             let selected = select.map(|s| dag.select(&s)).transpose()?;
             let options = runner::RunOptions {
                 selected: selected.as_ref(),
@@ -121,8 +144,9 @@ async fn main() -> Result<()> {
             runner::run_with(project, &cfg, &dag, &options).await?;
             Ok(())
         }
-        Cmd::Query { sql, as_of } => {
-            let (cfg, dag) = load_project(project)?;
+        Cmd::Query { sql, as_of, vars } => {
+            let (cfg, dag) = load_project_with(project, &vars)?;
+            vars::warn_unused(&vars, &dag, Some(&sql));
             match as_of {
                 Some(run_id) => snapshot::query_as_of(project, &cfg, &dag, &run_id, &sql).await,
                 None => runner::query(project, &cfg, &dag, &sql).await,
@@ -148,8 +172,10 @@ async fn main() -> Result<()> {
             println!("{}", catalog::to_json(&catalog)?);
             Ok(())
         }
-        Cmd::Compile { substrait } => {
-            let report = compile::compile(project, substrait).await?;
+        Cmd::Compile { substrait, vars } => {
+            let (_, dag) = load_project_with(project, &vars)?;
+            vars::warn_unused(&vars, &dag, None);
+            let report = compile::compile_with(project, substrait, &vars).await?;
             print!("{}", report.text);
             if report.failed > 0 {
                 bail!("{} of {} models failed", report.failed, report.total);
@@ -161,8 +187,9 @@ async fn main() -> Result<()> {
             compact::compact(project, &cfg, &dag, model.as_deref()).await?;
             Ok(())
         }
-        Cmd::Test => {
-            let (cfg, dag) = load_project(project)?;
+        Cmd::Test { vars } => {
+            let (cfg, dag) = load_project_with(project, &vars)?;
+            vars::warn_unused(&vars, &dag, None);
             let fresh = checks::run_freshness(project, &cfg, std::time::SystemTime::now()).await?;
             let outcomes = checks::run(project, &cfg, &dag).await?;
             print!("{}", checks::full_report(&fresh, &outcomes));
