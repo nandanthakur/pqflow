@@ -1,4 +1,4 @@
-# pqflow
+# <img src="docs/logo.svg" alt="pqflow" width="320">
 
 **Turn Parquet files into clean, tested Parquet tables with nothing but SQL.**
 
@@ -1125,7 +1125,7 @@ source instead. fake-gcs-server runs from the `tustvold/fake-gcs-server` fork, t
 `.github/workflows/remote-tests.yml`.
 
 `CLAUDE.md` describes the code layout, conventions and roadmap. The diagram at the top
-is `docs/workflow.svg`; edit it as text.
+is `docs/workflow.svg`, and the logo is `docs/logo.svg` (mark only: `docs/logo-mark.svg`); edit them as text.
 
 ## License
 
