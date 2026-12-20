@@ -1,0 +1,103 @@
+# A production-shaped pqflow project. See docs/production.md for the reasons
+# behind each choice here.
+#
+# For a real deployment, point [sources] and output_dir at s3://, gs:// or az://
+# and give the container a cloud identity; never put keys in this file.
+
+output_dir = "target/pqflow"
+
+# Below the container's memory, so a runaway model spills or fails by name
+# instead of being killed by the OOM killer.
+memory_limit = "2GB"
+
+# Keep the last 2 outputs of every table that is replaced whole, for
+# `pqflow rollback <model>` and `pqflow query --as-of <run-id>`. Local output_dir only.
+keep_snapshots = 2
+
+# Parquet defaults for every model that doesn't set its own.
+compression = "zstd(3)"
+
+[sources]
+orders    = { path = "data/orders.parquet",    freshness = "24h" }
+customers = { path = "data/customers.parquet", freshness = "7 days" }
+
+[vars]
+# The earliest order date the warehouse keeps. A string, compared with a DATE.
+start_date = "2026-01-01"
+
+# ---------------------------------------------------------------------------
+# Data tests: run after every `pqflow run`. Test the sources too, so bad raw
+# data fails loudly at the edge instead of quietly in a mart.
+
+[tests.orders]
+order_id    = ["not_null", "unique"]
+customer_id = ["not_null"]
+
+[tests.customers]
+customer_id = ["not_null", "unique"]
+country     = ["not_null", { accepted_values = ["SE", "NO", "DK", "FI"] }]
+
+[tests.fct_orders]
+order_id = ["not_null", "unique"]
+country  = ["not_null"]
+status   = ["not_null", { accepted_values = ["complete", "pending"] }]
+
+[tests.mart_customer_revenue]
+customer_id = ["not_null", "unique"]
+
+[tests.mart_daily_revenue]
+order_date = ["not_null"]
+country    = ["not_null", { accepted_values = ["SE", "NO", "DK", "FI"] }]
+
+# ---------------------------------------------------------------------------
+# Unit tests: run on every pull request (`pqflow test --unit`). They need no
+# data files, so CI can run them without access to production storage.
+
+[unit_tests.stg_orders_drops_cancelled_and_lowercases]
+model = "stg_orders"
+given.orders = [
+  { order_id = 1, customer_id = 10, order_ts = "2026-03-05", amount = 12.5, status = "COMPLETE" },
+  { order_id = 2, customer_id = 11, order_ts = "2026-03-06", amount = 7.0, status = "CANCELLED" },
+  { order_id = 3, customer_id = 10, order_ts = "2026-03-07", amount = 3.0, status = "PENDING" },
+]
+expect = [
+  { order_id = 1, customer_id = 10, order_ts = "2026-03-05", order_date = 2026-03-05, amount = 12.5, status = "complete" },
+  { order_id = 3, customer_id = 10, order_ts = "2026-03-07", order_date = 2026-03-07, amount = 3.0, status = "pending" },
+]
+
+[unit_tests.fct_orders_respects_start_date]
+model = "fct_orders"
+given.stg_orders = [
+  { order_id = 1, customer_id = 10, order_ts = "2025-12-31", order_date = 2025-12-31, amount = 5.0, status = "complete" },
+  { order_id = 2, customer_id = 10, order_ts = "2026-01-02", order_date = 2026-01-02, amount = 8.0, status = "complete" },
+]
+given.stg_customers = [
+  { customer_id = 10, name = "customer_10", country = "SE" },
+]
+expect = [
+  { order_id = 2, customer_id = 10, country = "SE", order_ts = "2026-01-02", order_date = 2026-01-02, amount = 8.0, status = "complete" },
+]
+
+[unit_tests.mart_customer_revenue_counts_completed_only]
+model = "mart_customer_revenue"
+given.fct_orders = [
+  { order_id = 1, customer_id = 10, country = "SE", order_ts = "2026-03-05", order_date = 2026-03-05, amount = 12.5, status = "complete" },
+  { order_id = 2, customer_id = 10, country = "SE", order_ts = "2026-03-09", order_date = 2026-03-09, amount = 7.5, status = "complete" },
+  { order_id = 3, customer_id = 10, country = "SE", order_ts = "2026-03-10", order_date = 2026-03-10, amount = 99.0, status = "pending" },
+]
+expect = [
+  { customer_id = 10, country = "SE", order_count = 2, revenue = 20.0, first_order_date = 2026-03-05, last_order_date = 2026-03-09 },
+]
+
+# ---------------------------------------------------------------------------
+# Metrics: one definition of "revenue" for everyone (`pqflow metric revenue --by country`).
+
+[metrics.revenue]
+table      = "mart_daily_revenue"
+expression = "SUM(revenue)"
+dimensions = ["country", "order_date"]
+
+[metrics.completed_orders]
+table      = "mart_daily_revenue"
+expression = "SUM(order_count)"
+dimensions = ["country", "order_date"]

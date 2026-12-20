@@ -1,2 +1,4 @@
 /target
 /data/*.parquet
+/examples/*/target
+/examples/*/data

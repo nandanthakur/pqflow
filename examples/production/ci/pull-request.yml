@@ -1,0 +1,32 @@
+# Copy to .github/workflows/ in your project's repository.
+#
+# Checks every pull request without touching production storage: unit tests run
+# on rows written in pqflow.toml, so they need no data files and no credentials.
+name: pqflow
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+env:
+  # Same version as the Dockerfile's FROM line.
+  PQFLOW_IMAGE: ghcr.io/nandanthakur/pqflow:v0.1.0
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit tests
+        run: docker run --rm -v "$PWD:/project" -w /project "$PQFLOW_IMAGE" test --unit
+
+  image:
+    runs-on: ubuntu-latest
+    needs: unit-tests
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the project image
+        run: docker build -t my-pipeline:${{ github.sha }} .
+      # On main, push it to your registry tagged with the commit SHA, and point
+      # the scheduled job at that tag.

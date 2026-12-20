@@ -1,0 +1,287 @@
+# Running pqflow in production
+
+The [README](../README.md) explains each feature. This guide puts them in order: how to lay
+out a project, test it, ship it, run it on a schedule, and recover when something goes
+wrong. [`examples/production/`](../examples/production/) follows every recommendation here
+and runs in pqflow's own test suite, so copy it to start a new project.
+
+Each section gives a recommendation, then the reason for it. Links go to the README's
+reference sections for the details.
+
+## Contents
+
+1. [Lay out the project in layers](#1-lay-out-the-project-in-layers)
+2. [Choose a materialization](#2-choose-a-materialization)
+3. [Test in two layers](#3-test-in-two-layers)
+4. [Check every pull request](#4-check-every-pull-request)
+5. [Separate dev, staging and prod](#5-separate-dev-staging-and-prod)
+6. [Ship one image per change](#6-ship-one-image-per-change)
+7. [Run it on a schedule](#7-run-it-on-a-schedule)
+8. [Choose local or remote outputs](#8-choose-local-or-remote-outputs)
+9. [Backfill and reprocess](#9-backfill-and-reprocess)
+10. [Size and tune](#10-size-and-tune)
+11. [Secure it](#11-secure-it)
+12. [Runbooks](#12-runbooks)
+13. [Upgrade pqflow](#13-upgrade-pqflow)
+14. [Checklist](#checklist)
+
+## 1. Lay out the project in layers
+
+Name every model after its layer:
+
+| Layer | Prefix | Reads | Usually |
+|-------|--------|-------|---------|
+| Staging | `stg_` | one source | a view that renames, casts and filters |
+| Intermediate | `int_` | staging and other intermediate models | a view, or a table when several models read it |
+| Facts | `fct_` | staging and intermediate models | a table or an incremental model |
+| Marts | `mart_` | facts | a table: what people, dashboards and `pqflow metric` read |
+
+- **One staging model per source.** Casting, renaming and dropping bad rows happen once, so
+  no model downstream repeats them or forgets one.
+- **Marts never read sources directly.** When a source changes shape, only its staging model
+  changes.
+- **The prefix sorts the files.** `pqflow dag` and `models/` then read in layer order.
+
+pqflow finds the run order from each model's SQL, so the prefixes are a convention for
+people, not something pqflow checks.
+
+## 2. Choose a materialization
+
+| The model's data… | Use | Why |
+|-------------------|-----|-----|
+| is cheap to compute and read by one or two models | `materialized = "view"` | nothing written; always current |
+| is small, or must be recomputed in full each time | a table (the default) | simplest; skipped when nothing changed |
+| only ever grows (events, logs) | `incremental` with `updated_at` | appends new rows only |
+| gets late corrections within a few days | `incremental` + `partition_by` a date + `lookback = "3 days"` | rewrites the recent partitions that changed |
+| is long history with rare old corrections | `incremental` + `partition_by` a date + `refresh` tiers | checks recent days every run, older ones less often, freezes the oldest |
+
+Things to know before you choose:
+
+- **A view is recomputed on every read**: by every model, test and query that reads it. Make
+  it a table once several models read it or it is expensive.
+- **A plain incremental model never updates a row in place.** A changed row with a newer
+  `updated_at` is appended again. Use `lookback` or `refresh` when rows change after they
+  are first written ([incremental models](../README.md#incremental-models)).
+- **A `refresh` model is never skipped**, because its partitions come due as time passes.
+  So every model downstream of it rebuilds on every run, even when the refresh rewrote
+  nothing. Put `refresh` on the fact tables that need it, and keep what reads them cheap.
+- **Every write is Parquet.** Set `sort_by` to the columns queries filter or join on most,
+  and `bloom_filter_columns` to high-cardinality lookup keys
+  ([sorted outputs](../README.md#sorted-outputs-sort_by),
+  [Parquet write options](../README.md#parquet-write-options)).
+
+## 3. Test in two layers
+
+| Layer | What | When | Needs |
+|-------|------|------|-------|
+| Unit tests (`[unit_tests.<name>]`) | a model's logic on rows you write | every pull request | nothing: no data files, no credentials |
+| Data tests (`[tests.<table>]`, source `freshness`) | the real data | after every scheduled run | the built outputs and the sources |
+
+**Unit tests** catch logic changes: a filter dropped, a join key changed, a status renamed.
+Write one for each rule a model encodes, with a row that the rule keeps and a row it drops.
+`given.<table>` takes the rows of each table the model reads, including other models, so a
+mart can be tested without building the fact table under it
+([unit tests](../README.md#unit-tests)).
+
+**Data tests** catch bad data: a duplicate key, a NULL where there must be none, a new
+country code, a source that stopped arriving.
+
+- Test the **sources** as well as the models, so bad raw data fails at the edge instead of
+  quietly inside a mart.
+- Give every source a `freshness` limit a little longer than its delivery interval. It
+  checks the newest file's modification time, and needs no run.
+- Every primary key gets `["not_null", "unique"]`.
+- `unique` and `accepted_values` ignore NULLs, so pair them with `not_null`.
+- `accepted_values` compares as text: a numeric column uses `["1", "2"]`.
+
+`pqflow test` runs the unit tests, the freshness checks and the column checks, and exits
+non-zero when any of them fails ([data tests](../README.md#data-tests)).
+
+## 4. Check every pull request
+
+Run `pqflow test --unit` on every pull request. It reads no data and needs no credentials,
+so it is safe to run on code from any branch.
+[`examples/production/ci/pull-request.yml`](../examples/production/ci/pull-request.yml)
+is a GitHub Actions workflow to copy: unit tests in the pinned pqflow image, then the
+project image.
+
+`pqflow compile` plans every model without running it, which catches SQL errors and type
+mismatches that unit tests don't cover. It needs to read the sources' schemas, so it fails
+without data files. Run it in CI only if CI can read a small copy of the sources: a fixture
+committed to the repository, or a read-only role on staging storage.
+
+## 5. Separate dev, staging and prod
+
+`pqflow.toml` has no environment-variable expansion and no profiles, so one file can't point
+at different buckets per environment. Until it can:
+
+- **Dev** uses a local copy: `pqflow gen-data` or a sample of real data under `data/`, and
+  a local `output_dir`. Every feature works locally, including snapshots and skipping.
+- **Staging and prod** each get a complete `pqflow.toml` (for example `envs/staging.toml`
+  and `envs/prod.toml`) that differs only in `[sources]` paths, `output_dir` and limits. The
+  image build copies the right one into place, so each environment's image is built and
+  tested from the same commit.
+- **Keep the tests, unit tests and metrics identical across the files.** A diff between
+  them should show only paths and limits; review that diff in every pull request that
+  touches one of them.
+
+Never point a dev or staging `output_dir` at production storage. pqflow refuses an output
+that overlaps a source, but it can't know that two different prefixes belong to the same
+production system.
+
+## 6. Ship one image per change
+
+Build your own image from the released pqflow image, with your models and config in it:
+[`examples/production/Dockerfile`](../examples/production/Dockerfile).
+
+- **Pin the pqflow version** (`FROM ghcr.io/nandanthakur/pqflow:v0.1.0`), never `latest`.
+  Upgrade it in its own pull request (see [Upgrade pqflow](#13-upgrade-pqflow)).
+- **Tag your image with the commit SHA** and deploy that tag. The image then says exactly
+  which models produced an output, and rolling back is deploying the previous tag.
+- The image runs as the non-root user `pqflow` (uid 10001). When you mount a local folder
+  into it on Linux, run it with `--user "$(id -u):$(id -g)"` so it can write there.
+
+## 7. Run it on a schedule
+
+pqflow is a batch job: it starts, builds the models, writes Parquet and exits. Run
+`pqflow run && pqflow test` on a schedule.
+
+- **Exit codes are the signal.** `run` exits non-zero when a model fails, and `test` when
+  any check fails. Alert on a failed job. Don't parse the output.
+- **Never let two runs overlap.** pqflow takes no lock, and `pqflow compact` must not run
+  next to `pqflow run`. Use `concurrencyPolicy: Forbid` on a Kubernetes CronJob, or a
+  schedule interval longer than the longest run.
+- **Run `test` after every `run`**, even when the run succeeded: a remote directory output
+  is not swapped atomically (see the next section), and the tests are what catch a
+  half-written one.
+- **Compact on its own schedule.** Incremental models add a file per run; run
+  `pqflow compact` weekly, in a slot where no run is scheduled.
+
+The [`deploy/`](../deploy/) folder has a Kubernetes CronJob with identity examples for EKS,
+AKS and GKE, and recipes for AWS ECS Fargate, Azure Container Apps Jobs and Google Cloud Run
+Jobs ([deploying](../README.md#deploying)).
+
+## 8. Choose local or remote outputs
+
+This is the most important choice in a deployment, because several features depend on run
+state, which pqflow keeps only in a local `output_dir`.
+
+| | Local `output_dir` (a disk or a mounted volume) | Remote `output_dir` (`s3://`, `gs://`, `az://`) |
+|---|---|---|
+| Skips unchanged models | yes | no: every model rebuilds on every run |
+| `refresh` remembers when each partition was refreshed | yes | no: every partition that isn't frozen is due on every run |
+| Snapshots, `rollback`, `query --as-of` | yes (`keep_snapshots`) | no: use the bucket's object versioning |
+| Replacing a directory output | an atomic rename | copy-then-delete: a crash can leave old and new files mixed |
+| Who can read the outputs | the machine with the disk | anything with access to the bucket |
+
+Models that read a **remote source** also always rebuild, whichever `output_dir` you use.
+
+- **Choose local** when the data fits on one machine and only that machine (or a volume it
+  shares) reads the outputs. Every feature works.
+- **Choose remote** when other systems (a warehouse, a notebook, a BI tool) read the
+  outputs. Then:
+  - keep runs cheap with incremental models, `lookback` or `refresh`, because nothing is
+    skipped;
+  - turn on object versioning for the output bucket, which is your rollback;
+  - run `pqflow test` after every run to catch a half-written directory output.
+
+## 9. Backfill and reprocess
+
+| You need to… | Run | What happens |
+|--------------|-----|--------------|
+| rebuild one model and what depends on it | `pqflow run --select model+ --full` | only those models, ignoring the run state |
+| restart incremental models after changing their SQL | `pqflow run --full-refresh` | each incremental model is rebuilt whole (a `refresh` model refreshes every partition that isn't frozen) |
+| reprocess a different date range | `pqflow run --vars start_date=2026-06-01` | an incremental model whose values changed is rebuilt whole (local `output_dir` only) |
+| … on a `refresh` model | add `--include-frozen` | without it, only partitions due under the tiers see the new value; frozen ones keep the old rows |
+| pick up corrections to old partitions of a `refresh` model | `pqflow run --include-frozen` | frozen partitions are compared and rewritten if they changed |
+
+- **Bound history with a variable.** A `$start_date` in the fact table's `WHERE`, with a
+  default in `[vars]`, turns a backfill into one `--vars` flag
+  ([variables](../README.md#variables)).
+- **Run a large backfill by hand, between scheduled runs**, so it can't overlap one.
+- **Variables are written to `.pqflow-state.toml` and printed in errors.** Never pass a
+  secret through `--vars`.
+
+## 10. Size and tune
+
+- **Set `memory_limit` below the container's memory**: `"3GB"` in a 4 GB container. A model
+  that outgrows it spills sorts and aggregates to disk, or fails with
+  `model '<name>' exceeded its memory_limit` and keeps its previous output, instead of the
+  whole job being killed. Give the one heavy model its own limit in `[models.<name>]`
+  ([memory limits](../README.md#memory-limits)).
+- **`-j N` caps how many models run at once.** Lower it if parallel models compete for
+  memory.
+- **Find the slow model** with `pqflow run --analyze`, which prints each model's executed
+  plan with rows, time and spill per operator.
+- **Keep `lookback` and `refresh` windows small.** The rows inside the window are held in
+  memory during the compare.
+- **Watch the file count.** `pqflow compact` merges small files; `target_rows_per_file` caps
+  file size on every write.
+- **Snapshots use disk.** `keep_snapshots = 2` keeps two extra copies of every table that is
+  replaced whole, and with a `refresh` model upstream those tables are replaced on every run.
+
+## 11. Secure it
+
+- **No keys in `pqflow.toml` or the image.** Give the container a workload identity: an IAM
+  role (ECS task role, EKS service account), a GKE or Cloud Run service account, or an Azure
+  managed identity. pqflow reads credentials only from the `AWS_*`, `GOOGLE_*` and `AZURE_*`
+  environment variables.
+- **Least privilege:** read-only on the source prefixes, read-write only on the `output_dir`
+  prefix. The pipeline should not be able to delete raw data even if misconfigured.
+- **Keep sources and outputs in separate prefixes or buckets.** pqflow refuses to start when
+  an output overlaps a source, and the IAM split makes it impossible rather than refused.
+- **Metric `expression`s are inserted into SQL as written.** Treat `pqflow.toml` as code:
+  review changes to it like changes to `models/`.
+- **The image is non-root** and runs under `tini`; keep it that way in your own image.
+
+## 12. Runbooks
+
+**A model failed.** Its previous output is still in place, because every write goes to a
+staging location first, and models downstream of it didn't run. Read the error, which names
+the model, fix the SQL or data, and run again. The models that succeeded are skipped next
+time (local `output_dir`).
+
+**A bad output was published.**
+- Local `output_dir` with `keep_snapshots`: `pqflow rollback <model>` restores the previous
+  output. Models downstream rebuild from it on the next run. Use
+  `pqflow query --as-of <run-id> "<sql>"` to compare runs first; every run prints its run id.
+- Remote `output_dir`: restore the previous object versions from the bucket, then run
+  `pqflow run --select <model>+ --full`.
+- Either way, deploy the previous image tag if a code change caused it.
+
+**A source is stale.** `pqflow test` fails its `freshness` check, naming the source and its
+age. Fix the delivery upstream. Don't widen the limit to make the alert go away.
+
+**A model ran out of memory.** The error names the model and its limit. Raise that model's
+`memory_limit` (and the container's memory), lower `-j`, or reduce what the model holds: a
+smaller `lookback` window, or an aggregation pushed into an upstream model.
+
+**An incremental append failed a schema check.** The SELECT's columns no longer match the
+existing output. Nothing was written. Either run `pqflow run --select <model> --full-refresh`
+to rebuild it, or, if the change only adds columns, set
+`on_schema_change = "append_new_columns"` ([adding columns](../README.md#adding-columns-on_schema_change)).
+
+**The state file is unreadable.** `pqflow run` stops before building anything. Run
+`pqflow run --full`, which rebuilds every model and writes a new state file.
+
+## 13. Upgrade pqflow
+
+1. In a pull request, change the version in your Dockerfile's `FROM` line (and in CI).
+2. Read the release notes for settings that joined the run-state fingerprint: those rebuild
+   every model once on the first run after the upgrade, so expect a longer run.
+3. Let CI run the unit tests, then run the new image against staging and its data tests
+   before prod.
+
+## Checklist
+
+- [ ] Models named by layer; one staging model per source
+- [ ] Each model's materialization chosen from the table in section 2
+- [ ] A unit test for every rule a model encodes, run on every pull request
+- [ ] `not_null` + `unique` on every key; `freshness` on every source
+- [ ] One `pqflow.toml` per environment, differing only in paths and limits
+- [ ] Your own image, `FROM` a pinned pqflow version, tagged with the commit SHA
+- [ ] `pqflow run && pqflow test` on a schedule that can't overlap, with an alert on failure
+- [ ] Local or remote `output_dir` chosen knowing what each gives up; versioning on a remote output bucket
+- [ ] `memory_limit` below the container's memory
+- [ ] A workload identity with read-only sources and read-write only on the output prefix; no keys in config
+- [ ] `pqflow compact` on its own schedule if there are incremental models

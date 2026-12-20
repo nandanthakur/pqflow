@@ -16,6 +16,7 @@ needs no database, warehouse, JVM or Python: one binary and your files.
 - [Features](#features)
 - [Configuration](#configuration)
 - [Deploying](#deploying)
+- [Running in production](docs/production.md): a guide by workflow, with [an example project](examples/production/)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
 
@@ -962,6 +963,10 @@ dimensions = ["country"]
 | `dimensions` | columns `--by` may group by, no repeats | none: only the ungrouped metric |
 
 ## Deploying
+For best practices across the whole workflow (project layout, testing, environments,
+scheduling, backfills and runbooks) read [Running pqflow in production](docs/production.md),
+and start from [`examples/production/`](examples/production/).
+
 pqflow is a batch job: it starts, builds the models, writes Parquet and exits. In
 production you run it on a schedule from a container image.
 
