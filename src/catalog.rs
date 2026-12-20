@@ -5,6 +5,7 @@
 use crate::checks::cases;
 use crate::config::{Check, Config};
 use crate::dag::{Dag, Model};
+use crate::lineage::{self, Boundaries, ColumnRef, Lineage};
 use crate::location::{register_object_stores, Location};
 use crate::runner::register_source;
 use crate::runner::{
@@ -12,6 +13,7 @@ use crate::runner::{
 };
 use crate::settings::{Every, Materialization};
 use crate::state::State;
+use crate::vars;
 use anyhow::{Context, Result};
 use datafusion::prelude::*;
 use serde::Serialize;
@@ -53,9 +55,18 @@ struct ModelEntry {
     settings: Settings,
     output: Option<String>,
     built: bool,
-    columns: Option<Vec<ColumnEntry>>,
+    columns: Option<Vec<ModelColumn>>,
     tests: Vec<TestEntry>,
     reason: Option<String>,
+}
+
+/// A model column; `lineage` is null (with a `lineage_reason`) when it can't be followed.
+#[derive(Serialize)]
+struct ModelColumn {
+    #[serde(flatten)]
+    column: ColumnEntry,
+    lineage: Option<Vec<ColumnRef>>,
+    lineage_reason: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -237,6 +248,103 @@ async fn register(
     (built, result)
 }
 
+/// Each model's lineage by column name, or why its SQL doesn't plan. Planned in
+/// its own context that never registers an output, so built and unbuilt models agree.
+type ModelLineage = Result<BTreeMap<String, Lineage>, String>;
+
+async fn plan_lineage(
+    cfg: &Config,
+    dag: &Dag,
+    locations: &BTreeMap<&String, Result<Location>>,
+    root: &Location,
+) -> Result<BTreeMap<String, ModelLineage>> {
+    let ctx = session()?;
+    register_object_stores(
+        &ctx,
+        locations
+            .values()
+            .filter_map(|l| l.as_ref().ok())
+            .chain([root]),
+    )?;
+    let mut known = Boundaries::new();
+    for (name, loc) in locations {
+        let Ok(loc) = loc else { continue };
+        let registered = async {
+            if !loc.exists(&ctx).await? {
+                return Ok(());
+            }
+            let single_file = loc.is_file(&ctx).await?;
+            register_source(&ctx, name, &cfg.sources[*name], &loc.url(), single_file).await?;
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        if registered.is_ok() {
+            if let Ok(cols) = table_columns(&ctx, name).await {
+                known.insert((*name).clone(), cols);
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    for model in dag.models() {
+        let planned = async {
+            let df = vars::bind(ctx.sql(&model.sql).await?, model)?;
+            let plan = df.logical_plan().clone();
+            ctx.register_table(model.name.as_str(), df.into_view())?;
+            Ok::<_, anyhow::Error>(plan)
+        }
+        .await;
+        out.insert(
+            model.name.clone(),
+            match planned {
+                Ok(plan) => match table_columns(&ctx, &model.name).await {
+                    Ok(cols) => {
+                        known.insert(model.name.clone(), cols);
+                        Ok(lineage::trace(&plan, &known).into_iter().collect())
+                    }
+                    Err(e) => Err(reason(&e)),
+                },
+                Err(e) => Err(reason(&e)),
+            },
+        );
+    }
+    Ok(out)
+}
+
+async fn table_columns(
+    ctx: &SessionContext,
+    name: &str,
+) -> Result<Vec<(String, datafusion::arrow::datatypes::DataType)>> {
+    let schema = ctx.table_provider(name).await?.schema();
+    Ok(schema
+        .fields()
+        .iter()
+        .map(|f| (f.name().clone(), f.data_type().clone()))
+        .collect())
+}
+
+fn model_columns(cols: Vec<ColumnEntry>, lineage: &ModelLineage) -> Vec<ModelColumn> {
+    cols.into_iter()
+        .map(|column| {
+            let found = match lineage {
+                Ok(by_name) => by_name
+                    .get(&column.name)
+                    .cloned()
+                    .unwrap_or_else(|| Err("not produced by the model's SQL".to_string())),
+                Err(e) => Err(format!("model SQL does not plan: {e}")),
+            };
+            let (lineage, lineage_reason) = match found {
+                Ok(set) => (Some(set.into_iter().collect()), None),
+                Err(r) => (None, Some(r)),
+            };
+            ModelColumn {
+                column,
+                lineage,
+                lineage_reason,
+            }
+        })
+        .collect()
+}
+
 pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog> {
     let root = output_root(project, cfg)?;
     let state = read_state(&root);
@@ -263,6 +371,7 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
         sources.push(source_entry(&ctx, cfg, name, loc).await);
     }
 
+    let lineage = plan_lineage(cfg, dag, &locations, &root).await?;
     let mut models = Vec::new();
     for model in dag.models() {
         let out = if model.has_output() {
@@ -272,7 +381,7 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
         };
         let (built, result) = register(&ctx, model, out.as_ref(), &state).await;
         let (columns, failure) = match result {
-            Ok(cols) => (Some(cols), None),
+            Ok(cols) => (Some(model_columns(cols, &lineage[&model.name])), None),
             Err(e) => (None, Some(reason(&e))),
         };
         let (materialized, updated_at) = match &model.materialization {
