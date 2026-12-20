@@ -10,9 +10,12 @@ use crate::vars;
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::array::{AsArray, RecordBatch};
 use datafusion::arrow::datatypes::{DataType, Date32Type, Int64Type, UInt64Type};
+use datafusion::common::config::TableParquetOptions;
 use datafusion::common::ScalarValue;
-use datafusion::dataframe::DataFrameWriteOptions;
+use datafusion::datasource::file_format::format_as_file_type;
 use datafusion::datasource::file_format::options::ArrowReadOptions;
+use datafusion::datasource::file_format::parquet::ParquetFormatFactory;
+use datafusion::datasource::MemTable;
 use datafusion::error::DataFusionError;
 use datafusion::execution::cache::cache_manager::CacheManagerConfig;
 use datafusion::execution::memory_pool::FairSpillPool;
@@ -20,12 +23,13 @@ use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::execution::SessionStateBuilder;
 use datafusion::functions_aggregate::expr_fn::{count, max};
 use datafusion::functions_aggregate::string_agg::string_agg_udaf;
-use datafusion::logical_expr::{ExprFunctionExt, SortExpr};
-use datafusion::physical_plan::displayable;
+use datafusion::logical_expr::{ExprFunctionExt, LogicalPlanBuilder, SortExpr};
+use datafusion::physical_plan::display::DisplayableExecutionPlan;
+use datafusion::physical_plan::{collect, collect_partitioned, displayable, ExecutionPlan};
 use datafusion::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::task::JoinSet;
 
@@ -262,6 +266,8 @@ struct RefreshRun {
     full_refresh: bool,
     /// When each partition (by date text) was last refreshed.
     last: BTreeMap<String, i64>,
+    /// Where the write path keeps the plans it executes, for `--analyze`.
+    plans: Plans,
     /// Variable values changed: an incremental model is rebuilt whole.
     restart: bool,
 }
@@ -312,6 +318,7 @@ async fn write_model(
     refresh: &RefreshRun,
     snapshots: &SnapshotRun,
 ) -> Result<Written> {
+    let plans = &refresh.plans;
     let name = &model.name;
     let staging = staging_output(root, name);
     // Left behind by a run that was interrupted.
@@ -335,7 +342,7 @@ async fn write_model(
     let append = has_output && !full_refresh;
     if let (true, Some(days)) = (append, model.lookback_days) {
         check_append_schema(ctx, model, out, &df).await?;
-        return rewrite_window(ctx, model, df, out, &staging, days).await;
+        return rewrite_window(ctx, model, df, out, &staging, days, plans).await;
     }
     let df = match &model.materialization {
         Materialization::Incremental { updated_at } if append => {
@@ -359,7 +366,7 @@ async fn write_model(
         }
     };
 
-    let rows = match write_staged(df, model, &staging).await {
+    let rows = match write_staged(df, model, &staging, plans, "write").await {
         Ok(rows) => rows,
         Err(e) => {
             let e = e.context(format!("writing model '{name}'"));
@@ -409,6 +416,79 @@ async fn write_model(
     })
 }
 
+/// The executed plans of one model's write, in execution order, each with
+/// its label; kept only when `--analyze` asks for them.
+pub(crate) type Blocks = Vec<(String, Arc<dyn ExecutionPlan>)>;
+
+/// Where a model's write path keeps the plans it executed. Off, it keeps nothing.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Plans(Option<Arc<Mutex<Blocks>>>);
+
+impl Plans {
+    pub(crate) fn new(on: bool) -> Self {
+        Plans(on.then(Default::default))
+    }
+
+    fn push(&self, label: &str, plan: &Arc<dyn ExecutionPlan>) {
+        if let Some(blocks) = &self.0 {
+            blocks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push((label.to_string(), plan.clone()));
+        }
+    }
+
+    fn take(&self) -> Blocks {
+        self.0.as_ref().map_or_else(Vec::new, |blocks| {
+            std::mem::take(
+                &mut *blocks
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            )
+        })
+    }
+}
+
+/// What `DataFrame::write_parquet` does, keeping the executed plan: a COPY of
+/// `df` to `url`, with `single_file_output` set only when given.
+async fn copy_parquet(
+    df: DataFrame,
+    url: &str,
+    single_file: Option<bool>,
+    partition_by: Vec<String>,
+    parquet: TableParquetOptions,
+    plans: &Plans,
+    label: &str,
+) -> Result<u64> {
+    let (state, plan) = df.into_parts();
+    let mut sink = HashMap::new();
+    if let Some(single) = single_file {
+        sink.insert("single_file_output".to_string(), single.to_string());
+    }
+    let file_type = format_as_file_type(Arc::new(ParquetFormatFactory::new_with_options(parquet)));
+    let copy =
+        LogicalPlanBuilder::copy_to(plan, url.into(), file_type, sink, partition_by)?.build()?;
+    let df = DataFrame::new(state, copy);
+    let task_ctx = Arc::new(df.task_ctx());
+    let physical = df.create_physical_plan().await?;
+    let batches = collect(physical.clone(), task_ctx).await?;
+    plans.push(label, &physical);
+    Ok(written_rows(&batches))
+}
+
+/// `DataFrame::cache`: run `df` once and read its rows back from memory. The
+/// executed plan is kept under the label `select`.
+async fn cache_rows(df: DataFrame, plans: &Plans) -> Result<DataFrame> {
+    let task_ctx = Arc::new(df.task_ctx());
+    let context = SessionContext::new_with_state(df.clone().into_parts().0);
+    let plan = df.create_physical_plan().await?;
+    let schema = plan.schema();
+    let partitions = collect_partitioned(plan.clone(), task_ctx).await?;
+    plans.push("select", &plan);
+    let table = MemTable::try_new(schema, partitions)?;
+    Ok(context.read_table(Arc::new(table))?)
+}
+
 /// Name of the column that numbers the files of a chunked write; it is never
 /// written.
 const CHUNK_COLUMN: &str = "__pqflow_chunk";
@@ -417,8 +497,15 @@ const CHUNK_COLUMN: &str = "__pqflow_chunk";
 /// or the model's `partition_by` layout. With `target_rows_per_file`, the
 /// rows are numbered within each partition and written one chunk of that many
 /// rows per pass, because DataFusion has no per-file row cap for partitioned
-/// writes. Each pass adds its own files to `staging`.
-pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Location) -> Result<u64> {
+/// writes. Each pass adds its own files to `staging`. The executed plans go
+/// to `plans`, an unchunked write under `label`.
+pub(crate) async fn write_staged(
+    df: DataFrame,
+    model: &Model,
+    staging: &Location,
+    plans: &Plans,
+    label: &str,
+) -> Result<u64> {
     check_bloom_columns(model, &df)?;
     let url = output_url(model, staging);
     let session = df.clone().into_parts().0;
@@ -434,18 +521,16 @@ pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Locatio
     let parquet = model
         .parquet
         .options(&session.default_table_options().parquet);
-    let options = || {
+    let layout = || {
         if model.partition_by.is_empty() {
-            DataFrameWriteOptions::new().with_single_file_output(!model.writes_directory())
+            (Some(!model.writes_directory()), Vec::new())
         } else {
-            DataFrameWriteOptions::new().with_partition_by(model.partition_by.clone())
+            (None, model.partition_by.clone())
         }
     };
     let Some(target) = model.target_rows_per_file else {
-        return Ok(written_rows(
-            &df.write_parquet(&url, options(), Some(parquet.clone()))
-                .await?,
-        ));
+        let (single, partition_by) = layout();
+        return copy_parquet(df, &url, single, partition_by, parquet, plans, label).await;
     };
     // `with_column` would replace a model column of this name, and it would
     // then be dropped from the output.
@@ -471,7 +556,7 @@ pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Locatio
         "(CAST(ROW_NUMBER() OVER ({partition} {order}) AS BIGINT) - 1) / {target}"
     ))?;
     // Cached so every pass sees the same row numbers.
-    let numbered = df.clone().with_column(CHUNK_COLUMN, chunk)?.cache().await?;
+    let numbered = cache_rows(df.clone().with_column(CHUNK_COLUMN, chunk)?, plans).await?;
     let last = numbered
         .clone()
         .aggregate(vec![], vec![max(ident(CHUNK_COLUMN))])?
@@ -487,14 +572,12 @@ pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Locatio
         // no file, so the file is written by name.
         if model.partition_by.is_empty() {
             let file = format!("{url}empty.parquet");
-            let single = DataFrameWriteOptions::new().with_single_file_output(true);
-            return Ok(written_rows(
-                &df.write_parquet(&file, single, Some(parquet)).await?,
-            ));
+            return copy_parquet(df, &file, Some(true), Vec::new(), parquet, plans, label).await;
         }
         return Ok(0);
     };
-    for k in 0..=last {
+    let passes = last + 1;
+    for k in 0..passes {
         let pass = numbered
             .clone()
             .filter(ident(CHUNK_COLUMN).eq(lit(k)))?
@@ -507,11 +590,22 @@ pub(crate) async fn write_staged(df: DataFrame, model: &Model, staging: &Locatio
         } else {
             pass
         };
-        rows += written_rows(
-            &pass
-                .write_parquet(&url, options(), Some(parquet.clone()))
-                .await?,
-        );
+        let (single, partition_by) = layout();
+        let pass_label = if label == "write" {
+            format!("pass {} of {passes}", k + 1)
+        } else {
+            format!("{label} · pass {} of {passes}", k + 1)
+        };
+        rows += copy_parquet(
+            pass,
+            &url,
+            single,
+            partition_by,
+            parquet.clone(),
+            plans,
+            &pass_label,
+        )
+        .await?;
     }
     Ok(rows)
 }
@@ -667,6 +761,7 @@ struct Window<'a> {
     rows: DataFrame,
     existing: BTreeSet<Day>,
     produced: BTreeSet<Day>,
+    plans: &'a Plans,
 }
 
 /// A lookback run: run the SELECT once, then for every date partition from
@@ -679,6 +774,7 @@ async fn rewrite_window(
     out: &Location,
     staging: &Location,
     days: u32,
+    plans: &Plans,
 ) -> Result<Written> {
     let name = &model.name;
     let column = &model.partition_by[0];
@@ -687,9 +783,7 @@ async fn rewrite_window(
         .last()
         .map_or(Day::MIN, |newest| newest.saturating_sub(days as Day));
     let in_window = ident(column).gt_eq(lit(ScalarValue::Date32(Some(start))));
-    let rows = df
-        .filter(in_window.or(ident(column).is_null()))?
-        .cache()
+    let rows = cache_rows(df.filter(in_window.or(ident(column).is_null()))?, plans)
         .await
         .with_context(|| format!("running model '{name}'"))?;
     check_no_null_days(&rows, model, "lookback").await?;
@@ -709,6 +803,7 @@ async fn rewrite_window(
         rows,
         existing,
         produced,
+        plans,
     };
     let (rows, rewrote, existing) = window.rewrite_days(window_days).await?;
     Ok(Written::Rewrote {
@@ -732,6 +827,7 @@ async fn refresh_partitions(
     tiers: &[Tier],
     refresh: &RefreshRun,
 ) -> Result<Written> {
+    let plans = &refresh.plans;
     let name = &model.name;
     let column = &model.partition_by[0];
     let existing = existing_days(ctx, model, out).await?;
@@ -759,9 +855,7 @@ async fn refresh_partitions(
     if let Some(reach) = reach {
         wanted = wanted.and(ident(column).gt_eq(date(reach)));
     }
-    let rows = df
-        .filter(wanted.or(ident(column).is_null()))?
-        .cache()
+    let rows = cache_rows(df.filter(wanted.or(ident(column).is_null()))?, plans)
         .await
         .with_context(|| format!("running model '{name}'"))?;
     check_no_null_days(&rows, model, "refresh").await?;
@@ -776,6 +870,7 @@ async fn refresh_partitions(
         rows,
         existing,
         produced,
+        plans,
     };
     let (rows, rewrote, existing) = window.rewrite_days(due.clone()).await?;
     // Every due partition that is still there was just checked; the others
@@ -870,7 +965,8 @@ impl Window<'_> {
 
         let old_files = dir.files(ctx).await?;
         let staged = async {
-            let written = write_staged(rows, model, self.staging).await?;
+            let label = format!("partition {column}={}", day_text(day));
+            let written = write_staged(rows, model, self.staging, self.plans, &label).await?;
             self.staging.move_into(ctx, out).await?;
             Ok::<_, anyhow::Error>(written)
         }
@@ -1113,6 +1209,8 @@ pub struct RunOptions<'a> {
     pub include_frozen: bool,
     /// The time `refresh` models use, in unix seconds; the system clock when `None`.
     pub now: Option<i64>,
+    /// Print each built model's executed plan with its metrics after it writes.
+    pub analyze: bool,
 }
 
 impl RunOptions<'_> {
@@ -1312,6 +1410,7 @@ pub async fn run_with(
                     include_frozen: options.include_frozen,
                     full_refresh: options.full_refresh,
                     last,
+                    plans: Plans::new(options.analyze),
                     restart: restart_models,
                 };
                 let snapshots = SnapshotRun {
@@ -1460,8 +1559,15 @@ async fn build_stage(
             break;
         };
         let finished = match joined.context("a model task panicked").and_then(|r| r) {
-            Ok((model, model_stats, times)) => {
+            Ok((model, model_stats, times, blocks)) => {
                 println!("{}", model_stats.line(name_width));
+                for (label, plan) in &blocks {
+                    println!(
+                        "── analyze: {} · {label} ──\n{}",
+                        model.name,
+                        DisplayableExecutionPlan::with_metrics(plan.as_ref()).indent(true)
+                    );
+                }
                 refreshed.insert(model.name.clone(), times);
                 let registered = register_model(ctx, &model, &model_stats.location, true).await;
                 stats.push(model_stats);
@@ -1528,7 +1634,7 @@ async fn build_model(
     full_refresh: bool,
     refresh: &RefreshRun,
     snapshots: &SnapshotRun,
-) -> Result<(Model, ModelStats, BTreeMap<String, i64>)> {
+) -> Result<(Model, ModelStats, BTreeMap<String, i64>, Blocks)> {
     let t = Instant::now();
     let written = write_model(ctx, root, &model, &out, full_refresh, refresh, snapshots).await?;
     let mut partitions_rewritten = None;
@@ -1571,7 +1677,7 @@ async fn build_model(
         partitions: partitions_rewritten,
         refresh: refresh_counts,
     };
-    Ok((model, model_stats, refreshed))
+    Ok((model, model_stats, refreshed, refresh.plans.take()))
 }
 
 /// True if the output directory holds at least one file; an empty one (left
