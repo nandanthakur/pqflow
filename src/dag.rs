@@ -7,6 +7,7 @@ use crate::settings::{
     keep_snapshots, lookback_days, materialization, memory_limit, merge, parse_header,
     refresh_tiers, sort_by, Materialization, ParquetWrite, Tier,
 };
+use crate::vars::{placeholders, Values};
 use anyhow::{bail, Context, Result};
 use datafusion::logical_expr::SortExpr;
 use datafusion::prelude::ident;
@@ -79,6 +80,13 @@ pub struct Model {
     pub parquet: ParquetWrite,
     /// Columns every write sorts by, in order; empty means no `sort_by`.
     pub sort_by: Vec<SortKey>,
+    /// The `$key` variables this model's own SQL uses, sorted.
+    pub variables: Vec<String>,
+    /// Values of the `variables` that have one.
+    pub vars: Values,
+    /// `vars` of this model and of every view it reads, transitively: what
+    /// decides its output besides its SQL.
+    pub needed_vars: Values,
     /// Settings from the model's `-- pqflow:` header, kept so config
     /// settings can be merged in later.
     header: ModelSettings,
@@ -157,13 +165,14 @@ impl Dag {
                 bail!("model '{name}' has the same name as a source");
             }
             let refs = table_refs(&text).with_context(|| format!("parsing model '{name}'"))?;
+            let variables = placeholders(&text).with_context(|| format!("model '{name}'"))?;
             let header = parse_header(&text)
                 .with_context(|| format!("reading the header of model '{name}'"))?;
-            nodes.insert(name, (text, refs, header));
+            nodes.insert(name, (text, refs, header, variables));
         }
 
         let mut models = BTreeMap::new();
-        for (name, (text, refs, header)) in nodes.iter() {
+        for (name, (text, refs, header, variables)) in nodes.iter() {
             let deps = refs
                 .iter()
                 .filter(|r| nodes.contains_key(*r))
@@ -189,6 +198,9 @@ impl Dag {
                 keep_snapshots: None,
                 parquet: ParquetWrite::default(),
                 sort_by: Vec::new(),
+                variables: variables.clone(),
+                vars: Values::new(),
+                needed_vars: Values::new(),
                 header: header.clone(),
             }
             .resolve(&ModelSettings::default())?;
@@ -249,6 +261,31 @@ impl Dag {
             parquet: model.parquet.or(defaults),
             ..model
         }
+    }
+
+    /// Give each model the values of its variables, and the values it
+    /// needs through the views it reads (models are in run order).
+    pub fn with_vars(self, values: &Values) -> Self {
+        let mut needed: BTreeMap<String, Values> = BTreeMap::new();
+        let mut models = Vec::new();
+        for mut model in self.models {
+            model.vars = model
+                .variables
+                .iter()
+                .filter_map(|k| values.get(k).map(|v| (k.clone(), v.clone())))
+                .collect();
+            let mut all = model.vars.clone();
+            for dep in model.deps.iter().filter_map(|d| needed.get(d)) {
+                all.extend(dep.clone());
+            }
+            model.needed_vars = all;
+            // A table's output is a snapshot: only views pass their values on.
+            if !model.has_output() {
+                needed.insert(model.name.clone(), model.needed_vars.clone());
+            }
+            models.push(model);
+        }
+        Self { models }
     }
 
     pub fn models(&self) -> &[Model] {

@@ -6,6 +6,7 @@ use crate::report::{skipped_line, summary, ModelStats};
 use crate::settings::{Every, Materialization, Tier};
 use crate::snapshot;
 use crate::state::{self, Inputs, State};
+use crate::vars;
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::array::{AsArray, RecordBatch};
 use datafusion::arrow::datatypes::{DataType, Date32Type, Int64Type, UInt64Type};
@@ -267,6 +268,8 @@ struct RefreshRun {
     last: BTreeMap<String, i64>,
     /// Where the write path keeps the plans it executes, for `--analyze`.
     plans: Plans,
+    /// Variable values changed: an incremental model is rebuilt whole.
+    restart: bool,
 }
 
 impl RefreshRun {
@@ -320,10 +323,12 @@ async fn write_model(
     let staging = staging_output(root, name);
     // Left behind by a run that was interrupted.
     staging.remove(ctx).await?;
-    let df = ctx
-        .sql(&model.sql)
-        .await
-        .with_context(|| format!("planning model '{name}'"))?;
+    let df = vars::bind(
+        ctx.sql(&model.sql)
+            .await
+            .with_context(|| format!("planning model '{name}'"))?,
+        model,
+    )?;
     check_columns(model, &df)?;
     check_bloom_columns(model, &df)?;
 
@@ -1275,6 +1280,9 @@ pub async fn run_with(
 ) -> Result<Vec<ModelStats>> {
     check_outputs_apart_from_sources(project, cfg, dag)?;
     let is_selected = |name: &str| options.selected.is_none_or(|s| s.contains(name));
+    for model in dag.models().iter().filter(|m| is_selected(&m.name)) {
+        vars::check(dag, model)?;
+    }
     snapshot::check_run_local(
         cfg,
         &output_root(project, cfg)?,
@@ -1317,6 +1325,9 @@ pub async fn run_with(
     let mut measured: BTreeMap<String, Inputs> = BTreeMap::new();
     // The models with an output that were built, not skipped, in this run.
     let mut rebuilt = BTreeSet::new();
+    // The models with an output whose variable values changed since their
+    // last build, or that read one that did.
+    let mut values_changed = BTreeSet::new();
     // Unselected views that do not plan; an error only if a selected model reads one.
     let mut broken_views = BTreeMap::new();
     for stage in dag.stages() {
@@ -1351,6 +1362,7 @@ pub async fn run_with(
             if is_selected(&model.name) {
                 // Sources are measured before the build, so one changed while
                 // the model runs is seen as changed next time.
+                let mut restart_models = false;
                 let inputs = match state_path {
                     Some(_) => Some(state::measure(project, cfg, dag, model)?),
                     None => None,
@@ -1361,8 +1373,18 @@ pub async fn run_with(
                         .keys()
                         .any(|t| rebuilt.contains(*t));
                     // `--full-refresh` asks for incremental models to restart.
-                    let restart = options.full_refresh
-                        && matches!(model.materialization, Materialization::Incremental { .. });
+                    let incremental =
+                        matches!(model.materialization, Materialization::Incremental { .. });
+                    let changed = state.vars_changed(model)
+                        || state::reads(dag, model)
+                            .tables
+                            .keys()
+                            .any(|t| values_changed.contains(*t));
+                    if changed {
+                        values_changed.insert(model.name.clone());
+                    }
+                    restart_models = changed && incremental;
+                    let restart = (options.full_refresh || changed) && incremental;
                     if options.skip_up_to_date
                         && !restart
                         && !upstream_rebuilt
@@ -1389,6 +1411,7 @@ pub async fn run_with(
                     full_refresh: options.full_refresh,
                     last,
                     plans: Plans::new(options.analyze),
+                    restart: restart_models,
                 };
                 let snapshots = SnapshotRun {
                     run_id: run_id.clone(),
@@ -1449,10 +1472,12 @@ pub async fn run_with(
 /// Plan a view's SQL and register it by name; it is read, not stored, so every
 /// query sees the current rows of its inputs.
 pub(crate) async fn register_view(ctx: &SessionContext, model: &Model) -> Result<()> {
-    let df = ctx
-        .sql(&model.sql)
-        .await
-        .with_context(|| format!("planning model '{}'", model.name))?;
+    let df = vars::bind(
+        ctx.sql(&model.sql)
+            .await
+            .with_context(|| format!("planning model '{}'", model.name))?,
+        model,
+    )?;
     ctx.register_table(model.name.as_str(), df.into_view())
         .with_context(|| format!("registering view '{}'", model.name))?;
     Ok(())
@@ -1508,7 +1533,8 @@ async fn build_stage(
             let Some((model, out, refresh, snapshots)) = pending.next() else {
                 break;
             };
-            let (ctx, root, full_refresh) = (ctx.clone(), root.clone(), options.full_refresh);
+            let (ctx, root) = (ctx.clone(), root.clone());
+            let full_refresh = options.full_refresh || refresh.restart;
             let run_limit = run_limit.cloned();
             running.spawn(async move {
                 let built = match model_context(&ctx, &model) {
@@ -1685,13 +1711,15 @@ pub(crate) async fn count_rows(ctx: &SessionContext, model: &Model, out: &Locati
 
 /// The indented physical plan of a model's SELECT.
 async fn explain_model(ctx: &SessionContext, model: &Model) -> Result<String> {
-    let plan = ctx
-        .sql(&model.sql)
-        .await
-        .with_context(|| format!("planning model '{}'", model.name))?
-        .create_physical_plan()
-        .await
-        .with_context(|| format!("building the physical plan of model '{}'", model.name))?;
+    let plan = vars::bind(
+        ctx.sql(&model.sql)
+            .await
+            .with_context(|| format!("planning model '{}'", model.name))?,
+        model,
+    )?
+    .create_physical_plan()
+    .await
+    .with_context(|| format!("building the physical plan of model '{}'", model.name))?;
     let text = displayable(plan.as_ref()).indent(true).to_string();
     Ok(text)
 }
@@ -1793,7 +1821,10 @@ pub async fn context_with_models(
 
 pub async fn query(project: &Path, cfg: &Config, dag: &Dag, sql: &str) -> Result<()> {
     let ctx = context_with_models(project, cfg, dag).await?;
-    ctx.sql(sql).await?.show().await?;
+    vars::plan_query(&ctx, sql, &cfg.resolved_vars)
+        .await?
+        .show()
+        .await?;
     Ok(())
 }
 

@@ -37,6 +37,12 @@ pub struct Config {
     pub bloom_filter_columns: Option<Vec<String>>,
     #[serde(default)]
     pub statistics: Option<String>,
+    /// `[vars]` defaults for `$key` in model SQL, as written.
+    #[serde(default)]
+    pub vars: BTreeMap<String, toml::Value>,
+    /// The defaults with `--vars` on top; set by `load_project_with`.
+    #[serde(skip)]
+    pub resolved_vars: crate::vars::Values,
 }
 
 /// A `[sources]` entry: a path, how old its newest file may be, and how to read it.
