@@ -648,3 +648,147 @@ async fn a_schema_change_does_not_suggest_full_refresh() {
         );
     }
 }
+
+const DAILY: &str = "SELECT day, COUNT(*) AS n FROM events_clean GROUP BY day";
+
+fn skipping(now: i64) -> RunOptions<'static> {
+    RunOptions {
+        skip_up_to_date: true,
+        ..at(now)
+    }
+}
+
+async fn with_daily(header: &str) -> TempProject {
+    let project = standard().await;
+    project.write("models/daily.sql", &format!("{header}{DAILY}"));
+    project
+}
+
+fn names(stats: &[ModelStats]) -> Vec<&str> {
+    stats.iter().map(|s| s.name.as_str()).collect()
+}
+
+fn event_counts(stats: &[ModelStats]) -> (u64, u64) {
+    stats
+        .iter()
+        .find(|s| s.name == "events_clean")
+        .unwrap()
+        .refresh
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_first_build_builds_the_downstream_table() {
+    let project = with_daily("").await;
+    let stats = run(&project, &skipping(T0)).await.unwrap();
+    assert_eq!(names(&stats), ["events_clean", "daily"]);
+}
+
+#[tokio::test]
+async fn an_unchanged_refresh_skips_the_downstream_table() {
+    let project = with_daily("").await;
+    run(&project, &skipping(T0)).await.unwrap();
+    let stats = run(&project, &skipping(T0)).await.unwrap();
+    let (checked, rewrote) = event_counts(&stats);
+    assert!(checked > 0);
+    assert_eq!(rewrote, 0);
+    assert_eq!(names(&stats), ["events_clean"]);
+}
+
+#[tokio::test]
+async fn a_changed_due_partition_rebuilds_the_downstream_table() {
+    let project = with_daily("").await;
+    run(&project, &skipping(T0)).await.unwrap();
+    write_events(&project, &WEEKS, &[9]).await;
+    let stats = run(&project, &skipping(T0)).await.unwrap();
+    assert_eq!(event_counts(&stats).1, 1);
+    assert_eq!(names(&stats), ["events_clean", "daily"]);
+}
+
+#[tokio::test]
+async fn full_rebuilds_the_downstream_table() {
+    let project = with_daily("").await;
+    run(&project, &skipping(T0)).await.unwrap();
+    assert_eq!(
+        names(&run(&project, &skipping(T0)).await.unwrap()),
+        ["events_clean"]
+    );
+    let full = RunOptions {
+        reset_state: true,
+        skip_up_to_date: false,
+        ..at(T0)
+    };
+    let stats = run(&project, &full).await.unwrap();
+    assert!(names(&stats).contains(&"daily"));
+}
+
+#[tokio::test]
+async fn a_changed_frozen_partition_rebuilds_the_downstream_table() {
+    let project = with_daily("").await;
+    run(&project, &skipping(T0)).await.unwrap();
+    write_events(&project, &WEEKS, &[1]).await;
+    let options = RunOptions {
+        include_frozen: true,
+        ..skipping(T0)
+    };
+    let stats = run(&project, &options).await.unwrap();
+    assert_eq!(event_counts(&stats).1, 1);
+    assert_eq!(names(&stats), ["events_clean", "daily"]);
+}
+
+#[tokio::test]
+async fn full_refresh_with_nothing_changed_skips_the_downstream_table() {
+    let project = with_daily("").await;
+    run(&project, &skipping(T0)).await.unwrap();
+    let options = RunOptions {
+        full_refresh: true,
+        ..skipping(T0)
+    };
+    let stats = run(&project, &options).await.unwrap();
+    assert_eq!(event_counts(&stats).1, 0);
+    assert_eq!(names(&stats), ["events_clean"]);
+}
+
+#[tokio::test]
+async fn a_skipped_downstream_table_takes_no_snapshot() {
+    let project = with_daily("-- pqflow: keep_snapshots=2\n").await;
+    run(&project, &skipping(T0)).await.unwrap();
+    write_events(&project, &WEEKS, &[9]).await;
+    run(&project, &skipping(T0)).await.unwrap();
+    let list = || {
+        let mut found: Vec<_> = std::fs::read_dir(project.path().join("out/.snapshots/daily"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        found.sort();
+        found
+    };
+    let before = list();
+    assert_eq!(before.len(), 1);
+    let stats = run(&project, &skipping(T0)).await.unwrap();
+    assert_eq!(names(&stats), ["events_clean"]);
+    assert_eq!(list(), before);
+}
+
+#[tokio::test]
+async fn the_cli_prints_the_skip_line_for_the_downstream_table() {
+    let project = with_daily("").await;
+    let stdout = || {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_pqflow"))
+            .arg("-p")
+            .arg(project.path())
+            .arg("run")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    stdout();
+    let second = stdout();
+    let collapsed = second.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(collapsed.contains("- daily up to date"), "{second}");
+}

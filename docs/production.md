@@ -63,8 +63,8 @@ Things to know before you choose:
   `updated_at` is appended again. Use `lookback` or `refresh` when rows change after they
   are first written ([incremental models](../README.md#incremental-models)).
 - **A `refresh` model is never skipped**, because its partitions come due as time passes.
-  So every model downstream of it rebuilds on every run, even when the refresh rewrote
-  nothing. Put `refresh` on the fact tables that need it, and keep what reads them cheap.
+  A model downstream of it is skipped when the refresh rewrote nothing and its own inputs
+  are unchanged, and rebuilt when a partition changed. Put `refresh` on the fact tables that need it, and keep what reads them cheap.
 - **Every write is Parquet.** Set `sort_by` to the columns queries filter or join on most,
   and `bloom_filter_columns` to high-cardinality lookup keys
   ([sorted outputs](../README.md#sorted-outputs-sort_by),
@@ -219,7 +219,7 @@ Models that read a **remote source** also always rebuild, whichever `output_dir`
 - **Watch the file count.** `pqflow compact` merges small files; `target_rows_per_file` caps
   file size on every write.
 - **Snapshots use disk.** `keep_snapshots = 2` keeps two extra copies of every table that is
-  replaced whole, and with a `refresh` model upstream those tables are replaced on every run.
+  replaced whole, and with a `refresh` model upstream those tables are replaced only when a partition changed.
 
 ## 11. Secure it
 

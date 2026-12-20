@@ -253,6 +253,8 @@ enum Written {
         rewrote: u64,
         partitions: u64,
         refreshed: BTreeMap<String, i64>,
+        /// The output had files before this run.
+        had_output: bool,
     },
 }
 
@@ -407,6 +409,7 @@ async fn write_model(
             rewrote: partitions,
             partitions,
             refreshed: days.iter().map(|d| (day_text(*d), refresh.now)).collect(),
+            had_output: false,
         });
     }
     Ok(if append {
@@ -888,6 +891,7 @@ async fn refresh_partitions(
         rewrote,
         partitions: existing.len() as u64,
         refreshed,
+        had_output: true,
     })
 }
 
@@ -1424,7 +1428,7 @@ pub async fn run_with(
             }
         }
         let names: Vec<String> = to_build.iter().map(|(m, ..)| m.name.clone()).collect();
-        let (built, mut refreshed, failure) = build_stage(
+        let (built, mut refreshed, unchanged, failure) = build_stage(
             &ctx,
             &root,
             to_build,
@@ -1446,7 +1450,13 @@ pub async fn run_with(
                 _ => state.forget(&model.name),
             }
         }
-        rebuilt.extend(built.iter().map(|s| s.name.clone()));
+        // A refresh model that rewrote nothing leaves its readers' inputs as they were.
+        rebuilt.extend(
+            built
+                .iter()
+                .filter(|s| !unchanged.contains(&s.name))
+                .map(|s| s.name.clone()),
+        );
         stats.extend(built);
         let result = match &state_path {
             Some(path) if saved.as_ref() != Some(&state) => {
@@ -1521,12 +1531,14 @@ async fn build_stage(
 ) -> (
     Vec<ModelStats>,
     BTreeMap<String, BTreeMap<String, i64>>,
+    BTreeSet<String>,
     Option<anyhow::Error>,
 ) {
     let mut pending = models.into_iter();
     let mut running = JoinSet::new();
     let mut stats = Vec::new();
     let mut refreshed = BTreeMap::new();
+    let mut unchanged = BTreeSet::new();
     let mut failure: Option<anyhow::Error> = None;
     loop {
         while failure.is_none() && running.len() < options.max_jobs() {
@@ -1559,7 +1571,7 @@ async fn build_stage(
             break;
         };
         let finished = match joined.context("a model task panicked").and_then(|r| r) {
-            Ok((model, model_stats, times, blocks)) => {
+            Ok((model, model_stats, times, kept, blocks)) => {
                 println!("{}", model_stats.line(name_width));
                 for (label, plan) in &blocks {
                     println!(
@@ -1569,6 +1581,9 @@ async fn build_stage(
                     );
                 }
                 refreshed.insert(model.name.clone(), times);
+                if kept {
+                    unchanged.insert(model.name.clone());
+                }
                 let registered = register_model(ctx, &model, &model_stats.location, true).await;
                 stats.push(model_stats);
                 registered
@@ -1579,7 +1594,7 @@ async fn build_stage(
             failure.get_or_insert(e);
         }
     }
-    (stats, refreshed, failure)
+    (stats, refreshed, unchanged, failure)
 }
 
 /// The context a model builds in: the shared one, or for a model with its own
@@ -1634,12 +1649,13 @@ async fn build_model(
     full_refresh: bool,
     refresh: &RefreshRun,
     snapshots: &SnapshotRun,
-) -> Result<(Model, ModelStats, BTreeMap<String, i64>, Blocks)> {
+) -> Result<(Model, ModelStats, BTreeMap<String, i64>, bool, Blocks)> {
     let t = Instant::now();
     let written = write_model(ctx, root, &model, &out, full_refresh, refresh, snapshots).await?;
     let mut partitions_rewritten = None;
     let mut refresh_counts = None;
     let mut refreshed = BTreeMap::new();
+    let mut unchanged = false;
     let (rows_written, total_rows) = match written {
         Written::Rebuilt(rows) => (rows, None),
         Written::Appended(rows) => (rows, Some(count_rows(ctx, &model, &out).await?)),
@@ -1657,7 +1673,9 @@ async fn build_model(
             rewrote,
             partitions,
             refreshed: times,
+            had_output,
         } => {
+            unchanged = had_output && rewrote == 0;
             refresh_counts = Some((checked, rewrote));
             refreshed = times;
             (rows, Some(total_rows(ctx, &model, &out, partitions).await?))
@@ -1677,7 +1695,13 @@ async fn build_model(
         partitions: partitions_rewritten,
         refresh: refresh_counts,
     };
-    Ok((model, model_stats, refreshed, refresh.plans.take()))
+    Ok((
+        model,
+        model_stats,
+        refreshed,
+        unchanged,
+        refresh.plans.take(),
+    ))
 }
 
 /// True if the output directory holds at least one file; an empty one (left
