@@ -1,7 +1,9 @@
-use anyhow::{Context, Result};
+use crate::expand::expand;
+use anyhow::{bail, Context, Result};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::env::VarError;
 use std::path::Path;
 use std::time::Duration;
 
@@ -512,11 +514,29 @@ fn default_output_dir() -> String {
 
 impl Config {
     pub fn load(project: &Path) -> Result<Self> {
+        Self::load_with(project, |name| match std::env::var(name) {
+            Ok(value) => Ok(Some(value)),
+            Err(VarError::NotPresent) => Ok(None),
+            Err(e) => Err(e),
+        })
+    }
+
+    /// `load` with the variable lookup injected. `${NAME}` and `${NAME:-default}`
+    /// are expanded in `output_dir`, the source paths and the `memory_limit`s,
+    /// after parsing, so a value can't change the TOML around it.
+    pub fn load_with(
+        project: &Path,
+        lookup: impl Fn(&str) -> Result<Option<String>, VarError>,
+    ) -> Result<Self> {
         let path = project.join("pqflow.toml");
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
-        let cfg: Self =
+        let mut table: toml::Table =
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        expand_table(&mut table, &lookup).with_context(|| format!("parsing {}", path.display()))?;
+        let cfg: Self = toml::Value::Table(table)
+            .try_into()
+            .with_context(|| format!("parsing {}", path.display()))?;
         if cfg.has_legacy_order() {
             eprintln!(
                 "warning: {}: [models].order is ignored; run order is now inferred from each \
@@ -534,4 +554,54 @@ impl Config {
     pub fn source_names(&self) -> BTreeSet<String> {
         self.sources.keys().cloned().collect()
     }
+}
+
+/// Expands a string at `key` of `table`, if there is one.
+fn expand_key(
+    table: &mut toml::Table,
+    key: &str,
+    label: &str,
+    lookup: &impl Fn(&str) -> Result<Option<String>, VarError>,
+) -> Result<()> {
+    if let Some(toml::Value::String(text)) = table.get_mut(key) {
+        let expanded = expand(label, text, lookup)?;
+        if matches!(key, "output_dir" | "path") && expanded.is_empty() {
+            bail!("{label} is empty after expanding variables");
+        }
+        *text = expanded;
+    }
+    Ok(())
+}
+
+fn expand_table(
+    table: &mut toml::Table,
+    lookup: &impl Fn(&str) -> Result<Option<String>, VarError>,
+) -> Result<()> {
+    expand_key(table, "output_dir", "output_dir", lookup)?;
+    expand_key(table, "memory_limit", "memory_limit", lookup)?;
+    if let Some(toml::Value::Table(sources)) = table.get_mut("sources") {
+        for (name, value) in sources.iter_mut() {
+            let label = format!("source '{name}' path");
+            match value {
+                toml::Value::String(text) => {
+                    let expanded = expand(&label, text, lookup)?;
+                    if expanded.is_empty() {
+                        bail!("{label} is empty after expanding variables");
+                    }
+                    *text = expanded;
+                }
+                toml::Value::Table(source) => expand_key(source, "path", &label, lookup)?,
+                _ => {}
+            }
+        }
+    }
+    if let Some(toml::Value::Table(models)) = table.get_mut("models") {
+        for (name, value) in models.iter_mut() {
+            if let toml::Value::Table(model) = value {
+                let label = format!("model '{name}' memory_limit");
+                expand_key(model, "memory_limit", &label, lookup)?;
+            }
+        }
+    }
+    Ok(())
 }
