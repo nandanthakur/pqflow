@@ -86,8 +86,8 @@ M16b and M18–M21 come from a summary of Funnel's platform (restated data, tier
 
 M22–M24 make pqflow run on any cloud (AWS, Azure, GCP), not only AWS.
 
-- `Dockerfile` + `.github/workflows/image.yml` — release image (binary + `models/` + `pqflow.toml`, `ENTRYPOINT pqflow`, default `run`, non-root, tini); the workflow builds it, runs the sample pipeline in it and pushes to ECR on main / `v*` tags when the `AWS_REGION`, `AWS_ROLE_ARN` and `ECR_REPOSITORY` repository variables are set
-- `docker-compose.yml` + `scripts/s3-test.sh` — local MinIO and the S3 integration tests (`tests/s3.rs`, `#[ignore]`d by default); CI builds MinIO from source in `.github/workflows/s3-tests.yml`
+- [x] **M22 — Generic object storage.** Replace `Location::S3` with a remote variant holding the scheme (`s3`, `gs`, `az`), bucket or container and key; build each store from its own environment (`AmazonS3Builder` / `GoogleCloudStorageBuilder` / `MicrosoftAzureBuilder::from_env`) by turning on `object_store`'s `gcp` and `azure` features (same crate, no new dependency). Overlap guard, staged swaps, freshness and "no run state on remote outputs" behave as on S3. Integration tests against Azurite and fake-gcs-server, `#[ignore]`d like `tests/s3.rs`, run in CI.
+- [x] **M23 — Registry-neutral image workflow.** `image.yml` always pushes to GHCR on main and `v*` tags; ECR, Azure Container Registry and Google Artifact Registry are each optional, enabled by their own repository variables and logged in through OIDC (no stored keys).
 - [ ] **M24 — Deployment examples.** A `deploy/` folder: a Kubernetes CronJob (`concurrencyPolicy: Forbid`, identity annotations for EKS / AKS / GKE) and short recipes for ECS Fargate + EventBridge Scheduler, Azure Container Apps Jobs and Cloud Run Jobs + Cloud Scheduler; README Deploying section updated.
 
 ## Software factory
