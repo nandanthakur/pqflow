@@ -35,3 +35,16 @@ customer_id = ["not_null", "unique"]
 
 [tests.top_customers]
 country = ["not_null", { accepted_values = ["SE", "NO", "DK", "FI"] }]
+
+# Model unit tests, run with `pqflow test --unit` (or `pqflow test`). Each case
+# runs one model's SQL on the rows under `given` and compares the output with
+# `expect`, with no data files. Rows match in any order unless `ordered = true`.
+[unit_tests.stg_orders_drops_cancelled]
+model = "stg_orders"
+given.orders = [
+  { order_id = 1, customer_id = 10, order_ts = "2026-01-05", amount = 12.5, status = "COMPLETE" },
+  { order_id = 2, customer_id = 11, order_ts = "2026-01-06", amount = 7.0, status = "CANCELLED" },
+]
+expect = [
+  { order_id = 1, customer_id = 10, order_date = 2026-01-05, amount = 12.5, status = "complete" },
+]

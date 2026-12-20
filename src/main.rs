@@ -2,7 +2,7 @@ use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use pqflow::{
     catalog, checks, compact, compile, dag::Selector, gen, load_project, load_project_with,
-    metrics, runner, snapshot, vars,
+    metrics, runner, snapshot, unit_tests, vars,
 };
 use std::path::PathBuf;
 
@@ -98,6 +98,9 @@ enum Cmd {
     Compact { model: Option<String> },
     /// Run the column checks in [tests.<table>] against built models and sources
     Test {
+        /// Run only the `[unit_tests.<name>]` cases
+        #[arg(long)]
+        unit: bool,
         /// Set a model variable `$key`, repeatable; typed by its `[vars]` default
         #[arg(long = "vars", value_name = "KEY=VALUE")]
         vars: Vec<String>,
@@ -192,15 +195,26 @@ async fn main() -> Result<()> {
             compact::compact(project, &cfg, &dag, model.as_deref()).await?;
             Ok(())
         }
-        Cmd::Test { vars } => {
+        Cmd::Test { unit, vars } => {
             let (cfg, dag) = load_project_with(project, &vars)?;
             vars::warn_unused(&vars, &dag, None);
-            let fresh = checks::run_freshness(project, &cfg, std::time::SystemTime::now()).await?;
-            let outcomes = checks::run(project, &cfg, &dag).await?;
-            print!("{}", checks::full_report(&fresh, &outcomes));
-            let total = fresh.len() + outcomes.len();
-            let failed = fresh.iter().filter(|o| !o.passed()).count()
-                + outcomes.iter().filter(|o| !o.passed()).count();
+            let units = unit_tests::run(project, &cfg, &dag).await?;
+            if unit && units.is_empty() {
+                println!("no unit tests defined");
+                return Ok(());
+            }
+            print!("{}", unit_tests::report(&units));
+            let mut total = units.len();
+            let mut failed = units.iter().filter(|o| !o.passed()).count();
+            if !unit {
+                let fresh =
+                    checks::run_freshness(project, &cfg, std::time::SystemTime::now()).await?;
+                let outcomes = checks::run(project, &cfg, &dag).await?;
+                print!("{}", checks::full_report(&fresh, &outcomes));
+                total += fresh.len() + outcomes.len();
+                failed += fresh.iter().filter(|o| !o.passed()).count()
+                    + outcomes.iter().filter(|o| !o.passed()).count();
+            }
             if failed > 0 {
                 bail!("{failed} of {total} tests failed");
             }
