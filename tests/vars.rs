@@ -364,6 +364,49 @@ async fn a_metric_over_a_view_without_a_value_fails_and_dollar_is_rejected() {
 }
 
 #[tokio::test]
+async fn a_metric_over_a_built_table_needs_no_value() {
+    let p = project("").await;
+    p.write(
+        "pqflow.toml",
+        &format!(
+            "{}[metrics.n]\ntable = \"orders_by_country\"\nexpression = \"COUNT(*)\"\n",
+            toml("")
+        ),
+    );
+    p.write("models/orders_by_country.sql", BY_COUNTRY);
+    built(&p, &["country=DE"]).await.unwrap();
+    let (cfg, dag) = load_project(p.path()).unwrap();
+    pqflow::metrics::run(p.path(), &cfg, &dag, "n", &[])
+        .await
+        .unwrap();
+    let sql = pqflow::metrics::sql("n", pqflow::metrics::lookup(&cfg, "n").unwrap(), &[]).unwrap();
+    assert_eq!(query(&p, &[], &sql).await.unwrap(), ["1"]);
+}
+
+#[tokio::test]
+async fn a_metric_over_a_built_incremental_model_needs_no_value() {
+    let p = project("").await;
+    p.write(
+        "pqflow.toml",
+        &format!(
+            "{}[metrics.n]\ntable = \"inc\"\nexpression = \"COUNT(*)\"\n",
+            toml("")
+        ),
+    );
+    p.write(
+        "models/inc.sql",
+        &format!("{INCREMENTAL}SELECT id, ts FROM events WHERE country = $country"),
+    );
+    built(&p, &["country=DE"]).await.unwrap();
+    let (cfg, dag) = load_project(p.path()).unwrap();
+    pqflow::metrics::run(p.path(), &cfg, &dag, "n", &[])
+        .await
+        .unwrap();
+    let sql = pqflow::metrics::sql("n", pqflow::metrics::lookup(&cfg, "n").unwrap(), &[]).unwrap();
+    assert_eq!(query(&p, &[], &sql).await.unwrap(), ["1"]);
+}
+
+#[tokio::test]
 async fn the_catalog_lists_vars_and_variables() {
     let p = project("country = \"US\"\nn = 3\nflag = true").await;
     p.write("models/us.sql", BY_COUNTRY);
