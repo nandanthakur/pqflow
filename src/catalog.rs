@@ -5,7 +5,7 @@
 use crate::checks::cases;
 use crate::config::{Check, Config};
 use crate::dag::{Dag, Model};
-use crate::location::{register_s3_stores, Location};
+use crate::location::{register_object_stores, Location};
 use crate::runner::{has_data, model_output, output_root, register_model, register_view, session};
 use crate::settings::{Every, Materialization};
 use anyhow::{Context, Result};
@@ -219,7 +219,7 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
         })
         .collect();
     let ctx = session()?;
-    register_s3_stores(
+    register_object_stores(
         &ctx,
         locations
             .values()

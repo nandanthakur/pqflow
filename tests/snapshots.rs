@@ -704,26 +704,34 @@ async fn a_source_inside_the_snapshots_is_refused_before_anything_is_written() {
 }
 
 #[tokio::test]
-async fn snapshots_on_s3_fail_before_anything_is_written() {
+async fn snapshots_on_remote_output_dirs_fail_before_anything_is_written() {
     let p = project("keep_snapshots = 2", "SELECT id FROM events", "").await;
-    p.write(
-        "pqflow.toml",
-        "output_dir = \"s3://bucket/out\"\nkeep_snapshots = 2\n\
-         [sources]\nevents = \"data/events.parquet\"\n",
-    );
-    let before = tree(p.path());
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let err = runner::run_with(p.path(), &cfg, &dag, &RunOptions::default())
-        .await
-        .expect_err("a run keeping snapshots on S3 should fail");
-    let err = format!("{err:#}");
-    assert!(err.contains("'m'") && err.contains("local"), "{err}");
+    for scheme in ["s3", "gs", "az"] {
+        p.write(
+            "pqflow.toml",
+            &format!(
+                "output_dir = \"{scheme}://bucket/out\"\nkeep_snapshots = 2\n\
+                 [sources]\nevents = \"data/events.parquet\"\n"
+            ),
+        );
+        let before = tree(p.path());
+        let (cfg, dag) = load_project(p.path()).unwrap();
+        let err = runner::run_with(p.path(), &cfg, &dag, &RunOptions::default())
+            .await
+            .expect_err("a run keeping snapshots on remote storage should fail");
+        let err = format!("{err:#}");
+        let prefix = format!("{scheme}://");
+        assert!(
+            err.contains("'m'") && err.contains("local") && err.contains(&prefix),
+            "{err}"
+        );
 
-    let err = format!("{:#}", rollback(&p, "m").await.unwrap_err());
-    assert!(err.contains("local"), "{err}");
-    let err = as_of_error(&p, "20260101T000000000000").await;
-    assert!(err.contains("local"), "{err}");
-    assert_eq!(tree(p.path()), before);
+        let err = format!("{:#}", rollback(&p, "m").await.unwrap_err());
+        assert!(err.contains("local") && err.contains(&prefix), "{err}");
+        let err = as_of_error(&p, "20260101T000000000000").await;
+        assert!(err.contains("local") && err.contains(&prefix), "{err}");
+        assert_eq!(tree(p.path()), before, "{scheme}");
+    }
 }
 
 fn pqflow(project: &TempProject, args: &[&str]) -> std::process::Output {

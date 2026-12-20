@@ -1,0 +1,242 @@
+//! Shared body of the emulator-backed object storage tests (`tests/gcs.rs`,
+//! `tests/azure.rs`): a unique prefix in a pre-created bucket or container,
+//! and the scenarios each cloud runs. The emulator setup creates the bucket;
+//! the tests only write under their own prefix.
+
+use crate::common::TempProject;
+use object_store::path::Path as ObjectPath;
+use object_store::{ObjectStore, ObjectStoreExt};
+use pqflow::checks::FreshnessStatus;
+use pqflow::location::{Location, Scheme};
+use pqflow::report::ModelStats;
+use pqflow::runner::{self, RunOptions};
+use pqflow::{checks, dag::Selector, gen, load_project};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub struct Remote {
+    scheme: Scheme,
+    bucket: String,
+    prefix: String,
+    store: Arc<dyn ObjectStore>,
+}
+
+impl Remote {
+    /// `bucket_var` names the environment variable holding the test bucket.
+    pub fn new(
+        scheme: Scheme,
+        bucket_var: &str,
+        store: impl Fn(&str) -> Arc<dyn ObjectStore>,
+    ) -> Self {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let bucket = std::env::var(bucket_var)
+            .unwrap_or_else(|_| panic!("set {bucket_var} (the scripts/*-test.sh script does)"));
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let prefix = format!(
+            "run-{}-{nanos}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let store = store(&bucket);
+        Self {
+            scheme,
+            bucket,
+            prefix,
+            store,
+        }
+    }
+
+    pub fn url(&self, key: &str) -> String {
+        format!(
+            "{}://{}/{}/{key}",
+            self.scheme.as_str(),
+            self.bucket,
+            self.prefix
+        )
+    }
+
+    fn key(&self, key: &str) -> ObjectPath {
+        ObjectPath::from(format!("{}/{key}", self.prefix))
+    }
+
+    async fn upload(&self, local: &std::path::Path, key: &str) {
+        let bytes = std::fs::read(local).unwrap();
+        self.store.put(&self.key(key), bytes.into()).await.unwrap();
+    }
+
+    /// Every object under `key/` as (path relative to the prefix, size).
+    async fn objects(&self, key: &str) -> Vec<(String, u64)> {
+        let mut out = Vec::new();
+        let mut todo = vec![self.key(key)];
+        while let Some(dir) = todo.pop() {
+            let listing = self.store.list_with_delimiter(Some(&dir)).await.unwrap();
+            for meta in listing.objects {
+                let rel = meta.location.as_ref()[self.prefix.len() + 1..].to_string();
+                out.push((rel, meta.size));
+            }
+            todo.extend(listing.common_prefixes);
+        }
+        out.sort();
+        out
+    }
+
+    async fn exists(&self, key: &str) -> bool {
+        self.store.head(&self.key(key)).await.is_ok()
+    }
+}
+
+/// 8 customers in 4 countries uploaded as the `customers` source, with the
+/// output in the same bucket.
+async fn project(remote: &Remote) -> TempProject {
+    let project = TempProject::new();
+    gen::generate(project.path(), 10, 8).await.unwrap();
+    remote
+        .upload(
+            &project.path().join("data/customers.parquet"),
+            "data/customers.parquet",
+        )
+        .await;
+    project.write(
+        "pqflow.toml",
+        &format!(
+            "output_dir = \"{}\"\n[sources]\ncustomers = \"{}\"\n\
+             [tests.by_country]\n\
+             country = [\"not_null\", {{ accepted_values = [\"SE\", \"NO\", \"DK\", \"FI\"] }}]\n",
+            remote.url("out"),
+            remote.url("data/customers.parquet"),
+        ),
+    );
+    project.write("models/all_customers.sql", "SELECT * FROM customers");
+    project.write(
+        "models/by_country.sql",
+        "-- pqflow: partition_by=country\nSELECT customer_id, country FROM all_customers",
+    );
+    project.write(
+        "models/inc.sql",
+        "-- pqflow: materialized=incremental\n-- pqflow: updated_at=customer_id\n\
+         SELECT customer_id, country FROM customers",
+    );
+    project
+}
+
+async fn try_run(project: &TempProject, selector: Option<&str>) -> anyhow::Result<Vec<ModelStats>> {
+    let (cfg, dag) = load_project(project.path())?;
+    let picked = selector.map(|s| dag.select(&s.parse::<Selector>().unwrap()).unwrap());
+    let options = RunOptions {
+        selected: picked.as_ref(),
+        ..RunOptions::default()
+    };
+    runner::run_with(project.path(), &cfg, &dag, &options).await
+}
+
+/// A run with a remote source and output: a table, a partitioned and an
+/// incremental model, then the column checks.
+pub async fn runs_a_pipeline(remote: &Remote) {
+    let project = project(remote).await;
+
+    let stats = try_run(&project, None).await.unwrap();
+    let names: Vec<&str> = stats.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["all_customers", "by_country", "inc"]);
+    for s in &stats {
+        assert_eq!(s.rows_written, 8, "{}", s.name);
+        assert!(
+            matches!(&s.location, Location::Remote { scheme, .. } if *scheme == remote.scheme),
+            "{}",
+            s.location
+        );
+    }
+
+    assert!(remote.exists("out/all_customers.parquet").await);
+    assert!(!remote.objects("out/inc").await.is_empty());
+    let by_country = remote.objects("out/by_country").await;
+    for country in ["DK", "FI", "NO", "SE"] {
+        let dir = format!("out/by_country/country={country}/");
+        assert!(by_country.iter().any(|(k, _)| k.starts_with(&dir)), "{dir}");
+    }
+    let size: u64 = by_country.iter().map(|(_, s)| s).sum();
+    assert_eq!(stats[1].bytes, size);
+
+    let (cfg, dag) = load_project(project.path()).unwrap();
+    let outcomes = checks::run(project.path(), &cfg, &dag).await.unwrap();
+    assert!(outcomes.iter().all(|o| o.passed()), "{outcomes:?}");
+}
+
+/// A model that fails while writing leaves its previous output in place.
+pub async fn failed_model_keeps_its_output(remote: &Remote) {
+    let project = project(remote).await;
+    try_run(&project, None).await.unwrap();
+    let table = remote.objects("out/all_customers.parquet").await;
+    let partitions = remote.objects("out/by_country").await;
+
+    // Casting a country to INT fails at runtime, after the write has started.
+    project.write(
+        "models/all_customers.sql",
+        "SELECT customer_id, CAST(country AS INT) AS n FROM customers",
+    );
+    project.write(
+        "models/by_country.sql",
+        "-- pqflow: partition_by=country\nSELECT CAST(country AS INT) AS n, country FROM customers",
+    );
+    for model in ["all_customers", "by_country"] {
+        let err = try_run(&project, Some(model)).await.unwrap_err();
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("writing model") && err.contains(model),
+            "{err}"
+        );
+    }
+
+    assert_eq!(remote.objects("out/all_customers.parquet").await, table);
+    assert_eq!(remote.objects("out/by_country").await, partitions);
+    assert!(remote
+        .objects("out/.all_customers.staging")
+        .await
+        .is_empty());
+    assert!(remote.objects("out/.by_country.staging").await.is_empty());
+}
+
+/// A source uploaded just now is fresh; one that is not there is missing.
+pub async fn checks_freshness(remote: &Remote) {
+    let project = TempProject::new();
+    gen::generate(project.path(), 10, 8).await.unwrap();
+    remote
+        .upload(
+            &project.path().join("data/customers.parquet"),
+            "data/customers.parquet",
+        )
+        .await;
+    let config = |source: &str| {
+        project.write(
+            "pqflow.toml",
+            &format!(
+                "output_dir = \"{}\"\n[sources]\n\
+                 customers = {{ path = \"{}\", freshness = \"24h\" }}\n",
+                remote.url("out"),
+                remote.url(source),
+            ),
+        );
+    };
+
+    config("data/customers.parquet");
+    let (cfg, _) = load_project(project.path()).unwrap();
+    let outcomes = checks::run_freshness(project.path(), &cfg, SystemTime::now())
+        .await
+        .unwrap();
+    assert!(matches!(outcomes[0].status, FreshnessStatus::Fresh(_)));
+    assert_eq!(
+        checks::full_report(&outcomes, &[]),
+        "✓ freshness  customers  age 0h, limit 24h\n"
+    );
+
+    config("raw/customers");
+    let (cfg, _) = load_project(project.path()).unwrap();
+    let outcomes = checks::run_freshness(project.path(), &cfg, SystemTime::now())
+        .await
+        .unwrap();
+    assert!(matches!(outcomes[0].status, FreshnessStatus::Missing(_)));
+    assert!(checks::full_report(&outcomes, &[]).contains("missing at"));
+}

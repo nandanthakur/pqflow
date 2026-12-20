@@ -1,0 +1,60 @@
+name: remote-tests
+
+# The Google Cloud Storage and Azure Blob Storage integration tests
+# (tests/gcs.rs, tests/azure.rs) against fake-gcs-server and Azurite.
+# Keep the image tags in step with docker-compose.yml.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  gcs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # A step, not a service: fake-gcs-server needs command-line flags. The
+      # image is the fork object_store's own CI uses (fsouza/fake-gcs-server#1164):
+      # upstream rejects the XML API PUT object_store sends (no uploadType), and
+      # serves the `/<bucket>/<object>` paths only when -public-host matches the
+      # request's Host header.
+      - name: Start fake-gcs-server and create the test bucket
+        run: |
+          docker run -d --name fake-gcs -p 4443:4443 tustvold/fake-gcs-server -scheme http -port 4443 -backend memory -public-host localhost:4443
+          for _ in $(seq 1 30); do
+            curl -sf -o /dev/null "http://localhost:4443/storage/v1/b?project=test" && break
+            sleep 1
+          done
+          curl -sf -X POST -H "Content-Type: application/json" -d '{"name": "pqflow-test"}' \
+            "http://localhost:4443/storage/v1/b?project=test"
+          curl -sf -o /dev/null "http://localhost:4443/storage/v1/b/pqflow-test"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run GCS tests
+        run: scripts/gcs-test.sh
+
+  azure:
+    runs-on: ubuntu-latest
+    services:
+      azurite:
+        image: mcr.microsoft.com/azure-storage/azurite:3.34.0
+        ports:
+          - 10000:10000
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create the test container
+        run: scripts/create-azurite-container.sh localhost:10000 pqflow-test
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run Azure tests
+        run: scripts/azure-test.sh
