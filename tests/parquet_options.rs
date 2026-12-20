@@ -354,25 +354,35 @@ async fn bad_settings_fail_at_load_naming_the_model() {
         );
         let error = load_error(&project);
         assert!(
-            error.contains('m') && error.contains(setting),
+            error.contains("model 'm'") && error.contains(setting),
             "{setting} {value}: {error}"
         );
-        if setting == "compression" || setting == "statistics" || setting == "bloom_filter_columns"
-        {
-            assert!(error.contains("model 'm'"), "{setting} {value}: {error}");
-        }
     }
 }
 
 #[tokio::test]
 async fn bad_header_values_name_the_model() {
-    let project = project(
-        "",
-        &[("m", &format!("-- pqflow: compression=zstd-fast\n{SELECT}"))],
-        &rows(3),
-    )
-    .await;
-    assert!(load_error(&project).contains("model 'm'"));
+    for (setting, value) in [
+        ("compression", "zstd-fast"),
+        ("statistics", "sometimes"),
+        ("max_row_group_size", "0"),
+        ("max_row_group_size", "-5"),
+        ("max_row_group_size", "2.5"),
+        ("bloom_filter_columns", "[]"),
+        ("bloom_filter_columns", "[1]"),
+    ] {
+        let sql = format!("-- pqflow: {setting}={value}\n{SELECT}");
+        let project = project("", &[("m", &sql)], &rows(3)).await;
+        let error = load_error(&project);
+        assert!(
+            error.contains("model 'm'") && error.contains(setting),
+            "{setting} {value}: {error}"
+        );
+        assert!(
+            !error.contains("partition_by"),
+            "{setting} {value}: {error}"
+        );
+    }
 }
 
 #[tokio::test]

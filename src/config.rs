@@ -31,8 +31,8 @@ pub struct Config {
     /// Parquet write defaults for every model that doesn't set its own.
     #[serde(default)]
     pub compression: Option<String>,
-    #[serde(default, deserialize_with = "positive_row_group")]
-    pub max_row_group_size: Option<usize>,
+    #[serde(default)]
+    pub max_row_group_size: Option<RawRows>,
     #[serde(default)]
     pub bloom_filter_columns: Option<Vec<String>>,
     #[serde(default)]
@@ -122,6 +122,24 @@ impl<'de> Deserialize<'de> for RawLimit {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Ok(match toml::Value::deserialize(d)? {
             toml::Value::String(text) => Self::Text(text),
+            other => Self::Other(other.to_string()),
+        })
+    }
+}
+
+/// A `max_row_group_size` as written, kept raw so the error for a bad one can
+/// name the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawRows {
+    Whole(i64),
+    /// Not a whole number: the value as written, for the error.
+    Other(String),
+}
+
+impl<'de> Deserialize<'de> for RawRows {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match toml::Value::deserialize(d)? {
+            toml::Value::Integer(n) => Self::Whole(n),
             other => Self::Other(other.to_string()),
         })
     }
@@ -273,9 +291,9 @@ pub struct ModelSettings {
     /// Parquet codec such as `zstd(6)`; validated in `settings`.
     #[serde(default)]
     pub compression: Option<String>,
-    /// Most rows in one Parquet row group.
-    #[serde(default, deserialize_with = "positive_row_group")]
-    pub max_row_group_size: Option<usize>,
+    /// Most rows in one Parquet row group; validated in `settings`.
+    #[serde(default)]
+    pub max_row_group_size: Option<RawRows>,
     /// Columns that get a bloom filter; validated in `settings`.
     #[serde(default)]
     pub bloom_filter_columns: Option<Vec<String>>,
@@ -298,24 +316,6 @@ fn positive_rows<'de, D: Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Er
     let invalid = |got: &dyn std::fmt::Display| {
         D::Error::custom(format!(
             "target_rows_per_file must be a positive whole number, got {got}"
-        ))
-    };
-    Option::<i64>::deserialize(d)
-        .map_err(|e| invalid(&e))?
-        .map(|n| {
-            usize::try_from(n)
-                .ok()
-                .filter(|n| *n > 0)
-                .ok_or_else(|| invalid(&n))
-        })
-        .transpose()
-}
-
-/// A whole number above zero, for `max_row_group_size`.
-fn positive_row_group<'de, D: Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Error> {
-    let invalid = |got: &dyn std::fmt::Display| {
-        D::Error::custom(format!(
-            "max_row_group_size must be a positive whole number, got {got}"
         ))
     };
     Option::<i64>::deserialize(d)

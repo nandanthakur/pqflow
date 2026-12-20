@@ -2,7 +2,7 @@
 
 use crate::config::{
     bad_memory_limit, Config, Materialized, MemoryLimit, ModelSettings, OnSchemaChange, RawLimit,
-    RefreshTier,
+    RawRows, RefreshTier,
 };
 use anyhow::{bail, Context, Result};
 use datafusion::common::config::TableParquetOptions;
@@ -35,7 +35,7 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
                 if settings.partition_by.is_some() {
                     return Err(twice());
                 }
-                settings.partition_by = Some(parse_list(value)?);
+                settings.partition_by = Some(parse_list("partition_by", value)?);
             }
             "materialized" => {
                 if settings.materialized.is_some() {
@@ -124,23 +124,15 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
                 }
                 settings.max_row_group_size = Some(
                     value
-                        .parse::<i64>()
-                        .ok()
-                        .and_then(|n| usize::try_from(n).ok())
-                        .filter(|n| *n > 0)
-                        .with_context(|| {
-                            format!(
-                                "max_row_group_size must be a positive whole number, \
-                                 got '{value}'"
-                            )
-                        })?,
+                        .parse()
+                        .map_or_else(|_| RawRows::Other(value.to_string()), RawRows::Whole),
                 );
             }
             "bloom_filter_columns" => {
                 if settings.bloom_filter_columns.is_some() {
                     return Err(twice());
                 }
-                settings.bloom_filter_columns = Some(parse_list(value)?);
+                settings.bloom_filter_columns = Some(parse_list("bloom_filter_columns", value)?);
             }
             "statistics" => {
                 if settings.statistics.is_some() {
@@ -160,7 +152,7 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
 }
 
 /// `country`, `country,region`, `"country"` or `["country", "region"]`.
-fn parse_list(value: &str) -> Result<Vec<String>> {
+fn parse_list(setting: &str, value: &str) -> Result<Vec<String>> {
     let items = if value.starts_with('[') || value.starts_with('"') {
         let mut table: toml::Table = toml::from_str(&format!("v = {value}"))
             .with_context(|| format!("'{value}' is not a TOML string or array"))?;
@@ -170,7 +162,7 @@ fn parse_list(value: &str) -> Result<Vec<String>> {
                 .into_iter()
                 .map(|v| match v {
                     toml::Value::String(s) => Ok(s),
-                    other => bail!("partition_by entries must be strings, got {other}"),
+                    other => bail!("{setting} entries must be strings, got {other}"),
                 })
                 .collect::<Result<_>>()?,
             _ => bail!("'{value}' is not a string or array of strings"),
@@ -179,7 +171,7 @@ fn parse_list(value: &str) -> Result<Vec<String>> {
         value.split(',').map(|s| s.trim().to_string()).collect()
     };
     if items.is_empty() || items.iter().any(String::is_empty) {
-        bail!("partition_by '{value}' has an empty column name");
+        bail!("{setting} '{value}' has an empty column name");
     }
     Ok(items)
 }
@@ -385,12 +377,12 @@ pub struct ParquetWrite {
 }
 
 impl ParquetWrite {
-    /// Validate the four settings; `who` (`model 'x'` or `pqflow.toml`) names
-    /// the owner in errors.
+    /// Validate the four settings as written; `who` (`model 'x'` or
+    /// `pqflow.toml`) names the owner in errors.
     pub fn parse(
         who: &str,
         compression: Option<&str>,
-        max_row_group_size: Option<usize>,
+        max_row_group_size: Option<&RawRows>,
         bloom_filter_columns: Option<&[String]>,
         statistics: Option<&str>,
     ) -> Result<Self> {
@@ -403,6 +395,17 @@ impl ParquetWrite {
                 sorted.sort();
                 sorted.dedup();
                 Ok(sorted)
+            })
+            .transpose()?;
+        let max_row_group_size = max_row_group_size
+            .map(|raw| match raw {
+                RawRows::Whole(n) if *n > 0 => Ok(*n as usize),
+                RawRows::Whole(n) => {
+                    bail!("{who}: max_row_group_size must be a positive whole number, got {n}")
+                }
+                RawRows::Other(got) => {
+                    bail!("{who}: max_row_group_size must be a positive whole number, got {got}")
+                }
             })
             .transpose()?;
         Ok(Self {
@@ -425,14 +428,7 @@ impl ParquetWrite {
 
     /// The model's own settings. A view writes nothing, so it can't set any.
     pub fn of_model(name: &str, settings: &ModelSettings) -> Result<Self> {
-        let who = format!("model '{name}'");
-        let own = Self::parse(
-            &who,
-            settings.compression.as_deref(),
-            settings.max_row_group_size,
-            settings.bloom_filter_columns.as_deref(),
-            settings.statistics.as_deref(),
-        )?;
+        let own = Self::from_raw(&format!("model '{name}'"), settings)?;
         if own != Self::default() && settings.materialized == Some(Materialized::View) {
             bail!("model '{name}' is a view and cannot set Parquet write options");
         }
@@ -441,12 +437,25 @@ impl ParquetWrite {
 
     /// The top-level settings of pqflow.toml.
     pub fn of_config(cfg: &Config) -> Result<Self> {
-        Self::parse(
+        Self::from_raw(
             "pqflow.toml",
-            cfg.compression.as_deref(),
-            cfg.max_row_group_size,
-            cfg.bloom_filter_columns.as_deref(),
-            cfg.statistics.as_deref(),
+            &ModelSettings {
+                compression: cfg.compression.clone(),
+                max_row_group_size: cfg.max_row_group_size.clone(),
+                bloom_filter_columns: cfg.bloom_filter_columns.clone(),
+                statistics: cfg.statistics.clone(),
+                ..ModelSettings::default()
+            },
+        )
+    }
+
+    fn from_raw(who: &str, settings: &ModelSettings) -> Result<Self> {
+        Self::parse(
+            who,
+            settings.compression.as_deref(),
+            settings.max_row_group_size.as_ref(),
+            settings.bloom_filter_columns.as_deref(),
+            settings.statistics.as_deref(),
         )
     }
 

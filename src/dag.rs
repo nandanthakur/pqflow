@@ -192,9 +192,12 @@ impl Dag {
         let models = self
             .models
             .into_iter()
-            .map(|m| match m.has_output() {
-                true => Self::inherit(m, defaults),
-                false => m,
+            .map(|m| {
+                if m.has_output() {
+                    Self::inherit(m, defaults)
+                } else {
+                    m
+                }
             })
             .collect();
         Self { models }
