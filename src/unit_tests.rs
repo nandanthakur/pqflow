@@ -9,7 +9,7 @@ use crate::location::Location;
 use crate::runner::{base_context, register_source, session};
 use crate::vars;
 use anyhow::{anyhow, bail, Context, Result};
-use datafusion::arrow::array::{new_empty_array, ArrayRef, RecordBatch};
+use datafusion::arrow::array::{new_empty_array, Array, ArrayRef, RecordBatch};
 use datafusion::arrow::compute::concat;
 use datafusion::arrow::datatypes::{DataType, Schema, SchemaRef};
 use datafusion::arrow::util::display::array_value_to_string;
@@ -306,7 +306,14 @@ fn render_rows(names: &[String], arrays: &[ArrayRef], count: usize) -> Result<Ve
             let cells = names
                 .iter()
                 .zip(arrays)
-                .map(|(n, a)| Ok(format!("{n}: {}", array_value_to_string(a, i)?)))
+                .map(|(n, a)| {
+                    let value = if a.is_null(i) {
+                        "NULL".to_string()
+                    } else {
+                        array_value_to_string(a, i)?
+                    };
+                    Ok(format!("{n}: {value}"))
+                })
                 .collect::<Result<Vec<_>>>()?;
             Ok(format!("{{{}}}", cells.join(", ")))
         })

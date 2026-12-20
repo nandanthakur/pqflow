@@ -96,7 +96,8 @@ enum Cmd {
     /// Rewrite directory outputs (partitioned or incremental) into fewer files;
     /// all of them, or just MODEL
     Compact { model: Option<String> },
-    /// Run the column checks in [tests.<table>] against built models and sources
+    /// Run the unit tests in [unit_tests.<name>], then the column checks in [tests.<table>]
+    /// against built models and sources
     Test {
         /// Run only the `[unit_tests.<name>]` cases
         #[arg(long)]

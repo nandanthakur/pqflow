@@ -131,6 +131,56 @@ async fn source_file_types_the_given_table() {
 }
 
 #[tokio::test]
+async fn file_schema_types_the_given_table() {
+    let p = project(
+        "[unit_tests.t]\nmodel = \"ty\"\ngiven.orders = [{ id = 1, amount = 12.5, day = 2026-01-05 }]\nexpect = [{ t = \"Decimal128(10, 2)\" }]\n",
+    );
+    p.write(
+        "models/ty.sql",
+        "SELECT arrow_typeof(amount) AS t FROM orders",
+    );
+    write_orders(&p).await;
+    let outcomes = run(&p).await;
+    assert!(outcomes[0].passed(), "{outcomes:?}");
+}
+
+#[tokio::test]
+async fn null_output_does_not_match_empty_text() {
+    let p = project(
+        "[unit_tests.n]\nmodel = \"nul\"\ngiven.orders = [{ id = 1 }]\nexpect = [{ s = \"\" }]\n",
+    );
+    p.write(
+        "models/nul.sql",
+        "SELECT CAST(NULL AS VARCHAR) AS s FROM orders",
+    );
+    let outcomes = run(&p).await;
+    assert!(!outcomes[0].passed(), "{outcomes:?}");
+    assert!(failure(&outcomes[0]).contains("NULL"));
+}
+
+#[tokio::test]
+async fn expected_columns_must_match_output() {
+    let p = project(&format!(
+        "[unit_tests.cols]\nmodel = \"stg\"\n{GIVEN}expect = [{{ id = 1, amount = 12.5 }}]\n"
+    ));
+    let outcomes = run(&p).await;
+    assert!(failure(&outcomes[0]).contains("'day'"), "{outcomes:?}");
+}
+
+#[tokio::test]
+async fn unreadable_source_fails_the_case() {
+    let p = project(&format!(
+        "[unit_tests.u]\nmodel = \"stg\"\n{GIVEN}expect = []\n"
+    ));
+    p.write("data/orders.parquet", "not parquet");
+    let outcomes = run(&p).await;
+    assert!(
+        failure(&outcomes[0]).contains("source 'orders'"),
+        "{outcomes:?}"
+    );
+}
+
+#[tokio::test]
 async fn upstream_model_is_not_run() {
     let p = project(
         "[unit_tests.down]\nmodel = \"down\"\ngiven.stg = [{ id = 1 }, { id = 2 }]\nexpect = [{ n = 2 }]\n"
@@ -213,7 +263,9 @@ fn cli_exit_codes_and_unit_only() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(text(&out.stdout).contains("✓ unit  ok"));
     // Plain `test` runs the column check too, and that model is unbuilt.
-    assert!(!cli(&p, &["test"]).status.success());
+    let plain = cli(&p, &["test"]);
+    assert!(!plain.status.success());
+    assert!(text(&plain.stdout).starts_with("✓ unit  ok"));
 
     p.write(
         "pqflow.toml",
