@@ -96,14 +96,14 @@ run order to maintain by hand.
 | `pqflow run --vars key=value` | Sets a model variable `$key`; repeatable. Also on `compile`, `query` and `test` ([variables](#variables)) |
 | `pqflow run --explain` | Prints each model's physical plan before running it |
 | `pqflow compact [model]` | Rewrites directory outputs into fewer files ([compaction](#compaction)) |
-| `pqflow test` | Runs the column checks and source freshness limits from `pqflow.toml` ([data tests](#data-tests)) |
-| `pqflow query "<sql>"` | Runs any SQL against sources and built models |
+| `pqflow test [--vars key=value]` | Runs the column checks and source freshness limits from `pqflow.toml` ([data tests](#data-tests)) |
+| `pqflow query [--vars key=value] "<sql>"` | Runs any SQL against sources and built models |
 | `pqflow query --as-of <run-id> "<sql>"` | Same, with models read from their snapshot of that run ([snapshots](#snapshots-and-rollback)) |
 | `pqflow rollback <model>` | Restores a model's newest snapshot as its output ([snapshots](#snapshots-and-rollback)) |
 | `pqflow metric <name> [--by <dimension>]...` | Runs a named aggregate from `pqflow.toml`, optionally grouped ([metrics](#metrics)) |
 | `pqflow dag` | Shows the run order and what each model reads |
 | `pqflow catalog` | Prints JSON describing every source, model and metric ([catalog](#catalog)) |
-| `pqflow compile [--substrait]` | Prints each model's reads and optimised plan; `--substrait` also writes Substrait plans ([compile](#compile)) |
+| `pqflow compile [--substrait] [--vars key=value]` | Prints each model's reads and optimised plan; `--substrait` also writes Substrait plans ([compile](#compile)) |
 
 To work on a project outside the current directory, put `-p <dir>` before the command:
 `pqflow -p ../my-project run`.
@@ -458,7 +458,9 @@ other commands use the `[vars]` defaults only.
   model that doesn't use it stays skipped. An *incremental* model whose values changed
   is rebuilt whole, as `--full-refresh` would, so `--vars start=2026-01-01` backfills
   instead of appending after the old watermark; the same goes for an incremental model
-  that reads a table rebuilt for that reason. A `refresh` model is never rebuilt whole:
+  that reads a table rebuilt for that reason (this needs run state, so it is local
+  `output_dir` only). Values are written to `.pqflow-state.toml` and shown in errors, so
+  don't pass secrets through `--vars`. A `refresh` model is never rebuilt whole:
   a changed value reaches the partitions its tiers rebuild, and older frozen partitions
   keep the old value until `--include-frozen` rebuilds them.
 - **Watch.** `run --watch --vars k=v` keeps `k=v` over any default changed in

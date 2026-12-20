@@ -446,3 +446,45 @@ async fn watch_keeps_the_cli_value_over_changed_defaults() {
     ran.unwrap().unwrap();
     assert_eq!(output_ids(&p, "us").await, [1, 2]);
 }
+
+#[tokio::test]
+async fn test_on_a_view_reading_a_view_names_the_missing_variable() {
+    let p = project("").await;
+    p.write(
+        "pqflow.toml",
+        &format!("{}[tests.outer]\nid = [\"not_null\"]\n", toml("")),
+    );
+    p.write(
+        "models/inner.sql",
+        &format!("-- pqflow: materialized=view\n{BY_COUNTRY}"),
+    );
+    p.write(
+        "models/outer.sql",
+        "-- pqflow: materialized=view\nSELECT id FROM inner",
+    );
+    let (cfg, dag) = load_project(p.path()).unwrap();
+    let e = format!(
+        "{:#}",
+        pqflow::checks::run(p.path(), &cfg, &dag).await.unwrap_err()
+    );
+    assert!(e.contains("model 'inner'") && e.contains("$country"), "{e}");
+}
+
+#[tokio::test]
+async fn watch_rejects_bad_cli_values_before_watching() {
+    let p = project("n = 1").await;
+    p.write("models/m.sql", "SELECT id FROM events LIMIT $n");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_pqflow"))
+        .args([
+            "--project",
+            p.path().to_str().unwrap(),
+            "run",
+            "--watch",
+            "--vars",
+            "n=abc",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--vars n"));
+}

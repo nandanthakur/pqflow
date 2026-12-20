@@ -119,6 +119,13 @@ async fn main() -> Result<()> {
         } => {
             let jobs = jobs.map_or(0, usize::from);
             if watch {
+                // A broken pqflow.toml is tolerated at start, bad `--vars` are not.
+                if let Ok(cfg) = pqflow::config::Config::load(project) {
+                    vars::resolve(&vars::from_config(&cfg.vars)?, &vars)?;
+                }
+                if let Ok((_, dag)) = load_project_with(project, &vars) {
+                    vars::warn_unused(&vars, &dag, None);
+                }
                 return pqflow::watch::watch_with(project, jobs, &vars).await;
             }
             let (cfg, dag) = load_project_with(project, &vars)?;

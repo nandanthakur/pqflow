@@ -41,6 +41,7 @@ It is a learning and portfolio project. Keep it small, readable and fast to buil
 - Show the DAG: `cargo run -- dag`
 - Catalog JSON: `cargo run -- catalog`
 - Plans: `cargo run -- compile`; Substrait files: `cargo run --features substrait -- compile --substrait`
+- Variables: `cargo run -- run --vars country=DE` (also `compile`, `query`, `test`)
 - Data tests: `cargo run -- test` (column checks need `run` first; source freshness checks need no `run`)
 - Object storage tests: `docker compose up -d && scripts/s3-test.sh` (MinIO), `scripts/gcs-test.sh` (fake-gcs-server), `scripts/azure-test.sh` (Azurite)
 - Before you call a task done: `cargo fmt && cargo clippy -- -D warnings && cargo test`
