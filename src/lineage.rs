@@ -4,7 +4,7 @@
 
 use datafusion::arrow::datatypes::DataType;
 use datafusion::common::tree_node::TreeNode;
-use datafusion::common::JoinType;
+use datafusion::common::{JoinConstraint, JoinType};
 use datafusion::logical_expr::{Distinct, Expr, LogicalPlan};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +26,24 @@ pub type Boundaries = BTreeMap<String, Vec<(String, DataType)>>;
 /// The lineage of each output column of `plan`, by column name.
 pub fn trace(plan: &LogicalPlan, known: &Boundaries) -> Vec<(String, Lineage)> {
     let names = plan.schema().fields().iter().map(|f| f.name().clone());
-    names.zip(walk(plan, known)).collect()
+    let traced: Vec<(String, Lineage)> = names.zip(walk(plan, known)).collect();
+    // Columns are matched by name, so a repeated name can't be told apart.
+    let repeated: BTreeSet<String> = traced
+        .iter()
+        .enumerate()
+        .filter(|(i, (n, _))| traced[..*i].iter().any(|(m, _)| m == n))
+        .map(|(_, (n, _))| n.clone())
+        .collect();
+    traced
+        .into_iter()
+        .map(|(name, lineage)| match repeated.contains(&name) {
+            true => {
+                let reason = format!("duplicate column name '{name}'");
+                (name, Err(reason))
+            }
+            false => (name, lineage),
+        })
+        .collect()
 }
 
 fn failed(plan: &LogicalPlan, reason: impl Into<String>) -> Vec<Lineage> {
@@ -85,8 +102,25 @@ fn walk(plan: &LogicalPlan, known: &Boundaries) -> Vec<Lineage> {
             input.into_iter().chain(window).collect()
         }
         LogicalPlan::Join(j) => {
-            let left = walk(&j.left, known);
-            let right = walk(&j.right, known);
+            let mut left = walk(&j.left, known);
+            let mut right = walk(&j.right, known);
+            if j.join_constraint == JoinConstraint::Using {
+                // The plan keeps one side's key column, but the key is both sides'.
+                for (l, r) in &j.on {
+                    let (Expr::Column(l), Expr::Column(r)) = (l, r) else {
+                        continue;
+                    };
+                    let at = (
+                        j.left.schema().index_of_column(l),
+                        j.right.schema().index_of_column(r),
+                    );
+                    if let (Ok(li), Ok(ri)) = at {
+                        let both = merge([left[li].clone(), right[ri].clone()].into_iter());
+                        left[li] = both.clone();
+                        right[ri] = both;
+                    }
+                }
+            }
             match j.join_type {
                 JoinType::Inner | JoinType::Left | JoinType::Right | JoinType::Full => {
                     left.into_iter().chain(right).collect()
@@ -112,6 +146,7 @@ fn walk(plan: &LogicalPlan, known: &Boundaries) -> Vec<Lineage> {
             vec![Ok(BTreeSet::new()); plan.schema().fields().len()]
         }
         other => {
+            // LogicalPlan has no node-name accessor; its display text starts with the name.
             let text = other.display().to_string();
             let node = text.split(':').next().unwrap_or("plan");
             failed(plan, format!("{node} node"))
@@ -148,7 +183,7 @@ fn expr(e: &Expr, input: &LogicalPlan, below: &[Lineage]) -> Lineage {
                 Expr::ScalarSubquery(_) | Expr::Exists(_) | Expr::InSubquery(_)
             ))
         })
-        .unwrap_or(true);
+        .map_err(|err| err.to_string())?;
     if has_subquery {
         return Err("subquery in expression".to_string());
     }

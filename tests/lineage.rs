@@ -284,3 +284,34 @@ async fn partitioned_model_follows_columns_by_name() {
     assert_eq!(reads(&column(&d, "m", "country")), json!([ev("country")]));
     assert_eq!(reads(&column(&d, "m", "event_id")), json!([ev("id")]));
 }
+
+#[tokio::test]
+async fn using_join_key_lists_both_sides() {
+    let p = project(&[
+        ("f", "SELECT id FROM events a FULL JOIN other b USING (id)"),
+        ("s", "SELECT * FROM events a JOIN other b USING (id)"),
+    ])
+    .await;
+    let d = doc(&p).await;
+    let both = json!([ev("id"), {"table": "other", "column": "id"}]);
+    assert_eq!(reads(&column(&d, "f", "id")), both);
+    assert_eq!(reads(&column(&d, "s", "id")), both);
+    assert_eq!(
+        column(&d, "s", "country")["lineage_reason"],
+        "duplicate column name 'country'"
+    );
+}
+
+#[tokio::test]
+async fn duplicate_output_names_are_null_with_a_reason() {
+    let p = project(&[(
+        "m",
+        "SELECT a.id, b.id, a.country AS c FROM events a JOIN other b ON a.ts = b.ts",
+    )])
+    .await;
+    let d = doc(&p).await;
+    let id = column(&d, "m", "id");
+    assert_eq!(id["lineage"], Value::Null);
+    assert_eq!(id["lineage_reason"], "duplicate column name 'id'");
+    assert_eq!(reads(&column(&d, "m", "c")), json!([ev("country")]));
+}

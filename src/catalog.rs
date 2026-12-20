@@ -279,7 +279,7 @@ async fn plan_lineage(
         }
         .await;
         if registered.is_ok() {
-            if let Ok(cols) = typed(&ctx, name).await {
+            if let Ok(cols) = table_columns(&ctx, name).await {
                 known.insert((*name).clone(), cols);
             }
         }
@@ -296,10 +296,13 @@ async fn plan_lineage(
         out.insert(
             model.name.clone(),
             match planned {
-                Ok(plan) => {
-                    known.insert(model.name.clone(), typed(&ctx, &model.name).await?);
-                    Ok(lineage::trace(&plan, &known).into_iter().rev().collect())
-                }
+                Ok(plan) => match table_columns(&ctx, &model.name).await {
+                    Ok(cols) => {
+                        known.insert(model.name.clone(), cols);
+                        Ok(lineage::trace(&plan, &known).into_iter().collect())
+                    }
+                    Err(e) => Err(reason(&e)),
+                },
                 Err(e) => Err(reason(&e)),
             },
         );
@@ -307,7 +310,7 @@ async fn plan_lineage(
     Ok(out)
 }
 
-async fn typed(
+async fn table_columns(
     ctx: &SessionContext,
     name: &str,
 ) -> Result<Vec<(String, datafusion::arrow::datatypes::DataType)>> {
