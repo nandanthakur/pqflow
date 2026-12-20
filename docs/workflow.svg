@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1010 850" width="1010" height="850" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1010 910" width="1010" height="910" role="img" aria-labelledby="title desc">
   <title id="title">How pqflow works</title>
-  <desc id="desc">Parquet sources, SQL models and pqflow.toml are read; pqflow builds a dependency graph, refuses outputs that overlap a source, skips models whose inputs are unchanged, runs the rest stage by stage with DataFusion within an optional memory limit, writes each output through a staging directory (keeping old outputs as snapshots if asked), and records the run state. pqflow dag, catalog and compile describe the project; test, query, metric, compact and rollback work on the outputs; run --watch reruns models when files change.</desc>
+  <desc id="desc">Parquet, CSV, JSON and Arrow sources (local, s3://, gs:// or az://), SQL models and pqflow.toml are read; pqflow builds a dependency graph, resolves model variables, refuses outputs that overlap a source, skips models whose SQL, variables and inputs are unchanged, runs the rest stage by stage with DataFusion within an optional memory limit, writes each output through a staging directory with its sort order and Parquet write options (keeping old outputs as snapshots if asked), reports rows, size and time (per-operator metrics with --analyze), and records the run state. pqflow dag, catalog (with column lineage) and compile describe the project; test (data and unit tests), query, metric, compact and rollback work on the outputs; run --watch reruns models when files change.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#59636e"/>
@@ -29,7 +29,7 @@
     </style>
   </defs>
 
-  <rect x="1" y="1" width="1008" height="848" rx="14" fill="#ffffff" stroke="#d0d7de"/>
+  <rect x="1" y="1" width="1008" height="908" rx="14" fill="#ffffff" stroke="#d0d7de"/>
   <text x="30" y="44" class="title">How pqflow works</text>
 
   <!-- step labels -->
@@ -39,23 +39,26 @@
   <text x="795" y="80" class="step">4 · YOU GET</text>
 
   <!-- 1. inputs -->
-  <rect x="30" y="92" width="200" height="76" rx="10" class="in"/>
+  <rect x="30" y="92" width="200" height="96" rx="10" class="in"/>
   <text x="44" y="116" class="head">Sources</text>
-  <text x="44" y="138" class="mono">data/*.parquet or s3://…</text>
-  <text x="44" y="158" class="muted">optional freshness limit</text>
+  <text x="44" y="138" class="body">Parquet, CSV, JSON or Arrow</text>
+  <text x="44" y="158" class="mono">data/… s3:// gs:// az://</text>
+  <text x="44" y="178" class="muted">optional freshness limit</text>
 
-  <rect x="30" y="178" width="200" height="76" rx="10" class="in"/>
-  <text x="44" y="202" class="head">Models</text>
-  <text x="44" y="224" class="mono">models/*.sql</text>
-  <text x="44" y="244" class="muted">one SELECT, header settings</text>
+  <rect x="30" y="198" width="200" height="96" rx="10" class="in"/>
+  <text x="44" y="222" class="head">Models</text>
+  <text x="44" y="244" class="mono">models/*.sql</text>
+  <text x="44" y="264" class="muted">one SELECT, header settings,</text>
+  <text x="44" y="282" class="muted">$vars bound as parameters</text>
 
-  <rect x="30" y="264" width="200" height="76" rx="10" class="in"/>
-  <text x="44" y="288" class="head">Config</text>
-  <text x="44" y="310" class="mono">pqflow.toml</text>
-  <text x="44" y="330" class="muted">sources, settings, tests, metrics</text>
+  <rect x="30" y="304" width="200" height="96" rx="10" class="in"/>
+  <text x="44" y="328" class="head">Config</text>
+  <text x="44" y="350" class="mono">pqflow.toml</text>
+  <text x="44" y="370" class="muted">sources, settings, vars,</text>
+  <text x="44" y="388" class="muted">tests, unit tests, metrics</text>
 
   <!-- 2. plan -->
-  <rect x="285" y="92" width="200" height="248" rx="10" class="plan"/>
+  <rect x="285" y="92" width="200" height="308" rx="10" class="plan"/>
   <text x="299" y="116" class="head">Build the DAG</text>
   <text x="299" y="144" class="body">• find the tables each</text>
   <text x="310" y="162" class="body">model reads</text>
@@ -65,11 +68,14 @@
   <text x="310" y="242" class="body">models into stages</text>
   <text x="299" y="264" class="body">• refuse outputs that</text>
   <text x="310" y="282" class="body">overlap a source</text>
-  <text x="299" y="304" class="body">• skip models whose</text>
-  <text x="310" y="322" class="body">inputs are unchanged</text>
+  <text x="299" y="304" class="body">• resolve [vars] and --vars,</text>
+  <text x="310" y="322" class="body">stop on a missing one</text>
+  <text x="299" y="344" class="body">• skip models whose SQL,</text>
+  <text x="310" y="362" class="body">vars and inputs are</text>
+  <text x="310" y="380" class="body">unchanged</text>
 
   <!-- 3. run -->
-  <rect x="540" y="92" width="200" height="248" rx="10" class="run"/>
+  <rect x="540" y="92" width="200" height="308" rx="10" class="run"/>
   <text x="554" y="116" class="head">Run stage by stage</text>
   <text x="554" y="144" class="body">• DataFusion runs the SQL,</text>
   <text x="565" y="162" class="body">spilling at memory_limit</text>
@@ -79,11 +85,14 @@
   <text x="554" y="246" class="body">• a file, partitions, an</text>
   <text x="565" y="264" class="body">append, lookback or tiered</text>
   <text x="565" y="282" class="body">refresh, or a view</text>
-  <text x="554" y="304" class="body">• report rows, size, time</text>
-  <text x="554" y="326" class="body">• save the run state</text>
+  <text x="554" y="304" class="body">• sort_by, compression,</text>
+  <text x="565" y="322" class="body">row groups, bloom filters</text>
+  <text x="554" y="344" class="body">• report rows, size, time;</text>
+  <text x="565" y="362" class="body">--analyze: operator metrics</text>
+  <text x="554" y="384" class="body">• save the run state</text>
 
   <!-- 4. outputs -->
-  <rect x="795" y="92" width="185" height="248" rx="10" class="out"/>
+  <rect x="795" y="92" width="185" height="308" rx="10" class="out"/>
   <text x="809" y="116" class="head">Parquet outputs</text>
   <text x="809" y="142" class="mono">target/pqflow/</text>
   <text x="823" y="162" class="mono">stg_orders.parquet</text>
@@ -92,81 +101,81 @@
   <text x="837" y="216" class="mono">country=SE/…</text>
   <text x="823" y="234" class="mono">.pqflow-state.toml</text>
   <text x="823" y="252" class="mono">.snapshots/</text>
-  <text x="809" y="278" class="muted">Each output becomes a</text>
-  <text x="809" y="294" class="muted">table that later models,</text>
-  <text x="809" y="310" class="muted">tests and queries read;</text>
-  <text x="809" y="326" class="muted">views compute on read.</text>
+  <text x="809" y="320" class="muted">Each output becomes a</text>
+  <text x="809" y="336" class="muted">table that later models,</text>
+  <text x="809" y="352" class="muted">tests and queries read;</text>
+  <text x="809" y="368" class="muted">views compute on read.</text>
 
   <!-- main flow arrows -->
-  <path d="M232 216 H281" class="flow" marker-end="url(#arrow)"/>
-  <path d="M487 216 H536" class="flow" marker-end="url(#arrow)"/>
-  <path d="M742 216 H791" class="flow" marker-end="url(#arrow)"/>
+  <path d="M232 246 H281" class="flow" marker-end="url(#arrow)"/>
+  <path d="M487 246 H536" class="flow" marker-end="url(#arrow)"/>
+  <path d="M742 246 H791" class="flow" marker-end="url(#arrow)"/>
 
   <!-- commands that describe the project -->
-  <path d="M385 340 V372" class="link"/>
-  <rect x="285" y="372" width="200" height="48" rx="24" class="pill"/>
-  <text x="305" y="394" class="cmd">pqflow dag</text>
-  <text x="305" y="411" class="muted">print the run order</text>
-  <path d="M385 420 V430" class="link"/>
-  <rect x="285" y="430" width="200" height="48" rx="24" class="pill"/>
-  <text x="305" y="452" class="cmd">pqflow catalog</text>
-  <text x="305" y="469" class="muted">JSON of the whole project</text>
-  <path d="M385 478 V488" class="link"/>
-  <rect x="285" y="488" width="200" height="48" rx="24" class="pill"/>
-  <text x="305" y="510" class="cmd">pqflow compile</text>
-  <text x="305" y="527" class="muted">plans; optional Substrait</text>
+  <path d="M385 400 V432" class="link"/>
+  <rect x="285" y="432" width="200" height="48" rx="24" class="pill"/>
+  <text x="305" y="454" class="cmd">pqflow dag</text>
+  <text x="305" y="471" class="muted">print the run order</text>
+  <path d="M385 480 V490" class="link"/>
+  <rect x="285" y="490" width="200" height="48" rx="24" class="pill"/>
+  <text x="305" y="512" class="cmd">pqflow catalog</text>
+  <text x="305" y="529" class="muted">JSON, with column lineage</text>
+  <path d="M385 538 V548" class="link"/>
+  <rect x="285" y="548" width="200" height="48" rx="24" class="pill"/>
+  <text x="305" y="570" class="cmd">pqflow compile</text>
+  <text x="305" y="587" class="muted">plans; optional Substrait</text>
 
   <!-- commands that work on the outputs -->
-  <path d="M887 340 V372" class="link"/>
-  <rect x="795" y="372" width="185" height="48" rx="24" class="pill"/>
-  <text x="815" y="394" class="cmd">pqflow test</text>
-  <text x="815" y="411" class="muted">column checks, freshness</text>
-  <path d="M887 420 V430" class="link"/>
-  <rect x="795" y="430" width="185" height="48" rx="24" class="pill"/>
-  <text x="815" y="452" class="cmd">pqflow query</text>
-  <text x="815" y="469" class="muted">ad-hoc SQL, --as-of a run</text>
-  <path d="M887 478 V488" class="link"/>
-  <rect x="795" y="488" width="185" height="48" rx="24" class="pill"/>
-  <text x="815" y="510" class="cmd">pqflow metric</text>
-  <text x="815" y="527" class="muted">named aggregates</text>
-  <path d="M887 536 V546" class="link"/>
-  <rect x="795" y="546" width="185" height="48" rx="24" class="pill"/>
-  <text x="815" y="568" class="cmd">pqflow compact</text>
-  <text x="815" y="585" class="muted">merge small files</text>
-  <path d="M887 594 V604" class="link"/>
-  <rect x="795" y="604" width="185" height="48" rx="24" class="pill"/>
-  <text x="815" y="626" class="cmd">pqflow rollback</text>
-  <text x="815" y="643" class="muted">restore a snapshot</text>
+  <path d="M887 400 V432" class="link"/>
+  <rect x="795" y="432" width="185" height="48" rx="24" class="pill"/>
+  <text x="815" y="454" class="cmd">pqflow test</text>
+  <text x="815" y="471" class="muted">data and unit tests</text>
+  <path d="M887 480 V490" class="link"/>
+  <rect x="795" y="490" width="185" height="48" rx="24" class="pill"/>
+  <text x="815" y="512" class="cmd">pqflow query</text>
+  <text x="815" y="529" class="muted">ad-hoc SQL, --as-of a run</text>
+  <path d="M887 538 V548" class="link"/>
+  <rect x="795" y="548" width="185" height="48" rx="24" class="pill"/>
+  <text x="815" y="570" class="cmd">pqflow metric</text>
+  <text x="815" y="587" class="muted">named aggregates</text>
+  <path d="M887 596 V606" class="link"/>
+  <rect x="795" y="606" width="185" height="48" rx="24" class="pill"/>
+  <text x="815" y="628" class="cmd">pqflow compact</text>
+  <text x="815" y="645" class="muted">merge small files</text>
+  <path d="M887 654 V664" class="link"/>
+  <rect x="795" y="664" width="185" height="48" rx="24" class="pill"/>
+  <text x="815" y="686" class="cmd">pqflow rollback</text>
+  <text x="815" y="703" class="muted">restore a snapshot</text>
 
   <!-- watch loop -->
-  <path d="M640 340 V562 H130 V344" class="loop" marker-end="url(#arrow-watch)"/>
-  <text x="150" y="588" class="watch">pqflow run --watch: when a file changes, rerun that model and everything downstream</text>
+  <path d="M640 400 V622 H130 V404" class="loop" marker-end="url(#arrow-watch)"/>
+  <text x="150" y="648" class="watch">pqflow run --watch: when a file changes, rerun that model and everything downstream</text>
 
   <!-- example -->
-  <line x1="30" y1="680" x2="980" y2="680" stroke="#d0d7de"/>
-  <text x="30" y="708" class="step">THE SAMPLE PROJECT</text>
+  <line x1="30" y1="740" x2="980" y2="740" stroke="#d0d7de"/>
+  <text x="30" y="768" class="step">THE SAMPLE PROJECT</text>
 
-  <rect x="30" y="724" width="150" height="38" rx="8" class="in"/>
-  <text x="44" y="748" class="mono">orders</text>
-  <text x="104" y="748" class="muted">source</text>
-  <rect x="30" y="786" width="150" height="38" rx="8" class="in"/>
-  <text x="44" y="810" class="mono">customers</text>
-  <text x="120" y="810" class="muted">source</text>
+  <rect x="30" y="784" width="150" height="38" rx="8" class="in"/>
+  <text x="44" y="808" class="mono">orders</text>
+  <text x="104" y="808" class="muted">source</text>
+  <rect x="30" y="846" width="150" height="38" rx="8" class="in"/>
+  <text x="44" y="870" class="mono">customers</text>
+  <text x="120" y="870" class="muted">source</text>
 
-  <rect x="270" y="724" width="170" height="38" rx="8" class="out"/>
-  <text x="284" y="748" class="mono">stg_orders</text>
-  <text x="364" y="748" class="muted">clean</text>
+  <rect x="270" y="784" width="170" height="38" rx="8" class="out"/>
+  <text x="284" y="808" class="mono">stg_orders</text>
+  <text x="364" y="808" class="muted">clean</text>
 
-  <rect x="530" y="755" width="200" height="38" rx="8" class="out"/>
-  <text x="544" y="779" class="mono">customer_revenue</text>
-  <text x="672" y="779" class="muted">join</text>
+  <rect x="530" y="815" width="200" height="38" rx="8" class="out"/>
+  <text x="544" y="839" class="mono">customer_revenue</text>
+  <text x="672" y="839" class="muted">join</text>
 
-  <rect x="800" y="755" width="180" height="38" rx="8" class="out"/>
-  <text x="814" y="779" class="mono">top_customers</text>
-  <text x="914" y="779" class="muted">top 3</text>
+  <rect x="800" y="815" width="180" height="38" rx="8" class="out"/>
+  <text x="814" y="839" class="mono">top_customers</text>
+  <text x="914" y="839" class="muted">top 3</text>
 
-  <path d="M182 743 H266" class="flow" marker-end="url(#arrow)"/>
-  <path d="M442 743 H486 V766 H526" class="flow" marker-end="url(#arrow)"/>
-  <path d="M182 805 H486 V782 H526" class="flow" marker-end="url(#arrow)"/>
-  <path d="M732 774 H796" class="flow" marker-end="url(#arrow)"/>
+  <path d="M182 803 H266" class="flow" marker-end="url(#arrow)"/>
+  <path d="M442 803 H486 V826 H526" class="flow" marker-end="url(#arrow)"/>
+  <path d="M182 865 H486 V842 H526" class="flow" marker-end="url(#arrow)"/>
+  <path d="M732 834 H796" class="flow" marker-end="url(#arrow)"/>
 </svg>
