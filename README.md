@@ -857,7 +857,7 @@ A project is a folder with a `pqflow.toml` and a `models/` directory:
 
 ```toml
 # Where model outputs go: a local folder or s3://, gs://, az://
-output_dir = "target/pqflow"
+output_dir = "target/pqflow"   # or "${PQFLOW_OUTPUT_DIR:-target/pqflow}" (see "Environment variables")
 
 # Optional: cap the memory `pqflow run` uses, in MB or GB (see "Memory limits")
 memory_limit = "2GB"
@@ -900,6 +900,29 @@ model = "stg_orders"
 A source is a path string or a table with `path` and the optional keys `freshness`, `format`,
 `has_header` and `delimiter`; no other key is allowed. `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
 `1 day` for one). A bad value fails every command that loads the project.
+
+### Environment variables
+`output_dir`, each source `path` (short or table form), the top-level `memory_limit` and each
+`[models.<name>]` `memory_limit` expand environment variables, so one `pqflow.toml` can serve
+every environment:
+
+```toml
+output_dir = "${PQFLOW_OUTPUT_DIR:-target/pqflow}"
+
+[sources]
+orders = "${PQFLOW_SOURCE_ROOT}/orders.parquet"
+```
+
+- `${NAME}` is the variable's value. If it is unset, loading fails naming the key and the variable.
+- `${NAME:-default}` uses `default` when the variable is unset or empty. The default is literal
+  text up to the first `}`.
+- `$$` is a literal `$`; a `$` followed by anything else stays as written.
+- A value is inserted as text and never expanded again, and it can't change other keys.
+- An `output_dir` or source path that ends up empty fails loading.
+- Nothing else expands: model SQL, `[vars]` (use `--vars`), tests, unit tests, metrics and
+  `-- pqflow:` headers keep `$` and `${` as written.
+- Variables are read when the process starts, so `run --watch` does not pick up a changed one.
+- Credentials still come only from the `AWS_*`, `GOOGLE_*` and `AZURE_*` variables.
 
 | Model setting | Values | Default |
 |---------------|--------|---------|

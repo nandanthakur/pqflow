@@ -4,7 +4,8 @@
 # For a real deployment, point [sources] and output_dir at s3://, gs:// or az://
 # and give the container a cloud identity; never put keys in this file.
 
-output_dir = "target/pqflow"
+# One file serves every environment: set PQFLOW_OUTPUT_DIR where it differs.
+output_dir = "${PQFLOW_OUTPUT_DIR:-target/pqflow}"
 
 # Below the container's memory, so a runaway model spills or fails by name
 # instead of being killed by the OOM killer.
