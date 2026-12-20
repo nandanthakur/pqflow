@@ -3,7 +3,7 @@
 
 use pqflow::settings::{parse_header, HEADER_KEYS};
 
-const KEYS: [&str; 13] = [
+const KEYS: [&str; 14] = [
     "partition_by",
     "materialized",
     "updated_at",
@@ -17,9 +17,10 @@ const KEYS: [&str; 13] = [
     "max_row_group_size",
     "bloom_filter_columns",
     "statistics",
+    "sort_by",
 ];
 
-const SAMPLES: [(&str, &str); 13] = [
+const SAMPLES: [(&str, &str); 14] = [
     ("partition_by", "partition_by=country"),
     ("materialized", "materialized=table"),
     ("updated_at", "updated_at=ts"),
@@ -39,14 +40,15 @@ const SAMPLES: [(&str, &str); 13] = [
         "bloom_filter_columns=[\"customer_id\"]",
     ),
     ("statistics", "statistics=chunk"),
+    ("sort_by", "sort_by=[\"order_date\", \"customer_id DESC\"]"),
 ];
 
 const EXPECTED_LIST: &str = "partition_by, materialized, updated_at, lookback, refresh, \
     target_rows_per_file, on_schema_change, memory_limit, keep_snapshots, compression, \
-    max_row_group_size, bloom_filter_columns or statistics";
+    max_row_group_size, bloom_filter_columns, statistics or sort_by";
 
 #[test]
-fn header_keys_are_the_thirteen_keys_in_parser_order() {
+fn header_keys_are_the_fourteen_keys_in_parser_order() {
     assert!(!HEADER_KEYS.is_empty());
     assert_eq!(HEADER_KEYS, KEYS);
 }

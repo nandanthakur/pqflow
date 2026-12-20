@@ -6,8 +6,11 @@ use crate::checks::cases;
 use crate::config::{Check, Config};
 use crate::dag::{Dag, Model};
 use crate::location::{register_object_stores, Location};
-use crate::runner::{has_data, model_output, output_root, register_model, register_view, session};
+use crate::runner::{
+    has_data, model_output, output_root, read_state, register_model, register_view, session,
+};
 use crate::settings::{Every, Materialization};
+use crate::state::State;
 use anyhow::{Context, Result};
 use datafusion::prelude::*;
 use serde::Serialize;
@@ -71,6 +74,14 @@ struct Settings {
     max_row_group_size: Option<usize>,
     bloom_filter_columns: Option<Vec<String>>,
     statistics: Option<String>,
+    sort_by: Option<Vec<SortEntry>>,
+}
+
+/// One `sort_by` key.
+#[derive(Serialize)]
+struct SortEntry {
+    column: String,
+    direction: &'static str,
 }
 
 /// One `refresh` tier; `every_days` is `null` for every run.
@@ -191,6 +202,7 @@ async fn register(
     ctx: &SessionContext,
     model: &Model,
     out: Option<&Location>,
+    state: &State,
 ) -> (bool, Result<Vec<ColumnEntry>>) {
     let mut built = false;
     let result = async {
@@ -200,7 +212,7 @@ async fn register(
                 built = has_data(ctx, out).await?;
             }
             if built {
-                register_model(ctx, model, out).await?;
+                register_model(ctx, model, out, state.built_as_defined(model)).await?;
                 return columns(ctx, &model.name).await;
             }
         }
@@ -213,6 +225,7 @@ async fn register(
 
 pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog> {
     let root = output_root(project, cfg)?;
+    let state = read_state(&root);
     let locations: BTreeMap<&String, Result<Location>> = cfg
         .sources
         .iter()
@@ -243,7 +256,7 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
         } else {
             None
         };
-        let (built, result) = register(&ctx, model, out.as_ref()).await;
+        let (built, result) = register(&ctx, model, out.as_ref(), &state).await;
         let (columns, failure) = match result {
             Ok(cols) => (Some(cols), None),
             Err(e) => (None, Some(reason(&e))),
@@ -284,6 +297,16 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
                 max_row_group_size: model.parquet.max_row_group_size,
                 bloom_filter_columns: model.parquet.bloom_filter_columns.clone(),
                 statistics: model.parquet.statistics.map(|s| s.to_string()),
+                sort_by: (!model.sort_by.is_empty()).then(|| {
+                    model
+                        .sort_by
+                        .iter()
+                        .map(|k| SortEntry {
+                            column: k.column.clone(),
+                            direction: k.direction(),
+                        })
+                        .collect()
+                }),
             },
             output: out.as_ref().map(|o| o.url()),
             built,

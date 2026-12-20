@@ -442,7 +442,7 @@ passes; the model's result is held in memory once per run, and each pass scans i
 a very small target on a large partition makes the write slower.
 
 Compaction is not automatic, and it must not run at the same time as `pqflow run` for the
-same project. Rows inside files are not sorted. If the model's `partition_by` no longer
+same project. With `sort_by`, each file is sorted within itself after compaction (not across files). If the model's `partition_by` no longer
 matches the output, compaction fails before changing anything; run
 `pqflow run --full-refresh`.
 
@@ -555,7 +555,8 @@ pqflow catalog
 - `built` is true only for a table or incremental model whose output exists. `output`
   is `null` for a view.
 - `settings.lookback` is a number of days. `settings.refresh` is `null`, or the tiers in
-  order as `{ "within_days": 3, "every_days": null }` (`null` means every run). `tests` lists the checks from `pqflow.toml`
+  order as `{ "within_days": 3, "every_days": null }` (`null` means every run). `settings.sort_by` is
+  `null` or `{ "column": ..., "direction": "ASC" | "DESC" }` entries. `tests` lists the checks from `pqflow.toml`
   (`not_null`, `unique`, `accepted_values` with its `values`); they are not run.
 - A source that doesn't exist has `exists: false`, `columns: null` and no `reason`.
   Any other failure (a model that doesn't plan, a source that can't be read) leaves
@@ -641,6 +642,24 @@ Each model line shows the rows this run wrote (`+146 of 1,146 rows` for an incre
 append), its size on disk across every file, and the time spent planning and writing.
 `--explain` prints DataFusion's physical plan for each selected model before it runs.
 
+### Sorted outputs: `sort_by`
+`sort_by = ["order_date", "customer_id DESC"]` (header or `[models.<name>]`, not both) sorts
+the rows of every write by those columns: whole, partitioned, appended, lookback and refresh
+rewrites, chunks and `pqflow compact`. ASC puts NULLs last and DESC first, as `ORDER BY` does.
+A column the SELECT doesn't produce fails the run before anything is written.
+
+- A single-file table is also registered with that order, so `ORDER BY` on the sort column in
+  a downstream model or `pqflow query` plans without a sort. The order is declared only when
+  `.pqflow-state.toml` records the model as built with its current `sort_by`; otherwise a
+  stale output would be returned unsorted.
+- A directory output (`partition_by`, incremental, `target_rows_per_file`) is sorted within
+  each file only. DataFusion declares one order per table, so pqflow declares none across
+  files; an append adds a sorted file, not rows merged into the old ones. DataFusion does
+  read each file's own order from its Parquet footer and merges the files for a query.
+- Snapshots (`query --as-of`), `compile` and remote outputs declare no order. Remote writes
+  are still sorted.
+- `sort_by` is part of the run state, so changing it rebuilds the model. A view can't set it.
+
 ### Exact money
 The sample `amount` column is `DECIMAL(10, 2)`, so revenue sums exactly, with no
 `33288.019999999` float noise.
@@ -721,6 +740,7 @@ is allowed. `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days`
 | `max_row_group_size` | positive whole number: most rows in a row group | the top-level value, else DataFusion's (1,048,576); not with `view` |
 | `bloom_filter_columns` | non-empty list of output columns that get a bloom filter | the top-level value, else none; not with `view` |
 | `statistics` | `none`, `chunk` or `page` | the top-level value, else DataFusion's (`page`); not with `view` |
+| `sort_by` | non-empty list of output columns, each with an optional direction: `["col", "col DESC"]` ([sorted outputs](#sorted-outputs-sort_by)) | none; not with `view` |
 
 ### Parquet write options
 `compression`, `max_row_group_size`, `bloom_filter_columns` and `statistics` control how every

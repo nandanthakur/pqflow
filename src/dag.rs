@@ -1,12 +1,15 @@
 //! Model dependency graph: every `models/*.sql` is a model, its dependencies
 //! are the other models its SQL reads, and models run in topological order.
 
+use crate::checks::quote_ident;
 use crate::config::{MemoryLimit, ModelSettings, OnSchemaChange};
 use crate::settings::{
     keep_snapshots, lookback_days, materialization, memory_limit, merge, parse_header,
-    refresh_tiers, Materialization, ParquetWrite, Tier,
+    refresh_tiers, sort_by, Materialization, ParquetWrite, Tier,
 };
 use anyhow::{bail, Context, Result};
+use datafusion::logical_expr::SortExpr;
+use datafusion::prelude::ident;
 use datafusion::sql::sqlparser::ast::{ObjectName, ObjectNamePart, Query, Visit, Visitor};
 use datafusion::sql::sqlparser::dialect::GenericDialect;
 use datafusion::sql::sqlparser::parser::Parser;
@@ -14,6 +17,39 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::str::FromStr;
+
+/// One `sort_by` entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortKey {
+    pub column: String,
+    pub descending: bool,
+}
+
+impl SortKey {
+    pub fn direction(&self) -> &'static str {
+        if self.descending {
+            "DESC"
+        } else {
+            "ASC"
+        }
+    }
+
+    /// `"col" ASC NULLS LAST` or `"col" DESC NULLS FIRST`: NULLs sort as the
+    /// largest value, as in DataFusion's `ORDER BY`.
+    pub fn sql_order(&self) -> String {
+        let nulls = if self.descending { "FIRST" } else { "LAST" };
+        format!(
+            "{} {} NULLS {nulls}",
+            quote_ident(&self.column),
+            self.direction()
+        )
+    }
+
+    /// The same order as a sort expression.
+    pub fn sort_expr(&self) -> SortExpr {
+        ident(&self.column).sort(!self.descending, self.descending)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
@@ -41,6 +77,8 @@ pub struct Model {
     /// Parquet write settings, with the top-level defaults applied by
     /// `with_parquet_defaults`; unset fields use the session's values.
     pub parquet: ParquetWrite,
+    /// Columns every write sorts by, in order; empty means no `sort_by`.
+    pub sort_by: Vec<SortKey>,
     /// Settings from the model's `-- pqflow:` header, kept so config
     /// settings can be merged in later.
     header: ModelSettings,
@@ -65,6 +103,7 @@ impl Model {
         let memory_limit = memory_limit(&self.name, &settings)?;
         let keep_snapshots = keep_snapshots(&self.name, &settings)?;
         let parquet = ParquetWrite::of_model(&self.name, &settings)?;
+        let sort_by = sort_by(&self.name, &settings)?;
         Ok(Self {
             partition_by: settings.partition_by.unwrap_or_default(),
             materialization,
@@ -75,6 +114,7 @@ impl Model {
             memory_limit,
             keep_snapshots,
             parquet,
+            sort_by,
             ..self
         })
     }
@@ -148,6 +188,7 @@ impl Dag {
                 memory_limit: None,
                 keep_snapshots: None,
                 parquet: ParquetWrite::default(),
+                sort_by: Vec::new(),
                 header: header.clone(),
             }
             .resolve(&ModelSettings::default())?;

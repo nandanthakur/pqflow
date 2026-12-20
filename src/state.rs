@@ -134,6 +134,14 @@ impl State {
                 .is_some_and(|e| e.fingerprint == fingerprint(model) && e.inputs == *inputs)
     }
 
+    /// True if `model` has an entry built from its current definition, so its
+    /// output is known to match it (inputs are not compared).
+    pub fn built_as_defined(&self, model: &Model) -> bool {
+        self.models
+            .get(&model.name)
+            .is_some_and(|e| e.fingerprint == fingerprint(model))
+    }
+
     /// When each partition of `model` was last refreshed. Empty when the
     /// model has no entry or was changed since, so every partition is due.
     pub fn refreshed(&self, model: &Model) -> BTreeMap<String, i64> {
@@ -186,6 +194,9 @@ fn fingerprint(model: &Model) -> String {
     // Only when set, so models without these keep their fingerprint.
     if model.parquet != ParquetWrite::default() {
         format!("{:?}", model.parquet).hash(&mut hasher);
+    }
+    if !model.sort_by.is_empty() {
+        format!("{:?}", model.sort_by).hash(&mut hasher);
     }
     format!("{:016x}", hasher.finish())
 }
