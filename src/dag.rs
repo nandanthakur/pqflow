@@ -4,7 +4,7 @@
 use crate::config::{MemoryLimit, ModelSettings, OnSchemaChange};
 use crate::settings::{
     keep_snapshots, lookback_days, materialization, memory_limit, merge, parse_header,
-    refresh_tiers, Materialization, Tier,
+    refresh_tiers, Materialization, ParquetWrite, Tier,
 };
 use anyhow::{bail, Context, Result};
 use datafusion::sql::sqlparser::ast::{ObjectName, ObjectNamePart, Query, Visit, Visitor};
@@ -38,6 +38,9 @@ pub struct Model {
     pub memory_limit: Option<MemoryLimit>,
     /// The model's own `keep_snapshots`; `None` takes the project default.
     pub keep_snapshots: Option<u32>,
+    /// Parquet write settings, with the top-level defaults applied by
+    /// `with_parquet_defaults`; unset fields use the session's values.
+    pub parquet: ParquetWrite,
     /// Settings from the model's `-- pqflow:` header, kept so config
     /// settings can be merged in later.
     header: ModelSettings,
@@ -61,6 +64,7 @@ impl Model {
         let refresh = refresh_tiers(&self.name, &settings)?;
         let memory_limit = memory_limit(&self.name, &settings)?;
         let keep_snapshots = keep_snapshots(&self.name, &settings)?;
+        let parquet = ParquetWrite::of_model(&self.name, &settings)?;
         Ok(Self {
             partition_by: settings.partition_by.unwrap_or_default(),
             materialization,
@@ -70,6 +74,7 @@ impl Model {
             on_schema_change: settings.on_schema_change.unwrap_or_default(),
             memory_limit,
             keep_snapshots,
+            parquet,
             ..self
         })
     }
@@ -142,6 +147,7 @@ impl Dag {
                 on_schema_change: OnSchemaChange::Fail,
                 memory_limit: None,
                 keep_snapshots: None,
+                parquet: ParquetWrite::default(),
                 header: header.clone(),
             }
             .resolve(&ModelSettings::default())?;
@@ -178,6 +184,30 @@ impl Dag {
             );
         }
         Ok(Self { models })
+    }
+
+    /// Fill the Parquet settings a model leaves unset from the top-level ones.
+    /// A view writes nothing, so it keeps none.
+    pub fn with_parquet_defaults(self, defaults: &ParquetWrite) -> Self {
+        let models = self
+            .models
+            .into_iter()
+            .map(|m| {
+                if m.has_output() {
+                    Self::inherit(m, defaults)
+                } else {
+                    m
+                }
+            })
+            .collect();
+        Self { models }
+    }
+
+    fn inherit(model: Model, defaults: &ParquetWrite) -> Model {
+        Model {
+            parquet: model.parquet.or(defaults),
+            ..model
+        }
     }
 
     pub fn models(&self) -> &[Model] {

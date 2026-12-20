@@ -6,6 +6,7 @@ use crate::config::Config;
 use crate::dag::{Dag, Model};
 use crate::location::Location;
 use crate::runner::model_output;
+use crate::settings::ParquetWrite;
 use crate::watch::{record, Snapshot};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -182,6 +183,10 @@ fn fingerprint(model: &Model) -> String {
         &model.target_rows_per_file,
     );
     format!("{definition:?}").hash(&mut hasher);
+    // Only when set, so models without these keep their fingerprint.
+    if model.parquet != ParquetWrite::default() {
+        format!("{:?}", model.parquet).hash(&mut hasher);
+    }
     format!("{:016x}", hasher.finish())
 }
 
@@ -273,6 +278,22 @@ mod tests {
         )
         .unwrap();
         dag.get(name).unwrap().clone()
+    }
+
+    #[test]
+    fn a_model_without_parquet_options_keeps_its_fingerprint() {
+        assert_eq!(
+            fingerprint(&model("m", "SELECT 1 FROM orders")),
+            "17ab1b1ccb4d8310"
+        );
+    }
+
+    #[test]
+    fn a_parquet_option_changes_the_fingerprint() {
+        let plain = model("m", "SELECT 1 FROM orders");
+        let mut tuned = plain.clone();
+        tuned.parquet.compression = Some("snappy".parse().unwrap());
+        assert_ne!(fingerprint(&plain), fingerprint(&tuned));
     }
 
     fn inputs(path: &str, size: u64) -> Inputs {

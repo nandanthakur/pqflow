@@ -1,10 +1,12 @@
 //! Per-model settings from a `-- pqflow: key=value` header in the model file.
 
 use crate::config::{
-    bad_memory_limit, Materialized, MemoryLimit, ModelSettings, OnSchemaChange, RawLimit,
-    RefreshTier,
+    bad_memory_limit, Config, Materialized, MemoryLimit, ModelSettings, OnSchemaChange, RawLimit,
+    RawRows, RefreshTier,
 };
 use anyhow::{bail, Context, Result};
+use datafusion::common::config::TableParquetOptions;
+use datafusion::common::parquet_config::{DFParquetCompression, DFParquetStatistics};
 use serde::Deserialize;
 
 const PREFIX: &str = "pqflow:";
@@ -33,7 +35,7 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
                 if settings.partition_by.is_some() {
                     return Err(twice());
                 }
-                settings.partition_by = Some(parse_list(value)?);
+                settings.partition_by = Some(parse_list("partition_by", value)?);
             }
             "materialized" => {
                 if settings.materialized.is_some() {
@@ -110,10 +112,39 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
                     format!("keep_snapshots must be a whole number of 0 or more, got '{value}'")
                 })?);
             }
+            "compression" => {
+                if settings.compression.is_some() {
+                    return Err(twice());
+                }
+                settings.compression = Some(parse_string(value)?);
+            }
+            "max_row_group_size" => {
+                if settings.max_row_group_size.is_some() {
+                    return Err(twice());
+                }
+                settings.max_row_group_size = Some(
+                    value
+                        .parse()
+                        .map_or_else(|_| RawRows::Other(value.to_string()), RawRows::Whole),
+                );
+            }
+            "bloom_filter_columns" => {
+                if settings.bloom_filter_columns.is_some() {
+                    return Err(twice());
+                }
+                settings.bloom_filter_columns = Some(parse_list("bloom_filter_columns", value)?);
+            }
+            "statistics" => {
+                if settings.statistics.is_some() {
+                    return Err(twice());
+                }
+                settings.statistics = Some(parse_string(value)?);
+            }
             other => bail!(
                 "unknown setting '{other}' in header (expected partition_by, materialized, \
                  updated_at, lookback, refresh, target_rows_per_file, on_schema_change, \
-                 memory_limit or keep_snapshots)"
+                 memory_limit, keep_snapshots, compression, max_row_group_size, \
+                 bloom_filter_columns or statistics)"
             ),
         }
     }
@@ -121,7 +152,7 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
 }
 
 /// `country`, `country,region`, `"country"` or `["country", "region"]`.
-fn parse_list(value: &str) -> Result<Vec<String>> {
+fn parse_list(setting: &str, value: &str) -> Result<Vec<String>> {
     let items = if value.starts_with('[') || value.starts_with('"') {
         let mut table: toml::Table = toml::from_str(&format!("v = {value}"))
             .with_context(|| format!("'{value}' is not a TOML string or array"))?;
@@ -131,7 +162,7 @@ fn parse_list(value: &str) -> Result<Vec<String>> {
                 .into_iter()
                 .map(|v| match v {
                     toml::Value::String(s) => Ok(s),
-                    other => bail!("partition_by entries must be strings, got {other}"),
+                    other => bail!("{setting} entries must be strings, got {other}"),
                 })
                 .collect::<Result<_>>()?,
             _ => bail!("'{value}' is not a string or array of strings"),
@@ -140,7 +171,7 @@ fn parse_list(value: &str) -> Result<Vec<String>> {
         value.split(',').map(|s| s.trim().to_string()).collect()
     };
     if items.is_empty() || items.iter().any(String::is_empty) {
-        bail!("partition_by '{value}' has an empty column name");
+        bail!("{setting} '{value}' has an empty column name");
     }
     Ok(items)
 }
@@ -238,6 +269,25 @@ pub fn merge(name: &str, header: &ModelSettings, config: &ModelSettings) -> Resu
             &header.keep_snapshots,
             &config.keep_snapshots,
         )?,
+        compression: pick(
+            name,
+            "compression",
+            &header.compression,
+            &config.compression,
+        )?,
+        max_row_group_size: pick(
+            name,
+            "max_row_group_size",
+            &header.max_row_group_size,
+            &config.max_row_group_size,
+        )?,
+        bloom_filter_columns: pick(
+            name,
+            "bloom_filter_columns",
+            &header.bloom_filter_columns,
+            &config.bloom_filter_columns,
+        )?,
+        statistics: pick(name, "statistics", &header.statistics, &config.statistics)?,
     })
 }
 
@@ -312,6 +362,138 @@ pub fn keep_snapshots(name: &str, settings: &ModelSettings) -> Result<Option<u32
         bail!("model '{name}' is a view and cannot set keep_snapshots");
     }
     Ok(settings.keep_snapshots)
+}
+
+/// Parquet write settings, as parsed from a model or from `pqflow.toml`. A
+/// `None` field leaves DataFusion's session value in place.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParquetWrite {
+    pub compression: Option<DFParquetCompression>,
+    /// Most rows in one row group.
+    pub max_row_group_size: Option<usize>,
+    /// Sorted, without duplicates.
+    pub bloom_filter_columns: Option<Vec<String>>,
+    pub statistics: Option<DFParquetStatistics>,
+}
+
+impl ParquetWrite {
+    /// Validate the four settings as written; `who` (`model 'x'` or
+    /// `pqflow.toml`) names the owner in errors.
+    pub fn parse(
+        who: &str,
+        compression: Option<&str>,
+        max_row_group_size: Option<&RawRows>,
+        bloom_filter_columns: Option<&[String]>,
+        statistics: Option<&str>,
+    ) -> Result<Self> {
+        let bloom_filter_columns = bloom_filter_columns
+            .map(|columns| {
+                if columns.is_empty() {
+                    bail!("{who} sets bloom_filter_columns with no columns");
+                }
+                let mut sorted = columns.to_vec();
+                sorted.sort();
+                sorted.dedup();
+                Ok(sorted)
+            })
+            .transpose()?;
+        let max_row_group_size = max_row_group_size
+            .map(|raw| match raw {
+                RawRows::Whole(n) if *n > 0 => Ok(*n as usize),
+                RawRows::Whole(n) => {
+                    bail!("{who}: max_row_group_size must be a positive whole number, got {n}")
+                }
+                RawRows::Other(got) => {
+                    bail!("{who}: max_row_group_size must be a positive whole number, got {got}")
+                }
+            })
+            .transpose()?;
+        Ok(Self {
+            compression: compression
+                .map(|c| {
+                    c.parse()
+                        .map_err(|e| anyhow::anyhow!("{who}: compression: {e}"))
+                })
+                .transpose()?,
+            max_row_group_size,
+            bloom_filter_columns,
+            statistics: statistics
+                .map(|s| {
+                    s.parse()
+                        .map_err(|e| anyhow::anyhow!("{who}: statistics: {e}"))
+                })
+                .transpose()?,
+        })
+    }
+
+    /// The model's own settings. A view writes nothing, so it can't set any.
+    pub fn of_model(name: &str, settings: &ModelSettings) -> Result<Self> {
+        let own = Self::from_raw(&format!("model '{name}'"), settings)?;
+        if own != Self::default() && settings.materialized == Some(Materialized::View) {
+            bail!("model '{name}' is a view and cannot set Parquet write options");
+        }
+        Ok(own)
+    }
+
+    /// The top-level settings of pqflow.toml.
+    pub fn of_config(cfg: &Config) -> Result<Self> {
+        Self::from_raw(
+            "pqflow.toml",
+            &ModelSettings {
+                compression: cfg.compression.clone(),
+                max_row_group_size: cfg.max_row_group_size.clone(),
+                bloom_filter_columns: cfg.bloom_filter_columns.clone(),
+                statistics: cfg.statistics.clone(),
+                ..ModelSettings::default()
+            },
+        )
+    }
+
+    fn from_raw(who: &str, settings: &ModelSettings) -> Result<Self> {
+        Self::parse(
+            who,
+            settings.compression.as_deref(),
+            settings.max_row_group_size.as_ref(),
+            settings.bloom_filter_columns.as_deref(),
+            settings.statistics.as_deref(),
+        )
+    }
+
+    /// Fields this one leaves unset, taken from `defaults`.
+    pub fn or(&self, defaults: &Self) -> Self {
+        Self {
+            compression: self.compression.or(defaults.compression),
+            max_row_group_size: self.max_row_group_size.or(defaults.max_row_group_size),
+            bloom_filter_columns: self
+                .bloom_filter_columns
+                .clone()
+                .or_else(|| defaults.bloom_filter_columns.clone()),
+            statistics: self.statistics.or(defaults.statistics),
+        }
+    }
+
+    /// `TableParquetOptions` for a write: the session's own, with only the
+    /// fields set here changed.
+    pub fn options(&self, session: &TableParquetOptions) -> TableParquetOptions {
+        let mut options = session.clone();
+        if let Some(c) = self.compression {
+            options.global.compression = Some(c);
+        }
+        if let Some(n) = self.max_row_group_size {
+            options.global.max_row_group_size = n;
+        }
+        if let Some(s) = self.statistics {
+            options.global.statistics_enabled = Some(s);
+        }
+        for column in self.bloom_filter_columns.iter().flatten() {
+            options
+                .column_specific_options
+                .entry(column.clone())
+                .or_default()
+                .bloom_filter_enabled = Some(true);
+        }
+        options
+    }
 }
 
 /// How often a refresh tier's partitions are rebuilt.

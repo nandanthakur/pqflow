@@ -67,6 +67,10 @@ struct Settings {
     lookback: Option<u32>,
     refresh: Option<Vec<TierEntry>>,
     target_rows_per_file: Option<usize>,
+    compression: Option<String>,
+    max_row_group_size: Option<usize>,
+    bloom_filter_columns: Option<Vec<String>>,
+    statistics: Option<String>,
 }
 
 /// One `refresh` tier; `every_days` is `null` for every run.
@@ -276,6 +280,10 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
                         .collect()
                 }),
                 target_rows_per_file: model.target_rows_per_file,
+                compression: model.parquet.compression.map(|c| c.to_string()),
+                max_row_group_size: model.parquet.max_row_group_size,
+                bloom_filter_columns: model.parquet.bloom_filter_columns.clone(),
+                statistics: model.parquet.statistics.map(|s| s.to_string()),
             },
             output: out.as_ref().map(|o| o.url()),
             built,
