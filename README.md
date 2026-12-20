@@ -131,6 +131,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Snapshots and rollback](#snapshots-and-rollback) | keep replaced outputs, restore one, query it |
 | [Run stats and query plans](#run-stats-and-query-plans) | rows, size, time and `--explain` |
 | [Exact money](#exact-money) | `DECIMAL` amounts |
+| [Sources and formats](#sources-and-formats) | Parquet, CSV, JSON and Arrow sources |
 | [Object storage](#object-storage) | `s3://`, `gs://` and `az://` sources and outputs |
 
 ### Run part of the graph
@@ -664,6 +665,28 @@ A column the SELECT doesn't produce fails the run before anything is written.
 The sample `amount` column is `DECIMAL(10, 2)`, so revenue sums exactly, with no
 `33288.019999999` float noise.
 
+### Sources and formats
+A source can be Parquet, CSV, JSON (one object per line) or Arrow (the IPC file format). When
+`format` is absent it comes from the last part of the path, ignoring case and a trailing `/`:
+`.csv` is CSV; `.json`, `.ndjson` and `.jsonl` are JSON; `.arrow` and `.ipc` are Arrow;
+anything else, including no extension, is Parquet. An explicit `format` always wins:
+
+```toml
+[sources]
+orders = "data/orders.csv"
+events = { path = "data/events.dat", format = "csv", delimiter = ";", has_header = false }
+```
+
+CSV takes two options: `has_header` (default `true`) and `delimiter` (default `,`, one ASCII
+character). Setting either on a source that isn't CSV fails when the project loads. Column
+names and types are inferred from the data.
+
+A directory source reads only the files that end in the format's extension: `.parquet`,
+`.csv`, `.json` or `.arrow`. A single file is read whatever it is called. Local and remote
+sources work the same way. Freshness, `pqflow catalog` (which shows each source's `format`),
+watch mode and the output guard treat every format like Parquet. Changing a source's `format`
+rebuilds the models that read it. Outputs are always Parquet.
+
 ### Object storage
 Sources and `output_dir` can be object storage URLs instead of local paths:
 
@@ -711,6 +734,8 @@ orders    = "data/orders.parquet"
 customers = "data/customers.parquet"
 # or a table with a freshness limit for `pqflow test`
 events    = { path = "data/events.parquet", freshness = "24h" }
+# CSV, JSON and Arrow files work too (see "Sources and formats")
+refunds   = { path = "data/refunds.csv", delimiter = ";", has_header = true }
 
 # Optional per-model settings (or put them in a `-- pqflow:` header in the model)
 [models.customer_revenue]
@@ -721,8 +746,8 @@ partition_by = ["country"]
 customer_id = ["not_null", "unique"]
 ```
 
-A source is a path string or a table with `path` and an optional `freshness`; no other key
-is allowed. `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
+A source is a path string or a table with `path` and the optional keys `freshness`, `format`,
+`has_header` and `delimiter`; no other key is allowed. `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
 `1 day` for one). A bad value fails every command that loads the project.
 
 | Model setting | Values | Default |
@@ -893,6 +918,17 @@ pqflow.toml is never read for credentials.
 
 **`unsupported location '...': use a local path or one of s3://bucket/key, ...`.** The
 URL scheme isn't `s3`, `gs` or `az`. `abfss://` and `https://` forms aren't supported.
+
+**A directory source returns no rows.** A directory reads only files ending in its format's
+extension (`.parquet`, `.csv`, `.json` or `.arrow`). Rename the files, or point the source at
+one file.
+
+**A CSV source's columns are `column_1`, `column_2`.** The first line was read as data. Either
+the file has no header line (set `has_header = false` to say so), or the header is missing.
+
+**`source 'x': has_header only applies to csv sources`** (or `delimiter ...`). These keys are
+CSV-only; remove them, or set `format = "csv"` if the file is CSV. A `delimiter` must be one
+ASCII character.
 
 **`cycle detected: a -> b -> a`.** Two or more models read each other. Break the loop,
 usually by moving the shared logic into a new model that both read.

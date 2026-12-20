@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use serde::de::Error as _;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
@@ -9,8 +9,8 @@ use std::time::Duration;
 pub struct Config {
     #[serde(default = "default_output_dir")]
     pub output_dir: String,
-    /// table name -> Parquet path (relative to project dir), as a string or
-    /// `{ path, freshness }`
+    /// table name -> path (relative to project dir), as a string or
+    /// `{ path, freshness, format, has_header, delimiter }`
     #[serde(deserialize_with = "sources")]
     pub sources: BTreeMap<String, Source>,
     /// Per-model settings as `[models.<name>]`, plus the pre-M2 `order` list.
@@ -39,11 +39,65 @@ pub struct Config {
     pub statistics: Option<String>,
 }
 
-/// A `[sources]` entry: a path, and how old its newest file may be.
+/// A `[sources]` entry: a path, how old its newest file may be, and how to read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
     pub path: String,
     pub freshness: Option<Freshness>,
+    /// Given in `format`, else guessed from the path's extension.
+    pub format: SourceFormat,
+    /// CSV only.
+    pub has_header: bool,
+    /// CSV only: one ASCII byte.
+    pub delimiter: u8,
+}
+
+/// How a source's files are read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceFormat {
+    #[default]
+    Parquet,
+    Csv,
+    Json,
+    Arrow,
+}
+
+impl SourceFormat {
+    const NAMES: &'static str = "parquet, csv, json or arrow";
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "parquet" => Self::Parquet,
+            "csv" => Self::Csv,
+            "json" => Self::Json,
+            "arrow" => Self::Arrow,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Parquet => "parquet",
+            Self::Csv => "csv",
+            Self::Json => "json",
+            Self::Arrow => "arrow",
+        }
+    }
+
+    /// The format a path's last component names, Parquet when it names none.
+    pub fn guess(path: &str) -> Self {
+        let last = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+        let Some((_, ext)) = last.rsplit_once('.') else {
+            return Self::Parquet;
+        };
+        match ext.to_ascii_lowercase().as_str() {
+            "csv" => Self::Csv,
+            "json" | "ndjson" | "jsonl" => Self::Json,
+            "arrow" | "ipc" => Self::Arrow,
+            _ => Self::Parquet,
+        }
+    }
 }
 
 /// A `freshness` limit, with the text as written for the report.
@@ -166,8 +220,11 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
     let table = match value {
         toml::Value::String(path) => {
             return Ok(Source {
+                format: SourceFormat::guess(&path),
                 path,
                 freshness: None,
+                has_header: true,
+                delimiter: b',',
             })
         }
         toml::Value::Table(table) => table,
@@ -178,9 +235,10 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
             )))
         }
     };
-    if let Some(key) = table.keys().find(|k| *k != "path" && *k != "freshness") {
+    const KEYS: [&str; 5] = ["path", "freshness", "format", "has_header", "delimiter"];
+    if let Some(key) = table.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(err(format!(
-            "unknown key \"{key}\"; expected path or freshness"
+            "unknown key \"{key}\"; expected path, freshness, format, has_header or delimiter"
         )));
     }
     let path = match table.get("path") {
@@ -208,7 +266,62 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
             )))
         }
     };
-    Ok(Source { path, freshness })
+    let format = match table.get("format") {
+        None => SourceFormat::guess(&path),
+        Some(toml::Value::String(text)) => SourceFormat::parse(text).ok_or_else(|| {
+            err(format!(
+                "format \"{text}\" is not supported; use {}",
+                SourceFormat::NAMES
+            ))
+        })?,
+        Some(other) => {
+            return Err(err(format!(
+                "format must be a string ({}), got {}",
+                SourceFormat::NAMES,
+                other.type_str()
+            )))
+        }
+    };
+    for key in ["has_header", "delimiter"] {
+        if table.contains_key(key) && format != SourceFormat::Csv {
+            return Err(err(format!(
+                "{key} only applies to csv sources, but this one is {}",
+                format.name()
+            )));
+        }
+    }
+    let has_header = match table.get("has_header") {
+        None => true,
+        Some(toml::Value::Boolean(b)) => *b,
+        Some(other) => {
+            return Err(err(format!(
+                "has_header must be true or false, got {}",
+                other.type_str()
+            )))
+        }
+    };
+    let delimiter = match table.get("delimiter") {
+        None => b',',
+        Some(toml::Value::String(text)) if text.len() == 1 && text.is_ascii() => text.as_bytes()[0],
+        Some(toml::Value::String(text)) => {
+            return Err(err(format!(
+                "delimiter \"{text}\" must be exactly one ASCII character"
+            )))
+        }
+        Some(other) => {
+            return Err(err(format!(
+                "delimiter must be a one-character string, got {}",
+                other.type_str()
+            )))
+        }
+    };
+    Ok(Source {
+        path,
+        freshness,
+        format,
+        has_header,
+        delimiter,
+    })
 }
 
 fn sources<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Source>, D::Error> {

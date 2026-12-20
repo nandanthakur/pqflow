@@ -1,5 +1,5 @@
 use crate::checks::quote_ident;
-use crate::config::{Config, MemoryLimit, OnSchemaChange};
+use crate::config::{Config, MemoryLimit, OnSchemaChange, Source, SourceFormat};
 use crate::dag::{Dag, Model, SortKey};
 use crate::location::{register_object_stores, Location};
 use crate::report::{skipped_line, summary, ModelStats};
@@ -11,6 +11,7 @@ use datafusion::arrow::array::{AsArray, RecordBatch};
 use datafusion::arrow::datatypes::{DataType, Date32Type, Int64Type, UInt64Type};
 use datafusion::common::ScalarValue;
 use datafusion::dataframe::DataFrameWriteOptions;
+use datafusion::datasource::file_format::options::ArrowReadOptions;
 use datafusion::error::DataFusionError;
 use datafusion::execution::cache::cache_manager::CacheManagerConfig;
 use datafusion::execution::memory_pool::FairSpillPool;
@@ -112,14 +113,54 @@ async fn limited_context(
 ) -> Result<SessionContext> {
     let ctx = limited_base_context(project, cfg, limit)?;
     for (name, loc) in source_locations(project, cfg)? {
+        let source = &cfg.sources[name];
         if !loc.exists(&ctx).await? {
             bail!("source '{name}' not found at {loc} (try `pqflow gen-data` first)");
         }
-        ctx.register_parquet(name.as_str(), &loc.url(), ParquetReadOptions::default())
+        let single_file = loc.is_file(&ctx).await?;
+        register_source(&ctx, name, source, &loc.url(), single_file)
             .await
             .with_context(|| format!("registering source '{name}'"))?;
     }
     Ok(ctx)
+}
+
+/// Register a source with the reader for its format. A directory reads only
+/// the files with the format's own extension; DataFusion applies that filter to
+/// a single file too, so one is registered with no extension filter and is read
+/// whatever it is called.
+pub(crate) async fn register_source(
+    ctx: &SessionContext,
+    name: &str,
+    source: &Source,
+    url: &str,
+    single_file: bool,
+) -> datafusion::error::Result<()> {
+    let extension = |default: &'static str| if single_file { "" } else { default };
+    match source.format {
+        SourceFormat::Parquet => {
+            let options = ParquetReadOptions::default().file_extension(extension(".parquet"));
+            ctx.register_parquet(name, url, options).await
+        }
+        SourceFormat::Csv => {
+            let options = CsvReadOptions::new()
+                .has_header(source.has_header)
+                .delimiter(source.delimiter)
+                .file_extension(extension(".csv"));
+            ctx.register_csv(name, url, options).await
+        }
+        SourceFormat::Json => {
+            let options = JsonReadOptions::default().file_extension(extension(".json"));
+            ctx.register_json(name, url, options).await
+        }
+        SourceFormat::Arrow => {
+            let options = ArrowReadOptions {
+                file_extension: extension(".arrow"),
+                ..Default::default()
+            };
+            ctx.register_arrow(name, url, options).await
+        }
+    }
 }
 
 pub(crate) fn output_root(project: &Path, cfg: &Config) -> Result<Location> {
