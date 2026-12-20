@@ -6,6 +6,7 @@ use crate::checks::cases;
 use crate::config::{Check, Config};
 use crate::dag::{Dag, Model};
 use crate::location::{register_object_stores, Location};
+use crate::runner::register_source;
 use crate::runner::{
     has_data, model_output, output_root, read_state, register_model, register_view, session,
 };
@@ -27,6 +28,7 @@ pub struct Catalog {
 #[derive(Serialize)]
 struct SourceEntry {
     name: String,
+    format: &'static str,
     location: Option<String>,
     exists: Option<bool>,
     columns: Option<Vec<ColumnEntry>>,
@@ -156,8 +158,10 @@ async fn source_entry(
     name: &str,
     loc: &Result<Location>,
 ) -> SourceEntry {
+    let source = &cfg.sources[name];
     let mut entry = SourceEntry {
         name: name.to_string(),
+        format: source.format.name(),
         location: None,
         exists: None,
         columns: None,
@@ -183,7 +187,8 @@ async fn source_entry(
         return entry;
     }
     let registered = async {
-        ctx.register_parquet(name, &loc.url(), ParquetReadOptions::default())
+        let single_file = loc.is_file(ctx).await?;
+        register_source(ctx, name, source, &loc.url(), single_file)
             .await
             .with_context(|| format!("registering source '{name}'"))?;
         columns(ctx, name).await

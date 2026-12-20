@@ -2,7 +2,7 @@
 //! definition and inputs have not changed. The state is a TOML file in a local
 //! `output_dir`; modification time and size are the only change signals.
 
-use crate::config::Config;
+use crate::config::{Config, SourceFormat};
 use crate::dag::{Dag, Model};
 use crate::location::Location;
 use crate::runner::model_output;
@@ -40,6 +40,9 @@ type Files = BTreeMap<String, Stamp>;
 struct SourceInput {
     /// The path as written in `pqflow.toml`.
     path: String,
+    /// Absent in state written before M27, which only read Parquet.
+    #[serde(default)]
+    format: SourceFormat,
     files: Files,
 }
 
@@ -231,20 +234,21 @@ pub fn measure(project: &Path, cfg: &Config, dag: &Dag, model: &Model) -> Result
     let Reads { sources, tables } = reads(dag, model);
     let mut inputs = Inputs::default();
     for name in sources {
-        let text = &cfg
+        let source = cfg
             .sources
             .get(name)
-            .with_context(|| format!("model '{}' reads unknown source '{name}'", model.name))?
-            .path;
+            .with_context(|| format!("model '{}' reads unknown source '{name}'", model.name))?;
+        let text = &source.path;
         let location =
             Location::parse(project, text).with_context(|| format!("source '{name}'"))?;
         match location.local_path() {
             Some(path) => {
-                let source = SourceInput {
+                let input = SourceInput {
                     path: text.clone(),
+                    format: source.format,
                     files: stamps(path),
                 };
-                inputs.sources.insert(name.to_string(), source);
+                inputs.sources.insert(name.to_string(), input);
             }
             None => inputs.remote = true,
         }
@@ -318,6 +322,7 @@ mod tests {
                 "orders".to_string(),
                 SourceInput {
                     path: path.to_string(),
+                    format: SourceFormat::Parquet,
                     files: Map::from([("data/orders.parquet".to_string(), stamp)]),
                 },
             )]),

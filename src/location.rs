@@ -203,6 +203,17 @@ impl Location {
         }
     }
 
+    /// Whether this is one file/object rather than a directory/prefix or nothing.
+    pub async fn is_file(&self, ctx: &SessionContext) -> Result<bool> {
+        match self {
+            Self::Local(path) => Ok(path.is_file()),
+            Self::Remote { .. } => {
+                let (store, key) = self.store(ctx)?;
+                Ok(self.head_size(&store, &key).await?.is_some())
+            }
+        }
+    }
+
     /// The newest modification time of the file/object here, or of any file
     /// under a directory/prefix; `None` when there are no files.
     pub async fn newest_modified(&self, ctx: &SessionContext) -> Result<Option<SystemTime>> {
