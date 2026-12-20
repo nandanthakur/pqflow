@@ -50,7 +50,7 @@ pub struct Inputs {
     sources: BTreeMap<String, SourceInput>,
     #[serde(default)]
     models: BTreeMap<String, Files>,
-    /// An input lives on S3, where nothing is measured: never up to date.
+    /// An input lives on remote storage, where nothing is measured: never up to date.
     #[serde(skip)]
     remote: bool,
 }
@@ -330,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn a_model_with_an_s3_input_is_never_up_to_date() {
+    fn a_model_with_a_remote_input_is_never_up_to_date() {
         let m = model("a", "SELECT * FROM orders");
         let remote = Inputs {
             remote: true,

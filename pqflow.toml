@@ -3,7 +3,8 @@
 output_dir = "target/pqflow"
 
 # Raw Parquet inputs. Each becomes a table you can query by name. Paths (and
-# output_dir) may also be s3://bucket/key; credentials come from AWS_* env vars.
+# output_dir) may also be s3://bucket/key, gs://bucket/key or az://container/key;
+# credentials come from AWS_*, GOOGLE_* or AZURE_* env vars.
 [sources]
 orders    = "data/orders.parquet"
 customers = "data/customers.parquet"
