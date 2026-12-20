@@ -20,9 +20,17 @@ use std::path::Path;
 
 #[derive(Serialize)]
 pub struct Catalog {
+    vars: Vec<VarEntry>,
     sources: Vec<SourceEntry>,
     models: Vec<ModelEntry>,
     metrics: Vec<MetricEntry>,
+}
+
+/// A `[vars]` key with its default, typed as written.
+#[derive(Serialize)]
+struct VarEntry {
+    name: String,
+    default: Option<serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -40,6 +48,7 @@ struct SourceEntry {
 struct ModelEntry {
     name: String,
     sql: String,
+    variables: Vec<String>,
     reads: Reads,
     settings: Settings,
     output: Option<String>,
@@ -276,6 +285,7 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
         models.push(ModelEntry {
             name: model.name.clone(),
             sql: model.sql.clone(),
+            variables: model.variables.clone(),
             reads: Reads {
                 models: model.deps.clone(),
                 sources: model.sources.clone(),
@@ -334,7 +344,16 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    let vars = cfg
+        .resolved_vars
+        .iter()
+        .map(|(name, value)| VarEntry {
+            name: name.clone(),
+            default: Some(value.json()),
+        })
+        .collect();
     Ok(Catalog {
+        vars,
         sources,
         models,
         metrics,

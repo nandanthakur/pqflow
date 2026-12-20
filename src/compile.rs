@@ -4,8 +4,8 @@
 //! `<output_dir>/substrait/<model>.substrait`. Writes nothing otherwise.
 
 use crate::dag::Model;
-use crate::load_project;
 use crate::runner::{context, name_width, output_root, reads_line};
+use crate::{load_project_with, vars};
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::SessionContext;
 use std::fmt::Write;
@@ -18,10 +18,15 @@ pub struct Report {
 }
 
 pub async fn compile(project: &Path, substrait: bool) -> Result<Report> {
+    compile_with(project, substrait, &[]).await
+}
+
+/// `compile` with `--vars key=value` arguments bound in every plan.
+pub async fn compile_with(project: &Path, substrait: bool, cli_vars: &[String]) -> Result<Report> {
     if substrait && !cfg!(feature = "substrait") {
         bail!("Substrait plans need a build with --features substrait");
     }
-    let (cfg, dag) = load_project(project)?;
+    let (cfg, dag) = load_project_with(project, cli_vars)?;
     let out_dir = if substrait {
         let root = output_root(project, &cfg)?;
         let Some(local) = root.local_path() else {
@@ -61,10 +66,12 @@ pub async fn compile(project: &Path, substrait: bool) -> Result<Report> {
 /// The model's optimised logical plan, indented. The model is registered as a
 /// view afterwards so later models read it by name.
 async fn plan(ctx: &SessionContext, model: &Model) -> Result<String> {
-    let df = ctx
-        .sql(&model.sql)
-        .await
-        .with_context(|| format!("planning model '{}'", model.name))?;
+    let df = vars::bind(
+        ctx.sql(&model.sql)
+            .await
+            .with_context(|| format!("planning model '{}'", model.name))?,
+        model,
+    )?;
     let plan = df
         .clone()
         .into_optimized_plan()
@@ -92,7 +99,10 @@ fn substrait_line(model: &Model, dir: &Path, status: Result<usize>) -> String {
 #[cfg(feature = "substrait")]
 async fn write_substrait(ctx: &SessionContext, model: &Model, dir: &Path) -> Result<usize> {
     let name = &model.name;
-    let bytes = datafusion_substrait::serializer::serialize_bytes(&model.sql, ctx)
+    // `plan` registered the model as a view over its bound plan; `serialize_bytes`
+    // takes SQL, so read that view rather than the model's unbound SQL.
+    let sql = format!("SELECT * FROM {}", crate::checks::quote_ident(name));
+    let bytes = datafusion_substrait::serializer::serialize_bytes(&sql, ctx)
         .await
         .with_context(|| format!("converting model '{name}' to Substrait"))?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;

@@ -93,6 +93,7 @@ run order to maintain by hand.
 | `pqflow run --full` | Rebuilds every selected model, even one that is up to date |
 | `pqflow run --full-refresh` | Rebuilds incremental models from scratch (`refresh` models: refreshes every partition that is not frozen) |
 | `pqflow run --include-frozen` | Also rebuilds the frozen partitions of `refresh` models ([tiered refresh](#tiered-refresh-refresh)) |
+| `pqflow run --vars key=value` | Sets a model variable `$key`; repeatable. Also on `compile`, `query` and `test` ([variables](#variables)) |
 | `pqflow run --explain` | Prints each model's physical plan before running it |
 | `pqflow compact [model]` | Rewrites directory outputs into fewer files ([compaction](#compaction)) |
 | `pqflow test` | Runs the column checks and source freshness limits from `pqflow.toml` ([data tests](#data-tests)) |
@@ -122,6 +123,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Late-arriving data: lookback](#late-arriving-data-lookback) | rewrite the last N days' partitions |
 | [Tiered refresh](#tiered-refresh-refresh) | rewrite old partitions less often, freeze the oldest |
 | [Views](#views) | computed on read, nothing written |
+| [Variables](#variables) | `$key` in model SQL, set in `[vars]` or with `--vars` |
 | [Compaction](#compaction) | merge small files; cap rows per file |
 | [Data tests](#data-tests) | column checks and source freshness |
 | [Metrics](#metrics) | named aggregates, grouped on demand |
@@ -414,6 +416,55 @@ A view writes no output, so `run` prints it as `view` with no rows, size or path
 switching a model to a view deletes its old output. It is recomputed on every read:
 other models, `pqflow query` and `pqflow test` always see the current rows of its inputs.
 A view can read other views. It can't set `partition_by` or `updated_at`.
+
+### Variables
+A model can use `$key` for a value you set from the outside:
+
+```toml
+[vars]
+country = "US"
+min_amount = 100
+```
+
+```sql
+SELECT * FROM customers WHERE country = $country
+```
+
+`pqflow run --vars country=DE` overrides the default for one command. `--vars` is
+repeatable and also works on `compile`, `query` and `test`; `catalog`, `metric` and the
+other commands use the `[vars]` defaults only.
+
+- **Names.** A key is `[A-Za-z_][A-Za-z0-9_]*`. A `[vars]` value is a string, integer,
+  float or boolean. A TOML date is an error: put it in quotes.
+- **Types.** A `--vars` value takes the type of the key's default: an integer default
+  parses an integer, a float a float, a boolean `true` or `false`; a value that does not
+  parse fails naming the key. A string default, or a key with no default, stays a string.
+  `k=a=b` is the value `a=b`; `k=` is the empty string.
+- **Binding.** Values are bound as DataFusion parameters, never pasted into the SQL, so
+  a quote or `;` in a value is just data. A `$` inside a string or a comment is not a
+  variable. A text value compared with a date or timestamp column is converted by
+  DataFusion (`WHERE ts >= $start` with `start = "2026-01-01"` works).
+- **Limits.** Variables work only in model SQL and in `pqflow query`. Table and column
+  names, `partition_by`, `sort_by`, `lookback`, `refresh`, `[models.<name>]` settings and
+  metric definitions can't use them (a metric containing `$` is rejected). `LIMIT $n`
+  works with an integer value; a text value fails naming the model. `$1` (positional) is
+  rejected.
+- **Missing values.** A model that uses `$key` with no default and no `--vars` value
+  fails naming the model and the variable. `run` checks every selected model first, so
+  nothing is written or removed. A view counts: so does a view a model reads.
+- **Unused keys.** A `--vars` key no model uses prints a warning and the command goes on.
+- **State.** The values a model uses (its own, and those of the views it reads) are part
+  of its fingerprint, so changing one rebuilds that model and everything downstream; a
+  model that doesn't use it stays skipped. An *incremental* model whose values changed
+  is rebuilt whole, as `--full-refresh` would, so `--vars start=2026-01-01` backfills
+  instead of appending after the old watermark; the same goes for an incremental model
+  that reads a table rebuilt for that reason. A `refresh` model is never rebuilt whole:
+  a changed value reaches the partitions its tiers rebuild, and older frozen partitions
+  keep the old value until `--include-frozen` rebuilds them.
+- **Watch.** `run --watch --vars k=v` keeps `k=v` over any default changed in
+  `pqflow.toml`.
+- **Compile.** `compile` prints each plan with the values bound; `--substrait` writes
+  the bound plan.
 
 ### Compaction
 Each incremental run adds a file, so a directory output slowly fills with small files.
@@ -721,6 +772,10 @@ memory_limit = "2GB"
 
 # Optional: keep the last N replaced outputs of every model (see "Snapshots and rollback")
 keep_snapshots = 3
+
+# Optional: defaults for `$key` in model SQL (see "Variables")
+# [vars]
+# country = "US"
 
 # Optional: Parquet write defaults for every model (see "Parquet write options")
 compression = "zstd(3)"

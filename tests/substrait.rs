@@ -114,3 +114,31 @@ async fn an_s3_output_dir_fails_before_writing_anything() {
     assert!(!p.path().join("out").exists());
     assert!(!p.path().join("s3:").exists());
 }
+
+#[tokio::test]
+async fn a_plan_with_variables_is_written_from_the_bound_plan() {
+    let p = project(
+        "out",
+        &[("us", "SELECT id FROM events WHERE country = $country")],
+    )
+    .await;
+    p.write(
+        "pqflow.toml",
+        "output_dir = \"out\"\n[sources]\nevents = \"data/events.parquet\"\n[vars]\ncountry = \"SE\"\n",
+    );
+
+    let report = pqflow::compile::compile_with(p.path(), true, &["country=DK".to_string()])
+        .await
+        .unwrap();
+
+    assert_eq!((report.failed, report.total), (0, 1));
+    let bytes = std::fs::read(p.path().join("out/substrait/us.substrait")).unwrap();
+    let plan = deserialize_bytes(&bytes).unwrap();
+    let ctx = session(&p).await;
+    let df = DataFrame::new(
+        ctx.state(),
+        from_substrait_plan(&ctx.state(), &plan).await.unwrap(),
+    );
+    // One DK row (rows() also returns the closing border; SE would give two rows).
+    assert_eq!(rows(df).await.len(), 2);
+}

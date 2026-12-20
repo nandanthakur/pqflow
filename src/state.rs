@@ -67,6 +67,9 @@ struct Entry {
     /// refresh. Empty for every other model.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     refreshed: BTreeMap<String, i64>,
+    /// The variable values the model was built with, as `type=text`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    vars: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +148,14 @@ impl State {
             .is_some_and(|e| e.fingerprint == fingerprint(model))
     }
 
+    /// True if `model` was built with other variable values than it has now.
+    /// A model with no entry, or built without variables, is not changed.
+    pub fn vars_changed(&self, model: &Model) -> bool {
+        self.models
+            .get(&model.name)
+            .is_some_and(|e| !e.vars.is_empty() && e.vars != canonical_vars(model))
+    }
+
     /// When each partition of `model` was last refreshed. Empty when the
     /// model has no entry or was changed since, so every partition is due.
     pub fn refreshed(&self, model: &Model) -> BTreeMap<String, i64> {
@@ -166,6 +177,7 @@ impl State {
             fingerprint: fingerprint(model),
             inputs,
             refreshed,
+            vars: canonical_vars(model),
         };
         self.models.insert(model.name.clone(), entry);
     }
@@ -179,6 +191,14 @@ impl State {
     pub fn retain_models(&mut self, dag: &Dag) {
         self.models.retain(|name, _| dag.get(name).is_some());
     }
+}
+
+fn canonical_vars(model: &Model) -> BTreeMap<String, String> {
+    model
+        .needed_vars
+        .iter()
+        .map(|(k, v)| (k.clone(), v.canonical()))
+        .collect()
 }
 
 /// A stable text for the parts of a model's definition that decide its output.
@@ -200,6 +220,9 @@ fn fingerprint(model: &Model) -> String {
     }
     if !model.sort_by.is_empty() {
         format!("{:?}", model.sort_by).hash(&mut hasher);
+    }
+    if !model.needed_vars.is_empty() {
+        format!("{:?}", canonical_vars(model)).hash(&mut hasher);
     }
     format!("{:016x}", hasher.finish())
 }
@@ -383,6 +406,7 @@ mod tests {
                 fingerprint: fingerprint(&m),
                 inputs: remote.clone(),
                 refreshed: Map::new(),
+                vars: Map::new(),
             },
         );
         assert!(!state.is_up_to_date(&m, &remote));

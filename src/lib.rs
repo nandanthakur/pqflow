@@ -14,6 +14,7 @@ pub mod runner;
 pub mod settings;
 pub mod snapshot;
 pub mod state;
+pub mod vars;
 pub mod watch;
 
 use anyhow::Result;
@@ -21,11 +22,21 @@ use std::path::Path;
 
 /// Load pqflow.toml and build the model DAG with its settings applied.
 pub fn load_project(project: &Path) -> Result<(config::Config, dag::Dag)> {
-    let cfg = config::Config::load(project)?;
+    load_project_with(project, &[])
+}
+
+/// `load_project` with `--vars key=value` arguments on top of the `[vars]` defaults.
+pub fn load_project_with(
+    project: &Path,
+    cli_vars: &[String],
+) -> Result<(config::Config, dag::Dag)> {
+    let mut cfg = config::Config::load(project)?;
+    cfg.resolved_vars = vars::resolve(&vars::from_config(&cfg.vars)?, cli_vars)?;
     let defaults = settings::ParquetWrite::of_config(&cfg)?;
     let dag = dag::Dag::load(project, &cfg.source_names())?
         .with_settings(&cfg.models.settings)?
-        .with_parquet_defaults(&defaults);
+        .with_parquet_defaults(&defaults)
+        .with_vars(&cfg.resolved_vars);
     metrics::validate(&cfg, &dag)?;
     Ok((cfg, dag))
 }

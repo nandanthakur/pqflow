@@ -403,6 +403,9 @@ pub async fn query_as_of(
     sql: &str,
 ) -> Result<()> {
     let ctx = context_as_of(project, cfg, dag, run_id).await?;
-    ctx.sql(sql).await?.show().await?;
+    crate::vars::plan_query(&ctx, sql, &cfg.resolved_vars)
+        .await?
+        .show()
+        .await?;
     Ok(())
 }
