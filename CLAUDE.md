@@ -91,6 +91,16 @@ M22–M24 make pqflow run on any cloud (AWS, Azure, GCP), not only AWS.
 - [x] **M23 — Registry-neutral image workflow.** `image.yml` always pushes to GHCR on main and `v*` tags; ECR, Azure Container Registry and Google Artifact Registry are each optional, enabled by their own repository variables and logged in through OIDC (no stored keys).
 - [x] **M24 — Deployment examples.** A `deploy/` folder: a Kubernetes CronJob (`concurrencyPolicy: Forbid`, identity annotations for EKS / AKS / GKE) and short recipes for ECS Fargate + EventBridge Scheduler, Azure Container Apps Jobs and Cloud Run Jobs + Cloud Scheduler; README Deploying section updated.
 
+M25–M31 use DataFusion features pqflow doesn't use yet (checked against DataFusion 56); none needs a new dependency.
+
+- [ ] **M25 — Parquet write options.** Per-model (and top-level default) `compression`, `max_row_group_size`, `bloom_filter_columns` and `statistics` passed to `write_parquet` as `TableParquetOptions` (with `column_specific_options` for bloom filters), on every write path: whole output, partitioned, append, lookback/refresh, compact. Part of the state fingerprint.
+- [ ] **M26 — Sorted outputs.** A `sort_by = ["order_date"]` setting writes the output sorted and registers it with that order (`ParquetReadOptions::file_sort_order`), so downstream joins, windows and `ORDER BY` can skip a sort; `--explain` shows it. Appends keep each file sorted; say what that means for the whole table.
+- [ ] **M27 — CSV, JSON and Arrow sources.** A source's `format` (`parquet` default, `csv`, `json`, `arrow`), guessed from the extension when absent, with CSV options (`has_header`, `delimiter`); local and remote. Freshness, catalog, watch and the overlap guard treat them like Parquet sources.
+- [ ] **M28 — Model variables.** `[vars]` defaults in pqflow.toml and `pqflow run|compile|query --vars key=value`; a model uses `$key`, bound with DataFusion placeholders (`with_param_values`), never by text substitution. An unknown or unset variable fails naming the model; values are part of the state fingerprint.
+- [ ] **M29 — Run metrics.** `pqflow run --analyze` prints each model's executed plan with per-operator metrics (output rows, elapsed compute, spill, bytes scanned, row groups pruned) from the physical plan after the write, like `EXPLAIN ANALYZE`; plain runs stay as they are.
+- [ ] **M30 — Model unit tests.** `[unit_tests.<name>]` in pqflow.toml: input rows for each table the model reads and the expected output rows, as TOML; `pqflow test --unit` runs the model's SQL against in-memory tables (`MemTable`), with no data files, and prints a row diff on failure. Plain `pqflow test` runs them too.
+- [ ] **M31 — Column lineage.** `pqflow catalog` gives each model column the source or model columns it comes from (`[{table, column}]`), found by walking the model's logical plan; unknown when a column comes from an expression the walk can't follow. Views included.
+
 ## Software factory
 
 The software factory is installed outside this repo, in its factory home
