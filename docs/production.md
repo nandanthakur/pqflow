@@ -158,6 +158,12 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
 
 - **Exit codes are the signal.** `run` exits non-zero when a model fails, and `test` when
   any check fails. Alert on a failed job. Don't parse the output.
+- **Read the results file when you want more than the exit code.** `pqflow run --results
+  /path/run.json` and `pqflow test --results /path/test.json` write one JSON document per
+  command with every model's or test's status, rows, bytes and error, so a scheduler wrapper
+  can report which model failed without parsing output. The file is written when the command
+  fails too (models that never started are `not_run`), not at all when `pqflow.toml` doesn't
+  load; the path must be local ([results file](../README.md#results-file)).
 - **Never let two runs overlap.** pqflow takes no lock, and `pqflow compact` must not run
   next to `pqflow run`. Use `concurrencyPolicy: Forbid` on a Kubernetes CronJob, or a
   schedule interval longer than the longest run.

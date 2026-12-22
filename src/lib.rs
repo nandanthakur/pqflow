@@ -12,6 +12,7 @@ pub mod lineage;
 pub mod location;
 pub mod metrics;
 pub mod report;
+pub mod results;
 pub mod runner;
 pub mod settings;
 pub mod snapshot;

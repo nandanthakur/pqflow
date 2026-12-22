@@ -97,8 +97,10 @@ run order to maintain by hand.
 | `pqflow run --vars key=value` | Sets a model variable `$key`; repeatable. Also on `compile`, `query` and `test` ([variables](#variables)) |
 | `pqflow run --explain` | Prints each model's physical plan before running it |
 | `pqflow run --analyze` | Prints each built model's executed plan with per-operator metrics after it writes |
+| `pqflow run --results <file>` | Also writes a JSON account of every model's outcome to a local file ([results file](#results-file)) |
 | `pqflow compact [model]` | Rewrites directory outputs into fewer files ([compaction](#compaction)) |
 | `pqflow test [--unit] [--vars key=value]` | Runs the model unit tests, column checks and source freshness limits from `pqflow.toml`; `--unit` runs only the unit tests ([data tests](#data-tests), [unit tests](#unit-tests)) |
+| `pqflow test --results <file>` | Also writes a JSON account of every test's outcome to a local file; works with `--unit` ([results file](#results-file)) |
 | `pqflow query [--vars key=value] "<sql>"` | Runs any SQL against sources and built models |
 | `pqflow query --as-of <run-id> "<sql>"` | Same, with models read from their snapshot of that run ([snapshots](#snapshots-and-rollback)) |
 | `pqflow rollback <model>` | Restores a model's newest snapshot as its output ([snapshots](#snapshots-and-rollback)) |
@@ -850,6 +852,43 @@ run first (and `target_rows_per_file` runs to number its rows); a partition that
 prints nothing. The SELECT runs once, and the plan shown is the one that wrote the output, so
 a run with `--analyze` writes the same files as one without. Views and models skipped as up
 to date print no block, and a failed model prints none. It can't be combined with `--watch`.
+
+### Results file
+`pqflow run --results <file>` and `pqflow test --results <file>` also write one JSON document
+for the command, for a scheduler or a dashboard to read. The path must be local (a value
+with `://` is refused) and its directory must exist; `--results` can't be combined with
+`--watch`. The file is written to `<file>.tmp` and renamed into place, so a reader never sees
+half a document, and it is written when the command fails too. Printed output and exit codes
+don't change. A pqflow.toml that doesn't load, or bad `--vars`, writes no file. If the file
+can't be written the command exits non-zero, with the command's own error first when it
+failed.
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `version` | integer | Always `1` |
+| `command` | string | `run` or `test` |
+| `started_at` | string | UTC start, `YYYY-MM-DDTHH:MM:SSZ`, taken before the config loads |
+| `elapsed_ms` | integer | Milliseconds from then to the end of the command |
+| `success` | boolean | Whether the command exited 0 |
+| `error` | string or null | The error text when it failed |
+| `models` | array | `run` only: one entry per selected model, in run order |
+| `tests` | array | `test` only: unit tests, then freshness checks, then column checks |
+
+A `models` entry has `name`, `status`, `rows`, `bytes`, `elapsed_ms` and `error`. `status` is
+`built`, `skipped` (up to date), `failed` or `not_run` (never started, because an earlier
+model failed or the run stopped first). `rows` (the rows the output holds after the run, so an incremental append counts old rows
+too) and `bytes` are set for a built table only (a view is `built` with both null),
+`elapsed_ms` for a built model and for a failed one that was being built, `error` for a
+failed one. Two models in one stage can both fail with `-j 2`.
+A selection that matches nothing writes `models: []`.
+
+A `tests` entry has `kind` (`unit`, `freshness` or `column`), `name`, `status` (`passed` or
+`failed`), `failing_rows` and `error`. The name is the unit test's name, the source's name,
+or `<table>.<column> <check>` for a column check. `failing_rows` is set for column checks
+only; `error` holds a failed unit test's detail or a failed freshness check's detail
+(`missing at <path>`). When the source of a freshness check is missing, the column checks
+can't run, so the file ends after the freshness entries and `error` says why. A warn-severity
+check that finds rows is recorded as `failed`; it doesn't make the command fail.
 
 ### Sorted outputs: `sort_by`
 `sort_by = ["order_date", "customer_id DESC"]` (header or `[models.<name>]`, not both) sorts

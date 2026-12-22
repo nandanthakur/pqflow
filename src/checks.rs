@@ -220,6 +220,17 @@ impl FreshnessOutcome {
     pub fn passed(&self) -> bool {
         matches!(self.status, FreshnessStatus::Fresh(_))
     }
+
+    /// What the report prints after the source name.
+    pub fn detail(&self) -> String {
+        match &self.status {
+            FreshnessStatus::Fresh(age) | FreshnessStatus::Stale(age) => {
+                format!("age {}h, limit {}", age.as_secs() / 3600, self.limit.text)
+            }
+            FreshnessStatus::Missing(loc) => format!("missing at {loc}"),
+            FreshnessStatus::NoFiles(loc) => format!("no files at {loc}"),
+        }
+    }
 }
 
 /// Check every source that sets `freshness`, against one `now`. Needs no
@@ -272,14 +283,7 @@ pub fn full_report(freshness: &[FreshnessOutcome], outcomes: &[Outcome]) -> Stri
     let mut out = String::new();
     for o in freshness {
         let mark = if o.passed() { '✓' } else { '✗' };
-        let detail = match &o.status {
-            FreshnessStatus::Fresh(age) | FreshnessStatus::Stale(age) => {
-                format!("age {}h, limit {}", age.as_secs() / 3600, o.limit.text)
-            }
-            FreshnessStatus::Missing(loc) => format!("missing at {loc}"),
-            FreshnessStatus::NoFiles(loc) => format!("no files at {loc}"),
-        };
-        out.push_str(&format!("{mark} freshness  {}  {detail}\n", o.source));
+        out.push_str(&format!("{mark} freshness  {}  {}\n", o.source, o.detail()));
     }
     out.push_str(&report(outcomes));
     out
