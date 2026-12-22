@@ -121,6 +121,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Watch mode](#watch-mode) | rebuild on save |
 | [Partitioned output](#partitioned-output) | Hive-style `col=value/` directories |
 | [Incremental models](#incremental-models) | append only new rows |
+| [Merging changed rows](#merging-changed-rows-unique_key) | `unique_key` replaces rows by key |
 | [Adding columns](#adding-columns-on_schema_change) | incremental appends may add columns |
 | [Late-arriving data: lookback](#late-arriving-data-lookback) | rewrite the last N days' partitions |
 | [Tiered refresh](#tiered-refresh-refresh) | rewrite old partitions less often, freeze the oldest |
@@ -306,6 +307,44 @@ Limits:
   read NULL until they are rewritten.
 - On a model that is not incremental the setting has no effect, and `--full-refresh`
   rebuilds with the new columns under either value.
+
+#### Merging changed rows: `unique_key`
+Set `unique_key` (header, or `[models.<name>]`; not both) to the columns that identify a
+row, and an incremental run merges instead of appending, like dbt's `merge` strategy:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=ts
+-- pqflow: unique_key=order_id
+SELECT order_id, ts, status FROM orders
+```
+
+A run reads the SELECT's rows with `updated_at` at or after the output's newest
+`updated_at` (so a row *at* the watermark is read again), removes the existing rows that
+share a key with them, and writes the remaining rows plus the new ones as the whole new
+output, swapped in like a table (so `keep_snapshots` and `pqflow rollback` work).
+A composite key (`unique_key=["a", "b"]`) matches only when every column does.
+
+- Among rows with the same key, the newest `updated_at` wins; rows identical in every
+  column count once. Two different rows with the same key and the same newest
+  `updated_at` fail the model, naming the key columns, because pqflow can't tell which
+  wins. A NULL in a key column of a row the run reads fails it too. Both checks also
+  apply to the first run and to `--full-refresh`, which build the whole output from the
+  SELECT. A failed model keeps its previous output.
+- A changed `[vars]` value rebuilds the whole output, as for other incremental models.
+- With `partition_by`, the whole output is rewritten, so a key that moves to another
+  partition ends up once, in the new one. `sort_by`, the Parquet write options and
+  `target_rows_per_file` apply as for a table. `on_schema_change` works as for appends.
+- `unique_key` is part of the run state and shows in `pqflow catalog` as
+  `settings.unique_key`. It can't be combined with `lookback` or `refresh`, and needs
+  `materialized = "incremental"`.
+
+Limits:
+- Rows deleted from the source stay in the output until `pqflow run --full-refresh`.
+- Each merge rewrites the whole output, so it costs more as the output grows.
+- A correction whose `updated_at` is older than the watermark is missed: only rows at or
+  after the newest `updated_at` already in the output are read. Use `lookback` or
+  `refresh` for late corrections, or `--full-refresh`.
 
 ### Late-arriving data: `lookback`
 Add `lookback` to an incremental model partitioned by one date column and each run
@@ -691,7 +730,7 @@ pqflow catalog
   is `null` for a view.
 - `settings.lookback` is a number of days. `settings.refresh` is `null`, or the tiers in
   order as `{ "within_days": 3, "every_days": null }` (`null` means every run). `settings.sort_by` is
-  `null` or `{ "column": ..., "direction": "ASC" | "DESC" }` entries. `tests` lists the checks from `pqflow.toml`
+  `null` or `{ "column": ..., "direction": "ASC" | "DESC" }` entries. `settings.unique_key` is `null` or the key columns. `tests` lists the checks from `pqflow.toml`
   (`not_null`, `unique`, `accepted_values` with its `values`); they are not run.
 - A source that doesn't exist has `exists: false`, `columns: null` and no `reason`.
   Any other failure (a model that doesn't plan, a source that can't be read) leaves
@@ -919,6 +958,7 @@ A source is a path string or a table with `path` and the optional keys `freshnes
 | `bloom_filter_columns` | non-empty list of output columns that get a bloom filter | the top-level value, else none; not with `view` |
 | `statistics` | `none`, `chunk` or `page` | the top-level value, else DataFusion's (`page`); not with `view` |
 | `sort_by` | non-empty list of output columns, each with an optional direction: `["col", "col DESC"]` ([sorted outputs](#sorted-outputs-sort_by)) | none; not with `view` |
+| `unique_key` | non-empty list of output columns that identify a row ([merging changed rows](#merging-changed-rows-unique_key)) | none: plain append; incremental only, not with `lookback` or `refresh` |
 
 ### Environment variables
 `output_dir`, each source `path` (short or table form), the top-level `memory_limit` and each
