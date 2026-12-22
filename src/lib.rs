@@ -5,6 +5,7 @@ pub mod checks;
 pub mod compact;
 pub mod compile;
 pub mod config;
+mod csv_columns;
 pub mod dag;
 pub mod expand;
 pub mod gen;

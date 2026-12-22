@@ -1,5 +1,6 @@
 use crate::checks::quote_ident;
 use crate::config::{Config, MemoryLimit, OnSchemaChange, Source, SourceFormat};
+use crate::csv_columns;
 use crate::dag::{Dag, Model, SortKey};
 use crate::location::{register_object_stores, Location};
 use crate::report::{skipped_line, summary, ModelStats};
@@ -149,6 +150,9 @@ pub(crate) async fn register_source(
             ctx.register_parquet(name, url, options).await
         }
         SourceFormat::Csv => {
+            if !single_file && csv_columns::register_by_name(ctx, name, source, url).await? {
+                return Ok(());
+            }
             let options = CsvReadOptions::new()
                 .has_header(source.has_header)
                 .delimiter(source.delimiter)
