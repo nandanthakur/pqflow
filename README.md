@@ -876,8 +876,8 @@ failed.
 
 A `models` entry has `name`, `status`, `rows`, `bytes`, `elapsed_ms` and `error`. `status` is
 `built`, `skipped` (up to date), `failed` or `not_run` (never started, because an earlier
-model failed or the run stopped first). `rows` and `bytes` are set for a built table only (a
-view is `built` with both null), `elapsed_ms` for a built model and for a failed one that was
+model failed or the run stopped first). `rows` (the rows the output holds after the run, so an incremental append counts old rows too) and
+`bytes` are set for a built table only (a view is `built` with both null), `elapsed_ms` for a built model and for a failed one that was
 being built, `error` for a failed one. Two models in one stage can both fail with `-j 2`.
 A selection that matches nothing writes `models: []`.
 

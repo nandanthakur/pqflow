@@ -120,6 +120,9 @@ fn local_path(value: &str) -> Result<PathBuf, String> {
     if value.contains("://") {
         return Err("only a local path is supported".to_string());
     }
+    if Path::new(value).file_name().is_none() {
+        return Err("it must end in a file name".to_string());
+    }
     Ok(PathBuf::from(value))
 }
 
@@ -147,11 +150,7 @@ fn unit_result(o: &unit_tests::Outcome) -> TestResult {
     TestResult {
         kind: "unit".to_string(),
         name: o.name.clone(),
-        status: if o.passed() {
-            TestStatus::Passed
-        } else {
-            TestStatus::Failed
-        },
+        status: TestStatus::from_passed(o.passed()),
         failing_rows: None,
         error: o.failure.clone(),
     }
@@ -161,11 +160,7 @@ fn freshness_result(o: &checks::FreshnessOutcome) -> TestResult {
     TestResult {
         kind: "freshness".to_string(),
         name: o.source.clone(),
-        status: if o.passed() {
-            TestStatus::Passed
-        } else {
-            TestStatus::Failed
-        },
+        status: TestStatus::from_passed(o.passed()),
         failing_rows: None,
         error: (!o.passed()).then(|| o.detail()),
     }
@@ -175,11 +170,7 @@ fn column_result(o: &checks::Outcome) -> TestResult {
     TestResult {
         kind: "column".to_string(),
         name: format!("{}.{} {}", o.case.table, o.case.column, o.case.kind()),
-        status: if o.passed() {
-            TestStatus::Passed
-        } else {
-            TestStatus::Failed
-        },
+        status: TestStatus::from_passed(o.passed()),
         failing_rows: Some(o.failing_rows as u64),
         error: None,
     }

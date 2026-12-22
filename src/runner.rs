@@ -1472,7 +1472,7 @@ fn record_built(records: &mut [ModelResult], stats: &ModelStats) {
     if let Some(r) = records.iter_mut().find(|r| r.name == stats.name) {
         *r = ModelResult {
             status: ModelStatus::Built,
-            rows: (!stats.view).then_some(stats.rows_written),
+            rows: (!stats.view).then(|| stats.total_rows.unwrap_or(stats.rows_written)),
             bytes: (!stats.view).then_some(stats.bytes),
             elapsed_ms: Some(millis(stats.elapsed)),
             ..ModelResult::not_run(&stats.name)

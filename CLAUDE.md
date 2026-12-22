@@ -40,7 +40,7 @@ It is a learning and portfolio project. Keep it small, readable and fast to buil
 ## Commands
 - Build: `cargo build` (the first build takes about 4 minutes because DataFusion is large; later builds are fast)
 - Sample data: `cargo run -- gen-data`
-- Run pipeline: `cargo run -- run` (skips models whose state is unchanged; `--full` rebuilds all and resets the state; `--full-refresh` rebuilds incremental models, `--explain` prints physical plans, `--analyze` prints each built model's executed plan with metrics, `-j N` limits parallel models, `--watch` reruns on change); part of it with `--select model`, `model+`, `+model` or `+model+`
+- Run pipeline: `cargo run -- run` (skips models whose state is unchanged; `--full` rebuilds all and resets the state; `--full-refresh` rebuilds incremental models, `--explain` prints physical plans, `--analyze` prints each built model's executed plan with metrics, `-j N` limits parallel models, `--watch` reruns on change, `--results FILE` writes a JSON account of every model); part of it with `--select model`, `model+`, `+model` or `+model+`
 - Query: `cargo run -- query "SELECT * FROM top_customers LIMIT 10"`
 - Compact outputs: `cargo run -- compact [model]`
 - Metric: `cargo run -- metric revenue --by country`
@@ -48,7 +48,7 @@ It is a learning and portfolio project. Keep it small, readable and fast to buil
 - Catalog JSON: `cargo run -- catalog`
 - Plans: `cargo run -- compile`; Substrait files: `cargo run --features substrait -- compile --substrait`
 - Variables: `cargo run -- run --vars country=DE` (also `compile`, `query`, `test`)
-- Unit tests: `cargo run -- test --unit` (no data files needed)
+- Unit tests: `cargo run -- test --unit` (no data files needed); `test --results FILE` writes a JSON account of every test
 - Data tests: `cargo run -- test` (column checks need `run` first; source freshness checks need no `run`)
 - Object storage tests: `docker compose up -d && scripts/s3-test.sh` (MinIO), `scripts/gcs-test.sh` (fake-gcs-server), `scripts/azure-test.sh` (Azurite)
 - Before you call a task done: `cargo fmt && cargo clippy -- -D warnings && cargo test`

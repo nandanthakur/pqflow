@@ -401,3 +401,44 @@ fn no_results_flag_writes_no_file() {
     assert_eq!(pqflow(&p, &["run"]).code, 0);
     assert!(!p.path().join("results.json").exists());
 }
+
+fn dir_rows(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "parquet"))
+        .map(|p| parquet_rows(&p))
+        .sum()
+}
+
+#[tokio::test]
+async fn incremental_append_reports_rows_the_output_holds() {
+    let p = project(
+        &[(
+            "m",
+            "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\nSELECT * FROM events",
+        )],
+        "[sources]\nevents = \"data/events.parquet\"\n",
+    );
+    write_events(&p, &[(1, 1, "SE"), (2, 2, "DK")]).await;
+    assert_eq!(pqflow(&p, &["run"]).code, 0);
+    write_events(&p, &[(1, 1, "SE"), (2, 2, "DK"), (3, 3, "NO")]).await;
+    let path = results_path(&p);
+    let out = pqflow(&p, &["run", "--results", &path]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let m = read(&path)["models"][0].clone();
+    assert_eq!(m["status"], "built");
+    assert_eq!(m["rows"], 3);
+    assert_eq!(m["rows"], dir_rows(&p.path().join("out/m")));
+}
+
+#[test]
+fn results_path_without_a_file_name_is_refused_before_running() {
+    let p = project(&[("m", "SELECT 1 AS c")], "[sources]\n");
+    for value in ["", "/", "dir/.."] {
+        let out = pqflow(&p, &["run", "--results", value]);
+        assert_eq!(out.code, 2, "{value:?}: {}", out.stderr);
+        assert!(!out.stdout.contains("run id:"));
+    }
+    assert!(!p.path().join("out").exists());
+}

@@ -44,6 +44,16 @@ pub enum TestStatus {
     Failed,
 }
 
+impl TestStatus {
+    pub fn from_passed(passed: bool) -> Self {
+        if passed {
+            TestStatus::Passed
+        } else {
+            TestStatus::Failed
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TestResult {
     pub kind: String,
