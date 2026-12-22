@@ -47,6 +47,15 @@ pub fn new_run_id() -> String {
 /// `YYYYMMDDTHHMMSS` and six digits of microseconds for microseconds since the epoch.
 pub fn utc_stamp(micros: u64) -> String {
     let secs = i64::try_from(micros / 1_000_000).unwrap_or(i64::MAX / 2);
+    let (year, month, day, hour, minute, second) = utc_parts(secs);
+    format!(
+        "{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}{:06}",
+        micros % 1_000_000
+    )
+}
+
+/// `(year, month, day, hour, minute, second)` in UTC for seconds since the epoch.
+pub(crate) fn utc_parts(secs: i64) -> (i64, i64, i64, i64, i64, i64) {
     let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // Days since 1970-01-01 to a calendar date (Hinnant's civil_from_days).
     let z = days + 719_468;
@@ -63,13 +72,7 @@ pub fn utc_stamp(micros: u64) -> String {
         shifted_month - 9
     };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}{:06}",
-        rest / 3_600,
-        rest % 3_600 / 60,
-        rest % 60,
-        micros % 1_000_000
-    )
+    (year, month, day, rest / 3_600, rest % 3_600 / 60, rest % 60)
 }
 
 /// A run id or model name that is safe to put in a path: not empty and with no

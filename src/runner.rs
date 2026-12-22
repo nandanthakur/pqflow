@@ -3,6 +3,7 @@ use crate::config::{Config, MemoryLimit, OnSchemaChange, Source, SourceFormat};
 use crate::dag::{Dag, Model, SortKey};
 use crate::location::{register_object_stores, Location};
 use crate::report::{skipped_line, summary, ModelStats};
+use crate::results::{ModelResult, ModelStatus};
 use crate::settings::{Every, Materialization, Tier};
 use crate::snapshot;
 use crate::state::{self, Inputs, State};
@@ -30,7 +31,7 @@ use datafusion::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::task::JoinSet;
 
 /// A SessionContext with object stores for every bucket in the config; no table
@@ -1423,6 +1424,74 @@ pub async fn run_with(
     dag: &Dag,
     options: &RunOptions<'_>,
 ) -> Result<Vec<ModelStats>> {
+    run_recorded(project, cfg, dag, options, &mut Vec::new()).await
+}
+
+/// `run_with`, also recording each selected model's outcome in `records`, in
+/// run order, whether the run succeeds or fails.
+pub async fn run_recorded(
+    project: &Path,
+    cfg: &Config,
+    dag: &Dag,
+    options: &RunOptions<'_>,
+    records: &mut Vec<ModelResult>,
+) -> Result<Vec<ModelStats>> {
+    records.clear();
+    records.extend(
+        dag.models()
+            .iter()
+            .filter(|m| options.selected.is_none_or(|s| s.contains(&m.name)))
+            .map(|m| ModelResult::not_run(&m.name)),
+    );
+    // The model whose step is running, for an error that returns from the stage loop.
+    let mut current = None;
+    let result = run_stages(project, cfg, dag, options, records, &mut current).await;
+    if let (Err(e), Some(name)) = (&result, current) {
+        record_failure(records, &name, e, None);
+    }
+    result
+}
+
+fn record_failure(
+    records: &mut [ModelResult],
+    name: &str,
+    error: &anyhow::Error,
+    elapsed: Option<Duration>,
+) {
+    if let Some(r) = records.iter_mut().find(|r| r.name == name) {
+        *r = ModelResult {
+            status: ModelStatus::Failed,
+            elapsed_ms: elapsed.map(millis),
+            error: Some(format!("{error:#}")),
+            ..ModelResult::not_run(name)
+        };
+    }
+}
+
+fn record_built(records: &mut [ModelResult], stats: &ModelStats) {
+    if let Some(r) = records.iter_mut().find(|r| r.name == stats.name) {
+        *r = ModelResult {
+            status: ModelStatus::Built,
+            rows: (!stats.view).then_some(stats.rows_written),
+            bytes: (!stats.view).then_some(stats.bytes),
+            elapsed_ms: Some(millis(stats.elapsed)),
+            ..ModelResult::not_run(&stats.name)
+        };
+    }
+}
+
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+async fn run_stages(
+    project: &Path,
+    cfg: &Config,
+    dag: &Dag,
+    options: &RunOptions<'_>,
+    records: &mut [ModelResult],
+    current: &mut Option<String>,
+) -> Result<Vec<ModelStats>> {
     check_outputs_apart_from_sources(project, cfg, dag)?;
     let is_selected = |name: &str| options.selected.is_none_or(|s| s.contains(name));
     for model in dag.models().iter().filter(|m| is_selected(&m.name)) {
@@ -1478,6 +1547,7 @@ pub async fn run_with(
     for stage in dag.stages() {
         let mut to_build = Vec::new();
         for model in stage {
+            *current = is_selected(&model.name).then(|| model.name.clone());
             if is_selected(&model.name) {
                 if let Some((dep, e)) = model
                     .deps
@@ -1500,6 +1570,7 @@ pub async fn run_with(
                 }
                 let view_stats = build_view(&ctx, &root, model).await?;
                 println!("{}", view_stats.line(name_width));
+                record_built(records, &view_stats);
                 stats.push(view_stats);
                 continue;
             }
@@ -1539,6 +1610,9 @@ pub async fn run_with(
                         println!("{}", skipped_line(&model.name, name_width));
                         register_model(&ctx, model, &out, true).await?;
                         skipped += 1;
+                        if let Some(r) = records.iter_mut().find(|r| r.name == model.name) {
+                            r.status = ModelStatus::Skipped;
+                        }
                         continue;
                     }
                 }
@@ -1568,6 +1642,7 @@ pub async fn run_with(
                 register_model(&ctx, model, &out, state.built_as_defined(model)).await?;
             }
         }
+        *current = None;
         let names: Vec<String> = to_build.iter().map(|(m, ..)| m.name.clone()).collect();
         let (built, mut refreshed, unchanged, failure) = build_stage(
             &ctx,
@@ -1576,6 +1651,7 @@ pub async fn run_with(
             options,
             name_width,
             cfg.memory_limit.as_ref(),
+            records,
         )
         .await;
         // A model that did not finish loses its entry, so it is rebuilt next time.
@@ -1669,6 +1745,7 @@ async fn build_stage(
     options: &RunOptions<'_>,
     name_width: usize,
     run_limit: Option<&MemoryLimit>,
+    records: &mut [ModelResult],
 ) -> (
     Vec<ModelStats>,
     BTreeMap<String, BTreeMap<String, i64>>,
@@ -1677,6 +1754,8 @@ async fn build_stage(
 ) {
     let mut pending = models.into_iter();
     let mut running = JoinSet::new();
+    // Each task's model and spawn time, to name a model whose task panicked.
+    let mut spawned = HashMap::new();
     let mut stats = Vec::new();
     let mut refreshed = BTreeMap::new();
     let mut unchanged = BTreeSet::new();
@@ -1689,7 +1768,8 @@ async fn build_stage(
             let (ctx, root) = (ctx.clone(), root.clone());
             let full_refresh = options.full_refresh || refresh.restart;
             let run_limit = run_limit.cloned();
-            running.spawn(async move {
+            let name = model.name.clone();
+            let handle = running.spawn(async move {
                 let built = match model_context(&ctx, &model) {
                     Ok(model_ctx) => {
                         build_model(
@@ -1707,11 +1787,20 @@ async fn build_stage(
                 };
                 built.map_err(|e| name_limit(e, &model, run_limit.as_ref()))
             });
+            spawned.insert(handle.id(), (name, Instant::now()));
         }
-        let Some(joined) = running.join_next().await else {
+        let Some(joined) = running.join_next_with_id().await else {
             break;
         };
-        let finished = match joined.context("a model task panicked").and_then(|r| r) {
+        let (id, outcome) = match joined {
+            Ok((id, result)) => (id, result),
+            Err(e) => (
+                e.id(),
+                Err(anyhow::Error::new(e).context("a model task panicked")),
+            ),
+        };
+        let origin = spawned.remove(&id);
+        let finished = match outcome {
             Ok((model, model_stats, times, kept, blocks)) => {
                 println!("{}", model_stats.line(name_width));
                 for (label, plan) in &blocks {
@@ -1725,6 +1814,7 @@ async fn build_stage(
                 if kept {
                     unchanged.insert(model.name.clone());
                 }
+                record_built(records, &model_stats);
                 let registered = register_model(ctx, &model, &model_stats.location, true).await;
                 stats.push(model_stats);
                 registered
@@ -1732,6 +1822,9 @@ async fn build_stage(
             Err(e) => Err(e),
         };
         if let Err(e) = finished {
+            if let Some((name, since)) = origin {
+                record_failure(records, &name, &e, Some(since.elapsed()));
+            }
             failure.get_or_insert(e);
         }
     }

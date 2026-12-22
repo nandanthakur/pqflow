@@ -2,9 +2,11 @@ use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use pqflow::{
     catalog, checks, compact, compile, dag::Selector, gen, load_project, load_project_with,
-    metrics, runner, snapshot, unit_tests, vars,
+    metrics, results, runner, snapshot, unit_tests, vars,
 };
-use std::path::PathBuf;
+use results::{Results, TestResult, TestStatus};
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime};
 
 #[derive(Parser)]
 #[command(name = "pqflow", version, about)]
@@ -55,8 +57,11 @@ enum Cmd {
         jobs: Option<u16>,
         /// Keep running: rerun changed models and everything downstream when
         /// pqflow.toml, a model or a local source changes
-        #[arg(short, long, conflicts_with_all = ["select", "full_refresh", "explain", "analyze", "full", "include_frozen"])]
+        #[arg(short, long, conflicts_with_all = ["select", "full_refresh", "explain", "analyze", "full", "include_frozen", "results"])]
         watch: bool,
+        /// Write a JSON account of every model's outcome to FILE (local path)
+        #[arg(long, value_name = "FILE", value_parser = local_path)]
+        results: Option<PathBuf>,
         /// Set a model variable `$key`, repeatable; typed by its `[vars]` default
         #[arg(long = "vars", value_name = "KEY=VALUE")]
         vars: Vec<String>,
@@ -105,7 +110,79 @@ enum Cmd {
         /// Set a model variable `$key`, repeatable; typed by its `[vars]` default
         #[arg(long = "vars", value_name = "KEY=VALUE")]
         vars: Vec<String>,
+        /// Write a JSON account of every test's outcome to FILE (local path)
+        #[arg(long, value_name = "FILE", value_parser = local_path)]
+        results: Option<PathBuf>,
     },
+}
+
+fn local_path(value: &str) -> Result<PathBuf, String> {
+    if value.contains("://") {
+        return Err("only a local path is supported".to_string());
+    }
+    Ok(PathBuf::from(value))
+}
+
+/// Write the results file, if asked for, after `result` is known. A failed
+/// write never hides the command's own error.
+fn finish(
+    path: Option<&Path>,
+    result: Result<()>,
+    results: impl FnOnce(Option<String>) -> Results,
+) -> Result<()> {
+    let Some(path) = path else { return result };
+    let error = result.as_ref().err().map(|e| format!("{e:#}"));
+    let written = results::write(path, &results(error));
+    match (result, written) {
+        (Err(e), Err(w)) => Err(e.context(format!(
+            "and could not write results file {}: {w:#}",
+            path.display()
+        ))),
+        (Ok(()), Err(w)) => bail!("could not write results file {}: {w:#}", path.display()),
+        (result, Ok(())) => result,
+    }
+}
+
+fn unit_result(o: &unit_tests::Outcome) -> TestResult {
+    TestResult {
+        kind: "unit".to_string(),
+        name: o.name.clone(),
+        status: if o.passed() {
+            TestStatus::Passed
+        } else {
+            TestStatus::Failed
+        },
+        failing_rows: None,
+        error: o.failure.clone(),
+    }
+}
+
+fn freshness_result(o: &checks::FreshnessOutcome) -> TestResult {
+    TestResult {
+        kind: "freshness".to_string(),
+        name: o.source.clone(),
+        status: if o.passed() {
+            TestStatus::Passed
+        } else {
+            TestStatus::Failed
+        },
+        failing_rows: None,
+        error: (!o.passed()).then(|| o.detail()),
+    }
+}
+
+fn column_result(o: &checks::Outcome) -> TestResult {
+    TestResult {
+        kind: "column".to_string(),
+        name: format!("{}.{} {}", o.case.table, o.case.column, o.case.kind()),
+        status: if o.passed() {
+            TestStatus::Passed
+        } else {
+            TestStatus::Failed
+        },
+        failing_rows: Some(o.failing_rows as u64),
+        error: None,
+    }
 }
 
 #[tokio::main]
@@ -123,6 +200,7 @@ async fn main() -> Result<()> {
             include_frozen,
             jobs,
             watch,
+            results,
             vars,
         } => {
             let jobs = jobs.map_or(0, usize::from);
@@ -136,22 +214,30 @@ async fn main() -> Result<()> {
                 }
                 return pqflow::watch::watch_with(project, jobs, &vars).await;
             }
+            let started = (SystemTime::now(), Instant::now());
             let (cfg, dag) = load_project_with(project, &vars)?;
             vars::warn_unused(&vars, &dag, None);
-            let selected = select.map(|s| dag.select(&s)).transpose()?;
-            let options = runner::RunOptions {
-                selected: selected.as_ref(),
-                full_refresh,
-                explain,
-                jobs,
-                skip_up_to_date: !full,
-                reset_state: full,
-                include_frozen,
-                now: None,
-                analyze,
-            };
-            runner::run_with(project, &cfg, &dag, &options).await?;
-            Ok(())
+            let mut records = Vec::new();
+            let result = async {
+                let selected = select.map(|s| dag.select(&s)).transpose()?;
+                let options = runner::RunOptions {
+                    selected: selected.as_ref(),
+                    full_refresh,
+                    explain,
+                    jobs,
+                    skip_up_to_date: !full,
+                    reset_state: full,
+                    include_frozen,
+                    now: None,
+                    analyze,
+                };
+                runner::run_recorded(project, &cfg, &dag, &options, &mut records).await?;
+                Ok(())
+            }
+            .await;
+            finish(results.as_deref(), result, |error| {
+                Results::run(started.0, started.1.elapsed(), error, records)
+            })
         }
         Cmd::Query { sql, as_of, vars } => {
             let (cfg, dag) = load_project_with(project, &vars)?;
@@ -196,41 +282,64 @@ async fn main() -> Result<()> {
             compact::compact(project, &cfg, &dag, model.as_deref()).await?;
             Ok(())
         }
-        Cmd::Test { unit, vars } => {
+        Cmd::Test {
+            unit,
+            vars,
+            results,
+        } => {
+            let started = (SystemTime::now(), Instant::now());
             let (cfg, dag) = load_project_with(project, &vars)?;
             vars::warn_unused(&vars, &dag, None);
-            let units = unit_tests::run(project, &cfg, &dag).await?;
-            if unit && units.is_empty() {
-                println!("no unit tests defined");
-                return Ok(());
-            }
-            print!("{}", unit_tests::report(&units));
-            let mut warned = 0;
-            let mut total = units.len();
-            let mut failed = units.iter().filter(|o| !o.passed()).count();
-            if !unit {
-                let fresh =
-                    checks::run_freshness(project, &cfg, std::time::SystemTime::now()).await?;
-                let outcomes = checks::run(project, &cfg, &dag).await?;
-                print!("{}", checks::full_report(&fresh, &outcomes));
-                total += fresh.len() + outcomes.len();
-                warned = outcomes.iter().filter(|o| o.is_warning()).count();
-                failed += fresh.iter().filter(|o| !o.passed()).count()
-                    + outcomes
-                        .iter()
-                        .filter(|o| !o.passed() && !o.is_warning())
-                        .count();
-            }
-            let warnings = match warned {
-                0 => String::new(),
-                1 => ", 1 warning".to_string(),
-                w => format!(", {w} warnings"),
-            };
-            if failed > 0 {
-                bail!("{failed} of {total} tests failed{warnings}");
-            }
-            println!("all {total} tests passed{warnings}");
-            Ok(())
+            let mut tests = Vec::new();
+            let result = run_tests(project, &cfg, &dag, unit, &mut tests).await;
+            finish(results.as_deref(), result, |error| {
+                Results::test(started.0, started.1.elapsed(), error, tests)
+            })
         }
     }
+}
+
+/// Run the unit tests, then (unless `unit`) freshness and column checks,
+/// printing each group and recording its entries in `tests` as it finishes.
+async fn run_tests(
+    project: &Path,
+    cfg: &pqflow::config::Config,
+    dag: &pqflow::dag::Dag,
+    unit: bool,
+    tests: &mut Vec<TestResult>,
+) -> Result<()> {
+    let units = unit_tests::run(project, cfg, dag).await?;
+    tests.extend(units.iter().map(unit_result));
+    if unit && units.is_empty() {
+        println!("no unit tests defined");
+        return Ok(());
+    }
+    print!("{}", unit_tests::report(&units));
+    let mut warned = 0;
+    let mut total = units.len();
+    let mut failed = units.iter().filter(|o| !o.passed()).count();
+    if !unit {
+        let fresh = checks::run_freshness(project, cfg, SystemTime::now()).await?;
+        tests.extend(fresh.iter().map(freshness_result));
+        let outcomes = checks::run(project, cfg, dag).await?;
+        tests.extend(outcomes.iter().map(column_result));
+        print!("{}", checks::full_report(&fresh, &outcomes));
+        total += fresh.len() + outcomes.len();
+        warned = outcomes.iter().filter(|o| o.is_warning()).count();
+        failed += fresh.iter().filter(|o| !o.passed()).count()
+            + outcomes
+                .iter()
+                .filter(|o| !o.passed() && !o.is_warning())
+                .count();
+    }
+    let warnings = match warned {
+        0 => String::new(),
+        1 => ", 1 warning".to_string(),
+        w => format!(", {w} warnings"),
+    };
+    if failed > 0 {
+        bail!("{failed} of {total} tests failed{warnings}");
+    }
+    println!("all {total} tests passed{warnings}");
+    Ok(())
 }
