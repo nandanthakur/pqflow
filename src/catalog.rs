@@ -3,7 +3,7 @@
 //! isn't built. A source or model that fails is listed with a `reason`.
 
 use crate::checks::cases;
-use crate::config::{Check, Config};
+use crate::config::{Check, Config, Severity};
 use crate::dag::{Dag, Model};
 use crate::lineage::{self, Boundaries, ColumnRef, Lineage};
 use crate::location::{register_object_stores, Location};
@@ -131,9 +131,25 @@ struct TestEntry {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum CheckEntry {
-    NotNull,
-    Unique,
-    AcceptedValues { values: Vec<String> },
+    NotNull {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        severity: Option<&'static str>,
+    },
+    Unique {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        severity: Option<&'static str>,
+    },
+    AcceptedValues {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        severity: Option<&'static str>,
+        values: Vec<String>,
+    },
+    Relationships {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        severity: Option<&'static str>,
+        table: String,
+        column: String,
+    },
 }
 
 /// The error chain on one line.
@@ -157,10 +173,16 @@ async fn columns(ctx: &SessionContext, name: &str) -> Result<Vec<ColumnEntry>> {
 fn tests_for(cfg: &Config, table: &str) -> Vec<TestEntry> {
     let mut entries: Vec<TestEntry> = Vec::new();
     for case in cases(cfg).into_iter().filter(|c| c.table == table) {
+        let severity = (case.severity == Severity::Warn).then_some("warn");
         let check = match case.check {
-            Check::NotNull => CheckEntry::NotNull,
-            Check::Unique => CheckEntry::Unique,
-            Check::AcceptedValues(values) => CheckEntry::AcceptedValues { values },
+            Check::NotNull => CheckEntry::NotNull { severity },
+            Check::Unique => CheckEntry::Unique { severity },
+            Check::AcceptedValues(values) => CheckEntry::AcceptedValues { severity, values },
+            Check::Relationships { table, column } => CheckEntry::Relationships {
+                severity,
+                table,
+                column,
+            },
         };
         match entries.last_mut().filter(|e| e.column == case.column) {
             Some(entry) => entry.checks.push(check),

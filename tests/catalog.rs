@@ -383,3 +383,24 @@ async fn metrics_write_nothing() {
     assert_eq!(files(p.path()), before);
     assert!(!p.path().join("out/.pqflow-state.toml").exists());
 }
+
+#[tokio::test]
+async fn relationships_and_severity_are_listed() {
+    let p = project(
+        "[tests.events]\nid = [{ relationships = { table = \"m\", column = \"id\" } }, \
+         { check = \"unique\", severity = \"warn\" }, { check = \"not_null\", severity = \"error\" }]\n",
+        &[("m", "SELECT id FROM events")],
+    )
+    .await;
+    let doc = json(&p).await;
+    let checks = &doc["sources"][0]["tests"][0]["checks"];
+    assert_eq!(
+        checks[0],
+        serde_json::json!({"kind": "relationships", "table": "m", "column": "id"})
+    );
+    assert_eq!(
+        checks[1],
+        serde_json::json!({"kind": "unique", "severity": "warn"})
+    );
+    assert_eq!(checks[2], serde_json::json!({"kind": "not_null"}));
+}

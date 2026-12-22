@@ -205,6 +205,7 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
             print!("{}", unit_tests::report(&units));
+            let mut warned = 0;
             let mut total = units.len();
             let mut failed = units.iter().filter(|o| !o.passed()).count();
             if !unit {
@@ -213,13 +214,22 @@ async fn main() -> Result<()> {
                 let outcomes = checks::run(project, &cfg, &dag).await?;
                 print!("{}", checks::full_report(&fresh, &outcomes));
                 total += fresh.len() + outcomes.len();
+                warned = outcomes.iter().filter(|o| o.is_warning()).count();
                 failed += fresh.iter().filter(|o| !o.passed()).count()
-                    + outcomes.iter().filter(|o| !o.passed()).count();
+                    + outcomes
+                        .iter()
+                        .filter(|o| !o.passed() && !o.is_warning())
+                        .count();
             }
+            let warnings = match warned {
+                0 => String::new(),
+                1 => ", 1 warning".to_string(),
+                w => format!(", {w} warnings"),
+            };
             if failed > 0 {
-                bail!("{failed} of {total} tests failed");
+                bail!("{failed} of {total} tests failed{warnings}");
             }
-            println!("all {total} tests passed");
+            println!("all {total} tests passed{warnings}");
             Ok(())
         }
     }

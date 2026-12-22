@@ -1,7 +1,7 @@
 mod common;
 
 use common::TempProject;
-use pqflow::config::{Check, Config, MemoryLimit, RawLimit};
+use pqflow::config::{Check, Config, MemoryLimit, RawLimit, Severity, TestCheck};
 use std::env::VarError;
 use std::ffi::OsString;
 
@@ -114,7 +114,10 @@ fn other_keys_keep_dollars_as_written() {
     );
     assert_eq!(
         cfg.tests["events"]["status"],
-        vec![Check::AcceptedValues(vec!["${V}".to_string()])]
+        vec![TestCheck {
+            check: Check::AcceptedValues(vec!["${V}".to_string()]),
+            severity: Severity::Error
+        }]
     );
     let metric = &cfg.metrics["rev"];
     assert_eq!(metric.table.as_deref(), Some("${T}"));

@@ -2,7 +2,7 @@
 //! compiles to a SQL query that returns the offending rows; it passes when
 //! that query returns none.
 
-use crate::config::{Check, Config, Freshness};
+use crate::config::{Check, Config, Freshness, Severity};
 use crate::dag::Dag;
 use crate::location::Location;
 use crate::runner::{base_context, context_with_models, model_output};
@@ -15,6 +15,7 @@ pub struct Case {
     pub table: String,
     pub column: String,
     pub check: Check,
+    pub severity: Severity,
 }
 
 impl Case {
@@ -23,6 +24,7 @@ impl Case {
             Check::NotNull => "not_null",
             Check::Unique => "unique",
             Check::AcceptedValues(_) => "accepted_values",
+            Check::Relationships { .. } => "relationships",
         }
     }
 
@@ -47,6 +49,15 @@ impl Case {
                      AND CAST({c} AS VARCHAR) NOT IN ({list}) GROUP BY {c}"
                 )
             }
+            Check::Relationships { table, column } => {
+                let tt = quote_ident(table);
+                let tc = quote_ident(column);
+                format!(
+                    "SELECT {c}, COUNT(*) AS n FROM {t} WHERE {c} IS NOT NULL \
+                     AND CAST({c} AS VARCHAR) NOT IN \
+                     (SELECT CAST({tc} AS VARCHAR) FROM {tt} WHERE {tc} IS NOT NULL) GROUP BY {c}"
+                )
+            }
         }
     }
 }
@@ -61,6 +72,11 @@ impl Outcome {
     pub fn passed(&self) -> bool {
         self.failing_rows == 0
     }
+
+    /// Failed, but its severity is `warn`.
+    pub fn is_warning(&self) -> bool {
+        !self.passed() && self.case.severity == Severity::Warn
+    }
 }
 
 /// Every configured check, ordered by table, then column, then as listed.
@@ -69,14 +85,31 @@ pub fn cases(cfg: &Config) -> Vec<Case> {
         .iter()
         .flat_map(|(table, columns)| {
             columns.iter().flat_map(move |(column, checks)| {
-                checks.iter().map(move |check| Case {
+                checks.iter().map(move |t| Case {
                     table: table.clone(),
                     column: column.clone(),
-                    check: check.clone(),
+                    check: t.check.clone(),
+                    severity: t.severity,
                 })
             })
         })
         .collect()
+}
+
+/// Fails when a relationship targets something that is neither a model nor a source.
+pub fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
+    for case in cases(cfg) {
+        if let Check::Relationships { table, .. } = &case.check {
+            if dag.get(table).is_none() && !cfg.sources.contains_key(table) {
+                bail!(
+                    "relationships test on {}.{}: table '{table}' is neither a model nor a source",
+                    case.table,
+                    case.column
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Run every check. Fails early if a table is unknown or a model is unbuilt;
@@ -95,7 +128,12 @@ pub async fn run(project: &Path, cfg: &Config, dag: &Dag) -> Result<Vec<Outcome>
     }
 
     let ctx = context_with_models(project, cfg, dag).await?;
-    for model in cfg.tests.keys().filter_map(|t| dag.get(t)) {
+    let targets = cases.iter().filter_map(|c| match &c.check {
+        Check::Relationships { table, .. } => Some(table),
+        _ => None,
+    });
+    let needed: std::collections::BTreeSet<&String> = cfg.tests.keys().chain(targets).collect();
+    for model in needed.into_iter().filter_map(|t| dag.get(t)) {
         if !model.has_output() {
             crate::vars::check(dag, model)?;
             let df = ctx
@@ -136,7 +174,11 @@ pub fn report(outcomes: &[Outcome]) -> String {
     let target_w = outcomes.iter().map(|o| target(o).len()).max().unwrap_or(0);
     let mut out = String::new();
     for o in outcomes {
-        let mark = if o.passed() { '✓' } else { '✗' };
+        let mark = match (o.passed(), o.is_warning()) {
+            (true, _) => '✓',
+            (false, true) => '⚠',
+            (false, false) => '✗',
+        };
         let line = format!(
             "{mark} {:<kind_w$}  {:<target_w$}",
             o.case.kind(),
@@ -147,7 +189,11 @@ pub fn report(outcomes: &[Outcome]) -> String {
             out.push('\n');
         } else {
             let rows = if o.failing_rows == 1 { "row" } else { "rows" };
-            out.push_str(&format!("{line}  {} failing {rows}\n", o.failing_rows));
+            let warn = if o.is_warning() { " (warn)" } else { "" };
+            out.push_str(&format!(
+                "{line}  {} failing {rows}{warn}\n",
+                o.failing_rows
+            ));
             out.push_str(&format!("    {}\n", o.case.sql()));
         }
     }
