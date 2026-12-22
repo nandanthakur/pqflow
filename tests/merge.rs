@@ -12,7 +12,7 @@ use pqflow::catalog::{catalog, to_json};
 use pqflow::config::Config;
 use pqflow::dag::Dag;
 use pqflow::runner::{self, RunOptions};
-use pqflow::{load_project, snapshot};
+use pqflow::{load_project, load_project_with, snapshot};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -749,5 +749,58 @@ async fn a_model_without_unique_key_still_appends_only_strictly_newer_rows() {
     assert_eq!(
         rows(&project, false).await,
         ["1|a|one", "2|a|two", "3|a|three"]
+    );
+}
+
+#[tokio::test]
+async fn a_changed_variable_rebuilds_the_whole_output_from_the_select() {
+    let model = merge_model("").replace("FROM src", "FROM src WHERE id >= $min_id");
+    let project = project(
+        &model,
+        &[
+            t("1", "a", 1, "one"),
+            t("2", "a", 2, "two"),
+            t("3", "a", 3, "three"),
+        ],
+    )
+    .await;
+    project.write(
+        "pqflow.toml",
+        "output_dir = \"out\"\n[sources]\nsrc = \"data/src.parquet\"\n[vars]\nmin_id = 1\n",
+    );
+    // The state, which records the variables, is only kept by skipping runs.
+    let run_vars = |vars: &'static [&'static str]| {
+        let project = &project;
+        async move {
+            let vars: Vec<String> = vars.iter().map(|v| v.to_string()).collect();
+            let (cfg, dag) = load_project_with(project.path(), &vars)?;
+            let options = RunOptions {
+                skip_up_to_date: true,
+                ..RunOptions::default()
+            };
+            runner::run_with(project.path(), &cfg, &dag, &options).await
+        }
+    };
+    run_vars(&[]).await.unwrap();
+    assert_eq!(
+        rows(&project, false).await,
+        ["1|a|one", "2|a|two", "3|a|three"]
+    );
+
+    // Row 1 leaves the source and row 4 arrives older than the watermark. A
+    // merge would keep row 1 and miss row 4; the restart reads the SELECT.
+    write_src(
+        &project,
+        &[
+            t("2", "a", 2, "two"),
+            t("3", "a", 3, "three"),
+            t("4", "a", 1, "four"),
+        ],
+    )
+    .await;
+    run_vars(&["min_id=2"]).await.unwrap();
+    assert_eq!(
+        rows(&project, false).await,
+        ["2|a|two", "3|a|three", "4|a|four"]
     );
 }

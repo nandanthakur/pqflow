@@ -342,6 +342,11 @@ A composite key (`unique_key=["a", "b"]`) matches only when every column does.
 Limits:
 - Rows deleted from the source stay in the output until `pqflow run --full-refresh`.
 - Each merge rewrites the whole output, so it costs more as the output grows.
+- A run that reads no new rows still rewrites the whole output, so with `keep_snapshots`
+  it takes a snapshot and can rotate an old one out.
+- Adding `unique_key` to a model that already appended doesn't rebuild it: duplicate keys
+  already in the output stay for keys that are not read again, until
+  `pqflow run --full-refresh`.
 - A correction whose `updated_at` is older than the watermark is missed: only rows at or
   after the newest `updated_at` already in the output are read. Use `lookback` or
   `refresh` for late corrections, or `--full-refresh`.
