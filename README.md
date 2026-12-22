@@ -585,7 +585,9 @@ another model or source, compared as text. The target must be a model or a sourc
 customer_id = ["not_null", { relationships = { table = "customers", column = "customer_id" } }]
 ```
 
-Its failing rows are the distinct missing values. NULLs on either side are ignored.
+Its failing rows are the distinct missing values. NULLs on either side are ignored. Values
+are compared as text, so cast both sides to one type in the model when they differ (a
+`DECIMAL(10, 2)` `1.00` never matches the integer `1`).
 
 Any check can take a `severity`: `{ check = "unique", severity = "warn" }` (`"error"` is
 the default). A failing `warn` check prints `⚠ ... (warn)` with its query, and

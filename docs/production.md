@@ -97,7 +97,8 @@ country code, a source that stopped arriving.
 - `unique` and `accepted_values` ignore NULLs, so pair them with `not_null`.
 - `accepted_values` compares as text: a numeric column uses `["1", "2"]`.
 - Foreign keys get `{ relationships = { table = "customers", column = "customer_id" } }`;
-  NULLs are ignored on both sides, so pair it with `not_null` too.
+  NULLs are ignored on both sides, so pair it with `not_null` too. Values compare as
+  text: cast both sides to one type in the model when they differ.
 - A check you want to watch before it can block a run takes
   `{ check = "unique", severity = "warn" }`: it prints `⚠ ... (warn)` and
   `pqflow test` still exits 0.

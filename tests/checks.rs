@@ -246,6 +246,24 @@ fn rejects_malformed_tests_naming_the_column() {
 }
 
 #[test]
+fn rejects_tests_of_the_wrong_shape_naming_the_test() {
+    for (toml, name, shown) in [
+        ("[tests.o]\ncid = \"not_null\"\n", "o.cid", "not_null"),
+        (
+            "[tests.o]\ncid = { accepted_values = [\"1\"] }\n",
+            "o.cid",
+            "accepted_values",
+        ),
+        ("[tests]\no = 1\n", "o", "1"),
+    ] {
+        let err = toml::from_str::<Config>(&format!("[sources]\n{toml}"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(name) && err.contains(shown), "{toml}: {err}");
+    }
+}
+
+#[test]
 fn parses_severity() {
     let cfg = toml::from_str::<Config>(
         "[sources]\n[tests.o]\ncid = [\"unique\", { check = \"not_null\", severity = \"warn\" }]\n",
@@ -296,7 +314,28 @@ async fn relationships_count_distinct_missing_values() {
     let (p, cfg, dag) = rel_project("(1), (2)", "(1), (7), (7), (8)", REL).await;
     let out = checks::run(p.path(), &cfg, &dag).await.unwrap();
     assert_eq!(out[0].failing_rows, 2);
-    assert!(checks::report(&out).contains(r#"FROM "kids" WHERE"#));
+    assert!(checks::report(&out).contains(&out[0].case.sql()));
+    let ctx = pqflow::runner::context_with_models(p.path(), &cfg, &dag)
+        .await
+        .unwrap();
+    let batches = ctx
+        .sql(&out[0].case.sql())
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let missing: Vec<String> = batches
+        .iter()
+        .flat_map(|b| {
+            let c = datafusion::arrow::util::display::array_value_to_string;
+            (0..b.num_rows())
+                .map(|i| c(b.column(0), i).unwrap())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(missing.len(), 2);
+    assert!(missing.contains(&"7".to_string()) && missing.contains(&"8".to_string()));
 }
 
 #[tokio::test]
@@ -335,8 +374,8 @@ async fn relationships_target_a_source() {
     assert_eq!(out[1].failing_rows, 0);
 }
 
-#[tokio::test]
-async fn relationships_unknown_target_fails_at_load() {
+#[test]
+fn relationships_unknown_target_fails_at_load() {
     let project = TempProject::new();
     project.write(
         "pqflow.toml",
@@ -364,8 +403,7 @@ async fn relationships_unknown_target_column_fails_the_run() {
 #[tokio::test]
 async fn relationships_unbuilt_target_model_fails_the_run() {
     let (p, cfg, dag) = rel_project("(1)", "(1)", REL).await;
-    std::fs::remove_dir_all(p.path().join("out/parents.parquet")).ok();
-    std::fs::remove_file(p.path().join("out/parents.parquet")).ok();
+    std::fs::remove_file(p.path().join("out/parents.parquet")).unwrap();
     let err = checks::run(p.path(), &cfg, &dag).await.unwrap_err();
     assert_eq!(
         err.to_string(),

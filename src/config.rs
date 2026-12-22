@@ -408,13 +408,22 @@ pub struct TestCheck {
 }
 
 fn tests<'de, D: Deserializer<'de>>(d: D) -> Result<Tests, D::Error> {
-    type Raw = BTreeMap<String, BTreeMap<String, Vec<toml::Value>>>;
-    Raw::deserialize(d)?
+    BTreeMap::<String, toml::Value>::deserialize(d)?
         .into_iter()
-        .map(|(table, columns)| {
+        .map(|(table, value)| {
+            let toml::Value::Table(columns) = value else {
+                return Err(D::Error::custom(format!(
+                    "{table}: expected a table of columns, got {value}"
+                )));
+            };
             let columns = columns
                 .into_iter()
-                .map(|(column, entries)| {
+                .map(|(column, value)| {
+                    let toml::Value::Array(entries) = value else {
+                        return Err(D::Error::custom(format!(
+                            "{table}.{column}: expected a list of checks, got {value}"
+                        )));
+                    };
                     let parsed = entries
                         .into_iter()
                         .map(|v| parse_test_check(v).map_err(|e| format!("{table}.{column}: {e}")))
@@ -436,15 +445,14 @@ fn parse_check(value: toml::Value) -> Result<Check, String> {
 }
 
 fn parse_test_check(value: toml::Value) -> Result<TestCheck, String> {
-    let wrapped = matches!(&value, toml::Value::Table(t) if t.contains_key("check") || t.contains_key("severity"));
-    if !wrapped {
-        return Ok(TestCheck {
-            check: parse_check(value)?,
-            severity: Severity::Error,
-        });
-    }
-    let toml::Value::Table(mut table) = value else {
-        unreachable!()
+    let mut table = match value {
+        toml::Value::Table(t) if t.contains_key("check") || t.contains_key("severity") => t,
+        other => {
+            return Ok(TestCheck {
+                check: parse_check(other)?,
+                severity: Severity::Error,
+            })
+        }
     };
     let severity = match table.remove("severity") {
         None => Severity::Error,
