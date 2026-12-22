@@ -435,10 +435,11 @@ async fn incremental_append_reports_rows_the_output_holds() {
 #[test]
 fn results_path_without_a_file_name_is_refused_before_running() {
     let p = project(&[("m", "SELECT 1 AS c")], "[sources]\n");
-    for value in ["", "/", "dir/.."] {
+    for value in ["", "/", "dir/..", "res/", "res/.", "x.json/."] {
         let out = pqflow(&p, &["run", "--results", value]);
         assert_eq!(out.code, 2, "{value:?}: {}", out.stderr);
         assert!(!out.stdout.contains("run id:"));
     }
+    assert_eq!(pqflow(&p, &["test", "--results", "res/."]).code, 2);
     assert!(!p.path().join("out").exists());
 }

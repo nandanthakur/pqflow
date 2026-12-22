@@ -117,12 +117,7 @@ enum Cmd {
 }
 
 fn local_path(value: &str) -> Result<PathBuf, String> {
-    if value.contains("://") {
-        return Err("only a local path is supported".to_string());
-    }
-    if Path::new(value).file_name().is_none() {
-        return Err("it must end in a file name".to_string());
-    }
+    results::check_path(value)?;
     Ok(PathBuf::from(value))
 }
 

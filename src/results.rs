@@ -121,6 +121,22 @@ impl Results {
     }
 }
 
+/// Refuse a value that can never name a file. Whether the directory exists, or
+/// the path is a directory, is found when the file is written.
+pub fn check_path(value: &str) -> Result<(), String> {
+    if value.contains("://") {
+        return Err("only a local path is supported".to_string());
+    }
+    let last = value
+        .rsplit(['/', std::path::MAIN_SEPARATOR])
+        .next()
+        .unwrap_or(value);
+    if last.is_empty() || last == "." || last == ".." {
+        return Err("it must end in a file name".to_string());
+    }
+    Ok(())
+}
+
 /// `YYYY-MM-DDTHH:MM:SSZ` in UTC.
 pub fn rfc3339(time: SystemTime) -> String {
     let secs = time
@@ -167,6 +183,35 @@ mod tests {
 
     fn sample() -> Results {
         Results::run(at(0), Duration::from_millis(5), None, Vec::new())
+    }
+
+    #[test]
+    fn check_path_refuses_values_that_cannot_name_a_file() {
+        for bad in [
+            "",
+            ".",
+            "..",
+            "/",
+            "res/",
+            "res/.",
+            "res/./",
+            "x.json/.",
+            "dir/..",
+            "a//",
+            "s3://b/k.json",
+        ] {
+            assert!(check_path(bad).is_err(), "{bad:?}");
+        }
+        for good in [
+            "r.json",
+            "/abs/r.json",
+            "./r.json",
+            "../r.json",
+            "a//b.json",
+            ".hidden",
+        ] {
+            assert!(check_path(good).is_ok(), "{good:?}");
+        }
     }
 
     #[test]
