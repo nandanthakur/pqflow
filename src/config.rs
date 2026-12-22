@@ -19,8 +19,8 @@ pub struct Config {
     #[serde(default)]
     pub models: Models,
     /// table -> column -> checks, e.g. `[tests.stg_orders] order_id = ["not_null"]`
-    #[serde(default)]
-    pub tests: BTreeMap<String, BTreeMap<String, Vec<Check>>>,
+    #[serde(default, deserialize_with = "tests")]
+    pub tests: Tests,
     /// Named aggregates as `[metrics.<name>]`, run by `pqflow metric`.
     #[serde(default)]
     pub metrics: BTreeMap<String, Metric>,
@@ -376,12 +376,98 @@ pub struct UnitTest {
 
 /// A column check. Each compiles to a query that must return no rows.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Check {
     NotNull,
     Unique,
     /// Compared as text, so numeric columns take values like `["1", "2"]`.
     AcceptedValues(Vec<String>),
+    /// Every non-NULL value must exist in `column` of the model or source `table`.
+    Relationships {
+        table: String,
+        column: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Severity {
+    #[default]
+    Error,
+    /// A failing check is reported but doesn't fail `pqflow test`.
+    Warn,
+}
+
+/// table -> column -> checks.
+pub type Tests = BTreeMap<String, BTreeMap<String, Vec<TestCheck>>>;
+
+/// One entry of a column's check list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestCheck {
+    pub check: Check,
+    pub severity: Severity,
+}
+
+fn tests<'de, D: Deserializer<'de>>(d: D) -> Result<Tests, D::Error> {
+    type Raw = BTreeMap<String, BTreeMap<String, Vec<toml::Value>>>;
+    Raw::deserialize(d)?
+        .into_iter()
+        .map(|(table, columns)| {
+            let columns = columns
+                .into_iter()
+                .map(|(column, entries)| {
+                    let parsed = entries
+                        .into_iter()
+                        .map(|v| parse_test_check(v).map_err(|e| format!("{table}.{column}: {e}")))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(D::Error::custom)?;
+                    Ok((column, parsed))
+                })
+                .collect::<Result<_, D::Error>>()?;
+            Ok((table, columns))
+        })
+        .collect()
+}
+
+fn parse_check(value: toml::Value) -> Result<Check, String> {
+    let shown = value.to_string();
+    value
+        .try_into::<Check>()
+        .map_err(|e| format!("invalid check {shown}: {}", e.message()))
+}
+
+fn parse_test_check(value: toml::Value) -> Result<TestCheck, String> {
+    let wrapped = matches!(&value, toml::Value::Table(t) if t.contains_key("check") || t.contains_key("severity"));
+    if !wrapped {
+        return Ok(TestCheck {
+            check: parse_check(value)?,
+            severity: Severity::Error,
+        });
+    }
+    let toml::Value::Table(mut table) = value else {
+        unreachable!()
+    };
+    let severity = match table.remove("severity") {
+        None => Severity::Error,
+        Some(toml::Value::String(s)) if s == "error" => Severity::Error,
+        Some(toml::Value::String(s)) if s == "warn" => Severity::Warn,
+        Some(other) => {
+            return Err(format!(
+                "unknown severity {other}; expected \"error\" or \"warn\""
+            ))
+        }
+    };
+    let Some(check) = table.remove("check") else {
+        return Err("severity needs a `check`".to_string());
+    };
+    if let Some(key) = table.keys().next() {
+        return Err(format!(
+            "unknown key '{key}' next to `check` and `severity`"
+        ));
+    }
+    Ok(TestCheck {
+        check: parse_check(check)?,
+        severity,
+    })
 }
 
 #[derive(Debug, Default, Deserialize)]

@@ -96,6 +96,11 @@ country code, a source that stopped arriving.
 - Every primary key gets `["not_null", "unique"]`.
 - `unique` and `accepted_values` ignore NULLs, so pair them with `not_null`.
 - `accepted_values` compares as text: a numeric column uses `["1", "2"]`.
+- Foreign keys get `{ relationships = { table = "customers", column = "customer_id" } }`;
+  NULLs are ignored on both sides, so pair it with `not_null` too.
+- A check you want to watch before it can block a run takes
+  `{ check = "unique", severity = "warn" }`: it prints `⚠ ... (warn)` and
+  `pqflow test` still exits 0.
 
 `pqflow test` runs the unit tests, the freshness checks and the column checks, and exits
 non-zero when any of them fails ([data tests](../README.md#data-tests)).

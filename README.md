@@ -576,6 +576,23 @@ and no `pqflow run` needed. Each checked source gets a line before the column ch
 A missing source or one with no files fails too. A file dated in the future counts as age
 zero. Freshness checks count in the `N of M tests failed` total.
 
+`relationships` checks that every non-NULL value of a column exists in a column of
+another model or source, compared as text. The target must be a model or a source, or
+`pqflow` refuses to load the project:
+
+```toml
+[tests.stg_orders]
+customer_id = ["not_null", { relationships = { table = "customers", column = "customer_id" } }]
+```
+
+Its failing rows are the distinct missing values. NULLs on either side are ignored.
+
+Any check can take a `severity`: `{ check = "unique", severity = "warn" }` (`"error"` is
+the default). A failing `warn` check prints `⚠ ... (warn)` with its query, and
+`pqflow test` still exits 0; the last line says `all 5 tests passed, 1 warning`. A warn
+check that can't run (an unknown column, an unbuilt model) still fails the command.
+Freshness checks are always errors.
+
 Good to know: `unique` and `accepted_values` ignore NULLs, so pair them with `not_null`.
 `accepted_values` compares as text, so a numeric column uses `["1", "2"]`.
 

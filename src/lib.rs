@@ -42,5 +42,6 @@ pub fn load_project_with(
         .with_vars(&cfg.resolved_vars);
     metrics::validate(&cfg, &dag)?;
     unit_tests::validate(&cfg, &dag)?;
+    checks::validate(&cfg, &dag)?;
     Ok((cfg, dag))
 }
