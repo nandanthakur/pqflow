@@ -221,6 +221,9 @@ fn fingerprint(model: &Model) -> String {
     if !model.sort_by.is_empty() {
         format!("{:?}", model.sort_by).hash(&mut hasher);
     }
+    if !model.unique_key.is_empty() {
+        format!("{:?}", model.unique_key).hash(&mut hasher);
+    }
     if !model.needed_vars.is_empty() {
         format!("{:?}", canonical_vars(model)).hash(&mut hasher);
     }

@@ -3,7 +3,7 @@
 
 use pqflow::settings::{parse_header, HEADER_KEYS};
 
-const KEYS: [&str; 14] = [
+const KEYS: [&str; 15] = [
     "partition_by",
     "materialized",
     "updated_at",
@@ -18,9 +18,10 @@ const KEYS: [&str; 14] = [
     "bloom_filter_columns",
     "statistics",
     "sort_by",
+    "unique_key",
 ];
 
-const SAMPLES: [(&str, &str); 14] = [
+const SAMPLES: [(&str, &str); 15] = [
     ("partition_by", "partition_by=country"),
     ("materialized", "materialized=table"),
     ("updated_at", "updated_at=ts"),
@@ -41,14 +42,15 @@ const SAMPLES: [(&str, &str); 14] = [
     ),
     ("statistics", "statistics=chunk"),
     ("sort_by", "sort_by=[\"order_date\", \"customer_id DESC\"]"),
+    ("unique_key", "unique_key=[\"id\"]"),
 ];
 
 const EXPECTED_LIST: &str = "partition_by, materialized, updated_at, lookback, refresh, \
     target_rows_per_file, on_schema_change, memory_limit, keep_snapshots, compression, \
-    max_row_group_size, bloom_filter_columns, statistics or sort_by";
+    max_row_group_size, bloom_filter_columns, statistics, sort_by or unique_key";
 
 #[test]
-fn header_keys_are_the_fourteen_keys_in_parser_order() {
+fn header_keys_are_the_fifteen_keys_in_parser_order() {
     assert!(!HEADER_KEYS.is_empty());
     assert_eq!(HEADER_KEYS, KEYS);
 }
@@ -65,17 +67,17 @@ fn every_key_has_a_sample_that_parses() {
 }
 
 #[test]
-fn unique_key_is_an_unknown_setting() {
-    let err = parse_header("-- pqflow: unique_key=id").unwrap_err();
+fn an_unknown_setting_is_rejected() {
+    let err = parse_header("-- pqflow: no_such_key=id").unwrap_err();
     assert!(
-        format!("{err:#}").contains("unknown setting 'unique_key'"),
+        format!("{err:#}").contains("unknown setting 'no_such_key'"),
         "{err:#}"
     );
 }
 
 #[test]
 fn unknown_setting_error_lists_exactly_the_header_keys() {
-    let err = parse_header("-- pqflow: unique_key=id").unwrap_err();
+    let err = parse_header("-- pqflow: no_such_key=id").unwrap_err();
     let message = format!("{err:#}");
     assert!(
         message.contains(&format!("expected {EXPECTED_LIST})")),

@@ -443,6 +443,10 @@ pub struct ModelSettings {
     /// validated in `settings`.
     #[serde(default)]
     pub sort_by: Option<Vec<String>>,
+    /// Columns that identify a row of an incremental model, so a run merges
+    /// changed rows into the output; validated in `settings`.
+    #[serde(default)]
+    pub unique_key: Option<Vec<String>>,
 }
 
 /// One `refresh` tier as written: partitions up to `within` days old are

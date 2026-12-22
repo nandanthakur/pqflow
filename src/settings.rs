@@ -30,6 +30,7 @@ pub const HEADER_KEYS: &[&str] = &[
     "bloom_filter_columns",
     "statistics",
     "sort_by",
+    "unique_key",
 ];
 
 /// `a, b, c or d`: the header keys as the `unknown setting` error lists them.
@@ -174,6 +175,12 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
                     return Err(twice());
                 }
                 settings.sort_by = Some(parse_list("sort_by", value)?);
+            }
+            "unique_key" => {
+                if settings.unique_key.is_some() {
+                    return Err(twice());
+                }
+                settings.unique_key = Some(parse_list("unique_key", value)?);
             }
             other => bail!(
                 "unknown setting '{other}' in header (expected {})",
@@ -322,6 +329,7 @@ pub fn merge(name: &str, header: &ModelSettings, config: &ModelSettings) -> Resu
         )?,
         statistics: pick(name, "statistics", &header.statistics, &config.statistics)?,
         sort_by: pick(name, "sort_by", &header.sort_by, &config.sort_by)?,
+        unique_key: pick(name, "unique_key", &header.unique_key, &config.unique_key)?,
     })
 }
 
@@ -444,6 +452,27 @@ pub fn sort_by(name: &str, settings: &ModelSettings) -> Result<Vec<SortKey>> {
             }
         })
         .collect()
+}
+
+/// The columns that identify a row of an incremental model, empty when the
+/// model appends.
+pub fn unique_key(name: &str, settings: &ModelSettings) -> Result<Vec<String>> {
+    let Some(columns) = &settings.unique_key else {
+        return Ok(Vec::new());
+    };
+    if settings.materialized != Some(Materialized::Incremental) {
+        bail!("model '{name}' sets unique_key but is not materialized = incremental");
+    }
+    if settings.lookback.is_some() {
+        bail!("model '{name}' sets both lookback and unique_key; they cannot be combined");
+    }
+    if settings.refresh.is_some() {
+        bail!("model '{name}' sets both refresh and unique_key; they cannot be combined");
+    }
+    if columns.is_empty() {
+        bail!("model '{name}' sets unique_key with no columns");
+    }
+    Ok(columns.clone())
 }
 
 /// Parquet write settings, as parsed from a model or from `pqflow.toml`. A
