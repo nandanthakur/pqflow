@@ -928,6 +928,18 @@ CSV takes two options: `has_header` (default `true`) and `delimiter` (default `,
 character). Setting either on a source that isn't CSV fails when the project loads. Column
 names and types are inferred from the data.
 
+A CSV folder with `has_header = true` matches columns **by header name**, so files may order
+their columns differently or differ in which columns they have. The source's columns are the
+union of the files' columns: the first file's in header order (files are taken in path order,
+whatever order the file system lists them in), then each new column as it first appears. A
+file that lacks a column reads `NULL` there. A header that repeats a column name fails, naming
+the file; so does a column with different types in two files (for example `Int64` in one and
+`Utf8` in another, which includes a column with no values), naming the source, the column and a
+file for each type. Types are not widened. A folder whose headers all agree, and a single
+file, are read as one table. With `has_header = false` columns stay **positional**: files must
+have the same number of columns, and a file with a different count fails, naming it. Folders
+with differing headers don't get projection or filter pushdown.
+
 A directory source reads only the files that end in the format's extension: `.parquet`,
 `.csv`, `.json` or `.arrow`. A single file is read whatever it is called. Local and remote
 sources work the same way. Freshness, `pqflow catalog` (which shows each source's `format`),
@@ -1205,6 +1217,11 @@ URL scheme isn't `s3`, `gs` or `az`. `abfss://` and `https://` forms aren't supp
 **A directory source returns no rows.** A directory reads only files ending in its format's
 extension (`.parquet`, `.csv`, `.json` or `.arrow`). Rename the files, or point the source at
 one file.
+
+**`source 'x' column 'c' is Int64 in a.csv but Utf8 in b.csv`.** A CSV folder's files give one
+column different types. Fix the value that made the second file's column text (or an empty
+column that has no values to infer from) so every file agrees. A repeated header name, or a
+`has_header = false` file with a different column count, also fails naming the file.
 
 **A CSV source's columns are `column_1`, `column_2`.** The first line was read as data. Either
 the file has no header line (set `has_header = false` to say so), or the header is missing.
