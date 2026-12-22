@@ -97,6 +97,7 @@ struct Settings {
     bloom_filter_columns: Option<Vec<String>>,
     statistics: Option<String>,
     sort_by: Option<Vec<SortEntry>>,
+    unique_key: Option<Vec<String>>,
 }
 
 /// One `sort_by` key.
@@ -431,6 +432,7 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
                         })
                         .collect()
                 }),
+                unique_key: (!model.unique_key.is_empty()).then(|| model.unique_key.clone()),
             },
             output: out.as_ref().map(|o| o.url()),
             built,

@@ -5,7 +5,7 @@ use crate::checks::quote_ident;
 use crate::config::{MemoryLimit, ModelSettings, OnSchemaChange};
 use crate::settings::{
     keep_snapshots, lookback_days, materialization, memory_limit, merge, parse_header,
-    refresh_tiers, sort_by, Materialization, ParquetWrite, Tier,
+    refresh_tiers, sort_by, unique_key, Materialization, ParquetWrite, Tier,
 };
 use crate::vars::{placeholders, Values};
 use anyhow::{bail, Context, Result};
@@ -80,6 +80,9 @@ pub struct Model {
     pub parquet: ParquetWrite,
     /// Columns every write sorts by, in order; empty means no `sort_by`.
     pub sort_by: Vec<SortKey>,
+    /// Columns that identify a row of an incremental model; a run merges
+    /// changed rows by them. Empty means it appends.
+    pub unique_key: Vec<String>,
     /// The `$key` variables this model's own SQL uses, sorted.
     pub variables: Vec<String>,
     /// Values of the `variables` that have one.
@@ -112,6 +115,7 @@ impl Model {
         let keep_snapshots = keep_snapshots(&self.name, &settings)?;
         let parquet = ParquetWrite::of_model(&self.name, &settings)?;
         let sort_by = sort_by(&self.name, &settings)?;
+        let unique_key = unique_key(&self.name, &settings)?;
         Ok(Self {
             partition_by: settings.partition_by.unwrap_or_default(),
             materialization,
@@ -123,6 +127,7 @@ impl Model {
             keep_snapshots,
             parquet,
             sort_by,
+            unique_key,
             ..self
         })
     }
@@ -198,6 +203,7 @@ impl Dag {
                 keep_snapshots: None,
                 parquet: ParquetWrite::default(),
                 sort_by: Vec::new(),
+                unique_key: Vec::new(),
                 variables: variables.clone(),
                 vars: Values::new(),
                 needed_vars: Values::new(),

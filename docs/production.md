@@ -52,6 +52,7 @@ people, not something pqflow checks.
 | is cheap to compute and read by one or two models | `materialized = "view"` | nothing written; always current |
 | is small, or must be recomputed in full each time | a table (the default) | simplest; skipped when nothing changed |
 | only ever grows (events, logs) | `incremental` with `updated_at` | appends new rows only |
+| changes rows in place and has a key (orders, customers) | `incremental` with `updated_at` and `unique_key` | merges changed rows into the output by key; rewrites the whole output each run |
 | gets late corrections within a few days | `incremental` + `partition_by` a date + `lookback = "3 days"` | rewrites the recent partitions that changed |
 | is long history with rare old corrections | `incremental` + `partition_by` a date + `refresh` tiers | checks recent days every run, older ones less often, freezes the oldest |
 
@@ -60,8 +61,10 @@ Things to know before you choose:
 - **A view is recomputed on every read**: by every model, test and query that reads it. Make
   it a table once several models read it or it is expensive.
 - **A plain incremental model never updates a row in place.** A changed row with a newer
-  `updated_at` is appended again. Use `lookback` or `refresh` when rows change after they
-  are first written ([incremental models](../README.md#incremental-models)).
+  `updated_at` is appended again. Add `unique_key` to merge changed rows by key (it
+  rewrites the whole output on every run, and rows deleted from the source stay until
+  `--full-refresh`), or use `lookback` or `refresh` when rows change after they are first
+  written ([incremental models](../README.md#incremental-models)).
 - **A `refresh` model is never skipped**, because its partitions come due as time passes.
   A model downstream of it is skipped when the refresh rewrote nothing and its own inputs
   are unchanged, and rebuilt when a partition changed. Put `refresh` on the fact tables that need it, and keep what reads them cheap.

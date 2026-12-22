@@ -48,7 +48,7 @@ fn ignores_missing_or_late_headers() {
 #[test]
 fn rejects_bad_headers() {
     for (sql, expected) in [
-        ("-- pqflow: unique_key=id", "unknown setting 'unique_key'"),
+        ("-- pqflow: no_such_key=id", "unknown setting 'no_such_key'"),
         ("-- pqflow: partition_by", "not key=value"),
         ("-- pqflow: partition_by=a,,b", "empty column name"),
         ("-- pqflow: partition_by=[1]", "must be strings"),
