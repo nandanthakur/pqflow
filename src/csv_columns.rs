@@ -78,8 +78,8 @@ pub(crate) async fn register_by_name(
     Ok(true)
 }
 
-/// The folder's non-empty `.csv` (or `.csv.<compression>`) files in path order, each with the schema of
-/// its own header and rows.
+/// The folder's non-empty `.csv` (or `.csv.<compression>`) files in path order, each with the
+/// schema of its own header and rows.
 async fn read_files(
     ctx: &SessionContext,
     source: &Source,

@@ -80,10 +80,9 @@ impl Source {
 }
 
 /// How a CSV or JSON source's files are compressed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Compression {
-    #[default]
     None,
     Gzip,
     Bzip2,
@@ -92,6 +91,8 @@ pub enum Compression {
 }
 
 impl Compression {
+    pub const ALL: [Self; 5] = [Self::None, Self::Gzip, Self::Bzip2, Self::Xz, Self::Zstd];
+
     const NAMES: &'static str = "none, gzip, bzip2, xz or zstd";
 
     pub fn parse(text: &str) -> Option<Self> {
@@ -349,7 +350,8 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
     ];
     if let Some(key) = table.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(err(format!(
-            "unknown key \"{key}\"; expected path, freshness, format, compression, has_header or delimiter"
+            "unknown key \"{key}\"; expected path, freshness, format, compression, \
+             has_header or delimiter"
         )));
     }
     let path = match table.get("path") {
@@ -396,7 +398,9 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
     let compressed = compression.unwrap_or_else(|| Compression::guess(&path)) != Compression::None;
     let format = match table.get("format") {
         None if compressed => SourceFormat::named(&path).ok_or_else(|| {
-            err("the name of a compressed file does not say its format; set format = \"csv\" or \"json\"".into())
+            err("the name of a compressed file does not say its format; \
+                 set format = \"csv\" or \"json\""
+                .into())
         })?,
         None => SourceFormat::guess(&path),
         Some(toml::Value::String(text)) => SourceFormat::parse(text).ok_or_else(|| {

@@ -206,7 +206,7 @@ async fn source_entry(
     let mut entry = SourceEntry {
         name: name.to_string(),
         format: source.format.name(),
-        compression: Some(source.configured(false).name()),
+        compression: Some(source.configured(true).name()),
         location: None,
         exists: None,
         columns: None,

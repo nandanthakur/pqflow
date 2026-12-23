@@ -163,17 +163,15 @@ pub(crate) async fn resolve_compression(
     let mut kinds: Vec<(Compression, String)> = Vec::new();
     for meta in &metas {
         let file = meta.location.as_ref();
-        let kind = [
-            Compression::None,
-            Compression::Gzip,
-            Compression::Bzip2,
-            Compression::Xz,
-            Compression::Zstd,
-        ]
-        .into_iter()
-        .find(|c| file.ends_with(&format!("{extension}{}", c.extension())));
+        let kind = Compression::ALL
+            .into_iter()
+            .find(|c| file.ends_with(&format!("{extension}{}", c.extension())));
         if let Some(kind) = kind.filter(|k| kinds.iter().all(|(seen, _)| seen != k)) {
-            kinds.push((kind, file.to_string()));
+            let relative = file
+                .strip_prefix(table_url.prefix().as_ref())
+                .unwrap_or(file)
+                .trim_start_matches('/');
+            kinds.push((kind, format!("{}/{relative}", url.trim_end_matches('/'))));
         }
     }
     match kinds.as_slice() {
@@ -203,7 +201,7 @@ pub(crate) async fn register_source(
 ) -> datafusion::error::Result<()> {
     let compression = resolve_compression(ctx, name, source, url, single_file).await?;
     let suffix = compression.extension();
-    let extension = |default: &str| {
+    let suffix_for = |default: &str| {
         if single_file {
             String::new()
         } else {
@@ -225,7 +223,7 @@ pub(crate) async fn register_source(
             {
                 return Ok(());
             }
-            let extension = extension(".csv");
+            let extension = suffix_for(".csv");
             let options = CsvReadOptions::new()
                 .has_header(source.has_header)
                 .delimiter(source.delimiter)
@@ -234,7 +232,7 @@ pub(crate) async fn register_source(
             ctx.register_csv(name, url, options).await
         }
         SourceFormat::Json => {
-            let extension = extension(".json");
+            let extension = suffix_for(".json");
             let options = JsonReadOptions::default()
                 .file_compression_type(compression.to_file_compression())
                 .file_extension(&extension);

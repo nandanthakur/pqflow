@@ -1292,7 +1292,7 @@ the file has no header line (set `has_header = false` to say so), or the header 
 CSV-only; remove them, or set `format = "csv"` if the file is CSV. A `delimiter` must be one
 ASCII character.
 
-**`source 'x' holds files of more than one compression, such as <a> (none) and <b> (gzip); set compression = "none", "gzip", "bzip2", "xz" or "zstd" to read one kind`.** A folder
+**`registering source 'x'`, caused by `Error during planning: source 'x' holds files of more than one compression, such as <folder>/a.csv (none) and <folder>/b.csv.gz (gzip); set compression = "none", "gzip", "bzip2", "xz" or "zstd" to read one kind`.** A folder
 mixes plain and compressed files (or two codecs). Set `compression` on the source to read one
 kind, or move the other files out.
 

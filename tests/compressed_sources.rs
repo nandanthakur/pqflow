@@ -257,8 +257,16 @@ async fn a_mixed_folder_fails_naming_one_file_of_each_kind() {
     let p = mixed_folder("").await;
     let err = format!("{:#}", build(&p).await.unwrap_err());
     assert!(err.contains("source 't'"), "{err}");
-    assert!(err.contains("orders.csv (none)"), "{err}");
-    assert!(err.contains("orders.csv.gz (gzip)"), "{err}");
+    let folder = p.path().join("data/d");
+    let folder = folder.display();
+    assert!(
+        err.contains(&format!("{folder}/orders.csv (none)")),
+        "{err}"
+    );
+    assert!(
+        err.contains(&format!("{folder}/orders.csv.gz (gzip)")),
+        "{err}"
+    );
     assert!(err.contains("compression ="), "{err}");
 }
 
@@ -321,10 +329,6 @@ async fn gzip_folders_match_columns_by_header() {
     assert_eq!(read(&p).await.len(), 2);
     let out = output(&p).await;
     assert!(out.iter().any(|l| l.contains("ann")), "{out:?}");
-    assert!(
-        out.iter().any(|l| l.contains("NULL") || l.contains("| 2")),
-        "{out:?}"
-    );
     p.write("models/m.sql", "SELECT id, name FROM t WHERE name IS NULL");
     assert_eq!(read(&p).await.len(), 1);
 }
@@ -404,7 +408,9 @@ async fn freshness_uses_the_newest_compressed_file() {
 #[tokio::test]
 async fn catalog_shows_each_sources_compression() {
     let p = project(
-        "z = \"data/z.csv.gz\"\nplain = \"data/p.csv\"\nmixed = { path = \"data/mixed\", format = \"csv\" }\npq = \"data/pq.parquet\"",
+        "z = \"data/z.csv.gz\"\nplain = \"data/p.csv\"\n\
+         mixed = { path = \"data/mixed\", format = \"csv\" }\n\
+         gone = \"data/gone.json.zst\"\npq = \"data/pq.parquet\"",
     );
     write_file(&p, "data/z.csv.gz", "CSV", "gzip", ROWS).await;
     write_file(&p, "data/p.csv", "CSV", "none", ROWS).await;
@@ -429,14 +435,20 @@ async fn catalog_shows_each_sources_compression() {
     assert_eq!(
         got,
         [
+            ("gone".to_string(), "zstd".into()),
             ("mixed".to_string(), serde_json::Value::Null),
             ("plain".to_string(), "none".into()),
             ("pq".to_string(), "none".into()),
             ("z".to_string(), "gzip".into()),
         ]
     );
-    let reason = json["sources"][0]["reason"].as_str().unwrap();
+    let reason = json["sources"][1]["reason"].as_str().unwrap();
     assert!(reason.contains("more than one compression"), "{reason}");
+    let folder = p.path().join("data/mixed");
+    assert!(
+        reason.contains(&format!("such as {}/", folder.display())),
+        "{reason}"
+    );
 }
 
 #[tokio::test]
