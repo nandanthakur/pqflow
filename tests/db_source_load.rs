@@ -83,6 +83,7 @@ fn file_keys_on_a_sqlite_source_fail_naming_the_source() {
     for extra in [
         "freshness = \"24h\"",
         "format = \"csv\"",
+        "compression = \"gzip\"",
         "has_header = false",
         "delimiter = \";\"",
     ] {

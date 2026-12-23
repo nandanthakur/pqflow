@@ -1,8 +1,10 @@
 use crate::checks::quote_ident;
-use crate::config::{Config, Database, MemoryLimit, OnSchemaChange, Source, SourceFormat};
+use crate::config::{
+    Compression, Config, Database, MemoryLimit, OnSchemaChange, Source, SourceFormat,
+};
 use crate::csv_columns;
 use crate::dag::{Dag, Model, SortKey};
-use crate::location::{register_object_stores, Location};
+use crate::location::{list_meta, register_object_stores, Location};
 use crate::lock;
 use crate::report::{skipped_line, summary, ModelStats};
 use crate::results::{ModelResult, ModelStatus};
@@ -18,6 +20,7 @@ use datafusion::common::ScalarValue;
 use datafusion::datasource::file_format::format_as_file_type;
 use datafusion::datasource::file_format::options::ArrowReadOptions;
 use datafusion::datasource::file_format::parquet::ParquetFormatFactory;
+use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::datasource::MemTable;
 use datafusion::error::DataFusionError;
 use datafusion::execution::cache::cache_manager::CacheManagerConfig;
@@ -139,10 +142,64 @@ async fn limited_context(
     Ok(ctx)
 }
 
+/// The compression `register_source` reads a source with. A single file, or a
+/// source with a `compression` key, is read as configured. A CSV or JSON
+/// folder without one is listed: its files must all be of one kind, else the
+/// source is ambiguous and this fails naming one file of each kind.
+pub(crate) async fn resolve_compression(
+    ctx: &SessionContext,
+    name: &str,
+    source: &Source,
+    url: &str,
+    single_file: bool,
+) -> datafusion::error::Result<Compression> {
+    let configured = source.configured(single_file);
+    let extension = match source.format {
+        SourceFormat::Csv => ".csv",
+        SourceFormat::Json => ".json",
+        _ => return Ok(Compression::None),
+    };
+    if single_file || source.compression.is_some() {
+        return Ok(configured);
+    }
+    let table_url = ListingTableUrl::parse(url)?;
+    let store = ctx.runtime_env().object_store(&table_url)?;
+    let mut metas = list_meta(&store, table_url.prefix())
+        .await
+        .map_err(|e| DataFusionError::External(e.into()))?;
+    metas.sort_by(|a, b| a.location.as_ref().cmp(b.location.as_ref()));
+    let mut kinds: Vec<(Compression, String)> = Vec::new();
+    for meta in &metas {
+        let file = meta.location.as_ref();
+        let kind = Compression::ALL
+            .into_iter()
+            .find(|c| file.ends_with(&format!("{extension}{}", c.extension())));
+        if let Some(kind) = kind.filter(|k| kinds.iter().all(|(seen, _)| seen != k)) {
+            let relative = file
+                .strip_prefix(table_url.prefix().as_ref())
+                .unwrap_or(file)
+                .trim_start_matches('/');
+            kinds.push((kind, format!("{}/{relative}", url.trim_end_matches('/'))));
+        }
+    }
+    match kinds.as_slice() {
+        [] => Ok(Compression::None),
+        [(kind, _)] => Ok(*kind),
+        [(a, a_file), (b, b_file), ..] => Err(DataFusionError::Plan(format!(
+            "source '{name}' holds files of more than one compression, such as {a_file} ({}) \
+             and {b_file} ({}); set compression = \"none\", \"gzip\", \"bzip2\", \"xz\" or \
+             \"zstd\" to read one kind",
+            a.name(),
+            b.name()
+        ))),
+    }
+}
+
 /// Register a source with the reader for its format. A directory reads only
-/// the files with the format's own extension; DataFusion applies that filter to
-/// a single file too, so one is registered with no extension filter and is read
-/// whatever it is called.
+/// the files with the format's own extension (and its compression's, see
+/// `resolve_compression`); DataFusion applies that filter to a single file
+/// too, so one is registered with no extension filter and is read whatever it
+/// is called.
 pub(crate) async fn register_source(
     ctx: &SessionContext,
     name: &str,
@@ -153,29 +210,48 @@ pub(crate) async fn register_source(
     if let Some(database) = &source.database {
         return register_database(ctx, name, database, url, &source.path).await;
     }
-    let extension = |default: &'static str| if single_file { "" } else { default };
+    let compression = resolve_compression(ctx, name, source, url, single_file).await?;
+    let suffix = compression.extension();
+    let suffix_for = |default: &str| {
+        if single_file {
+            String::new()
+        } else {
+            format!("{default}{suffix}")
+        }
+    };
     match source.format {
         SourceFormat::Parquet => {
-            let options = ParquetReadOptions::default().file_extension(extension(".parquet"));
+            let options = ParquetReadOptions::default().file_extension(if single_file {
+                ""
+            } else {
+                ".parquet"
+            });
             ctx.register_parquet(name, url, options).await
         }
         SourceFormat::Csv => {
-            if !single_file && csv_columns::register_by_name(ctx, name, source, url).await? {
+            if !single_file
+                && csv_columns::register_by_name(ctx, name, source, url, compression).await?
+            {
                 return Ok(());
             }
+            let extension = suffix_for(".csv");
             let options = CsvReadOptions::new()
                 .has_header(source.has_header)
                 .delimiter(source.delimiter)
-                .file_extension(extension(".csv"));
+                .file_compression_type(compression.to_file_compression())
+                .file_extension(&extension);
             ctx.register_csv(name, url, options).await
         }
         SourceFormat::Json => {
-            let options = JsonReadOptions::default().file_extension(extension(".json"));
+            let extension = suffix_for(".json");
+            let options = JsonReadOptions::default()
+                .file_compression_type(compression.to_file_compression())
+                .file_extension(&extension);
             ctx.register_json(name, url, options).await
         }
         SourceFormat::Arrow => {
             let options = ArrowReadOptions {
-                file_extension: extension(".arrow"),
+                file_extension: if single_file { "" } else { ".arrow" },
                 ..Default::default()
             };
             ctx.register_arrow(name, url, options).await
