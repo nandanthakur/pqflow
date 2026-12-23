@@ -43,11 +43,12 @@ Name every model after its layer:
 - **Web sources are read-only and never skipped.** A source at an `https://` address is one
   file the server must answer `HEAD` and ranged `GET` for; a model that reads it rebuilds on
   every run, and `freshness` needs the server to send `Last-Modified`.
-- **CSV sources are matched by header name.** In a folder of CSV files with headers, a
-  reordered column is still the same column, and a column a file doesn't have reads `NULL`.
-  A column that is a number in one file and text in another, or a header that repeats a name,
-  fails the run naming the source and the file. With `has_header = false` columns are
-  positional, and files must have the same number of columns.
+- **Source files may change shape.** In a folder, columns are matched by name in every format:
+  a reordered column is still the same column, one a file doesn't have reads `NULL`, and whole
+  numbers widen to decimals. A column that is a number in one file and text in another fails the
+  run naming the source and both files. CSV with `has_header = false` is positional, and its
+  files must have the same number of columns
+  ([details](../README.md#files-whose-columns-differ)).
 - **The prefix sorts the files.** `pqflow dag` and `models/` then read in layer order.
 
 pqflow finds the run order from each model's SQL, so the prefixes are a convention for

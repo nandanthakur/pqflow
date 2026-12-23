@@ -153,12 +153,28 @@ async fn the_same_column_with_two_types_fails_naming_both_files() {
 }
 
 #[tokio::test]
-async fn a_column_without_values_is_a_type_clash() {
-    let p = project("", "SELECT * FROM t");
-    write(&p, "data/t/a.csv", "id,amount\n1,10\n");
-    write(&p, "data/t/b.csv", "amount,id\n,2\n");
-    let err = run_error(&p).await;
-    assert!(err.contains("'amount'"), "{err}");
+async fn a_column_without_values_takes_the_other_files_type() {
+    for b in ["amount,id\n,2\n", "id,amount\n2,\n"] {
+        for (first, second) in [("a", "b"), ("b", "a")] {
+            let p = project("", "SELECT id, amount + 1 AS next FROM t");
+            write(&p, &format!("data/t/{first}.csv"), "id,amount\n1,10\n");
+            write(&p, &format!("data/t/{second}.csv"), b);
+            run(&p).await.unwrap();
+            assert_eq!(
+                table(&p, "SELECT * FROM m ORDER BY id").await,
+                strings(&[&["1", "11"], &["2", "NULL"]])
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_file_with_only_a_header_takes_the_other_files_types() {
+    let p = project("", "SELECT id, amount + 1 AS next FROM t");
+    write(&p, "data/t/a.csv", "id,amount\n");
+    write(&p, "data/t/b.csv", "id,amount\n1,10\n");
+    run(&p).await.unwrap();
+    assert_eq!(table(&p, "SELECT * FROM m").await, strings(&[&["1", "11"]]));
 }
 
 #[tokio::test]
@@ -336,30 +352,15 @@ async fn a_unit_test_given_table_has_the_union_columns() {
 }
 
 #[tokio::test]
-async fn agreeing_headers_with_different_types_fail_naming_both_files() {
-    let p = project("", "SELECT * FROM t");
+async fn whole_numbers_widen_to_decimals_in_csv() {
+    let p = project("", "SELECT id, amount FROM t");
     write(&p, "data/t/a.csv", "id,amount\n1,10\n");
     write(&p, "data/t/b.csv", "id,amount\n2,2.5\n");
-    let err = run_error(&p).await;
-    for part in [
-        "registering source 't'",
-        "'amount'",
-        "Int64",
-        "Float64",
-        "a.csv",
-        "b.csv",
-    ] {
-        assert!(err.contains(part), "{part}: {err}");
-    }
-}
-
-#[tokio::test]
-async fn agreeing_headers_with_an_empty_column_are_a_type_clash() {
-    let p = project("", "SELECT * FROM t");
-    write(&p, "data/t/a.csv", "id,amount\n1,10\n");
-    write(&p, "data/t/b.csv", "id,amount\n2,\n");
-    let err = run_error(&p).await;
-    assert!(err.contains("'amount'") && err.contains("b.csv"), "{err}");
+    run(&p).await.unwrap();
+    assert_eq!(
+        table(&p, "SELECT * FROM m ORDER BY id").await,
+        strings(&[&["1", "10.0"], &["2", "2.5"]])
+    );
 }
 
 #[tokio::test]
@@ -374,4 +375,149 @@ async fn file_names_with_url_characters_are_all_read() {
         table(&p, "SELECT * FROM m ORDER BY id").await,
         strings(&[&["1", "10"], &["2", "20"], &["3", "30"], &["4", "40"]])
     );
+}
+
+/// Write `sql` as `rel`, in the format `stored` names.
+async fn copy(p: &TempProject, rel: &str, stored: &str, sql: &str) {
+    let path = p.path().join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let sql = format!("COPY ({sql}) TO '{}' STORED AS {stored}", path.display());
+    let ctx = SessionContext::new();
+    ctx.sql(&sql).await.unwrap().collect().await.unwrap();
+}
+
+fn folder(format: &str, model: &str) -> TempProject {
+    let p = project("", model);
+    p.write(
+        "pqflow.toml",
+        &format!(
+            "output_dir = \"out\"\n[sources]\nt = {{ path = \"data/t\", format = \"{format}\" }}\n"
+        ),
+    );
+    p
+}
+
+const BINARY: [(&str, &str); 3] = [("parquet", "PARQUET"), ("json", "JSON"), ("arrow", "ARROW")];
+
+#[tokio::test]
+async fn every_format_matches_by_name_and_widens_whole_numbers() {
+    for (format, stored) in BINARY {
+        let p = folder(format, "SELECT * FROM t WHERE amount > 1");
+        copy(
+            &p,
+            &format!("data/t/a.{format}"),
+            stored,
+            "SELECT 1 AS id, 10 AS amount, 7 AS qty",
+        )
+        .await;
+        copy(
+            &p,
+            &format!("data/t/b.{format}"),
+            stored,
+            "SELECT 5 AS qty, 2.5 AS amount, 2 AS id, 'x' AS note",
+        )
+        .await;
+        run(&p).await.unwrap_or_else(|e| panic!("{format}: {e:?}"));
+        // DataFusion lists one JSON file's columns by name.
+        let expected = match format {
+            "json" => ["amount", "id", "qty", "note"],
+            _ => ["id", "amount", "qty", "note"],
+        };
+        assert_eq!(columns(&p).await, expected, "{format}");
+        assert_eq!(
+            table(&p, "SELECT id, amount, qty, note FROM m ORDER BY id").await,
+            strings(&[&["1", "10.0", "7", "NULL"], &["2", "2.5", "5", "x"]]),
+            "{format}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_format_names_the_files_of_a_type_clash() {
+    for (format, stored) in BINARY {
+        let p = folder(format, "SELECT * FROM t");
+        let file = |f: &str| format!("data/t/{f}.{format}");
+        copy(&p, &file("a"), stored, "SELECT 1 AS id, 10 AS amount").await;
+        copy(&p, &file("b"), stored, "SELECT 2 AS id, 'ten' AS amount").await;
+        let err = run_error(&p).await;
+        let (a, b) = (format!("a.{format}"), format!("b.{format}"));
+        for part in ["source 't'", "'amount'", "Int64", "Utf8", &a, &b] {
+            assert!(err.contains(part), "{format}: {part}: {err}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_clash_names_the_file_whose_type_does_not_fit() {
+    let p = project("", "SELECT * FROM t");
+    write(&p, "data/t/a.csv", "id\n1\n");
+    write(&p, "data/t/b.csv", "id\n1.5\n");
+    write(&p, "data/t/c.csv", "id\nx\n");
+    let err = run_error(&p).await;
+    assert!(err.contains("Int64 in") && err.contains("a.csv"), "{err}");
+    assert!(err.contains("Utf8 in") && err.contains("c.csv"), "{err}");
+}
+
+#[tokio::test]
+async fn whole_numbers_and_exact_decimals_share_an_exact_decimal() {
+    let p = folder("parquet", "SELECT * FROM t");
+    let amount = |v: &str, t: &str| format!("SELECT CAST({v} AS {t}) AS amount");
+    copy(&p, "data/t/a.parquet", "PARQUET", &amount("3", "INT")).await;
+    copy(
+        &p,
+        "data/t/b.parquet",
+        "PARQUET",
+        &amount("2.25", "DECIMAL(5, 2)"),
+    )
+    .await;
+    copy(
+        &p,
+        "data/t/c.parquet",
+        "PARQUET",
+        &amount("9000000000", "BIGINT"),
+    )
+    .await;
+    run(&p).await.unwrap();
+    assert_eq!(
+        table(&p, "SELECT amount, arrow_typeof(amount) FROM m ORDER BY 1").await,
+        strings(&[
+            &["2.25", "Decimal128(21, 2)"],
+            &["3.00", "Decimal128(21, 2)"],
+            &["9000000000.00", "Decimal128(21, 2)"],
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_json_type_that_first_differs_after_many_rows_is_found() {
+    let p = folder("json", "SELECT SUM(n) AS total, COUNT(late) AS late FROM t");
+    write(&p, "data/t/a.json", &"{\"n\": 1}\n".repeat(1500));
+    write(&p, "data/t/b.json", "{\"n\": 0.5, \"late\": true}\n");
+    run(&p).await.unwrap();
+    assert_eq!(
+        table(&p, "SELECT * FROM m").await,
+        strings(&[&["1500.5", "1"]])
+    );
+}
+
+#[tokio::test]
+async fn parquet_folders_that_agree_keep_filter_pushdown() {
+    for amount in ["2", "2.5"] {
+        let p = folder("parquet", "SELECT id FROM t WHERE amount > 1");
+        copy(
+            &p,
+            "data/t/a.parquet",
+            "PARQUET",
+            "SELECT 1 AS id, 1 AS amount",
+        )
+        .await;
+        let sql = format!("SELECT 2 AS id, {amount} AS amount");
+        copy(&p, "data/t/b.parquet", "PARQUET", &sql).await;
+        let (cfg, dag) = load_project(p.path()).unwrap();
+        let plan = runner::explain(p.path(), &cfg, &dag, "m").await.unwrap();
+        assert!(
+            plan.contains("DataSourceExec") && plan.contains("predicate=amount"),
+            "{plan}"
+        );
+    }
 }
