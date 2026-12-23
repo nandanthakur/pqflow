@@ -5,7 +5,7 @@
 
 use crate::common::TempProject;
 use object_store::path::Path as ObjectPath;
-use object_store::{ObjectStore, ObjectStoreExt};
+use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, UpdateVersion};
 use pqflow::checks::FreshnessStatus;
 use pqflow::location::{register_object_stores, Location, Scheme};
 use pqflow::report::ModelStats;
@@ -88,6 +88,31 @@ impl Remote {
         }
         out.sort();
         out
+    }
+
+    /// Whether the server refuses an update made against an object version
+    /// that has since been replaced (probed on an object of its own).
+    async fn enforces_conditional_puts(&self) -> bool {
+        let key = self.key("probe-conditional-put");
+        self.store.put(&key, b"1".to_vec().into()).await.unwrap();
+        let old = self.store.head(&key).await.unwrap();
+        self.store.put(&key, b"2".to_vec().into()).await.unwrap();
+        let options = PutOptions {
+            mode: PutMode::Update(UpdateVersion {
+                e_tag: old.e_tag,
+                version: old.version,
+            }),
+            ..PutOptions::default()
+        };
+        match self
+            .store
+            .put_opts(&key, b"3".to_vec().into(), options)
+            .await
+        {
+            Ok(_) => false,
+            Err(object_store::Error::Precondition { .. }) => true,
+            Err(e) => panic!("probing conditional puts: {e}"),
+        }
     }
 
     async fn exists(&self, key: &str) -> bool {
@@ -421,10 +446,32 @@ pub async fn detects_overlapping_runs(remote: &Remote) {
     let key = remote.key(&format!("out/{STATE_FILE}"));
     let second_run = remote.store.get(&key).await.unwrap().bytes().await.unwrap();
 
-    let err = stale.save(&ctx, &state).await.unwrap_err();
-    let message = format!("{err:#}");
-    assert!(message.contains("two runs overlapped"), "{message}");
-    assert!(message.contains(STATE_FILE), "{message}");
-    let after = remote.store.get(&key).await.unwrap().bytes().await.unwrap();
-    assert_eq!(after, second_run);
+    match stale.save(&ctx, &state).await {
+        Err(err) => {
+            let message = format!("{err:#}");
+            assert!(message.contains("two runs overlapped"), "{message}");
+            assert!(message.contains(STATE_FILE), "{message}");
+            let after = remote.store.get(&key).await.unwrap().bytes().await.unwrap();
+            assert_eq!(after, second_run);
+        }
+        Ok(()) => {
+            // The save went through over a changed object. Only a server that
+            // ignores the precondition itself can excuse that, and only
+            // Google's emulator is allowed to be one; S3 and Azure must detect.
+            assert_eq!(
+                remote.scheme,
+                Scheme::Gcs,
+                "{} accepted a stale save",
+                remote.scheme.label()
+            );
+            assert!(
+                !remote.enforces_conditional_puts().await,
+                "the server enforces conditional puts, but the stale save was accepted"
+            );
+            eprintln!(
+                "note: this GCS server ignores the generation precondition; \
+                 overlap detection is not tested"
+            );
+        }
+    }
 }
