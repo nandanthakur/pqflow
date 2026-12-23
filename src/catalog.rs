@@ -38,13 +38,57 @@ struct VarEntry {
 #[derive(Serialize)]
 struct SourceEntry {
     name: String,
-    format: &'static str,
-    compression: Option<&'static str>,
-    location: Option<String>,
-    exists: Option<bool>,
+    #[serde(flatten)]
+    origin: Origin,
     columns: Option<Vec<ColumnEntry>>,
     tests: Vec<TestEntry>,
     reason: Option<String>,
+}
+
+impl SourceEntry {
+    fn set_location(&mut self, url: String) {
+        if let Origin::File { location, .. } = &mut self.origin {
+            *location = Some(url);
+        }
+    }
+
+    fn set_compression(&mut self, name: Option<&'static str>) {
+        if let Origin::File { compression, .. } = &mut self.origin {
+            *compression = name;
+        }
+    }
+
+    fn set_exists(&mut self, found: bool) {
+        if let Origin::File { exists, .. } = &mut self.origin {
+            *exists = Some(found);
+        }
+    }
+
+    fn exists(&self) -> Option<bool> {
+        match &self.origin {
+            Origin::File { exists, .. } => *exists,
+            Origin::Database { .. } => None,
+        }
+    }
+}
+
+/// Where a source reads from. A database source has no `location` or `exists`:
+/// those would show its connection.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Origin {
+    File {
+        format: &'static str,
+        compression: Option<&'static str>,
+        location: Option<String>,
+        exists: Option<bool>,
+    },
+    Database {
+        format: Option<&'static str>,
+        #[serde(rename = "type")]
+        kind: &'static str,
+        table: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -205,10 +249,19 @@ async fn source_entry(
     let source = &cfg.sources[name];
     let mut entry = SourceEntry {
         name: name.to_string(),
-        format: source.format.name(),
-        compression: Some(source.configured(true).name()),
-        location: None,
-        exists: None,
+        origin: match &source.database {
+            Some(database) => Origin::Database {
+                format: None,
+                kind: "sqlite",
+                table: database.table.clone(),
+            },
+            None => Origin::File {
+                format: source.format.name(),
+                compression: Some(source.configured(true).name()),
+                location: None,
+                exists: None,
+            },
+        },
         columns: None,
         tests: tests_for(cfg, name),
         reason: None,
@@ -220,24 +273,38 @@ async fn source_entry(
             return entry;
         }
     };
-    entry.location = Some(loc.url());
+    if source.database.is_some() {
+        let registered = async {
+            register_source(ctx, name, source, &loc.url(), true)
+                .await
+                .with_context(|| format!("registering source '{name}'"))?;
+            columns(ctx, name).await
+        }
+        .await;
+        match registered {
+            Ok(cols) => entry.columns = Some(cols),
+            Err(e) => entry.reason = Some(reason(&e)),
+        }
+        return entry;
+    }
+    entry.set_location(loc.url());
     match loc.exists(ctx).await {
-        Ok(exists) => entry.exists = Some(exists),
+        Ok(exists) => entry.set_exists(exists),
         Err(e) => {
             entry.reason = Some(reason(&e));
             return entry;
         }
     }
-    if entry.exists == Some(false) {
+    if entry.exists() == Some(false) {
         return entry;
     }
     let registered = async {
         let single_file = loc.is_file(ctx).await?;
-        entry.compression = None;
+        entry.set_compression(None);
         let compression = resolve_compression(ctx, name, source, &loc.url(), single_file)
             .await
             .with_context(|| format!("registering source '{name}'"))?;
-        entry.compression = Some(compression.name());
+        entry.set_compression(Some(compression.name()));
         register_source(ctx, name, source, &loc.url(), single_file)
             .await
             .with_context(|| format!("registering source '{name}'"))?;

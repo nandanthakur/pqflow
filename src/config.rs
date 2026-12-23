@@ -65,6 +65,15 @@ pub struct Source {
     /// CSV and JSON only: as written in `compression`. Unset, a single file's
     /// compression is guessed from its name (`Source::configured`).
     pub compression: Option<Compression>,
+    /// Set for a database source, whose `path` is then the local connection file.
+    pub database: Option<Database>,
+}
+
+/// The table a database source reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Database {
+    /// An identifier, optionally prefixed with `schema.`.
+    pub table: String,
 }
 
 impl Source {
@@ -340,19 +349,30 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
             )))
         }
     };
-    const KEYS: [&str; 6] = [
+    const KEYS: [&str; 9] = [
         "path",
         "freshness",
         "format",
         "has_header",
         "delimiter",
         "compression",
+        "type",
+        "connection",
+        "table",
     ];
     if let Some(key) = table.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(err(format!(
-            "unknown key \"{key}\"; expected path, freshness, format, compression, \
-             has_header or delimiter"
+            "unknown key \"{key}\"; expected path, freshness, format, compression, has_header, \
+             delimiter, type, connection or table"
         )));
+    }
+    if table.contains_key("type") {
+        return parse_database_source(name, &table);
+    }
+    if table.contains_key("connection") || table.contains_key("table") {
+        return Err(err(
+            "connection and table need type = \"sqlite\"; a file source needs a path".into(),
+        ));
     }
     let path = match table.get("path") {
         Some(toml::Value::String(path)) => path.clone(),
@@ -464,8 +484,83 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
         format,
         has_header,
         delimiter,
+        database: None,
         compression,
     })
+}
+
+/// A table of a local SQLite file: `{ type = "sqlite", connection, table }`.
+fn parse_database_source(name: &str, table: &toml::Table) -> Result<Source, String> {
+    let err = |msg: String| format!("source '{name}': {msg}");
+    match table.get("type") {
+        Some(toml::Value::String(t)) if t == "sqlite" => {}
+        Some(toml::Value::String(t)) => {
+            return Err(err(format!(
+                "type \"{t}\" is not supported; the supported type is sqlite"
+            )))
+        }
+        Some(other) => {
+            return Err(err(format!(
+                "type must be a string (sqlite), got {}",
+                other.type_str()
+            )))
+        }
+        None => unreachable!("the caller checked for type"),
+    }
+    for key in [
+        "path",
+        "format",
+        "compression",
+        "has_header",
+        "delimiter",
+        "freshness",
+    ] {
+        if table.contains_key(key) {
+            return Err(err(format!(
+                "{key} does not apply to a sqlite source; it takes only type, connection and table"
+            )));
+        }
+    }
+    let text = |key: &str| match table.get(key) {
+        Some(toml::Value::String(text)) => Ok(text.clone()),
+        Some(other) => Err(err(format!(
+            "{key} must be a string, got {}",
+            other.type_str()
+        ))),
+        None => Err(err(format!("a sqlite source needs a {key}"))),
+    };
+    let connection = text("connection")?;
+    let table_name = text("table")?;
+    if !is_table_name(&table_name) {
+        return Err(err(format!(
+            "table \"{table_name}\" must be an identifier (letters, digits and _, not starting \
+             with a digit), optionally prefixed with one schema name and a dot"
+        )));
+    }
+    if connection.contains("://") {
+        return Err(err("connection must be a local file path, not a URL".into()));
+    }
+    Ok(Source {
+        path: connection,
+        freshness: None,
+        format: SourceFormat::Parquet,
+        has_header: true,
+        delimiter: b',',
+        compression: None,
+        database: Some(Database { table: table_name }),
+    })
+}
+
+fn is_table_name(text: &str) -> bool {
+    let identifier = |part: &str| {
+        part.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let mut parts = text.split('.');
+    let (first, second, rest) = (parts.next(), parts.next(), parts.next());
+    rest.is_none() && first.is_some_and(identifier) && second.is_none_or(identifier)
 }
 
 fn sources<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Source>, D::Error> {
@@ -826,6 +921,10 @@ fn expand_table(
                 toml::Value::Table(source) => {
                     if let Some(path) = source.get_mut("path") {
                         expand_value(path, &label, true, lookup)?;
+                    }
+                    if let Some(connection) = source.get_mut("connection") {
+                        let label = format!("source '{name}' connection");
+                        expand_value(connection, &label, true, lookup)?;
                     }
                 }
                 other => expand_value(other, &label, true, lookup)?,

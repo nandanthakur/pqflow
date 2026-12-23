@@ -974,6 +974,42 @@ sources work the same way. Freshness, `pqflow catalog` (which shows each source'
 watch mode and the output guard treat every format like Parquet. Changing a source's `format`
 rebuilds the models that read it. Outputs are always Parquet.
 
+#### SQLite
+A source can be one table of a local SQLite file. This needs a build with the `sqlite` feature
+(`cargo build --features sqlite`); the default build has no SQLite, and a `run`, `query`,
+`compile` or `metric` on a project with a SQLite source fails there, naming the source and this
+command. `dag`, `test --unit` with `given` rows and `catalog` still work.
+
+```toml
+[sources]
+shop = { type = "sqlite", connection = "data/shop.db", table = "orders" }
+```
+
+- `connection` is a local path (`${NAME}` and `${NAME:-default}` expand; a relative path is
+  relative to the project; a URL is an error). `table` is an identifier, optionally `schema.table`.
+  `type` can't be combined with `path`, `format`, `compression`, `has_header`, `delimiter` or `freshness`.
+- The file is only read: it must exist (pqflow never creates it), and pqflow doesn't switch it to
+  WAL mode. A database that is already in WAL mode may still get `-wal` and `-shm` files while read.
+- A model that reads a SQLite source (directly or through a view) is rebuilt on every `run`
+  and never skipped. `--watch` doesn't watch it.
+- Types come from the declared column types (SQLite's affinity rules), not from the data: a
+  type containing `INT` is `Int64`; `CHAR`, `CLOB` or `TEXT` is text; `BLOB` is binary; `REAL`,
+  `FLOA` or `DOUB` is `Float64`; `DATE` or `TIME` is text; `BOOL` is `Int64`; anything else
+  (`DECIMAL`, `NUMERIC`) is `Float64`. Cast in the model to get other types
+  (`CAST(amount AS DECIMAL(10, 2))`, `CAST(placed AS TIMESTAMP)`). A column with no declared
+  type fails the run, naming the source and the column. An empty table works, and a NULL in the
+  first row is read as NULL. A value that doesn't fit its declared type (text in an `INTEGER`
+  column) fails the model and keeps its previous output; so does a `DATE` or `TIMESTAMP` column
+  that holds integers (Unix times), with a message like `Invalid column type Integer at index: 1,
+  name: placed`. Errors found while reading rows come from the SQLite library, so they name the
+  column and the model but not the source.
+- Filters run in pqflow, not in SQLite: only the columns a model uses are selected, and every
+  `WHERE` is evaluated by DataFusion, because SQLite's casts, date handling and case-insensitive
+  `LIKE` would return other rows. A filter therefore reads the whole table.
+- Errors that pqflow raises while opening the table, `catalog`, the state file and plans never
+  show the connection path, only the source name. The catalog entry has `"type": "sqlite"` and the `table`, and no `location`.
+- A SQLite file inside `output_dir`, or inside a model's output, fails the run before anything is written.
+
 #### Compressed CSV and JSON
 CSV and JSON sources can be gzip, bzip2, xz or zstd files, local or remote. A single file's
 compression comes from the last part of its name, ignoring case (`.gz`, `.bz2`, `.xz`,
