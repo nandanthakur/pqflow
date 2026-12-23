@@ -999,9 +999,15 @@ shop = { type = "sqlite", connection = "data/shop.db", table = "orders" }
   (`CAST(amount AS DECIMAL(10, 2))`, `CAST(placed AS TIMESTAMP)`). A column with no declared
   type fails the run, naming the source and the column. An empty table works, and a NULL in the
   first row is read as NULL. A value that doesn't fit its declared type (text in an `INTEGER`
-  column) fails the model and keeps its previous output.
-- Errors, `catalog`, the state file and plans never show the connection path, only the source
-  name. The catalog entry has `"type": "sqlite"` and the `table`, and no `location`.
+  column) fails the model and keeps its previous output; so does a `DATE` or `TIMESTAMP` column
+  that holds integers (Unix times), with a message like `Invalid column type Integer at index: 1,
+  name: placed`. Errors found while reading rows come from the SQLite library, so they name the
+  column and the model but not the source.
+- Filters run in pqflow, not in SQLite: only the columns a model uses are selected, and every
+  `WHERE` is evaluated by DataFusion, because SQLite's casts, date handling and case-insensitive
+  `LIKE` would return other rows. A filter therefore reads the whole table.
+- Errors that pqflow raises while opening the table, `catalog`, the state file and plans never
+  show the connection path, only the source name. The catalog entry has `"type": "sqlite"` and the `table`, and no `location`.
 - A SQLite file inside `output_dir`, or inside a model's output, fails the run before anything is written.
 
 ### Object storage

@@ -183,3 +183,23 @@ fn catalog_without_the_feature_gives_a_reason() {
     assert!(out.contains("\"type\": \"sqlite\""), "{out}");
     assert!(out.contains("cargo build --features sqlite"), "{out}");
 }
+
+#[test]
+fn watch_does_not_watch_a_database_source() {
+    use pqflow::watch::{changes, snapshot, Changes};
+    let p = project(SQLITE);
+    std::fs::create_dir_all(p.path().join("data")).unwrap();
+    std::fs::write(p.path().join("data/shop.db"), "one").unwrap();
+    let (cfg, dag) = load_project(p.path()).unwrap();
+    let before = snapshot(p.path(), Some(&cfg));
+    assert!(
+        before.keys().all(|path| !path.ends_with("shop.db")),
+        "{before:?}"
+    );
+    std::fs::write(p.path().join("data/shop.db"), "changed, and longer").unwrap();
+    let after = snapshot(p.path(), Some(&cfg));
+    assert_eq!(
+        changes(p.path(), &cfg, &dag, &before, &after),
+        Changes::Nothing
+    );
+}

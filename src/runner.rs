@@ -315,8 +315,123 @@ async fn register_database(
         .table_provider(reference)
         .await
         .map_err(|e| fail(e.to_string()))?;
-    ctx.register_table(name, provider)?;
+    ctx.register_table(name, Arc::new(Unfiltered(provider)))?;
     Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+use datafusion::execution::{SendableRecordBatchStream, TaskContext};
+#[cfg(feature = "sqlite")]
+use datafusion::physical_plan::stream::RecordBatchReceiverStream;
+#[cfg(feature = "sqlite")]
+use datafusion::physical_plan::streaming::{PartitionStream, StreamingTableExec};
+
+/// A SQLite table that never receives filters. The library would push them into
+/// the SQL it sends to SQLite, whose casts, date handling and case-insensitive
+/// `LIKE` differ from DataFusion's and silently return other rows, so DataFusion
+/// evaluates every filter itself. Column selection still reaches SQLite.
+#[cfg(feature = "sqlite")]
+#[derive(Debug)]
+struct Unfiltered(Arc<dyn datafusion::catalog::TableProvider>);
+
+#[cfg(feature = "sqlite")]
+impl datafusion::catalog::TableProvider for Unfiltered {
+    fn schema(&self) -> datafusion::arrow::datatypes::SchemaRef {
+        self.0.schema()
+    }
+
+    fn table_type(&self) -> datafusion::datasource::TableType {
+        self.0.table_type()
+    }
+
+    fn supports_filters_pushdown(
+        &self,
+        filters: &[&Expr],
+    ) -> datafusion::error::Result<Vec<datafusion::logical_expr::TableProviderFilterPushDown>> {
+        Ok(vec![
+            datafusion::logical_expr::TableProviderFilterPushDown::Unsupported;
+            filters.len()
+        ])
+    }
+
+    // Written out as `#[async_trait]` expands it: that crate is not a dependency.
+    fn scan<'a, 'b, 'c, 'd, 'async_trait>(
+        &'a self,
+        state: &'b dyn datafusion::catalog::Session,
+        projection: Option<&'c [usize]>,
+        filters: &'d [Expr],
+        limit: Option<usize>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = datafusion::error::Result<Arc<dyn ExecutionPlan>>>
+                + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'a: 'async_trait,
+        'b: 'async_trait,
+        'c: 'async_trait,
+        'd: 'async_trait,
+        Self: 'async_trait,
+    {
+        // A limit below a filter would cut rows the filter has not seen yet.
+        let limit = if filters.is_empty() { limit } else { None };
+        Box::pin(async move {
+            let plan = self.0.scan(state, projection, &[], limit).await?;
+            // DataFusion's physical filter pushdown would still hand a filter to the
+            // library's scan node, so the rows go through a node that takes none.
+            let partitions = (0..plan.properties().output_partitioning().partition_count())
+                .map(|index| {
+                    Arc::new(SqliteScan {
+                        schema: plan.schema(),
+                        plan: Arc::clone(&plan),
+                        index,
+                    }) as Arc<dyn PartitionStream>
+                })
+                .collect();
+            let schema = plan.schema();
+            Ok(Arc::new(StreamingTableExec::try_new(
+                schema,
+                partitions,
+                None,
+                [],
+                false,
+                None,
+            )?) as Arc<dyn ExecutionPlan>)
+        })
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[derive(Debug)]
+struct SqliteScan {
+    schema: datafusion::arrow::datatypes::SchemaRef,
+    plan: Arc<dyn ExecutionPlan>,
+    index: usize,
+}
+
+#[cfg(feature = "sqlite")]
+impl PartitionStream for SqliteScan {
+    fn schema(&self) -> &datafusion::arrow::datatypes::SchemaRef {
+        &self.schema
+    }
+
+    fn execute(&self, ctx: Arc<TaskContext>) -> SendableRecordBatchStream {
+        match self.plan.execute(self.index, ctx) {
+            Ok(stream) => stream,
+            Err(error) => {
+                let mut builder = RecordBatchReceiverStream::builder(Arc::clone(&self.schema), 1);
+                let tx = builder.tx();
+                builder.spawn(async move {
+                    // The receiver is only gone when the query was dropped.
+                    let _ = tx.send(Err(error)).await;
+                    Ok(())
+                });
+                builder.build()
+            }
+        }
+    }
 }
 
 pub(crate) fn output_root(project: &Path, cfg: &Config) -> Result<Location> {

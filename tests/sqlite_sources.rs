@@ -429,3 +429,59 @@ fn unit_test_and_explain_output_never_show_the_connection() {
         assert!(!out.contains(MARK), "{args:?}: {out}");
     }
 }
+
+const DATES: &str = "CREATE TABLE orders (id INTEGER, d DATE, placed TIMESTAMP, note TEXT);
+INSERT INTO orders VALUES (1, '2026-01-05', '2026-01-05 10:00:00', 'Apple');
+INSERT INTO orders VALUES (2, '2026-01-06', '2026-01-06 11:30:00', 'apple');
+INSERT INTO orders VALUES (3, '2026-01-07', '2026-01-07 12:00:00', 'APPLE');
+INSERT INTO orders VALUES (4, '2025-12-31', '2025-12-31 23:59:59', NULL);";
+
+/// Filters run in DataFusion, not in SQLite, whose casts, date handling and
+/// case-insensitive LIKE give other rows.
+#[tokio::test]
+async fn filters_return_the_rows_datafusion_would() {
+    let cases = [
+        ("CAST(d AS DATE) >= DATE '2026-01-06'", vec!["2", "3"]),
+        ("CAST(d AS DATE) < DATE '2026-01-06'", vec!["1", "4"]),
+        ("CAST(placed AS DATE) = DATE '2026-01-06'", vec!["2"]),
+        ("note LIKE 'A%'", vec!["1", "3"]),
+    ];
+    for (filter, expected) in cases {
+        let p = project(&format!("SELECT id FROM shop WHERE {filter}"));
+        sqlite(&p, DATES);
+        let o = run(&p);
+        assert!(o.status.success(), "{filter}: {}", text(&o));
+        let rows = out_rows(&p, "SELECT id FROM m ORDER BY id").await;
+        let ids: Vec<&str> = rows.iter().map(|r| r[0].as_str()).collect();
+        assert_eq!(ids, expected, "{filter}");
+    }
+}
+
+#[tokio::test]
+async fn a_filter_with_limit_keeps_the_right_rows() {
+    let p =
+        project("SELECT id FROM (SELECT id FROM shop WHERE note LIKE 'A%' ORDER BY id) LIMIT 1");
+    sqlite(&p, DATES);
+    assert!(run(&p).status.success());
+    assert_eq!(out_rows(&p, "SELECT id FROM m").await, [["1"]]);
+    // The limit reaches the scan only without a filter above it.
+    let p = project("SELECT id FROM shop WHERE note LIKE 'A%' LIMIT 2");
+    sqlite(&p, DATES);
+    assert!(run(&p).status.success());
+    let rows = out_rows(&p, "SELECT id FROM m ORDER BY id").await;
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r[0] == "1" || r[0] == "3"), "{rows:?}");
+}
+
+#[test]
+fn explain_shows_no_filter_sent_to_sqlite() {
+    let p = project("SELECT id FROM shop WHERE note LIKE 'A%'");
+    sqlite(&p, DATES);
+    let o = cli(&p, &["run", "--explain"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        !out.to_ascii_uppercase().contains("COLLATE") && !out.contains("WHERE (orders"),
+        "{out}"
+    );
+}

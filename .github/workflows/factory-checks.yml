@@ -26,6 +26,6 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get install -y sqlite3
+      - run: sudo apt-get update && sudo apt-get install -y sqlite3
       - run: cargo clippy --all-targets --features sqlite --locked -- -D warnings
       - run: cargo test --features sqlite --locked
