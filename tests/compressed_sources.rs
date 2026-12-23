@@ -180,7 +180,10 @@ async fn explicit_none_reads_a_gz_name_as_plain() {
 
 fn load_error(sources: &str) -> String {
     let p = project(sources);
-    format!("{:#}", load_project(p.path()).err().expect("load fails"))
+    format!(
+        "{:#}",
+        load_project(p.path()).map(|_| ()).expect_err("load fails")
+    )
 }
 
 #[test]

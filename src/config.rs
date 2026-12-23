@@ -349,7 +349,7 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
     ];
     if let Some(key) = table.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(err(format!(
-            "unknown key \"{key}\"; expected path, freshness, format, has_header, delimiter or compression"
+            "unknown key \"{key}\"; expected path, freshness, format, compression, has_header or delimiter"
         )));
     }
     let path = match table.get("path") {
