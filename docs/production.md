@@ -43,6 +43,9 @@ Name every model after its layer:
 - **Web sources are read-only and never skipped.** A source at an `https://` address is one
   file the server must answer `HEAD` and ranged `GET` for; a model that reads it rebuilds on
   every run, and `freshness` needs the server to send `Last-Modified`.
+- **Excel suits small, hand-kept tables.** Set `sheet` rather than relying on the first one, and
+  test the columns: one text cell in a number column makes the whole column text. A workbook is
+  loaded into memory whole; past about 100 MB, export it as CSV.
 - **Source files may change shape.** In a folder, columns are matched by name in every format:
   a reordered column is still the same column, one a file doesn't have reads `NULL`, and whole
   numbers widen to decimals. A column that is a number in one file and text in another fails the

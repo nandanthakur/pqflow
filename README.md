@@ -145,7 +145,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Inspect an output](#inspect-an-output) | file, column and sort-order facts, with suggested settings |
 | [Portable column types](#column-types-other-tools-can-read) | text and timestamps other Parquet tools can read |
 | [Exact money](#exact-money) | `DECIMAL` amounts |
-| [Sources and formats](#sources-and-formats) | Parquet, CSV, JSON and Arrow sources, local, remote or over HTTPS; CSV and JSON may be compressed; [Postgres, MySQL and SQLite tables](#databases); [Google Sheets](#google-sheets) |
+| [Sources and formats](#sources-and-formats) | Parquet, CSV, JSON, Arrow and [Excel](#excel-workbooks) sources, local, remote or over HTTPS; CSV and JSON may be compressed; [Postgres, MySQL and SQLite tables](#databases); [Google Sheets](#google-sheets) |
 | [Object storage](#object-storage) | `s3://`, `gs://` and `az://` sources and outputs |
 
 ### Run part of the graph
@@ -1098,9 +1098,11 @@ The sample `amount` column is `DECIMAL(10, 2)`, so revenue sums exactly, with no
 `33288.019999999` float noise.
 
 ### Sources and formats
-A source can be Parquet, CSV, JSON (one object per line) or Arrow (the IPC file format). When
+A source can be Parquet, CSV, JSON (one object per line), Arrow (the IPC file format) or an
+[Excel workbook](#excel-workbooks). When
 `format` is absent it comes from the last part of the path, ignoring case and a trailing `/`:
 `.csv` is CSV; `.json`, `.ndjson` and `.jsonl` are JSON; `.arrow` and `.ipc` are Arrow;
+`.xlsx`, `.xls`, `.xlsb` and `.ods` are Excel;
 anything else, including no extension, is Parquet. An explicit `format` always wins:
 
 ```toml
@@ -1110,8 +1112,8 @@ events = { path = "data/events.dat", format = "csv", delimiter = ";", has_header
 ```
 
 CSV takes two options: `has_header` (default `true`) and `delimiter` (default `,`, one ASCII
-character). Setting either on a source that isn't CSV fails when the project loads. Column
-names and types are inferred from the data.
+character). `has_header` also applies to Excel; setting either on any other source fails when the
+project loads. Column names and types are inferred from the data.
 
 #### Files whose columns differ
 The files of one source folder may add, drop, reorder and widen columns, in every format:
@@ -1135,10 +1137,10 @@ pushdown; Parquet and JSON keep theirs. Types come from the first 1,000 rows of 
 remote JSON folder that means every file is downloaded once to find its columns.
 
 A directory source reads only the files that end in the format's extension: `.parquet`,
-`.csv`, `.json` or `.arrow`. A single file is read whatever it is called. Local and remote
+`.csv`, `.json` or `.arrow` (any of the four for Excel). A single file is read whatever it is called. Local and remote
 sources work the same way. Freshness, `pqflow catalog` (which shows each source's `format`),
-watch mode and the output guard treat every format like Parquet. Changing a source's `format`
-rebuilds the models that read it. Outputs are always Parquet.
+watch mode and the output guard treat every format like Parquet. Changing a source's `format`,
+`has_header`, `delimiter` or `sheet` rebuilds the models that read it. Outputs are always Parquet.
 
 **Web sources.** A source can be one file at an `https://` address, in any format:
 
@@ -1159,6 +1161,32 @@ that sends none fails the check with `server gave no date`. `pqflow test --unit`
 contacts a web source: its column types come from the TOML values, as for a source with no
 files. `pqflow catalog` and `pqflow query` read it over the network. Excel files aren't
 supported yet.
+
+#### Excel workbooks
+A source can be one sheet of an Excel (`.xlsx`, `.xls`, `.xlsb`) or OpenDocument (`.ods`)
+workbook, local, in object storage or at an `https://` address:
+
+```toml
+[sources]
+budget = { path = "data/budget.xlsx", sheet = "2026" }
+targets = { path = "data/targets", format = "excel", sheet = "Plan" }  # a folder
+```
+
+- `sheet` defaults to the first sheet; an unknown one fails and lists the sheets there are.
+- **The header** is the first row with a value, wherever it is on the sheet. Names are kept as
+  written (quote `"Unit Price"` in SQL). A repeated name, or values under an empty header cell,
+  fail. With `has_header = false` the columns are `column_1`, `column_2` and so on. Rows without
+  any value are skipped.
+- **Types come from the cells:** only whole numbers are `BIGINT`, whole and decimal numbers
+  `DOUBLE`, `TRUE` / `FALSE` `BOOLEAN`, days `DATE`, and days with a time `TIMESTAMP` in
+  milliseconds. Any other mix is text, as are a time without a day (`08:30:00`), a duration and a
+  column without values. An empty cell is `NULL`.
+- A formula gives the value the workbook was saved with. An error such as `#REF!` anywhere on the
+  sheet fails, naming the sheet and cell.
+- **A folder** reads that sheet from every workbook in it and
+  [matches columns by name](#files-whose-columns-differ).
+- A workbook is loaded into memory whole each time a command reads the sources, so this suits files
+  up to about 100 MB. One over 500 MB is refused: export the sheet as CSV.
 
 #### Databases
 A source can be one table or view of a Postgres, MySQL or SQLite database:
@@ -1403,7 +1431,7 @@ orders    = "data/orders.parquet"
 customers = "data/customers.parquet"
 # or a table with a freshness limit for `pqflow test`
 events    = { path = "data/events.parquet", freshness = "24h" }
-# CSV, JSON and Arrow files work too (see "Sources and formats")
+# CSV, JSON, Arrow and Excel files work too (see "Sources and formats")
 refunds   = { path = "data/refunds.csv", delimiter = ";", has_header = true }
 # one tab of a Google Sheet (see "Google Sheets"; needs the google-sheets feature)
 budget    = { type = "google_sheet", url = "https://docs.google.com/spreadsheets/d/<id>/edit#gid=0" }

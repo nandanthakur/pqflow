@@ -2,6 +2,7 @@ use crate::checks::quote_ident;
 use crate::config::{Compression, Config, MemoryLimit, OnSchemaChange, Source, SourceFormat};
 use crate::dag::{Dag, Model, SortKey};
 use crate::database;
+use crate::excel;
 use crate::location::{list_meta, register_object_stores, Location};
 use crate::lock;
 use crate::output_types::{
@@ -237,6 +238,9 @@ pub(crate) async fn register_source(
     if let Some(database) = &source.database {
         return database::register(ctx, name, source, database, url).await;
     }
+    if source.format == SourceFormat::Excel {
+        return excel::register(ctx, name, source, url, single_file).await;
+    }
     let compression = resolve_compression(ctx, name, source, url, single_file).await?;
     let suffix = compression.extension();
     let suffix_for = |default: &str| {
@@ -311,6 +315,7 @@ pub(crate) async fn register_source(
             };
             ctx.register_arrow(name, url, options).await
         }
+        SourceFormat::Excel => unreachable!("registered above"),
     }
 }
 

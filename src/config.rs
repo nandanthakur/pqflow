@@ -69,8 +69,10 @@ pub struct Source {
     pub freshness: Option<Freshness>,
     /// Given in `format`, else guessed from the path's extension.
     pub format: SourceFormat,
-    /// CSV only.
+    /// CSV and Excel only.
     pub has_header: bool,
+    /// Excel only: the sheet to read, the first one when unset.
+    pub sheet: Option<String>,
     /// CSV only: one ASCII byte.
     pub delimiter: u8,
     /// CSV and JSON only: as written in `compression`. Unset, a single file's
@@ -358,10 +360,12 @@ pub enum SourceFormat {
     Csv,
     Json,
     Arrow,
+    /// Any workbook `calamine` reads, OpenDocument included.
+    Excel,
 }
 
 impl SourceFormat {
-    const NAMES: &'static str = "parquet, csv, json or arrow";
+    const NAMES: &'static str = "parquet, csv, json, arrow or excel";
 
     pub fn parse(text: &str) -> Option<Self> {
         Some(match text {
@@ -369,6 +373,7 @@ impl SourceFormat {
             "csv" => Self::Csv,
             "json" => Self::Json,
             "arrow" => Self::Arrow,
+            "excel" => Self::Excel,
             _ => return None,
         })
     }
@@ -379,6 +384,7 @@ impl SourceFormat {
             Self::Csv => "csv",
             Self::Json => "json",
             Self::Arrow => "arrow",
+            Self::Excel => "excel",
         }
     }
 
@@ -399,6 +405,7 @@ impl SourceFormat {
             "csv" => Self::Csv,
             "json" | "ndjson" | "jsonl" => Self::Json,
             "arrow" | "ipc" => Self::Arrow,
+            "xlsx" | "xls" | "xlsb" | "ods" => Self::Excel,
             "parquet" => Self::Parquet,
             _ => return None,
         })
@@ -634,13 +641,14 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Parsed, String> {
             )))
         }
     };
-    const KEYS: [&str; 9] = [
+    const KEYS: [&str; 10] = [
         "path",
         "freshness",
         "format",
         "has_header",
         "delimiter",
         "compression",
+        "sheet",
         "type",
         "connection",
         "table",
@@ -648,7 +656,7 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Parsed, String> {
     if let Some(key) = table.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(err(format!(
             "unknown key \"{key}\"; expected path, freshness, format, compression, has_header, \
-             delimiter, type, connection or table"
+             delimiter, sheet, type, connection or table"
         )));
     }
     if table.contains_key("connection") || table.contains_key("table") {
@@ -741,14 +749,27 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Parsed, String> {
             format.name()
         )));
     }
-    for key in ["has_header", "delimiter"] {
-        if table.contains_key(key) && format != SourceFormat::Csv {
+    for key in ["has_header", "delimiter", "sheet"] {
+        let (applies, to) = match key {
+            "has_header" => (
+                matches!(format, SourceFormat::Csv | SourceFormat::Excel),
+                "csv and excel",
+            ),
+            "sheet" => (format == SourceFormat::Excel, "excel"),
+            _ => (format == SourceFormat::Csv, "csv"),
+        };
+        if table.contains_key(key) && !applies {
             return Err(err(format!(
-                "{key} only applies to csv sources, but this one is {}",
+                "{key} only applies to {to} sources, but this one is {}",
                 format.name()
             )));
         }
     }
+    let sheet = match table.get("sheet") {
+        None => None,
+        Some(toml::Value::String(sheet)) if !sheet.is_empty() => Some(sheet.clone()),
+        Some(_) => return Err(err("sheet must be the name of a sheet".into())),
+    };
     let has_header = match table.get("has_header") {
         None => true,
         Some(toml::Value::Boolean(b)) => *b,
@@ -779,6 +800,7 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Parsed, String> {
         freshness,
         format,
         has_header,
+        sheet,
         delimiter,
         database: None,
         compression,
@@ -839,6 +861,7 @@ fn parse_database_source(
         freshness: None,
         format: SourceFormat::Parquet,
         has_header: true,
+        sheet: None,
         delimiter: b',',
         compression: None,
         database: Some(Database {
