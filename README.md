@@ -141,7 +141,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Sorted outputs](#sorted-outputs-sort_by) | `sort_by` sorts every write |
 | [Parquet write options](#parquet-write-options) | compression, row-group size, bloom filters, statistics |
 | [Exact money](#exact-money) | `DECIMAL` amounts |
-| [Sources and formats](#sources-and-formats) | Parquet, CSV, JSON and Arrow sources |
+| [Sources and formats](#sources-and-formats) | Parquet, CSV, JSON and Arrow sources; CSV and JSON may be compressed |
 | [Object storage](#object-storage) | `s3://`, `gs://` and `az://` sources and outputs |
 
 ### Run part of the graph
@@ -974,6 +974,33 @@ sources work the same way. Freshness, `pqflow catalog` (which shows each source'
 watch mode and the output guard treat every format like Parquet. Changing a source's `format`
 rebuilds the models that read it. Outputs are always Parquet.
 
+#### Compressed CSV and JSON
+CSV and JSON sources can be gzip, bzip2, xz or zstd files, local or remote. A single file's
+compression comes from the last part of its name, ignoring case (`.gz`, `.bz2`, `.xz`,
+`.zst`), and its format from the part before it: `orders.csv.gz` is gzip CSV and
+`events.ndjson.zst` is zstd JSON. The `compression` key (`none`, `gzip`, `bzip2`, `xz` or
+`zstd`) overrides the name:
+
+```toml
+[sources]
+orders = "data/orders.csv.gz"
+legacy = { path = "data/orders.dat", format = "csv", compression = "gzip" }
+```
+
+A compressed name whose remaining part names no format, such as a bare `orders.gz` or
+`orders.dat` with `compression = "gzip"`, fails at load until you set `format`.
+`compression` on a Parquet or Arrow source (including `x.parquet.gz`) fails at load. This
+`compression` is how a source is read; it is not the Parquet write option of the same name.
+
+A folder's compression is never guessed from its name. It reads the files ending in `.csv` or
+`.json` plus the compression's extension (`.csv.gz`, `.json.zst`, ...), case-sensitively, and
+all of them must be of one kind. A folder that holds several kinds (`orders.csv` and
+`orders.csv.gz`) fails when it is read, naming a file of each kind; set `compression` to read
+one kind and ignore the rest. Folder matching still covers `.json` only, not `.ndjson` or
+`.jsonl`. `has_header`, `delimiter` and the by-name column matching work on compressed CSV.
+Freshness reads the newest file under the path. `pqflow catalog` shows each source's
+`compression`. Changing a source's `compression` rebuilds the models that read it.
+
 ### Object storage
 Sources and `output_dir` can be object storage URLs instead of local paths:
 
@@ -1264,6 +1291,14 @@ the file has no header line (set `has_header = false` to say so), or the header 
 **`source 'x': has_header only applies to csv sources`** (or `delimiter ...`). These keys are
 CSV-only; remove them, or set `format = "csv"` if the file is CSV. A `delimiter` must be one
 ASCII character.
+
+**`source 'x' holds files of more than one compression, such as <a> (none) and <b> (gzip); set compression = "none", "gzip", "bzip2", "xz" or "zstd" to read one kind`.** A folder
+mixes plain and compressed files (or two codecs). Set `compression` on the source to read one
+kind, or move the other files out.
+
+**`source 'x': the name of a compressed file does not say its format; set format = "csv" or "json"`.**
+The name ends in `.gz`, `.bz2`, `.xz` or `.zst` (or `compression` is set) but the part before
+it is not a known format, as in `orders.gz`. Add `format = "csv"` or `format = "json"`.
 
 **`cycle detected: a -> b -> a`.** Two or more models read each other. Break the loop,
 usually by moving the shared logic into a new model that both read.

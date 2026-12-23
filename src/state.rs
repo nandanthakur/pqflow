@@ -3,7 +3,7 @@
 //! `output_dir`, or an object at the root of a remote one; modification time
 //! and size (and the ETag, for an object) are the change signals.
 
-use crate::config::{Config, SourceFormat};
+use crate::config::{Compression, Config, Source, SourceFormat};
 use crate::dag::{Dag, Model};
 use crate::location::{Location, Scheme};
 use crate::runner::model_output;
@@ -51,6 +51,9 @@ struct SourceInput {
     /// Absent in state written before M27, which only read Parquet.
     #[serde(default)]
     format: SourceFormat,
+    /// The configured compression, absent for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    compression: Option<Compression>,
     files: Files,
 }
 
@@ -470,11 +473,16 @@ pub async fn measure(
         let text = &source.path;
         let location =
             Location::parse(project, text).with_context(|| format!("source '{name}'"))?;
+        let Some(compression) = configured_compression(ctx, source, &location).await else {
+            inputs.remote = true;
+            continue;
+        };
         match stamps_of(ctx, &location).await {
             Some(files) => {
                 let input = SourceInput {
                     path: text.clone(),
                     format: source.format,
+                    compression: Some(compression).filter(|c| *c != Compression::None),
                     files,
                 };
                 inputs.sources.insert(name.to_string(), input);
@@ -491,6 +499,21 @@ pub async fn measure(
         }
     }
     Ok(inputs)
+}
+
+/// What the source is configured to read with. A name's guess needs to know
+/// whether the path is a single file; `None` when that can't be told, which
+/// must never read as "uncompressed".
+async fn configured_compression(
+    ctx: &SessionContext,
+    source: &Source,
+    location: &Location,
+) -> Option<Compression> {
+    if source.compression.is_some() || Compression::guess(&source.path) == Compression::None {
+        return Some(source.configured(false));
+    }
+    let single_file = location.is_file(ctx).await.ok()?;
+    Some(source.configured(single_file))
 }
 
 /// The stamp of every file under `location`; `None` when a remote listing
@@ -586,6 +609,7 @@ mod tests {
                 SourceInput {
                     path: path.to_string(),
                     format: SourceFormat::Parquet,
+                    compression: None,
                     files: Map::from([("data/orders.parquet".to_string(), stamp)]),
                 },
             )]),
