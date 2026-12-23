@@ -208,6 +208,8 @@ pub enum FreshnessStatus {
     Stale(Duration),
     Missing(String),
     NoFiles(String),
+    /// A web source whose response has no `Last-Modified`.
+    NoDate(String),
 }
 
 #[derive(Debug)]
@@ -230,6 +232,7 @@ impl FreshnessOutcome {
             }
             FreshnessStatus::Missing(loc) => format!("missing at {loc}"),
             FreshnessStatus::NoFiles(loc) => format!("no files at {loc}"),
+            FreshnessStatus::NoDate(loc) => format!("server gave no date at {loc}"),
         }
     }
 }
@@ -258,6 +261,7 @@ pub async fn run_freshness(
             FreshnessStatus::Missing(loc.to_string())
         } else {
             match loc.newest_modified(&ctx).await.with_context(label)? {
+                None if loc.is_web() => FreshnessStatus::NoDate(loc.to_string()),
                 None => FreshnessStatus::NoFiles(loc.to_string()),
                 Some(newest) => {
                     // A time in the future (clock skew) counts as age zero.

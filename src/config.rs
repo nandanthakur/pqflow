@@ -1,5 +1,6 @@
 use crate::expand::expand;
 use anyhow::{bail, Context, Result};
+use datafusion::datasource::file_format::file_compression_type::FileCompressionType;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -63,6 +64,108 @@ pub struct Source {
     pub has_header: bool,
     /// CSV only: one ASCII byte.
     pub delimiter: u8,
+    /// CSV and JSON only: as written in `compression`. Unset, a single file's
+    /// compression is guessed from its name (`Source::configured`).
+    pub compression: Option<Compression>,
+    /// Set for a database source, whose `path` is then the local connection file.
+    pub database: Option<Database>,
+}
+
+/// The table a database source reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Database {
+    /// An identifier, optionally prefixed with `schema.`.
+    pub table: String,
+}
+
+impl Source {
+    /// The compression the source is set to read: the `compression` key, else
+    /// the guess from a single file's name. A folder is never guessed.
+    pub fn configured(&self, single_file: bool) -> Compression {
+        match self.compression {
+            Some(compression) => compression,
+            None if single_file => Compression::guess(&self.path),
+            None => Compression::None,
+        }
+    }
+}
+
+/// How a CSV or JSON source's files are compressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Compression {
+    None,
+    Gzip,
+    Bzip2,
+    Xz,
+    Zstd,
+}
+
+impl Compression {
+    pub const ALL: [Self; 5] = [Self::None, Self::Gzip, Self::Bzip2, Self::Xz, Self::Zstd];
+
+    const NAMES: &'static str = "none, gzip, bzip2, xz or zstd";
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "none" => Self::None,
+            "gzip" => Self::Gzip,
+            "bzip2" => Self::Bzip2,
+            "xz" => Self::Xz,
+            "zstd" => Self::Zstd,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Gzip => "gzip",
+            Self::Bzip2 => "bzip2",
+            Self::Xz => "xz",
+            Self::Zstd => "zstd",
+        }
+    }
+
+    /// The file name extension, with its dot; empty for none.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Gzip => ".gz",
+            Self::Bzip2 => ".bz2",
+            Self::Xz => ".xz",
+            Self::Zstd => ".zst",
+        }
+    }
+
+    pub fn to_file_compression(self) -> FileCompressionType {
+        match self {
+            Self::None => FileCompressionType::UNCOMPRESSED,
+            Self::Gzip => FileCompressionType::GZIP,
+            Self::Bzip2 => FileCompressionType::BZIP2,
+            Self::Xz => FileCompressionType::XZ,
+            Self::Zstd => FileCompressionType::ZSTD,
+        }
+    }
+
+    /// The compression a file name's last extension names, case-insensitively.
+    /// A path ending in `/` is a folder and names none.
+    pub fn guess(path: &str) -> Self {
+        if path.ends_with('/') {
+            return Self::None;
+        }
+        let last = path.rsplit('/').next().unwrap_or("");
+        let Some((_, ext)) = last.rsplit_once('.') else {
+            return Self::None;
+        };
+        match ext.to_ascii_lowercase().as_str() {
+            "gz" => Self::Gzip,
+            "bz2" => Self::Bzip2,
+            "xz" => Self::Xz,
+            "zst" => Self::Zstd,
+            _ => Self::None,
+        }
+    }
 }
 
 /// Every `[sources]` entry. Derefs to the file sources, so code that reads
@@ -205,16 +308,24 @@ impl SourceFormat {
 
     /// The format a path's last component names, Parquet when it names none.
     pub fn guess(path: &str) -> Self {
+        Self::named(path).unwrap_or(Self::Parquet)
+    }
+
+    /// The format named by the extension before any compression extension.
+    pub fn named(path: &str) -> Option<Self> {
         let last = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-        let Some((_, ext)) = last.rsplit_once('.') else {
-            return Self::Parquet;
+        let last = match Compression::guess(path) {
+            Compression::None => last,
+            compression => &last[..last.len() - compression.extension().len()],
         };
-        match ext.to_ascii_lowercase().as_str() {
+        let (_, ext) = last.rsplit_once('.')?;
+        Some(match ext.to_ascii_lowercase().as_str() {
             "csv" => Self::Csv,
             "json" | "ndjson" | "jsonl" => Self::Json,
             "arrow" | "ipc" => Self::Arrow,
-            _ => Self::Parquet,
-        }
+            "parquet" => Self::Parquet,
+            _ => return None,
+        })
     }
 }
 
@@ -339,23 +450,32 @@ enum Parsed {
     Sheet(SheetSource),
 }
 
+/// A source table with a `type` key: a database table or a Google Sheet.
+fn parse_typed_source(
+    name: &str,
+    kind: &toml::Value,
+    table: &toml::Table,
+) -> Result<Parsed, String> {
+    match kind {
+        toml::Value::String(t) if t == "sqlite" => {
+            parse_database_source(name, table).map(Parsed::File)
+        }
+        toml::Value::String(t) if t == "google_sheet" => {
+            parse_sheet_source(name, table).map(Parsed::Sheet)
+        }
+        toml::Value::String(t) => Err(format!(
+            "source '{name}': type \"{t}\" is not supported; the supported types are \"sqlite\" \
+             and \"google_sheet\""
+        )),
+        other => Err(format!(
+            "source '{name}': type must be a string (\"sqlite\" or \"google_sheet\"), got {}",
+            other.type_str()
+        )),
+    }
+}
+
 fn parse_sheet_source(name: &str, table: &toml::Table) -> Result<SheetSource, String> {
     let err = |msg: String| format!("source '{name}': {msg}");
-    match table.get("type") {
-        Some(toml::Value::String(kind)) if kind == "google_sheet" => {}
-        Some(toml::Value::String(kind)) => {
-            return Err(err(format!(
-                "type \"{kind}\" is not supported; the only type is \"google_sheet\""
-            )))
-        }
-        Some(other) => {
-            return Err(err(format!(
-                "type must be a string (\"google_sheet\"), got {}",
-                other.type_str()
-            )))
-        }
-        None => unreachable!("the caller found a type key"),
-    }
     for key in table.keys() {
         match key.as_str() {
             "type" | "url" | "sheet" => {}
@@ -398,20 +518,20 @@ fn parse_sheet_source(name: &str, table: &toml::Table) -> Result<SheetSource, St
 
 fn parse_source(name: &str, value: toml::Value) -> Result<Parsed, String> {
     let err = |msg: String| format!("source '{name}': {msg}");
+    let check_web = |path: &str| -> Result<(), String> {
+        if crate::web::is_web(path) {
+            crate::web::validate(path).map_err(|e| format!("source '{name}': the source {e}"))?;
+        }
+        Ok(())
+    };
     let table = match value {
-        toml::Value::String(path) => {
-            return Ok(Parsed::File(Source {
-                format: SourceFormat::guess(&path),
-                path,
-                freshness: None,
-                has_header: true,
-                delimiter: b',',
-            }))
+        toml::Value::String(path) => toml::Table::from_iter([("path".to_string(), path.into())]),
+        toml::Value::Table(table) => {
+            if let Some(kind) = table.get("type") {
+                return parse_typed_source(name, kind, &table);
+            }
+            table
         }
-        toml::Value::Table(table) if table.contains_key("type") => {
-            return parse_sheet_source(name, &table).map(Parsed::Sheet)
-        }
-        toml::Value::Table(table) => table,
         other => {
             return Err(err(format!(
                 "expected a path or a table, got {}",
@@ -419,11 +539,27 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Parsed, String> {
             )))
         }
     };
-    const KEYS: [&str; 5] = ["path", "freshness", "format", "has_header", "delimiter"];
+    const KEYS: [&str; 9] = [
+        "path",
+        "freshness",
+        "format",
+        "has_header",
+        "delimiter",
+        "compression",
+        "type",
+        "connection",
+        "table",
+    ];
     if let Some(key) = table.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(err(format!(
-            "unknown key \"{key}\"; expected path, freshness, format, has_header or delimiter"
+            "unknown key \"{key}\"; expected path, freshness, format, compression, has_header, \
+             delimiter, type, connection or table"
         )));
+    }
+    if table.contains_key("connection") || table.contains_key("table") {
+        return Err(err(
+            "connection and table need type = \"sqlite\"; a file source needs a path".into(),
+        ));
     }
     let path = match table.get("path") {
         Some(toml::Value::String(path)) => path.clone(),
@@ -435,6 +571,7 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Parsed, String> {
         }
         None => return Err(err("a source table needs a path".into())),
     };
+    check_web(&path)?;
     let freshness = match table.get("freshness") {
         None => None,
         Some(toml::Value::String(text)) => Some(Freshness::parse(text).ok_or_else(|| {
@@ -450,7 +587,29 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Parsed, String> {
             )))
         }
     };
+    let compression = match table.get("compression") {
+        None => None,
+        Some(toml::Value::String(text)) => Some(Compression::parse(text).ok_or_else(|| {
+            err(format!(
+                "compression \"{text}\" is not supported; use {}",
+                Compression::NAMES
+            ))
+        })?),
+        Some(other) => {
+            return Err(err(format!(
+                "compression must be a string ({}), got {}",
+                Compression::NAMES,
+                other.type_str()
+            )))
+        }
+    };
+    let compressed = compression.unwrap_or_else(|| Compression::guess(&path)) != Compression::None;
     let format = match table.get("format") {
+        None if compressed => SourceFormat::named(&path).ok_or_else(|| {
+            err("the name of a compressed file does not say its format; \
+                 set format = \"csv\" or \"json\""
+                .into())
+        })?,
         None => SourceFormat::guess(&path),
         Some(toml::Value::String(text)) => SourceFormat::parse(text).ok_or_else(|| {
             err(format!(
@@ -466,6 +625,14 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Parsed, String> {
             )))
         }
     };
+    if (compression.is_some() || compressed)
+        && !matches!(format, SourceFormat::Csv | SourceFormat::Json)
+    {
+        return Err(err(format!(
+            "compression only applies to csv and json sources, but this one is {}",
+            format.name()
+        )));
+    }
     for key in ["has_header", "delimiter"] {
         if table.contains_key(key) && format != SourceFormat::Csv {
             return Err(err(format!(
@@ -505,7 +672,68 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Parsed, String> {
         format,
         has_header,
         delimiter,
+        database: None,
+        compression,
     }))
+}
+
+/// A table of a local SQLite file: `{ type = "sqlite", connection, table }`.
+fn parse_database_source(name: &str, table: &toml::Table) -> Result<Source, String> {
+    let err = |msg: String| format!("source '{name}': {msg}");
+    for key in [
+        "path",
+        "format",
+        "compression",
+        "has_header",
+        "delimiter",
+        "freshness",
+    ] {
+        if table.contains_key(key) {
+            return Err(err(format!(
+                "{key} does not apply to a sqlite source; it takes only type, connection and table"
+            )));
+        }
+    }
+    let text = |key: &str| match table.get(key) {
+        Some(toml::Value::String(text)) => Ok(text.clone()),
+        Some(other) => Err(err(format!(
+            "{key} must be a string, got {}",
+            other.type_str()
+        ))),
+        None => Err(err(format!("a sqlite source needs a {key}"))),
+    };
+    let connection = text("connection")?;
+    let table_name = text("table")?;
+    if !is_table_name(&table_name) {
+        return Err(err(format!(
+            "table \"{table_name}\" must be an identifier (letters, digits and _, not starting \
+             with a digit), optionally prefixed with one schema name and a dot"
+        )));
+    }
+    if connection.contains("://") {
+        return Err(err("connection must be a local file path, not a URL".into()));
+    }
+    Ok(Source {
+        path: connection,
+        freshness: None,
+        format: SourceFormat::Parquet,
+        has_header: true,
+        delimiter: b',',
+        compression: None,
+        database: Some(Database { table: table_name }),
+    })
+}
+
+fn is_table_name(text: &str) -> bool {
+    let identifier = |part: &str| {
+        part.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let mut parts = text.split('.');
+    let (first, second, rest) = (parts.next(), parts.next(), parts.next());
+    rest.is_none() && first.is_some_and(identifier) && second.is_none_or(identifier)
 }
 
 fn sources<'de, D: Deserializer<'de>>(d: D) -> Result<Sources, D::Error> {
@@ -817,6 +1045,9 @@ impl Config {
         let cfg: Self = toml::from_str(&expanded)
             .map_err(|e| anyhow::anyhow!("{}", e.message()))
             .with_context(|| format!("parsing {}", path.display()))?;
+        crate::web::refuse_output_dir(&cfg.output_dir)
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("parsing {}", path.display()))?;
         if cfg.has_legacy_order() {
             eprintln!(
                 "warning: {}: [models].order is ignored; run order is now inferred from each \
@@ -874,6 +1105,10 @@ fn expand_table(
                     if let Some(url) = source.get_mut("url") {
                         let label = format!("source '{name}' url");
                         expand_value(url, &label, true, lookup)?;
+                    }
+                    if let Some(connection) = source.get_mut("connection") {
+                        let label = format!("source '{name}' connection");
+                        expand_value(connection, &label, true, lookup)?;
                     }
                 }
                 other => expand_value(other, &label, true, lookup)?,

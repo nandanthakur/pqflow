@@ -1,4 +1,4 @@
-use crate::config::Source;
+use crate::config::{Compression, Source};
 use crate::location::list_meta;
 use datafusion::arrow::datatypes::{DataType, SchemaRef};
 use datafusion::common::{plan_err, Column, ScalarValue};
@@ -28,8 +28,9 @@ pub(crate) async fn register_by_name(
     name: &str,
     source: &Source,
     url: &str,
+    compression: Compression,
 ) -> Result<bool> {
-    let files = read_files(ctx, source, url).await?;
+    let files = read_files(ctx, source, url, compression).await?;
     if files.len() < 2 {
         return Ok(false);
     }
@@ -53,6 +54,7 @@ pub(crate) async fn register_by_name(
         let options = CsvReadOptions::new()
             .has_header(true)
             .delimiter(source.delimiter)
+            .file_compression_type(compression.to_file_compression())
             .file_extension("")
             .schema(&file.schema);
         let exprs = union
@@ -76,22 +78,29 @@ pub(crate) async fn register_by_name(
     Ok(true)
 }
 
-/// The folder's non-empty `.csv` files in path order, each with the schema of
-/// its own header and rows.
-async fn read_files(ctx: &SessionContext, source: &Source, url: &str) -> Result<Vec<CsvFile>> {
+/// The folder's non-empty `.csv` (or `.csv.<compression>`) files in path order, each with the
+/// schema of its own header and rows.
+async fn read_files(
+    ctx: &SessionContext,
+    source: &Source,
+    url: &str,
+    compression: Compression,
+) -> Result<Vec<CsvFile>> {
     let table_url = ListingTableUrl::parse(url)?;
     let store = ctx.runtime_env().object_store(&table_url)?;
     let state = ctx.state();
     let mut metas = list_meta(&store, table_url.prefix())
         .await
         .map_err(|e| DataFusionError::External(e.into()))?;
-    metas.retain(|meta| meta.location.as_ref().ends_with(".csv"));
+    let suffix = format!(".csv{}", compression.extension());
+    metas.retain(|meta| meta.location.as_ref().ends_with(&suffix));
     // Empty files have no header to read.
     metas.retain(|meta| meta.size > 0);
     metas.sort_by(|a, b| a.location.as_ref().cmp(b.location.as_ref()));
     let format = CsvFormat::default()
         .with_has_header(source.has_header)
-        .with_delimiter(source.delimiter);
+        .with_delimiter(source.delimiter)
+        .with_file_compression_type(compression.to_file_compression());
     let store_url = table_url.object_store();
     let mut files = Vec::with_capacity(metas.len());
     for meta in metas {

@@ -141,7 +141,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Sorted outputs](#sorted-outputs-sort_by) | `sort_by` sorts every write |
 | [Parquet write options](#parquet-write-options) | compression, row-group size, bloom filters, statistics |
 | [Exact money](#exact-money) | `DECIMAL` amounts |
-| [Sources and formats](#sources-and-formats) | Parquet, CSV, JSON and Arrow sources, and [Google Sheets](#google-sheets) |
+| [Sources and formats](#sources-and-formats) | Parquet, CSV, JSON and Arrow sources, local, remote or over HTTPS; CSV and JSON may be compressed; SQLite tables; [Google Sheets](#google-sheets) |
 | [Object storage](#object-storage) | `s3://`, `gs://` and `az://` sources and outputs |
 
 ### Run part of the graph
@@ -974,6 +974,89 @@ sources work the same way. Freshness, `pqflow catalog` (which shows each source'
 watch mode and the output guard treat every format like Parquet. Changing a source's `format`
 rebuilds the models that read it. Outputs are always Parquet.
 
+**Web sources.** A source can be one file at an `https://` address, in any format:
+
+```toml
+[sources]
+orders = "https://data.example.com/exports/orders.parquet"
+rates = { path = "https://data.example.com/rates", format = "csv", freshness = "24h" }
+```
+
+Each web source is **one file**: no folders, no query string or fragment, and no user name or
+password in the URL (all refused when the project loads, naming the source; a URL with
+credentials is never printed). `http://` is accepted only for `localhost` and `127.0.0.1`.
+Web sources are read-only (`output_dir` can't be a web address), and pqflow sends no
+credentials or headers. The server must answer `HEAD` and ranged `GET` requests (`Range`
+with a `206` response). A model that reads a web source is **never skipped**, because there
+is no listing to compare. `freshness` uses the server's `Last-Modified` header; a server
+that sends none fails the check with `server gave no date`. `pqflow test --unit` never
+contacts a web source: its column types come from the TOML values, as for a source with no
+files. `pqflow catalog` and `pqflow query` read it over the network. Excel files aren't
+supported yet.
+
+#### SQLite
+A source can be one table of a local SQLite file. This needs a build with the `sqlite` feature
+(`cargo build --features sqlite`); the default build has no SQLite, and a `run`, `query`,
+`compile` or `metric` on a project with a SQLite source fails there, naming the source and this
+command. `dag`, `test --unit` with `given` rows and `catalog` still work.
+
+```toml
+[sources]
+shop = { type = "sqlite", connection = "data/shop.db", table = "orders" }
+```
+
+- `connection` is a local path (`${NAME}` and `${NAME:-default}` expand; a relative path is
+  relative to the project; a URL is an error). `table` is an identifier, optionally `schema.table`.
+  `type` can't be combined with `path`, `format`, `compression`, `has_header`, `delimiter` or `freshness`.
+- The file is only read: it must exist (pqflow never creates it), and pqflow doesn't switch it to
+  WAL mode. A database that is already in WAL mode may still get `-wal` and `-shm` files while read.
+- A model that reads a SQLite source (directly or through a view) is rebuilt on every `run`
+  and never skipped. `--watch` doesn't watch it.
+- Types come from the declared column types (SQLite's affinity rules), not from the data: a
+  type containing `INT` is `Int64`; `CHAR`, `CLOB` or `TEXT` is text; `BLOB` is binary; `REAL`,
+  `FLOA` or `DOUB` is `Float64`; `DATE` or `TIME` is text; `BOOL` is `Int64`; anything else
+  (`DECIMAL`, `NUMERIC`) is `Float64`. Cast in the model to get other types
+  (`CAST(amount AS DECIMAL(10, 2))`, `CAST(placed AS TIMESTAMP)`). A column with no declared
+  type fails the run, naming the source and the column. An empty table works, and a NULL in the
+  first row is read as NULL. A value that doesn't fit its declared type (text in an `INTEGER`
+  column) fails the model and keeps its previous output; so does a `DATE` or `TIMESTAMP` column
+  that holds integers (Unix times), with a message like `Invalid column type Integer at index: 1,
+  name: placed`. Errors found while reading rows come from the SQLite library, so they name the
+  column and the model but not the source.
+- Filters run in pqflow, not in SQLite: only the columns a model uses are selected, and every
+  `WHERE` is evaluated by DataFusion, because SQLite's casts, date handling and case-insensitive
+  `LIKE` would return other rows. A filter therefore reads the whole table.
+- Errors that pqflow raises while opening the table, `catalog`, the state file and plans never
+  show the connection path, only the source name. The catalog entry has `"type": "sqlite"` and the `table`, and no `location`.
+- A SQLite file inside `output_dir`, or inside a model's output, fails the run before anything is written.
+
+#### Compressed CSV and JSON
+CSV and JSON sources can be gzip, bzip2, xz or zstd files, local or remote. A single file's
+compression comes from the last part of its name, ignoring case (`.gz`, `.bz2`, `.xz`,
+`.zst`), and its format from the part before it: `orders.csv.gz` is gzip CSV and
+`events.ndjson.zst` is zstd JSON. The `compression` key (`none`, `gzip`, `bzip2`, `xz` or
+`zstd`) overrides the name:
+
+```toml
+[sources]
+orders = "data/orders.csv.gz"
+legacy = { path = "data/orders.dat", format = "csv", compression = "gzip" }
+```
+
+A compressed name whose remaining part names no format, such as a bare `orders.gz` or
+`orders.dat` with `compression = "gzip"`, fails at load until you set `format`.
+`compression` on a Parquet or Arrow source (including `x.parquet.gz`) fails at load. This
+`compression` is how a source is read; it is not the Parquet write option of the same name.
+
+A folder's compression is never guessed from its name. It reads the files ending in `.csv` or
+`.json` plus the compression's extension (`.csv.gz`, `.json.zst`, ...), case-sensitively, and
+all of them must be of one kind. A folder that holds several kinds (`orders.csv` and
+`orders.csv.gz`) fails when it is read, naming a file of each kind; set `compression` to read
+one kind and ignore the rest. Folder matching still covers `.json` only, not `.ndjson` or
+`.jsonl`. `has_header`, `delimiter` and the by-name column matching work on compressed CSV.
+Freshness reads the newest file under the path. `pqflow catalog` shows each source's
+`compression`. Changing a source's `compression` rebuilds the models that read it.
+
 ### Google Sheets
 A source can be one tab of a Google Sheet, read through the Sheets API with a service account.
 It is read-only, and needs a build with the `google-sheets` Cargo feature (the release image has
@@ -1331,7 +1414,12 @@ built, usually because a required variable is missing, such as `AWS_REGION`,
 pqflow.toml is never read for credentials.
 
 **`unsupported location '...': use a local path or one of s3://bucket/key, ...`.** The
-URL scheme isn't `s3`, `gs` or `az`. `abfss://` and `https://` forms aren't supported.
+URL scheme isn't `s3`, `gs`, `az`, `https` or (for `localhost`) `http`. `abfss://` isn't
+supported.
+
+**`freshness` fails with `server gave no date at https://...`.** The server's response has no
+`Last-Modified` header, so pqflow can't tell how old the file is. Remove `freshness` from
+that source, or have the server send the header.
 
 **A directory source returns no rows.** A directory reads only files ending in its format's
 extension (`.parquet`, `.csv`, `.json` or `.arrow`). Rename the files, or point the source at
@@ -1348,6 +1436,14 @@ the file has no header line (set `has_header = false` to say so), or the header 
 **`source 'x': has_header only applies to csv sources`** (or `delimiter ...`). These keys are
 CSV-only; remove them, or set `format = "csv"` if the file is CSV. A `delimiter` must be one
 ASCII character.
+
+**`registering source 'x'`, caused by `Error during planning: source 'x' holds files of more than one compression, such as <folder>/a.csv (none) and <folder>/b.csv.gz (gzip); set compression = "none", "gzip", "bzip2", "xz" or "zstd" to read one kind`.** A folder
+mixes plain and compressed files (or two codecs). Set `compression` on the source to read one
+kind, or move the other files out.
+
+**`source 'x': the name of a compressed file does not say its format; set format = "csv" or "json"`.**
+The name ends in `.gz`, `.bz2`, `.xz` or `.zst` (or `compression` is set) but the part before
+it is not a known format, as in `orders.gz`. Add `format = "csv"` or `format = "json"`.
 
 **`cycle detected: a -> b -> a`.** Two or more models read each other. Break the loop,
 usually by moving the shared logic into a new model that both read.

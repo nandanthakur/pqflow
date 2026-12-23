@@ -109,9 +109,17 @@ async fn schemas(project: &Path, cfg: &Config, dag: &Dag) -> Result<HashMap<Stri
     let ctx = base_context(project, cfg)?;
     let mut known = HashMap::new();
     for (name, source) in cfg.sources.iter() {
+        if source.database.is_some() {
+            known.insert(name.clone(), Known::Nothing);
+            continue;
+        }
         let loc =
             Location::parse(project, &source.path).with_context(|| format!("source '{name}'"))?;
         let found = async {
+            // Never read over the network: types come from the TOML values.
+            if loc.is_web() {
+                return Ok(None);
+            }
             if !loc.exists(&ctx).await? || loc.newest_modified(&ctx).await?.is_none() {
                 return Ok(None);
             }
