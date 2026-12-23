@@ -233,6 +233,10 @@ number above zero and `MB` or `GB` (1024-based), such as `"512MB"` or `"2 GB"`.
 Watch mode never skips a model, but it records what it builds in `.pqflow-state.toml`,
 so a later `pqflow run` can skip them.
 
+Each rebuild takes the [run lock](#output-safety) and releases it afterwards, so an idle
+watch holds none. If another command holds it, the rebuild fails with the lock error and
+the same changes run again at the next poll.
+
 A failing run prints its error and keeps watching, so you can fix the SQL and save
 again. Remote sources aren't watched. `--watch` works with `--jobs`, but not with
 `--select`, `--full`, `--full-refresh`, `--explain` or `--analyze`.
@@ -805,6 +809,14 @@ path, overlaps a source (the same path, or one inside the other, local or remote
 and symlinks are resolved). It checks paths only, before anything is written or removed,
 so a mistyped `output_dir` can't delete your raw data.
 
+`run`, `compact` and `rollback` on a local `output_dir` first take an exclusive OS lock on
+`<output_dir>/.pqflow.lock` (`File::try_lock`). If another command holds it they fail at
+once, naming the directory, with nothing changed; they never wait. The file stays on disk
+and is never read, and the lock goes away when the command ends or is killed, so there is
+nothing stale to clean up. `query`, `test`, `metric`, `dag`, `catalog` and `compile` take no
+lock. A remote `output_dir` is not locked. On a filesystem without lock support pqflow warns
+once and runs unlocked, and a network filesystem may not enforce the lock between machines.
+
 ### Snapshots and rollback
 `keep_snapshots = 3` at the top of `pqflow.toml` keeps the last 3 outputs a model
 replaced. A model can set its own with `keep_snapshots` in `[models.<name>]` or a
@@ -1170,8 +1182,10 @@ exits non-zero. Examples, each overriding the image entrypoint to run both comma
 
 Plan for these:
 
-- **Never let two runs overlap.** pqflow takes no lock, and `compact` must not run next
-  to `run`. Use `concurrencyPolicy: Forbid` on a CronJob, or a schedule longer than a run.
+- **Never let two runs overlap.** A local `output_dir` is locked on one machine
+  (`.pqflow.lock`), so a second `run`, `compact` or `rollback` fails at once; a remote
+  `output_dir` has no lock. Keep `concurrencyPolicy: Forbid` on a CronJob, or a schedule
+  longer than a run.
 - **A remote (`s3://`, `gs://`, `az://`) `output_dir` keeps no run state**, so every model rebuilds on every run, and
   snapshots and rollback are unavailable. Use incremental models, `lookback` or `refresh`
   to keep runs cheap, and the bucket's object versioning to recover old outputs.
