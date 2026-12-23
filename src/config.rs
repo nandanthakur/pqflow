@@ -1,5 +1,6 @@
 use crate::expand::expand;
 use anyhow::{bail, Context, Result};
+use datafusion::datasource::file_format::file_compression_type::FileCompressionType;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -61,6 +62,99 @@ pub struct Source {
     pub has_header: bool,
     /// CSV only: one ASCII byte.
     pub delimiter: u8,
+    /// CSV and JSON only: as written in `compression`. Unset, a single file's
+    /// compression is guessed from its name (`Source::configured`).
+    pub compression: Option<Compression>,
+}
+
+impl Source {
+    /// The compression the source is set to read: the `compression` key, else
+    /// the guess from a single file's name. A folder is never guessed.
+    pub fn configured(&self, single_file: bool) -> Compression {
+        match self.compression {
+            Some(compression) => compression,
+            None if single_file => Compression::guess(&self.path),
+            None => Compression::None,
+        }
+    }
+}
+
+/// How a CSV or JSON source's files are compressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Compression {
+    None,
+    Gzip,
+    Bzip2,
+    Xz,
+    Zstd,
+}
+
+impl Compression {
+    pub const ALL: [Self; 5] = [Self::None, Self::Gzip, Self::Bzip2, Self::Xz, Self::Zstd];
+
+    const NAMES: &'static str = "none, gzip, bzip2, xz or zstd";
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "none" => Self::None,
+            "gzip" => Self::Gzip,
+            "bzip2" => Self::Bzip2,
+            "xz" => Self::Xz,
+            "zstd" => Self::Zstd,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Gzip => "gzip",
+            Self::Bzip2 => "bzip2",
+            Self::Xz => "xz",
+            Self::Zstd => "zstd",
+        }
+    }
+
+    /// The file name extension, with its dot; empty for none.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Gzip => ".gz",
+            Self::Bzip2 => ".bz2",
+            Self::Xz => ".xz",
+            Self::Zstd => ".zst",
+        }
+    }
+
+    pub fn to_file_compression(self) -> FileCompressionType {
+        match self {
+            Self::None => FileCompressionType::UNCOMPRESSED,
+            Self::Gzip => FileCompressionType::GZIP,
+            Self::Bzip2 => FileCompressionType::BZIP2,
+            Self::Xz => FileCompressionType::XZ,
+            Self::Zstd => FileCompressionType::ZSTD,
+        }
+    }
+
+    /// The compression a file name's last extension names, case-insensitively.
+    /// A path ending in `/` is a folder and names none.
+    pub fn guess(path: &str) -> Self {
+        if path.ends_with('/') {
+            return Self::None;
+        }
+        let last = path.rsplit('/').next().unwrap_or("");
+        let Some((_, ext)) = last.rsplit_once('.') else {
+            return Self::None;
+        };
+        match ext.to_ascii_lowercase().as_str() {
+            "gz" => Self::Gzip,
+            "bz2" => Self::Bzip2,
+            "xz" => Self::Xz,
+            "zst" => Self::Zstd,
+            _ => Self::None,
+        }
+    }
 }
 
 /// How a source's files are read.
@@ -98,16 +192,24 @@ impl SourceFormat {
 
     /// The format a path's last component names, Parquet when it names none.
     pub fn guess(path: &str) -> Self {
+        Self::named(path).unwrap_or(Self::Parquet)
+    }
+
+    /// The format named by the extension before any compression extension.
+    pub fn named(path: &str) -> Option<Self> {
         let last = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-        let Some((_, ext)) = last.rsplit_once('.') else {
-            return Self::Parquet;
+        let last = match Compression::guess(path) {
+            Compression::None => last,
+            compression => &last[..last.len() - compression.extension().len()],
         };
-        match ext.to_ascii_lowercase().as_str() {
+        let (_, ext) = last.rsplit_once('.')?;
+        Some(match ext.to_ascii_lowercase().as_str() {
             "csv" => Self::Csv,
             "json" | "ndjson" | "jsonl" => Self::Json,
             "arrow" | "ipc" => Self::Arrow,
-            _ => Self::Parquet,
-        }
+            "parquet" => Self::Parquet,
+            _ => return None,
+        })
     }
 }
 
@@ -229,15 +331,7 @@ fn memory_limit<'de, D: Deserializer<'de>>(d: D) -> Result<Option<MemoryLimit>, 
 fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
     let err = |msg: String| format!("source '{name}': {msg}");
     let table = match value {
-        toml::Value::String(path) => {
-            return Ok(Source {
-                format: SourceFormat::guess(&path),
-                path,
-                freshness: None,
-                has_header: true,
-                delimiter: b',',
-            })
-        }
+        toml::Value::String(path) => toml::Table::from_iter([("path".to_string(), path.into())]),
         toml::Value::Table(table) => table,
         other => {
             return Err(err(format!(
@@ -246,10 +340,18 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
             )))
         }
     };
-    const KEYS: [&str; 5] = ["path", "freshness", "format", "has_header", "delimiter"];
+    const KEYS: [&str; 6] = [
+        "path",
+        "freshness",
+        "format",
+        "has_header",
+        "delimiter",
+        "compression",
+    ];
     if let Some(key) = table.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(err(format!(
-            "unknown key \"{key}\"; expected path, freshness, format, has_header or delimiter"
+            "unknown key \"{key}\"; expected path, freshness, format, compression, \
+             has_header or delimiter"
         )));
     }
     let path = match table.get("path") {
@@ -277,7 +379,29 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
             )))
         }
     };
+    let compression = match table.get("compression") {
+        None => None,
+        Some(toml::Value::String(text)) => Some(Compression::parse(text).ok_or_else(|| {
+            err(format!(
+                "compression \"{text}\" is not supported; use {}",
+                Compression::NAMES
+            ))
+        })?),
+        Some(other) => {
+            return Err(err(format!(
+                "compression must be a string ({}), got {}",
+                Compression::NAMES,
+                other.type_str()
+            )))
+        }
+    };
+    let compressed = compression.unwrap_or_else(|| Compression::guess(&path)) != Compression::None;
     let format = match table.get("format") {
+        None if compressed => SourceFormat::named(&path).ok_or_else(|| {
+            err("the name of a compressed file does not say its format; \
+                 set format = \"csv\" or \"json\""
+                .into())
+        })?,
         None => SourceFormat::guess(&path),
         Some(toml::Value::String(text)) => SourceFormat::parse(text).ok_or_else(|| {
             err(format!(
@@ -293,6 +417,14 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
             )))
         }
     };
+    if (compression.is_some() || compressed)
+        && !matches!(format, SourceFormat::Csv | SourceFormat::Json)
+    {
+        return Err(err(format!(
+            "compression only applies to csv and json sources, but this one is {}",
+            format.name()
+        )));
+    }
     for key in ["has_header", "delimiter"] {
         if table.contains_key(key) && format != SourceFormat::Csv {
             return Err(err(format!(
@@ -332,6 +464,7 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
         format,
         has_header,
         delimiter,
+        compression,
     })
 }
 
