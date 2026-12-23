@@ -38,17 +38,50 @@ struct VarEntry {
 #[derive(Serialize)]
 struct SourceEntry {
     name: String,
-    format: Option<&'static str>,
-    /// `"sqlite"` for a database source, left out for a file source.
-    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
-    kind: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    table: Option<String>,
-    location: Option<String>,
-    exists: Option<bool>,
+    #[serde(flatten)]
+    origin: Origin,
     columns: Option<Vec<ColumnEntry>>,
     tests: Vec<TestEntry>,
     reason: Option<String>,
+}
+
+impl SourceEntry {
+    fn set_location(&mut self, url: String) {
+        if let Origin::File { location, .. } = &mut self.origin {
+            *location = Some(url);
+        }
+    }
+
+    fn set_exists(&mut self, found: bool) {
+        if let Origin::File { exists, .. } = &mut self.origin {
+            *exists = Some(found);
+        }
+    }
+
+    fn exists(&self) -> Option<bool> {
+        match &self.origin {
+            Origin::File { exists, .. } => *exists,
+            Origin::Database { .. } => None,
+        }
+    }
+}
+
+/// Where a source reads from. A database source has no `location` or `exists`:
+/// those would show its connection.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Origin {
+    File {
+        format: &'static str,
+        location: Option<String>,
+        exists: Option<bool>,
+    },
+    Database {
+        format: Option<&'static str>,
+        #[serde(rename = "type")]
+        kind: &'static str,
+        table: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -209,11 +242,18 @@ async fn source_entry(
     let source = &cfg.sources[name];
     let mut entry = SourceEntry {
         name: name.to_string(),
-        format: (source.database.is_none()).then(|| source.format.name()),
-        kind: source.database.as_ref().map(|_| "sqlite"),
-        table: source.database.as_ref().map(|d| d.table.clone()),
-        location: None,
-        exists: None,
+        origin: match &source.database {
+            Some(database) => Origin::Database {
+                format: None,
+                kind: "sqlite",
+                table: database.table.clone(),
+            },
+            None => Origin::File {
+                format: source.format.name(),
+                location: None,
+                exists: None,
+            },
+        },
         columns: None,
         tests: tests_for(cfg, name),
         reason: None,
@@ -239,15 +279,15 @@ async fn source_entry(
         }
         return entry;
     }
-    entry.location = Some(loc.url());
+    entry.set_location(loc.url());
     match loc.exists(ctx).await {
-        Ok(exists) => entry.exists = Some(exists),
+        Ok(exists) => entry.set_exists(exists),
         Err(e) => {
             entry.reason = Some(reason(&e));
             return entry;
         }
     }
-    if entry.exists == Some(false) {
+    if entry.exists() == Some(false) {
         return entry;
     }
     let registered = async {

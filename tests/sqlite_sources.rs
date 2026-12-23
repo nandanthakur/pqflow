@@ -210,6 +210,40 @@ fn catalog_lists_the_source_without_the_connection() {
     assert!(!out.contains(MARK), "{out}");
     assert!(out.contains("Decimal128(10, 2)"), "{out}");
     assert!(out.contains("Int64"), "{out}");
+    let json: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&o.stdout)).unwrap();
+    let source = json["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "shop")
+        .unwrap();
+    assert!(
+        source.get("location").is_none() && source.get("exists").is_none(),
+        "{source}"
+    );
+    assert!(source["format"].is_null(), "{source}");
+}
+
+#[test]
+fn a_column_that_is_null_in_the_first_row_is_refused() {
+    let p = project("SELECT id, note FROM shop");
+    sqlite(
+        &p,
+        "CREATE TABLE orders (id INTEGER, note TEXT);
+         INSERT INTO orders VALUES (1, NULL);
+         INSERT INTO orders VALUES (2, 'b');
+         INSERT INTO orders VALUES (3, 'c');",
+    );
+    let o = run(&p);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("source 'shop'") && out.contains("'note'") && out.contains("first row"),
+        "{out}"
+    );
+    assert!(!out.contains(MARK), "{out}");
+    assert!(!p.path().join("out/m.parquet").exists());
 }
 
 #[test]

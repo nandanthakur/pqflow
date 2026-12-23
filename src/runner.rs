@@ -217,7 +217,7 @@ async fn register_database(
     let table = &database.table;
     let fail = |error: String| {
         let error = error.replace(url, name).replace(written, name);
-        DataFusionError::Plan(format!("sqlite table '{table}': {error}"))
+        DataFusionError::Plan(format!("source '{name}' (sqlite table '{table}'): {error}"))
     };
     if !Path::new(url).is_file() {
         return Err(DataFusionError::Plan(format!(
@@ -237,6 +237,21 @@ async fn register_database(
         .table_provider(TableReference::from(table.as_str()))
         .await
         .map_err(|e| fail(e.to_string()))?;
+    // The library types a column from the first row, and a NULL there makes
+    // every later value of the column read as NULL.
+    if let Some(field) = provider
+        .schema()
+        .fields()
+        .iter()
+        .find(|f| f.data_type() == &DataType::Null)
+    {
+        return Err(DataFusionError::Plan(format!(
+            "source '{name}' (sqlite table '{table}'): column '{}' is NULL in the first row, \
+             so its type can't be read and its values would be lost; make the first row \
+             non-NULL there",
+            field.name()
+        )));
+    }
     ctx.register_table(name, provider)?;
     Ok(())
 }
