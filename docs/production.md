@@ -261,6 +261,12 @@ detected at all. S3 only does conditional writes when asked: set `AWS_CONDITIONA
   role (ECS task role, EKS service account), a GKE or Cloud Run service account, or an Azure
   managed identity. pqflow reads credentials only from the `AWS_*`, `GOOGLE_*` and `AZURE_*`
   environment variables.
+- **A Google Sheets key is a secret.** `GOOGLE_APPLICATION_CREDENTIALS` names a service
+  account key file: keep the file in a secret store and mount it into the container (a
+  Kubernetes secret, ECS or Cloud Run secret, a key vault), never in the image, the repository
+  or `pqflow.toml`, which has no key setting for it. pqflow asks only for the read-only
+  `spreadsheets.readonly` scope and sends the token only to Google's Sheets API. Share each
+  sheet with the service account's email address and nobody else, with view access.
 - **Least privilege:** read-only on the source prefixes, read-write only on the `output_dir`
   prefix. The pipeline should not be able to delete raw data even if misconfigured.
 - **Keep sources and outputs in separate prefixes or buckets.** pqflow refuses to start when

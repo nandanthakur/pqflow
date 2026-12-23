@@ -141,7 +141,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Sorted outputs](#sorted-outputs-sort_by) | `sort_by` sorts every write |
 | [Parquet write options](#parquet-write-options) | compression, row-group size, bloom filters, statistics |
 | [Exact money](#exact-money) | `DECIMAL` amounts |
-| [Sources and formats](#sources-and-formats) | Parquet, CSV, JSON and Arrow sources |
+| [Sources and formats](#sources-and-formats) | Parquet, CSV, JSON and Arrow sources, and [Google Sheets](#google-sheets) |
 | [Object storage](#object-storage) | `s3://`, `gs://` and `az://` sources and outputs |
 
 ### Run part of the graph
@@ -252,7 +252,7 @@ watch holds none. If another command holds it, the rebuild fails with the lock e
 the same changes run again at the next poll.
 
 A failing run prints its error and keeps watching, so you can fix the SQL and save
-again. Remote sources aren't watched. `--watch` works with `--jobs`, but not with
+again. Remote sources and Google Sheets aren't watched. `--watch` works with `--jobs`, but not with
 `--select`, `--full`, `--full-refresh`, `--explain` or `--analyze`.
 
 ### Partitioned output
@@ -974,6 +974,77 @@ sources work the same way. Freshness, `pqflow catalog` (which shows each source'
 watch mode and the output guard treat every format like Parquet. Changing a source's `format`
 rebuilds the models that read it. Outputs are always Parquet.
 
+### Google Sheets
+A source can be one tab of a Google Sheet, read through the Sheets API with a service account.
+It is read-only, and needs a build with the `google-sheets` Cargo feature (the release image has
+it; with `cargo`, build with `--features google-sheets`):
+
+```toml
+[sources]
+budget = { type = "google_sheet", url = "https://docs.google.com/spreadsheets/d/<id>/edit#gid=0", sheet = "2026" }
+```
+
+`type` and `url` are required. `url` must be `https://docs.google.com/spreadsheets/d/<id>/...`;
+`${NAME}` works in it like in a path. pqflow reads only the spreadsheet id and the `gid` from
+it (`#gid=N` or `?gid=N`) and never requests the URL itself. The tab is `sheet` (a tab title),
+else the URL's `gid`, else the first tab; an unknown title or `gid` fails and lists the tabs
+there are. `path`, `format`, `has_header`, `delimiter` and `freshness` are load errors: a sheet
+has no file age to check.
+
+**Set up a service account:**
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), create a project (or pick
+   one) and enable the **Google Sheets API** for it.
+2. Create a **service account** in that project (IAM & Admin, Service Accounts).
+3. Open the account's **Keys** tab and add a key of type **JSON**. Keep the file; it is a
+   secret.
+4. **Share the sheet** with the service account's email address (`...@...iam.gserviceaccount.com`),
+   with view access. Nothing else in your Google account is reachable.
+5. Set `GOOGLE_APPLICATION_CREDENTIALS` to the path of the key file:
+   `export GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/sheets-key.json`.
+
+pqflow asks only for the `spreadsheets.readonly` scope, reads the key file's path from
+`GOOGLE_APPLICATION_CREDENTIALS` and nowhere else, and sends the token only to Google's Sheets
+API (`sheets.googleapis.com`). A missing variable, an unreadable key file and an HTTP 403 (the
+sheet is not shared with the account) each fail with a message that names the source and says
+what to do. No error, log, catalog entry or state file holds the token or the key.
+
+**Typing.** The first row is the header, with names kept exactly as written
+(`Unit Price` stays `Unit Price`; quote it in SQL). An empty or repeated header cell fails,
+naming the source and the column's position, and so does a row with more values than the
+header has. Column types come from the values the API returns:
+
+| Values in the column | Type |
+|----------------------|------|
+| only whole numbers | `BIGINT` |
+| whole and decimal numbers | `DOUBLE` |
+| only `TRUE` / `FALSE` | `BOOLEAN` |
+| anything else, or only text | text |
+
+An empty cell (and the cells a short row leaves out) is `NULL` and never changes a column's
+type. A column with no values at all is text; so is every column of a sheet that has a header
+and no rows. Numbers and booleans in a text column become their plain text (`1`, `1.5`, `true`).
+Dates arrive as text, as the sheet shows them; convert them in SQL:
+
+```sql
+SELECT CAST("Lease Expiration" AS DATE) AS expires FROM budget
+```
+
+**What it does and doesn't do.**
+- Each sheet is fetched once per command, however many models, checks or catalog entries read
+  it, and every command that reads sources (`run`, `query`, `test`, `metric`, `catalog`,
+  `compile`) reads every sheet in the project. A 429 or 5xx answer is retried three times.
+- A model that reads a sheet, directly or through other models, is **never skipped** as up to
+  date: pqflow cannot tell that a sheet changed without fetching it. The run state holds no
+  sheet URL or data.
+- `run --watch` does not watch sheets, and `freshness` is not allowed on them.
+- `test --unit` needs no credentials: the `given` rows of a unit test replace the sheet.
+- Without the `google-sheets` feature a project with a sheet source still loads, but a command
+  that has to read it fails naming the source and the feature, and `pqflow catalog` gives that
+  as the source's `reason`.
+- Limits: one tab per source, no A1 ranges or named ranges, no formulas (the API gives each
+  cell's value), no merged cell handling, no writing back.
+
 ### Object storage
 Sources and `output_dir` can be object storage URLs instead of local paths:
 
@@ -1029,6 +1100,8 @@ customers = "data/customers.parquet"
 events    = { path = "data/events.parquet", freshness = "24h" }
 # CSV, JSON and Arrow files work too (see "Sources and formats")
 refunds   = { path = "data/refunds.csv", delimiter = ";", has_header = true }
+# one tab of a Google Sheet (see "Google Sheets"; needs the google-sheets feature)
+budget    = { type = "google_sheet", url = "https://docs.google.com/spreadsheets/d/<id>/edit#gid=0" }
 
 # Optional per-model settings (or put them in a `-- pqflow:` header in the model)
 [models.customer_revenue]
@@ -1044,7 +1117,8 @@ model = "stg_orders"
 ```
 
 A source is a path string or a table with `path` and the optional keys `freshness`, `format`,
-`has_header` and `delimiter`; no other key is allowed. `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
+`has_header` and `delimiter`; no other key is allowed. A table with `type = "google_sheet"` is
+a [Google Sheet](#google-sheets) and takes only `type`, `url` and `sheet`. `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
 `1 day` for one). A bad value fails every command that loads the project.
 
 | Model setting | Values | Default |
@@ -1144,8 +1218,13 @@ production you run it on a schedule from a container image.
 docker build -t pqflow .                                  # release binary + models/ + pqflow.toml
 docker run --rm pqflow                                    # pqflow run
 docker run --rm pqflow test                               # any other pqflow command
-docker build --build-arg FEATURES=substrait -t pqflow .   # with compile --substrait
+docker build --build-arg FEATURES=google-sheets,substrait -t pqflow .   # also compile --substrait
+docker build --build-arg FEATURES= -t pqflow .            # without Google Sheets support
 ```
+
+The image is built with the `google-sheets` feature by default, so it reads
+[Google Sheets sources](#google-sheets). Mount the service account key file as a secret and set
+`GOOGLE_APPLICATION_CREDENTIALS` to its path.
 
 The image runs from `/project` as a non-root user. `models/` and `pqflow.toml` are built
 into it, so each release is one image; tag it with the git commit. For production, point
@@ -1314,7 +1393,13 @@ Delete the old `[models] order = [...]` line.
 
 ```bash
 cargo fmt && cargo clippy -- -D warnings && cargo test
+cargo clippy --all-targets --features google-sheets -- -D warnings && cargo test --features google-sheets
 ```
+
+The second line builds the optional Google Sheets reader and runs its tests against a local fake
+of Google's API. One more test reads a real sheet and is `#[ignore]`d: set `PQFLOW_TEST_SHEET_URL`
+and `GOOGLE_APPLICATION_CREDENTIALS`, then run
+`cargo test --features google-sheets -- --ignored reads_a_real_sheet`.
 
 Tests live in `tests/`. Each one builds a throwaway project from small generated Parquet
 files, so there are no binary fixtures. The object storage tests run against local emulators and are
