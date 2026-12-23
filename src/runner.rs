@@ -2,6 +2,7 @@ use crate::checks::quote_ident;
 use crate::config::{Config, MemoryLimit, OnSchemaChange, Source, SourceFormat};
 use crate::dag::{Dag, Model, SortKey};
 use crate::location::{register_object_stores, Location};
+use crate::lock;
 use crate::report::{skipped_line, summary, ModelStats};
 use crate::results::{ModelResult, ModelStatus};
 use crate::settings::{Every, Materialization, Tier};
@@ -1493,6 +1494,7 @@ async fn run_stages(
     current: &mut Option<String>,
 ) -> Result<Vec<ModelStats>> {
     check_outputs_apart_from_sources(project, cfg, dag)?;
+    let _lock = lock::acquire(&output_root(project, cfg)?)?;
     let is_selected = |name: &str| options.selected.is_none_or(|s| s.contains(name));
     for model in dag.models().iter().filter(|m| is_selected(&m.name)) {
         vars::check(dag, model)?;

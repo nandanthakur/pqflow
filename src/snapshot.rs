@@ -7,6 +7,7 @@
 use crate::config::Config;
 use crate::dag::{Dag, Model};
 use crate::location::Location;
+use crate::lock;
 use crate::runner::{
     context, model_output, output_root, register_model, register_view, session, staging_output,
     swap_layout,
@@ -290,6 +291,7 @@ pub async fn rollback(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Re
     }
     let root = output_root(project, cfg)?;
     require_local(&root, "roll back")?;
+    let _lock = lock::acquire(&root)?;
     let ids = list(&root, name)?;
     let Some(restored) = ids.last() else {
         bail!("model '{name}' has no snapshots to roll back to");
