@@ -5,18 +5,20 @@
 
 use crate::config::{Config, SourceFormat};
 use crate::dag::{Dag, Model};
-use crate::location::Location;
+use crate::location::{Location, Scheme};
 use crate::runner::model_output;
 use crate::settings::ParquetWrite;
 use crate::watch::{record, Snapshot};
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use datafusion::prelude::SessionContext;
-use object_store::{ObjectStoreExt, PutMode, PutOptions, UpdateVersion};
+use object_store::path::Path as ObjectPath;
+use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutResult, UpdateVersion};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The state file's name. The leading dot keeps it from being any model's
@@ -351,24 +353,15 @@ impl StateFile {
             };
             match store.put_opts(&key, text.clone().into(), options).await {
                 Ok(put) => {
-                    self.remember(put.e_tag, put.version);
+                    let (e_tag, version) = self.version_after_put(&store, &key, put).await?;
+                    self.remember(e_tag, version);
                     return Ok(());
                 }
-                Err(object_store::Error::NotFound { .. }) => bail!(
-                    "{} was removed by another run since this run read it, so this run \
-                     did not save its state (two runs overlapped); run one pqflow \
-                     command at a time on this output_dir",
-                    self.location
-                ),
+                Err(object_store::Error::NotFound { .. }) => return Err(self.removed()),
                 Err(
                     object_store::Error::AlreadyExists { .. }
                     | object_store::Error::Precondition { .. },
-                ) => bail!(
-                    "two runs overlapped: {} was changed by another run since this run \
-                     read it, so this run did not save its state over it; run one \
-                     pqflow command at a time on this output_dir",
-                    self.location
-                ),
+                ) => return Err(self.changed()),
                 Err(object_store::Error::NotImplemented { .. }) => self.plain_puts = true,
                 Err(e) => return Err(e).with_context(|| format!("writing {}", self.location)),
             }
@@ -393,11 +386,66 @@ impl StateFile {
         self.warned
     }
 
+    /// Whether saves are conditional: false for a store that cannot do
+    /// conditional puts, or names no version to condition on.
+    pub fn conditional(&self) -> bool {
+        !self.plain_puts
+    }
+
     /// Keep the version of the object just read or written. A store that
-    /// names no version cannot do conditional puts.
+    /// names no version cannot do conditional puts; Google Cloud Storage
+    /// conditions an update on the generation alone, so an ETag is not enough.
     fn remember(&mut self, e_tag: Option<String>, version: Option<String>) {
-        self.plain_puts = e_tag.is_none() && version.is_none();
+        let usable = match self.location.scheme() {
+            Some(Scheme::Gcs) => version.is_some(),
+            _ => e_tag.is_some() || version.is_some(),
+        };
+        self.plain_puts = !usable;
         self.version = Some(UpdateVersion { e_tag, version });
+    }
+
+    /// The e_tag and version to remember after `put` wrote the object. Some
+    /// Google Cloud Storage servers send no generation on a put, so it is asked
+    /// for with a head request; an object that is not the one just written
+    /// (another ETag) was replaced by another run in between.
+    async fn version_after_put(
+        &self,
+        store: &Arc<dyn ObjectStore>,
+        key: &ObjectPath,
+        put: PutResult,
+    ) -> Result<(Option<String>, Option<String>)> {
+        if put.version.is_some() || self.location.scheme() != Some(Scheme::Gcs) {
+            return Ok((put.e_tag, put.version));
+        }
+        let meta = match store.head(key).await {
+            Ok(meta) => meta,
+            Err(object_store::Error::NotFound { .. }) => return Err(self.removed()),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", self.location)),
+        };
+        if put.e_tag.is_some() && meta.e_tag != put.e_tag {
+            return Err(self.changed());
+        }
+        Ok((put.e_tag, meta.version))
+    }
+
+    /// The object is not the version this run read or wrote.
+    fn changed(&self) -> anyhow::Error {
+        anyhow!(
+            "two runs overlapped: {} was changed by another run since this run \
+             read it, so this run did not save its state over it; run one \
+             pqflow command at a time on this output_dir",
+            self.location
+        )
+    }
+
+    /// The object this run read or wrote is gone.
+    fn removed(&self) -> anyhow::Error {
+        anyhow!(
+            "{} was removed by another run since this run read it, so this run \
+             did not save its state (two runs overlapped); run one pqflow \
+             command at a time on this output_dir",
+            self.location
+        )
     }
 }
 
@@ -704,11 +752,17 @@ mod tests {
 
     /// An in-memory bucket registered on a context, and the state file in it.
     fn remote_root(bucket: &str) -> (SessionContext, Location, Arc<InMemory>) {
+        remote_root_in("s3", bucket)
+    }
+
+    /// `InMemory` gives an ETag on a put or a get and never a version, like
+    /// a Google Cloud Storage server that sends no generation.
+    fn remote_root_in(scheme: &str, bucket: &str) -> (SessionContext, Location, Arc<InMemory>) {
         let store = Arc::new(InMemory::new());
         let ctx = SessionContext::new();
-        let url = ObjectStoreUrl::parse(format!("s3://{bucket}")).unwrap();
+        let url = ObjectStoreUrl::parse(format!("{scheme}://{bucket}")).unwrap();
         ctx.register_object_store(url.as_ref(), store.clone());
-        let root = Location::parse(Path::new("."), &format!("s3://{bucket}/out")).unwrap();
+        let root = Location::parse(Path::new("."), &format!("{scheme}://{bucket}/out")).unwrap();
         (ctx, root, store)
     }
 
@@ -799,6 +853,87 @@ mod tests {
             stored(&store).await,
             toml::to_string(&state_with("new")).unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn gcs_without_a_generation_falls_back_to_plain_puts_with_one_warning() {
+        let (ctx, root, store) = remote_root_in("gs", "state-unit-gcs-plain");
+        let (mut file, _) = StateFile::open(&ctx, &root, true).await.unwrap();
+        // Created with an ETag only: the head after the put finds no generation.
+        file.save(&ctx, &state_with("a")).await.unwrap();
+        assert!(!file.conditional());
+        assert!(!file.warned());
+        file.save(&ctx, &state_with("b")).await.unwrap();
+        file.save(&ctx, &state_with("c")).await.unwrap();
+        assert!(file.warned());
+        assert_eq!(
+            stored(&store).await,
+            toml::to_string(&state_with("c")).unwrap()
+        );
+
+        // An existing object read without a generation is not conditional either.
+        let (reopened, loaded) = StateFile::open(&ctx, &root, true).await.unwrap();
+        assert!(!reopened.conditional());
+        assert_eq!(loaded, state_with("c"));
+    }
+
+    #[tokio::test]
+    async fn an_etag_without_a_version_is_enough_off_gcs() {
+        let (ctx, root, _) = remote_root_in("az", "state-unit-az-etag");
+        let (mut file, _) = StateFile::open(&ctx, &root, true).await.unwrap();
+        file.save(&ctx, &state_with("a")).await.unwrap();
+        assert!(file.conditional());
+        file.save(&ctx, &state_with("b")).await.unwrap();
+        assert!(!file.warned());
+    }
+
+    #[tokio::test]
+    async fn gcs_needs_the_generation_to_stay_conditional() {
+        let (ctx, root, _) = remote_root_in("gs", "state-unit-gcs-version");
+        let (mut file, _) = StateFile::open(&ctx, &root, true).await.unwrap();
+        file.remember(Some("\"1\"".into()), Some("17".into()));
+        assert!(file.conditional());
+        file.remember(Some("\"2\"".into()), None);
+        assert!(!file.conditional());
+    }
+
+    #[tokio::test]
+    async fn an_object_other_than_the_one_just_written_is_an_overlap_on_gcs() {
+        let (ctx, root, store) = remote_root_in("gs", "state-unit-gcs-overlap");
+        let (mut file, _) = StateFile::open(&ctx, &root, true).await.unwrap();
+        file.save(&ctx, &state_with("mine")).await.unwrap();
+        let key = ObjectPath::from(format!("out/{STATE_FILE}"));
+        let current: Arc<dyn ObjectStore> = store.clone();
+        let current_tag = current.head(&key).await.unwrap().e_tag;
+
+        // The put reported the ETag of the current object: nothing in between.
+        let put = |e_tag: Option<String>| PutResult {
+            e_tag,
+            version: None,
+            extensions: Default::default(),
+        };
+        let kept = file
+            .version_after_put(&current, &key, put(current_tag))
+            .await
+            .unwrap();
+        assert_eq!(kept.1, None);
+
+        // The put reported another ETag: another run wrote after it.
+        let err = file
+            .version_after_put(&current, &key, put(Some("\"older\"".into())))
+            .await
+            .unwrap_err();
+        let message = format!("{err:#}");
+        assert!(message.contains("two runs overlapped"), "{message}");
+        assert!(message.contains(STATE_FILE), "{message}");
+
+        // The object is gone.
+        current.delete(&key).await.unwrap();
+        let err = file
+            .version_after_put(&current, &key, put(Some("\"x\"".into())))
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("removed"), "{err:#}");
     }
 
     #[tokio::test]

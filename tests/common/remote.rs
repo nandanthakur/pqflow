@@ -393,6 +393,22 @@ pub async fn detects_overlapping_runs(remote: &Remote) {
     let ctx = datafusion::prelude::SessionContext::new();
     register_object_stores(&ctx, [&root]).unwrap();
     let (mut stale, state) = StateFile::open(&ctx, &root, true).await.unwrap();
+    if !stale.conditional() {
+        // Google Cloud Storage conditions an update on the object's generation.
+        // A server that sends none (fake-gcs-server may not) leaves nothing to
+        // condition on, so pqflow warns and saves with a plain put, and overlap
+        // detection cannot be tested here. S3 and Azure must always detect it.
+        assert_eq!(
+            remote.scheme,
+            Scheme::Gcs,
+            "{} gave no version to condition a save on",
+            remote.scheme.label()
+        );
+        eprintln!("note: this GCS server names no generation; overlap detection is not tested");
+        stale.save(&ctx, &state).await.unwrap();
+        assert!(stale.warned());
+        return;
+    }
 
     gen::generate(project.path(), 10, 11).await.unwrap();
     remote

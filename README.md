@@ -195,7 +195,10 @@ Good to know:
   that dies mid-build rebuilds them next time. The save is a conditional put: if the object
   changed since this run read it, the run fails with `two runs overlapped` and the other
   run's state stays. A store that rejects conditional puts (S3 needs `AWS_CONDITIONAL_PUT=etag`)
-  gets a plain put and one warning per run; overlaps then go unnoticed. `--full` still reads
+  gets a plain put and one warning per run; overlaps then go unnoticed. So does a Google
+  Cloud Storage server that sends no object generation (the conditional update needs it; pqflow
+  asks for it with a head request after a put, and treats an object with another ETag than
+  the one just written as an overlap). `--full` still reads
   the object's version first, so it replaces only the state it started from.
 - A source that can't be listed (a failed request) is never skipped: the model is built, and
   the build reports what is wrong. A new, changed or deleted object under a remote source
