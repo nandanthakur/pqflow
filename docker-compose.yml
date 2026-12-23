@@ -112,3 +112,45 @@ services:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
       interval: 2s
       retries: 60
+
+  # A Ballista scheduler and two workers on MinIO, for trying `[cluster]` with
+  # scheduler = "df://localhost:50050": `docker compose --profile cluster up -d`.
+  # scripts/cluster-test.sh doesn't use them: its tests start and kill their own.
+  # The images are amd64 only.
+  ballista-scheduler:
+    profiles: [cluster]
+    image: ghcr.io/apache/datafusion-ballista-scheduler:56.0.0
+    platform: linux/amd64
+    command:
+      - --external-host=ballista-scheduler
+      - --executor-timeout-seconds=30
+      - --expire-dead-executor-interval-seconds=5
+      # Results reach pqflow through the scheduler, because the workers' addresses
+      # are inside Docker's network. Ballista 57 drops this option.
+      - --enable-embedded-flight-proxy
+    ports:
+      - "127.0.0.1:50050:50050"
+    environment: &cluster-s3
+      AWS_ENDPOINT: http://minio:9000
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      AWS_REGION: us-east-1
+      AWS_ALLOW_HTTP: "true"
+    depends_on:
+      - minio
+
+  ballista-worker:
+    profiles: [cluster]
+    image: ghcr.io/apache/datafusion-ballista-executor:56.0.0
+    platform: linux/amd64
+    command:
+      - --scheduler-host=ballista-scheduler
+      - --scheduler-connect-timeout-seconds=60
+      - --executor-heartbeat-interval-seconds=5
+      - --vcores=2
+      - --work-dir=/work
+    environment: *cluster-s3
+    deploy:
+      replicas: 2
+    depends_on:
+      - ballista-scheduler

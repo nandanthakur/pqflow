@@ -1,0 +1,180 @@
+# A Ballista cluster for pqflow's large models (README, "Large models on a cluster"):
+# one scheduler and workers that scale with CPU use. Apply it in the namespace of
+# cronjob.yaml, then in the project's pqflow.toml:
+#
+#   [cluster]
+#   scheduler = "df://ballista-scheduler:50050"
+#
+# - pqflow must be built with `--features cluster` and run inside this Kubernetes
+#   cluster: it fetches results from the worker pods directly.
+# - The scheduler has no login: whoever reaches port 50050 can run queries with the
+#   workers' permissions. The NetworkPolicy below admits only pqflow's pods; it needs a
+#   network plugin that enforces policies. Never expose the port outside.
+# - Scheduler and workers read S3 with this ServiceAccount, never with pqflow's login.
+#   Its role needs s3:GetObject and s3:ListBucket on the source prefixes and on
+#   output_dir (models read other models), and no write or delete permission.
+# - Keep the image tag on the major version pqflow is built with (Cargo.toml). The
+#   images are amd64 only and run as root.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ballista
+  annotations:
+    # EKS IRSA; for EKS Pod Identity leave this out and create an association.
+    eks.amazonaws.com/role-arn: arn:aws:iam::<account-id>:role/<read-only-role>
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ballista-scheduler
+spec:
+  selector:
+    app: ballista
+    role: scheduler
+  ports:
+    - port: 50050
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ballista-scheduler
+spec:
+  replicas: 1 # it keeps running queries in memory; a restart fails them
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ballista
+      role: scheduler
+  template:
+    metadata:
+      labels:
+        app: ballista
+        role: scheduler
+    spec:
+      serviceAccountName: ballista
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      containers:
+        - name: scheduler
+          image: ghcr.io/apache/datafusion-ballista-scheduler:56.0.0
+          args:
+            - --external-host=ballista-scheduler
+            # A lost worker is noticed after this long (default 180). Keep it well above
+            # the workers' heartbeat interval, or healthy workers count as lost.
+            - --executor-timeout-seconds=30
+            - --expire-dead-executor-interval-seconds=5
+          env:
+            - name: AWS_REGION
+              value: <region>
+          ports:
+            - containerPort: 50050
+          readinessProbe:
+            tcpSocket:
+              port: 50050
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              memory: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ballista-worker
+spec:
+  # No `replicas`: the autoscaler below owns the number.
+  selector:
+    matchLabels:
+      app: ballista
+      role: worker
+  template:
+    metadata:
+      labels:
+        app: ballista
+        role: worker
+    spec:
+      serviceAccountName: ballista
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      containers:
+        - name: worker
+          image: ghcr.io/apache/datafusion-ballista-executor:56.0.0
+          args:
+            - --scheduler-host=ballista-scheduler
+            - --scheduler-connect-timeout-seconds=60
+            - --vcores=4 # tasks at once; the default is the node's CPU count
+            - --memory-pool-size=11GB # below the container's limit; larger work spills
+            - --executor-heartbeat-interval-seconds=5 # default 60, above the timeout
+            - --work-dir=/work
+            - --job-data-ttl-seconds=86400 # /work keeps finished queries this long
+            - --job-data-clean-up-interval-seconds=1800
+          env:
+            - name: AWS_REGION
+              value: <region>
+          ports:
+            - containerPort: 50051 # results and shuffles
+            - containerPort: 50052 # tasks from the scheduler
+            - containerPort: 50053 # health
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 50053
+          resources:
+            requests:
+              cpu: "4"
+              memory: 16Gi
+            limits:
+              memory: 16Gi
+          volumeMounts:
+            - name: work
+              mountPath: /work
+      volumes:
+        - name: work # shuffles and spilled data: allow for the input's size
+          emptyDir:
+            sizeLimit: 200Gi
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: ballista-worker
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: ballista-worker
+  minReplicas: 2 # with one, losing it fails the query
+  maxReplicas: 4 # one model uses at most 16 vCPUs; raise it only for models that run together
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60
+  behavior:
+    scaleDown:
+      # A removed worker takes its shuffle files along and their tasks run again, so
+      # wait until the cluster has been quiet for a while.
+      stabilizationWindowSeconds: 900
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ballista
+spec:
+  podSelector:
+    matchLabels:
+      app: ballista
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: ballista
+        - podSelector:
+            matchLabels:
+              app: pqflow # the CronJob's pods

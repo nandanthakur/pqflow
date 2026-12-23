@@ -19,6 +19,8 @@ jobs:
       - run: cargo test --locked
       - run: cargo clippy --all-targets --locked --features google-sheets -- -D warnings
       - run: cargo test --locked --features google-sheets
+      - run: cargo clippy --all-targets --locked --features cluster -- -D warnings
+      - run: cargo test --locked --features cluster
 
   databases:
     runs-on: ubuntu-latest

@@ -2,11 +2,11 @@
 //! are the other models its SQL reads, and models run in topological order.
 
 use crate::checks::quote_ident;
-use crate::config::{MemoryLimit, ModelSettings, OnSchemaChange};
+use crate::config::{ClusterRule, MemoryLimit, ModelSettings, OnSchemaChange};
 use crate::publish::Publish;
 use crate::settings::{
-    keep_snapshots, lookback_days, materialization, memory_limit, merge, parse_header, publish,
-    refresh_tiers, sort_by, unique_key, Materialization, ParquetWrite, Tier,
+    cluster, keep_snapshots, lookback_days, materialization, memory_limit, merge, parse_header,
+    publish, refresh_tiers, sort_by, unique_key, Materialization, ParquetWrite, Tier,
 };
 use crate::vars::{placeholders, Values};
 use anyhow::{bail, Context, Result};
@@ -74,6 +74,8 @@ pub struct Model {
     pub on_schema_change: OnSchemaChange,
     /// The model's own memory pool; `None` uses the run-wide one.
     pub memory_limit: Option<MemoryLimit>,
+    /// Whether the model must or must not use the cluster; `None` lets its size decide.
+    pub cluster: Option<ClusterRule>,
     /// The model's own `keep_snapshots`; `None` takes the project default.
     pub keep_snapshots: Option<u32>,
     /// Parquet write settings, with the top-level defaults applied by
@@ -115,6 +117,7 @@ impl Model {
         let lookback_days = lookback_days(&self.name, &settings)?;
         let refresh = refresh_tiers(&self.name, &settings)?;
         let memory_limit = memory_limit(&self.name, &settings)?;
+        let cluster = cluster(&self.name, &settings)?;
         let keep_snapshots = keep_snapshots(&self.name, &settings)?;
         let parquet = ParquetWrite::of_model(&self.name, &settings)?;
         let sort_by = sort_by(&self.name, &settings)?;
@@ -128,6 +131,7 @@ impl Model {
             target_rows_per_file: settings.target_rows_per_file,
             on_schema_change: settings.on_schema_change.unwrap_or_default(),
             memory_limit,
+            cluster,
             keep_snapshots,
             parquet,
             sort_by,
@@ -205,6 +209,7 @@ impl Dag {
                 target_rows_per_file: None,
                 on_schema_change: OnSchemaChange::Fail,
                 memory_limit: None,
+                cluster: None,
                 keep_snapshots: None,
                 parquet: ParquetWrite::default(),
                 sort_by: Vec::new(),

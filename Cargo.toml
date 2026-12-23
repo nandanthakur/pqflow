@@ -25,10 +25,13 @@ yup-oauth2 = { version = "12", default-features = false, features = ["service-ac
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"], optional = true }
 # Optional: database sources (cargo build --features postgres,mysql,sqlite).
 datafusion-table-providers = { version = "0.16", default-features = false, optional = true }
+# Optional: run large models on a Ballista cluster (cargo build --features cluster).
+ballista = { version = "56", default-features = false, optional = true }
 
 [features]
 default = []
 substrait = ["dep:datafusion-substrait"]
+cluster = ["dep:ballista", "tokio/net"]
 google-sheets = ["dep:yup-oauth2", "dep:reqwest"]
 sqlite = ["dep:datafusion-table-providers", "datafusion-table-providers/sqlite"]
 postgres = ["dep:datafusion-table-providers", "datafusion-table-providers/postgres"]

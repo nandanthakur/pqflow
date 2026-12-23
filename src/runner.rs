@@ -1,4 +1,5 @@
 use crate::checks::quote_ident;
+use crate::cluster::{self, query_failure, Job};
 use crate::config::{Compression, Config, MemoryLimit, OnSchemaChange, Source, SourceFormat};
 use crate::dag::{Dag, Model, SortKey};
 use crate::database;
@@ -487,6 +488,7 @@ async fn write_model(
     full_refresh: bool,
     refresh: &RefreshRun,
     replace: &ReplaceRun,
+    job: Option<&Job>,
 ) -> Result<Written> {
     let plans = &refresh.plans;
     let (name, root) = (&model.name, &replace.root);
@@ -505,12 +507,15 @@ async fn write_model(
         write,
     };
     let listed = target.listed();
-    let df = vars::bind(
-        ctx.sql(&model.sql)
-            .await
-            .with_context(|| format!("planning model '{name}'"))?,
-        model,
-    )?;
+    let df = match job {
+        Some(job) => ctx.read_table(job.rows().await?)?,
+        None => vars::bind(
+            ctx.sql(&model.sql)
+                .await
+                .with_context(|| format!("planning model '{name}'"))?,
+            model,
+        )?,
+    };
     check_columns(model, &df)?;
     check_bloom_columns(model, &df)?;
     check_parquet_columns(model, &df)?;
@@ -1803,6 +1808,7 @@ async fn run_stages(
     records: &mut [ModelResult],
     current: &mut Option<String>,
 ) -> Result<Vec<ModelStats>> {
+    cluster::check_supported(cfg)?;
     check_outputs_apart_from_sources(project, cfg, dag)?;
     let _lock = lock::acquire(&output_root(project, cfg)?).await?;
     let is_selected = |name: &str| options.selected.is_none_or(|s| s.contains(name));
@@ -1939,6 +1945,21 @@ async fn run_stages(
                     let plan = explain_model(&ctx, model).await?;
                     println!("── plan: {} ──\n{plan}", model.name);
                 }
+                let place = cluster::place(&ctx, project, cfg, dag, model).await?;
+                if let (true, Some(place)) = (options.explain, &place) {
+                    let side = if place.on_cluster {
+                        "on the cluster"
+                    } else {
+                        "here"
+                    };
+                    println!("{} runs {side}: {}", model.name, place.why);
+                }
+                let job = match place {
+                    Some(place) if place.on_cluster => {
+                        Some(Job::new(&ctx, project, cfg, dag, &state, model).await?)
+                    }
+                    _ => None,
+                };
                 measured.insert(model.name.clone(), inputs);
                 let since = match options.full_refresh || restart_models {
                     true => None,
@@ -1961,7 +1982,7 @@ async fn run_stages(
                     commits: commits.clone(),
                     stop: options.stop,
                 };
-                to_build.push((model.clone(), out, refresh, replace));
+                to_build.push((model.clone(), out, refresh, replace, job));
             } else if out.exists(&ctx).await? {
                 // Unselected: read its existing output.
                 let sorted = state.built_as_defined(model);
@@ -2174,6 +2195,7 @@ async fn build_view(ctx: &SessionContext, root: &Location, model: &Model) -> Res
         view: true,
         partitions: None,
         refresh: None,
+        cluster: false,
     })
 }
 
@@ -2185,7 +2207,7 @@ async fn build_view(ctx: &SessionContext, root: &Location, model: &Model) -> Res
 async fn build_stage(
     ctx: &SessionContext,
     commits: &Commits,
-    models: Vec<(Model, Location, RefreshRun, ReplaceRun)>,
+    models: Vec<(Model, Location, RefreshRun, ReplaceRun, Option<Job>)>,
     options: &RunOptions<'_>,
     name_width: usize,
     run_limit: Option<&MemoryLimit>,
@@ -2206,7 +2228,7 @@ async fn build_stage(
     let mut failure: Option<anyhow::Error> = None;
     loop {
         while failure.is_none() && running.len() < options.max_jobs() {
-            let Some((model, out, refresh, replace)) = pending.next() else {
+            let Some((model, out, refresh, replace, job)) = pending.next() else {
                 break;
             };
             let ctx = ctx.clone();
@@ -2223,6 +2245,7 @@ async fn build_stage(
                             full_refresh,
                             &refresh,
                             &replace,
+                            job.as_ref(),
                         )
                         .await
                     }
@@ -2328,9 +2351,24 @@ async fn build_model(
     full_refresh: bool,
     refresh: &RefreshRun,
     replace: &ReplaceRun,
+    job: Option<&Job>,
 ) -> Result<(Model, ModelStats, BTreeMap<String, i64>, bool, Blocks)> {
     let t = Instant::now();
-    let written = write_model(ctx, &model, &out, full_refresh, refresh, replace).await?;
+    let write = || write_model(ctx, &model, &out, full_refresh, refresh, replace, job);
+    // The failure alone: its context repeats it.
+    let lost = |e: &anyhow::Error| Some(format!("model '{}': {}", model.name, query_failure(e)?));
+    let mut written = write().await;
+    // Nothing is swapped in before the last row has arrived, and a write
+    // starts by clearing its staging, so it can start over.
+    if let Some(why) = written.as_ref().err().and_then(lost) {
+        eprintln!("{why}; trying once more");
+        refresh.plans.take();
+        written = write().await;
+    }
+    let written = written.map_err(|e| match lost(&e) {
+        Some(why) => anyhow::anyhow!(why),
+        None => e,
+    })?;
     let listed = replace.commits.list(&model.name).await;
     let listed = listed.as_deref().filter(|_| model.writes_directory());
     let mut partitions_rewritten = None;
@@ -2391,6 +2429,7 @@ async fn build_model(
         view: false,
         partitions: partitions_rewritten,
         refresh: refresh_counts,
+        cluster: job.is_some(),
     };
     Ok((
         model,

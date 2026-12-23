@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod checks;
+pub mod cluster;
 pub mod compact;
 pub mod compile;
 pub mod config;
@@ -57,6 +58,7 @@ pub fn load_project_with(
     metrics::validate(&cfg, &dag)?;
     unit_tests::validate(&cfg, &dag)?;
     publish::validate(&cfg, &dag)?;
+    cluster::validate(&cfg, &dag)?;
     checks::validate(&cfg, &dag)?;
     Ok((cfg, dag))
 }

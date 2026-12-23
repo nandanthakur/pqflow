@@ -305,6 +305,26 @@ that share a table overwrite each other's rows.
 - **Snapshots use disk.** `keep_snapshots = 2` keeps two extra copies of every table that is
   replaced whole, and with a `refresh` model upstream those tables are replaced only when a partition changed.
 
+### When one machine isn't enough
+
+First try a larger machine, `memory_limit` (sorts and aggregates spill to disk), `incremental`
+models and `partition_by`: they are simpler than a cluster and cover most projects. A
+[Ballista cluster](../README.md#large-models-on-a-cluster) is worth running when a model
+reads tens of gigabytes or more from S3 every time, returns far fewer rows than it reads, and
+takes too long on the largest machine you want to pay for. pqflow receives every result row, so
+a model that copies most of its input gains nothing.
+
+- **Start with [`deploy/kubernetes/ballista.yaml`](../deploy/kubernetes/ballista.yaml)**: a
+  scheduler, workers that scale with CPU use, and a network policy.
+- **Notice lost workers sooner.** The scheduler waits 180 seconds by default. The example sets
+  `--executor-timeout-seconds=30`, with `--executor-heartbeat-interval-seconds=5` on the workers.
+  Lower both: at the default heartbeat of 60 seconds, a 30-second timeout drops healthy workers.
+- **Avoid spot machines for all workers.** Lost work runs again, but losing several workers in one
+  query can fail the model. It then keeps its previous output, and the next run tries again.
+- **Leave `min_input` high** and use `cluster = "always"` for a model you have measured to be
+  faster there. `pqflow run --explain` shows where each model runs and why.
+- **Upgrade together.** Scheduler, workers and pqflow must be on the same Ballista major version.
+
 ## 11. Secure it
 
 - **No keys in `pqflow.toml` or the image.** Give the container a workload identity: an IAM
@@ -326,6 +346,10 @@ that share a table overwrite each other's rows.
   nothing else: no superuser, and no rights on tables pqflow didn't create.
 - **Least privilege:** read-only on the source prefixes, read-write only on the `output_dir`
   prefix. The pipeline should not be able to delete raw data even if misconfigured.
+- **A Ballista cluster has no login.** Whoever reaches the scheduler's port can run queries with
+  the workers' permissions: keep it on a private network that only pqflow can enter. Give
+  scheduler and workers their own role with read access to the sources and `output_dir` and no
+  write or delete permission; only pqflow writes. pqflow never sends them its credentials.
 - **Keep sources and outputs in separate prefixes or buckets.** pqflow refuses to start when
   an output overlaps a source, and the IAM split makes it impossible rather than refused.
 - **Metric `expression`s are inserted into SQL as written.** Treat `pqflow.toml` as code:

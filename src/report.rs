@@ -25,6 +25,8 @@ pub struct ModelStats {
     /// `(checked, rewritten)` partitions of a `refresh` model's run; `None`
     /// for every other run.
     pub refresh: Option<(u64, u64)>,
+    /// The SELECT ran on the cluster.
+    pub cluster: bool,
 }
 
 impl ModelStats {
@@ -56,11 +58,12 @@ impl ModelStats {
             (None, None, None) => format!("{} rows", thousands(self.rows_written)),
         };
         format!(
-            "✓ {:<name_width$}  {rows:>20}  {:>9}  {:>7}  -> {}",
+            "✓ {:<name_width$}  {rows:>20}  {:>9}  {:>7}  -> {}{}",
             self.name,
             human_bytes(self.bytes),
             duration(self.elapsed),
-            self.location
+            self.location,
+            if self.cluster { "  (cluster)" } else { "" }
         )
     }
 }
@@ -151,6 +154,7 @@ mod tests {
             view,
             partitions: None,
             refresh: None,
+            cluster: false,
         }
     }
 

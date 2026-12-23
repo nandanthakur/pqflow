@@ -121,6 +121,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Skipping up-to-date models](#skipping-up-to-date-models) | unchanged models aren't rebuilt |
 | [Parallel runs](#parallel-runs) | independent models run at once |
 | [Memory limits](#memory-limits) | cap memory per run or model; spill instead of crash |
+| [Large models on a cluster](#large-models-on-a-cluster) | a Ballista cluster computes the models that outgrow one machine |
 | [Watch mode](#watch-mode) | rebuild on save |
 | [Partitioned output](#partitioned-output) | Hive-style `col=value/` directories |
 | [Incremental models](#incremental-models) | append only new rows |
@@ -238,6 +239,56 @@ number above zero and `MB` or `GB` (1024-based), such as `"512MB"` or `"2 GB"`.
   limit while it runs next to other models.
 - Only `run` (and `run --watch`) applies the limit; `query`, `test`, `metric`, `catalog`,
   `compile` and `compact` don't.
+
+### Large models on a cluster
+A model that reads more than one machine can handle can run its SELECT on a
+[Ballista](https://datafusion.apache.org/ballista/) cluster, DataFusion's distributed engine:
+
+```toml
+[cluster]
+scheduler = "${PQFLOW_SCHEDULER}"   # df://host:50050
+min_input = "10GB"                  # the default
+
+[models.daily_revenue]
+cluster = "always"                  # or "never"; also a `-- pqflow:` header
+```
+
+It needs a pqflow built with `--features cluster` (the release image isn't) and a Ballista
+56 scheduler and workers, which you run ([Kubernetes example](deploy/kubernetes/ballista.yaml)).
+
+**Which models run there.** Those whose input files add up to `min_input` or more, counted
+through views. Everything the model reads must be on `s3://`: a local file, `gs://`, `az://`,
+`https://`, a database, a Google Sheet or an Excel workbook keeps it on this machine.
+`cluster = "always"` skips the size check and fails when workers can't read an input;
+`"never"` keeps the model here. A view has no setting: it is computed where the model reading
+it runs. `run` ends a cluster model's line with `(cluster)`, and `run --explain` says which
+rule decided. `query`, `test`, `metric` and `compile` always work on this machine.
+
+**Workers only compute.** pqflow receives the model's rows, then sorts, writes and swaps the
+output itself, so a worker that dies can't leave files or duplicates behind. The scheduler
+plans lost work again; if the query still fails, pqflow runs the model once more, then fails
+the run and keeps the previous output. A scheduler that can't be reached fails the run and
+names the address: pqflow never falls back to this machine.
+
+Before you set one up:
+
+- **Every result row passes through the pqflow machine.** A cluster helps models that read a
+  lot and return little, such as aggregates. It doesn't help one that copies most of its input.
+  `lookback`, `refresh` and `unique_key` models fetch the rows of their window, then compare here.
+- **Small models are often slower there** than on one machine, which is why `min_input` is high.
+- **One model uses at most 16 tasks at a time**, so more than 16 worker vCPUs only help
+  models that run together.
+- **The scheduler has no login or encryption.** Whoever reaches its port can run queries with the
+  workers' permissions. Keep it on a private network.
+- **Scheduler and workers read S3 with their own identity**, set through `AWS_*` or their
+  cloud role. pqflow never sends its credentials. Give them read access to the sources and to
+  `output_dir`, and nothing else.
+- **pqflow connects to the workers too**, to fetch results, so it must run in their network.
+- `memory_limit` covers only what pqflow does here. Workers have their own `--memory-pool-size`.
+
+To try it on this machine, `docker compose --profile cluster up -d` starts MinIO, a scheduler on
+`df://localhost:50050` and two workers. Without Docker, `cargo install --locked
+ballista-scheduler@56.0.0 ballista-executor@56.0.0` installs both programs.
 
 ### Watch mode
 `pqflow run --watch` builds everything once, then checks once a second for changes:
@@ -1410,6 +1461,11 @@ output_dir = "target/pqflow"   # or "${PQFLOW_OUTPUT_DIR:-target/pqflow}" (see "
 # Optional: cap the memory `pqflow run` uses, in MB or GB (see "Memory limits")
 memory_limit = "2GB"
 
+# Optional: compute large models on a Ballista cluster (see "Large models on a cluster")
+# [cluster]
+# scheduler = "${PQFLOW_SCHEDULER}"
+# min_input = "10GB"
+
 # Optional: keep the last N replaced outputs of every model (see "Snapshots and rollback")
 keep_snapshots = 3
 
@@ -1478,11 +1534,12 @@ a [Google Sheet](#google-sheets) and takes only `type`, `url` and `sheet`; one w
 | `encodings` | column to encoding, e.g. `{ order_id = "delta_binary_packed" }`; per model only | DataFusion's (dictionary first); not with `view` |
 | `sort_by` | non-empty list of output columns, each with an optional direction: `["col", "col DESC"]` ([sorted outputs](#sorted-outputs-sort_by)) | none; not with `view` |
 | `unique_key` | non-empty list of output columns that identify a row ([merging changed rows](#merging-changed-rows-unique_key)) | none: plain append; incremental only, not with `lookback` or `refresh` |
+| `cluster` | `always` or `never`: whether a Ballista cluster computes the model, whatever its input size ([large models](#large-models-on-a-cluster)) | the size decides, when there is a `[cluster]`; not with `view` |
 | `publish` | `{ type = "postgres", connection, table }` ([publishing](#publishing-to-postgres)); not in a model header | none |
 
 ### Environment variables
 `output_dir`, each source `path` (short or table form) and `connection`, the top-level
-`memory_limit` and each `[models.<name>]` `memory_limit` and `publish` connection expand environment variables, so one `pqflow.toml` can serve
+`memory_limit` and each `[models.<name>]` `memory_limit` and `publish` connection, and the `[cluster]` `scheduler` expand environment variables, so one `pqflow.toml` can serve
 every environment:
 
 ```toml
@@ -1592,6 +1649,7 @@ docker run --rm pqflow                                    # pqflow run
 docker run --rm pqflow test                               # any other pqflow command
 docker build --build-arg FEATURES=google-sheets,substrait -t pqflow .   # also compile --substrait
 docker build --build-arg FEATURES= -t pqflow .            # without sheets and databases
+docker build --build-arg FEATURES=postgres,cluster -t pqflow .          # large models on a cluster
 ```
 
 The image is built with the `google-sheets`, `postgres`, `mysql` and `sqlite` features by default,
@@ -1658,6 +1716,7 @@ A typical setup runs `pqflow run && pqflow test` on a schedule and alarms when t
 exits non-zero. Examples, each overriding the image entrypoint to run both commands:
 
 - [Kubernetes CronJob](deploy/kubernetes/cronjob.yaml) (EKS, AKS, GKE identity examples)
+- [Ballista cluster on Kubernetes](deploy/kubernetes/ballista.yaml) for [large models](#large-models-on-a-cluster), with worker autoscaling
 - [AWS ECS Fargate + EventBridge Scheduler](deploy/aws-ecs.md)
 - [Azure Container Apps Jobs](deploy/azure-container-apps.md)
 - [Google Cloud Run Jobs + Cloud Scheduler](deploy/gcp-cloud-run.md)
@@ -1691,6 +1750,14 @@ own files.
 **`model 'x' reads 'y', which is not selected and has not been built; try --select +x`.**
 You selected a model whose input has never been built. Add `+` in front of the selector
 to build the inputs too.
+
+**`cannot reach the Ballista scheduler at ...`.** Nothing answers at `[cluster]` `scheduler`. Check
+the address and that this machine may connect to it; pqflow doesn't fall back to running the
+model here. To run without the cluster, remove `[cluster]`.
+
+**`the cluster could not finish the query`.** The message ends with the scheduler's reason. An
+S3 `403` means the scheduler's or the workers' own identity can't read the files; pqflow's
+login is never used there.
 
 **`configuring S3 for bucket 'x' from AWS_* variables`** (or `Google Cloud Storage ... GOOGLE_*`,
 `Azure Blob Storage ... AZURE_*`). The store for that bucket or container could not be
@@ -1787,6 +1854,7 @@ Delete the old `[models] order = [...]` line.
 cargo fmt && cargo clippy -- -D warnings && cargo test
 cargo clippy --all-targets --features google-sheets -- -D warnings && cargo test --features google-sheets
 cargo clippy --all-targets --features postgres,mysql,sqlite -- -D warnings && cargo test --features postgres,mysql,sqlite
+cargo clippy --all-targets --features cluster -- -D warnings && cargo test --features cluster
 ```
 
 The second line builds the optional Google Sheets reader and runs its tests against a local fake
@@ -1805,7 +1873,12 @@ scripts/s3-test.sh       # MinIO (S3)
 scripts/gcs-test.sh      # fake-gcs-server (Google Cloud Storage)
 scripts/azure-test.sh    # Azurite (Azure Blob Storage)
 docker compose up -d --wait postgres mysql && scripts/db-test.sh   # Postgres :5433, MySQL :3307
+scripts/cluster-test.sh  # Ballista schedulers and workers it starts itself, over MinIO
 ```
+
+`cluster-test.sh` needs the two Ballista programs
+(`cargo install --locked ballista-scheduler@56.0.0 ballista-executor@56.0.0`); CI runs it in
+ `.github/workflows/cluster-tests.yml`.
 
 Each script sets the emulator's local defaults for any variable you haven't set. MinIO no
 longer publishes public images, so `docker-compose.yml` uses a release that must already be
