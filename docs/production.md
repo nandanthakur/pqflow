@@ -186,28 +186,39 @@ Jobs ([deploying](../README.md#deploying)).
 
 ## 8. Choose local or remote outputs
 
-This is the most important choice in a deployment, because several features depend on run
-state, which pqflow keeps only in a local `output_dir`.
+This is the most important choice in a deployment. Run state, and so skipping, works with
+either; snapshots and the run lock need a local `output_dir`, and a remote one replaces
+directory outputs by copy-then-delete.
 
 | | Local `output_dir` (a disk or a mounted volume) | Remote `output_dir` (`s3://`, `gs://`, `az://`) |
 |---|---|---|
-| Skips unchanged models | yes | no: every model rebuilds on every run |
-| `refresh` remembers when each partition was refreshed | yes | no: every partition that isn't frozen is due on every run |
+| Skips unchanged models | yes | yes: the state is the object `<output_dir>/.pqflow-state.toml`, saved with a conditional write, so a run that finds it changed by another run fails with `two runs overlapped` |
+| `refresh` remembers when each partition was refreshed | yes | yes, in the same state object |
 | Snapshots, `rollback`, `query --as-of` | yes (`keep_snapshots`) | no: use the bucket's object versioning |
 | Replacing a directory output | an atomic rename | copy-then-delete: a crash can leave old and new files mixed |
-| Run lock (`.pqflow.lock`) | yes, on one machine; a network filesystem may not enforce it between machines | no: keep runs from overlapping with the scheduler |
+| Run lock (`.pqflow.lock`) | yes, on one machine; a network filesystem may not enforce it between machines | no lock: overlapping runs are only detected on the state file, so keep them from overlapping with the scheduler |
 | Who can read the outputs | the machine with the disk | anything with access to the bucket |
 
-Models that read a **remote source** also always rebuild, whichever `output_dir` you use.
+Models that read a **remote source** are skipped too when its objects are unchanged (same
+paths, sizes, modification times and ETags in the listing), whichever `output_dir` you use.
+A source that can't be listed is never skipped.
+
+On a remote `output_dir` the state is written with a conditional put. A store that rejects
+conditional puts gets a plain put and one warning per run, and then overlapping runs are not
+detected at all. S3 only does conditional writes when asked: set `AWS_CONDITIONAL_PUT=etag`
+(MinIO and recent S3 support it); Google Cloud Storage and Azure Blob Storage support them.
 
 - **Choose local** when the data fits on one machine and only that machine (or a volume it
   shares) reads the outputs. Every feature works.
 - **Choose remote** when other systems (a warehouse, a notebook, a BI tool) read the
   outputs. Then:
-  - keep runs cheap with incremental models, `lookback` or `refresh`, because nothing is
-    skipped;
-  - turn on object versioning for the output bucket, which is your rollback;
-  - run `pqflow test` after every run to catch a half-written directory output.
+  - unchanged models are skipped as locally, but a directory output is still replaced by
+    copy-then-delete, so a reader outside pqflow can briefly see old and new files mixed;
+  - turn on object versioning for the output bucket, which is your rollback (snapshots and
+    `rollback` are unsupported);
+  - run `pqflow test` after every run to catch a half-written directory output;
+  - keep runs from overlapping with the scheduler: there is no lock, and the state file is
+    the only place an overlap is noticed.
 
 ## 9. Backfill and reprocess
 
@@ -263,7 +274,7 @@ Models that read a **remote source** also always rebuild, whichever `output_dir`
 **A model failed.** Its previous output is still in place, because every write goes to a
 staging location first, and models downstream of it didn't run. Read the error, which names
 the model, fix the SQL or data, and run again. The models that succeeded are skipped next
-time (local `output_dir`).
+time.
 
 **A bad output was published.**
 - Local `output_dir` with `keep_snapshots`: `pqflow rollback <model>` restores the previous

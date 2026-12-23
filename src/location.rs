@@ -8,9 +8,10 @@ use datafusion::execution::object_store::ObjectStoreUrl;
 use datafusion::prelude::SessionContext;
 use object_store::path::{Path as ObjectPath, PathPart};
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -404,7 +405,33 @@ impl Location {
         Ok(())
     }
 
-    fn store(&self, ctx: &SessionContext) -> Result<(Arc<dyn ObjectStore>, ObjectPath)> {
+    /// The object here, or every object under it as a prefix, with its
+    /// metadata, at its own location; empty when there is none. Remote only.
+    pub async fn object_metas(&self, ctx: &SessionContext) -> Result<Vec<(Self, ObjectMeta)>> {
+        let Self::Remote { scheme, bucket, .. } = self else {
+            bail!("{self} is not an object store location");
+        };
+        let (store, key) = self.store(ctx)?;
+        let metas = match self.head(&store, &key).await? {
+            Some(meta) => vec![meta],
+            None => list_meta(&store, &key).await?,
+        };
+        Ok(metas
+            .into_iter()
+            .map(|meta| {
+                let location = Self::Remote {
+                    scheme: *scheme,
+                    bucket: bucket.clone(),
+                    key: meta.location.to_string(),
+                };
+                (location, meta)
+            })
+            .collect())
+    }
+
+    /// The store registered on `ctx` for this location's scheme and bucket, and
+    /// the object's path in it.
+    pub(crate) fn store(&self, ctx: &SessionContext) -> Result<(Arc<dyn ObjectStore>, ObjectPath)> {
         let Self::Remote {
             scheme,
             bucket,
@@ -542,9 +569,26 @@ fn move_files(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Stores that tests put in place of the ones built from the environment.
+static INJECTED_STORES: Mutex<BTreeMap<(Scheme, String), Arc<dyn ObjectStore>>> =
+    Mutex::new(BTreeMap::new());
+
+/// A testing hook: from now on, in this process, `register_object_stores`
+/// registers `store` for `scheme` and `bucket` instead of building one from
+/// the environment, so a whole pipeline can run against an in-memory store.
+/// It is not reachable from the config or the command line; tests use a
+/// bucket name no other test uses.
+pub fn use_store(scheme: Scheme, bucket: &str, store: Arc<dyn ObjectStore>) {
+    INJECTED_STORES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert((scheme, bucket.to_string()), store);
+}
+
 /// Register a store for every (scheme, bucket or container) in `locations`,
 /// configured only from that cloud's environment variables (`AWS_*`,
-/// `GOOGLE_*`, `AZURE_*`); credentials never come from pqflow.toml.
+/// `GOOGLE_*`, `AZURE_*`); credentials never come from pqflow.toml. A store
+/// given to `use_store` is registered instead.
 pub fn register_object_stores<'a>(
     ctx: &SessionContext,
     locations: impl IntoIterator<Item = &'a Location>,
@@ -554,6 +598,16 @@ pub fn register_object_stores<'a>(
         .filter_map(|l| Some((l.scheme()?, l.bucket()?)))
         .collect();
     for (scheme, bucket) in stores {
+        let url = ObjectStoreUrl::parse(scheme.store_url(bucket))?;
+        let injected = INJECTED_STORES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(scheme, bucket.to_string()))
+            .cloned();
+        if let Some(store) = injected {
+            ctx.register_object_store(url.as_ref(), store);
+            continue;
+        }
         let store: Arc<dyn ObjectStore> = match scheme {
             Scheme::S3 => Arc::new(
                 object_store::aws::AmazonS3Builder::from_env()
@@ -586,7 +640,6 @@ pub fn register_object_stores<'a>(
                     })?,
             ),
         };
-        let url = ObjectStoreUrl::parse(scheme.store_url(bucket))?;
         ctx.register_object_store(url.as_ref(), store);
     }
     Ok(())
