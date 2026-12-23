@@ -1,6 +1,7 @@
 //! What `pqflow run` remembers between runs, so it can skip a model whose
 //! definition and inputs have not changed. The state is a TOML file in a local
-//! `output_dir`; modification time and size are the only change signals.
+//! `output_dir`, or an object at the root of a remote one; modification time
+//! and size (and the ETag, for an object) are the change signals.
 
 use crate::config::{Config, SourceFormat};
 use crate::dag::{Dag, Model};
@@ -9,12 +10,14 @@ use crate::runner::model_output;
 use crate::settings::ParquetWrite;
 use crate::watch::{record, Snapshot};
 use anyhow::{bail, Context, Result};
+use datafusion::prelude::SessionContext;
+use object_store::{ObjectStoreExt, PutMode, PutOptions, UpdateVersion};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The state file's name. The leading dot keeps it from being any model's
 /// `<name>.parquet`, `<name>/` or `.<name>.staging`.
@@ -25,12 +28,15 @@ const VERSION: i64 = 1;
 /// Where a save is written before it replaces the state file.
 const TEMP_FILE: &str = ".pqflow-state.toml.tmp";
 
-/// Modification time and size of a file.
+/// Modification time and size of a file, plus the ETag of an object.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Stamp {
     secs: u64,
     nanos: u32,
     size: u64,
+    /// Only for an object in remote storage, and only when the store gives one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    etag: Option<String>,
 }
 
 /// Every file under a path, by path text.
@@ -54,7 +60,7 @@ pub struct Inputs {
     sources: BTreeMap<String, SourceInput>,
     #[serde(default)]
     models: BTreeMap<String, Files>,
-    /// An input lives on remote storage, where nothing is measured: never up to date.
+    /// An input could not be measured (a remote listing failed): never up to date.
     #[serde(skip)]
     remote: bool,
 }
@@ -102,10 +108,14 @@ impl State {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
-        Self::parse(&text).with_context(|| {
+        Self::parse_file(&text, &path.display().to_string())
+    }
+
+    /// `parse`, with an error that names the file `shown` and how to recover.
+    fn parse_file(text: &str, shown: &str) -> Result<Self> {
+        Self::parse(text).with_context(|| {
             format!(
-                "{} cannot be used; run `pqflow run --full` once, or delete the file, to rebuild everything",
-                path.display()
+                "{shown} cannot be used; run `pqflow run --full` once, or delete the file, to rebuild everything"
             )
         })
     }
@@ -255,8 +265,149 @@ pub(crate) fn reads<'a>(dag: &'a Dag, model: &'a Model) -> Reads<'a> {
     Reads { sources, tables }
 }
 
-/// Measure what `model` reads right now.
-pub fn measure(project: &Path, cfg: &Config, dag: &Dag, model: &Model) -> Result<Inputs> {
+/// The state file of one `output_dir` during a run: where it is and, for a
+/// remote one, the version this run last read or wrote, so that a save fails
+/// when another run changed the object in between instead of overwriting it.
+pub struct StateFile {
+    location: Location,
+    /// Remote only: `None` while the object is absent.
+    version: Option<UpdateVersion>,
+    /// The store has no conditional put, so saves are plain puts.
+    plain_puts: bool,
+    warnings: usize,
+}
+
+impl StateFile {
+    /// Open the state file in `root`. With `read` its contents are loaded;
+    /// without it (`--full`) a remote object's contents are never parsed, only
+    /// its version is noted, so the first save replaces it.
+    pub async fn open(ctx: &SessionContext, root: &Location, read: bool) -> Result<(Self, State)> {
+        let location = root.join(STATE_FILE);
+        let mut file = Self {
+            location,
+            version: None,
+            plain_puts: false,
+            warnings: 0,
+        };
+        if let Some(path) = file.location.local_path() {
+            let state = if read {
+                State::load(path)?
+            } else {
+                State::default()
+            };
+            return Ok((file, state));
+        }
+        let (store, key) = file.location.store(ctx)?;
+        let shown = file.location.to_string();
+        let read_error = || format!("reading {shown}");
+        let (meta, text) = if read {
+            match store.get(&key).await {
+                Ok(got) => {
+                    let meta = got.meta.clone();
+                    let bytes = got.bytes().await.with_context(read_error)?;
+                    let text = String::from_utf8(bytes.to_vec());
+                    (Some(meta), Some(text.with_context(read_error)?))
+                }
+                Err(object_store::Error::NotFound { .. }) => (None, None),
+                Err(e) => return Err(e).with_context(read_error),
+            }
+        } else {
+            match store.head(&key).await {
+                Ok(meta) => (Some(meta), None),
+                Err(object_store::Error::NotFound { .. }) => (None, None),
+                Err(e) => return Err(e).with_context(read_error),
+            }
+        };
+        if let Some(meta) = meta {
+            // A store that names no version cannot do conditional puts.
+            file.plain_puts = meta.e_tag.is_none() && meta.version.is_none();
+            file.version = Some(UpdateVersion {
+                e_tag: meta.e_tag,
+                version: meta.version,
+            });
+        }
+        let state = match text {
+            Some(text) => State::parse_file(&text, &shown)?,
+            None => State::default(),
+        };
+        Ok((file, state))
+    }
+
+    /// Write `state`. Locally: a temporary file renamed over the old one.
+    /// Remotely: a put that only succeeds if the object is still the version
+    /// this run read or wrote (or still absent), else the run fails and the
+    /// other run's state stays. A store without conditional puts gets a plain
+    /// put, and a warning the first time.
+    pub async fn save(&mut self, ctx: &SessionContext, state: &State) -> Result<()> {
+        if let Some(path) = self.location.local_path() {
+            return state.save(path);
+        }
+        let (store, key) = self.location.store(ctx)?;
+        let text = toml::to_string(state).context("serializing the run state")?;
+        if !self.plain_puts {
+            let mode = match &self.version {
+                Some(version) => PutMode::Update(version.clone()),
+                None => PutMode::Create,
+            };
+            let options = PutOptions {
+                mode,
+                ..PutOptions::default()
+            };
+            match store.put_opts(&key, text.clone().into(), options).await {
+                Ok(put) => {
+                    self.plain_puts = put.e_tag.is_none() && put.version.is_none();
+                    self.version = Some(UpdateVersion {
+                        e_tag: put.e_tag,
+                        version: put.version,
+                    });
+                    return Ok(());
+                }
+                Err(
+                    object_store::Error::AlreadyExists { .. }
+                    | object_store::Error::Precondition { .. }
+                    | object_store::Error::NotFound { .. },
+                ) => bail!(
+                    "two runs overlapped: {} was changed by another run since this run \
+                     read it, so this run did not save its state over it; run one \
+                     pqflow command at a time on this output_dir",
+                    self.location
+                ),
+                Err(object_store::Error::NotImplemented { .. }) => self.plain_puts = true,
+                Err(e) => return Err(e).with_context(|| format!("writing {}", self.location)),
+            }
+        }
+        if self.warnings == 0 {
+            self.warnings = 1;
+            eprintln!(
+                "warning: the store for {} does not support conditional writes; saving the \
+                 run state with a plain put, so overlapping runs are not detected",
+                self.location
+            );
+        }
+        store
+            .put(&key, text.into())
+            .await
+            .with_context(|| format!("writing {}", self.location))?;
+        Ok(())
+    }
+
+    /// How many warnings about missing conditional puts this run has printed.
+    pub fn warnings(&self) -> usize {
+        self.warnings
+    }
+}
+
+/// Measure what `model` reads right now. An input in remote storage is
+/// stamped from its object listing; one that cannot be listed leaves the
+/// result never up to date, so the model is built and the build reports what
+/// is wrong with the source.
+pub async fn measure(
+    ctx: &SessionContext,
+    project: &Path,
+    cfg: &Config,
+    dag: &Dag,
+    model: &Model,
+) -> Result<Inputs> {
     let Reads { sources, tables } = reads(dag, model);
     let mut inputs = Inputs::default();
     for name in sources {
@@ -267,12 +418,12 @@ pub fn measure(project: &Path, cfg: &Config, dag: &Dag, model: &Model) -> Result
         let text = &source.path;
         let location =
             Location::parse(project, text).with_context(|| format!("source '{name}'"))?;
-        match location.local_path() {
-            Some(path) => {
+        match stamps_of(ctx, &location).await {
+            Some(files) => {
                 let input = SourceInput {
                     path: text.clone(),
                     format: source.format,
-                    files: stamps(path),
+                    files,
                 };
                 inputs.sources.insert(name.to_string(), input);
             }
@@ -280,14 +431,42 @@ pub fn measure(project: &Path, cfg: &Config, dag: &Dag, model: &Model) -> Result
         }
     }
     for (name, table) in tables {
-        match model_output(project, cfg, table)?.local_path() {
-            Some(path) => {
-                inputs.models.insert(name.to_string(), stamps(path));
+        match stamps_of(ctx, &model_output(project, cfg, table)?).await {
+            Some(files) => {
+                inputs.models.insert(name.to_string(), files);
             }
             None => inputs.remote = true,
         }
     }
     Ok(inputs)
+}
+
+/// The stamp of every file under `location`; `None` when a remote listing
+/// fails, which must never read as "no files".
+async fn stamps_of(ctx: &SessionContext, location: &Location) -> Option<Files> {
+    match location.local_path() {
+        Some(path) => Some(stamps(path)),
+        None => remote_stamps(ctx, location).await.ok(),
+    }
+}
+
+async fn remote_stamps(ctx: &SessionContext, location: &Location) -> Result<Files> {
+    let objects = location.object_metas(ctx).await?;
+    Ok(objects
+        .into_iter()
+        .map(|(object, meta)| {
+            let since = SystemTime::from(meta.last_modified)
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default();
+            let stamp = Stamp {
+                secs: since.as_secs(),
+                nanos: since.subsec_nanos(),
+                size: meta.size,
+                etag: meta.e_tag,
+            };
+            (object.url(), stamp)
+        })
+        .collect())
 }
 
 fn stamps(path: &Path) -> Files {
@@ -301,6 +480,7 @@ fn stamps(path: &Path) -> Files {
                 secs: since.as_secs(),
                 nanos: since.subsec_nanos(),
                 size,
+                etag: None,
             };
             (path.to_string_lossy().into_owned(), stamp)
         })
@@ -310,7 +490,11 @@ fn stamps(path: &Path) -> Files {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use datafusion::execution::object_store::ObjectStoreUrl;
+    use object_store::memory::InMemory;
+    use object_store::path::Path as ObjectPath;
     use std::collections::BTreeMap as Map;
+    use std::sync::Arc;
 
     fn model(name: &str, sql: &str) -> Model {
         let dag = Dag::from_sql(
@@ -342,6 +526,7 @@ mod tests {
             secs: 1,
             nanos: 2,
             size,
+            etag: None,
         };
         Inputs {
             sources: Map::from([(
@@ -491,6 +676,143 @@ mod tests {
         state.save(&path).unwrap();
         assert_eq!(State::load(&path).unwrap(), state);
         assert!(!dir.join(TEMP_FILE).exists());
+    }
+
+    #[test]
+    fn a_stamp_without_an_etag_serializes_and_parses_as_before() {
+        let stamp = Stamp {
+            secs: 1,
+            nanos: 2,
+            size: 3,
+            etag: None,
+        };
+        let text = toml::to_string(&stamp).unwrap();
+        assert_eq!(text, "secs = 1\nnanos = 2\nsize = 3\n");
+        assert_eq!(toml::from_str::<Stamp>(&text).unwrap(), stamp);
+        let tagged = Stamp {
+            etag: Some("\"abc\"".into()),
+            ..stamp
+        };
+        let text = toml::to_string(&tagged).unwrap();
+        assert!(text.contains("etag"), "{text}");
+        assert_eq!(toml::from_str::<Stamp>(&text).unwrap(), tagged);
+    }
+
+    /// An in-memory bucket registered on a context, and the state file in it.
+    fn remote_root(bucket: &str) -> (SessionContext, Location, Arc<InMemory>) {
+        let store = Arc::new(InMemory::new());
+        let ctx = SessionContext::new();
+        let url = ObjectStoreUrl::parse(format!("s3://{bucket}")).unwrap();
+        ctx.register_object_store(url.as_ref(), store.clone());
+        let root = Location::parse(Path::new("."), &format!("s3://{bucket}/out")).unwrap();
+        (ctx, root, store)
+    }
+
+    async fn stored(store: &InMemory) -> String {
+        let got = store
+            .get(&ObjectPath::from(format!("out/{STATE_FILE}")))
+            .await
+            .unwrap();
+        String::from_utf8(got.bytes().await.unwrap().to_vec()).unwrap()
+    }
+
+    fn state_with(name: &str) -> State {
+        let mut state = State::default();
+        state.record(
+            &model(name, "SELECT * FROM orders"),
+            inputs("o", 1),
+            Map::new(),
+        );
+        state
+    }
+
+    #[tokio::test]
+    async fn a_remote_state_is_created_then_updated_by_the_same_run() {
+        let (ctx, root, store) = remote_root("state-unit-chain");
+        let (mut file, state) = StateFile::open(&ctx, &root, true).await.unwrap();
+        assert_eq!(state, State::default());
+        file.save(&ctx, &state_with("a")).await.unwrap();
+        file.save(&ctx, &state_with("b")).await.unwrap();
+        let (_, loaded) = StateFile::open(&ctx, &root, true).await.unwrap();
+        assert_eq!(loaded, state_with("b"));
+        assert_eq!(
+            stored(&store).await,
+            toml::to_string(&state_with("b")).unwrap()
+        );
+        assert_eq!(file.warnings(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_save_from_a_stale_version_fails_and_keeps_the_other_runs_state() {
+        let (ctx, root, store) = remote_root("state-unit-stale");
+        let (mut first, _) = StateFile::open(&ctx, &root, true).await.unwrap();
+        let (mut second, _) = StateFile::open(&ctx, &root, true).await.unwrap();
+        first.save(&ctx, &state_with("first")).await.unwrap();
+
+        // The second run read an absent object, so its create is refused.
+        let err = second.save(&ctx, &state_with("second")).await.unwrap_err();
+        let message = format!("{err:#}");
+        assert!(message.contains("two runs overlapped"), "{message}");
+        assert!(message.contains(STATE_FILE), "{message}");
+        assert_eq!(
+            stored(&store).await,
+            toml::to_string(&state_with("first")).unwrap()
+        );
+
+        // Both read the object now; the one that saves second is stale.
+        let (mut a, _) = StateFile::open(&ctx, &root, true).await.unwrap();
+        let (mut b, _) = StateFile::open(&ctx, &root, true).await.unwrap();
+        a.save(&ctx, &state_with("a")).await.unwrap();
+        let err = b.save(&ctx, &state_with("b")).await.unwrap_err();
+        assert!(format!("{err:#}").contains("two runs overlapped"));
+        assert_eq!(
+            stored(&store).await,
+            toml::to_string(&state_with("a")).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reset_remote_state_ignores_the_contents_but_replaces_only_that_version() {
+        let (ctx, root, store) = remote_root("state-unit-reset");
+        let (mut file, _) = StateFile::open(&ctx, &root, true).await.unwrap();
+        file.save(&ctx, &state_with("old")).await.unwrap();
+        store
+            .put(
+                &ObjectPath::from(format!("out/{STATE_FILE}")),
+                "not = [toml".into(),
+            )
+            .await
+            .unwrap();
+
+        // Unreadable contents are fine when they are going to be replaced.
+        let (mut reset, state) = StateFile::open(&ctx, &root, false).await.unwrap();
+        assert_eq!(state, State::default());
+        let (mut other, _) = StateFile::open(&ctx, &root, false).await.unwrap();
+        reset.save(&ctx, &state_with("new")).await.unwrap();
+        let err = other.save(&ctx, &state_with("late")).await.unwrap_err();
+        assert!(format!("{err:#}").contains("two runs overlapped"));
+        assert_eq!(
+            stored(&store).await,
+            toml::to_string(&state_with("new")).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_remote_state_names_the_file_and_full() {
+        let (ctx, root, store) = remote_root("state-unit-unreadable");
+        store
+            .put(
+                &ObjectPath::from(format!("out/{STATE_FILE}")),
+                "version = 999\n".into(),
+            )
+            .await
+            .unwrap();
+        let message = format!(
+            "{:#}",
+            StateFile::open(&ctx, &root, true).await.err().unwrap()
+        );
+        assert!(message.contains(STATE_FILE), "{message}");
+        assert!(message.contains("--full"), "{message}");
     }
 
     #[test]
