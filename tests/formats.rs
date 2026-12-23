@@ -236,7 +236,7 @@ fn bad_source_options_fail_at_load() {
         ("t = { path = \"data/t.csv\", format = 3 }", "format"),
         (
             "t = { path = \"data/t.csv\", nope = 1 }",
-            "has_header or delimiter",
+            "type, connection or table",
         ),
     ];
     for (sources, needle) in cases {
