@@ -959,6 +959,31 @@ sources work the same way. Freshness, `pqflow catalog` (which shows each source'
 watch mode and the output guard treat every format like Parquet. Changing a source's `format`
 rebuilds the models that read it. Outputs are always Parquet.
 
+#### SQLite
+A source can be one table of a local SQLite file. This needs a build with the `sqlite` feature
+(`cargo build --features sqlite`); the default build has no SQLite, and a `run`, `query`,
+`compile` or `metric` on a project with a SQLite source fails there, naming the source and this
+command. `dag`, `test --unit` with `given` rows and `catalog` still work.
+
+```toml
+[sources]
+shop = { type = "sqlite", connection = "data/shop.db", table = "orders" }
+```
+
+- `connection` is a local path (`${NAME}` and `${NAME:-default}` expand; a relative path is
+  relative to the project; a URL is an error). `table` is an identifier, optionally `schema.table`.
+  `type` can't be combined with `path`, `format`, `has_header`, `delimiter` or `freshness`.
+- The file is only read: it must exist (pqflow never creates it), and pqflow doesn't switch it to
+  WAL mode. A database that is already in WAL mode may still get `-wal` and `-shm` files while read.
+- A model that reads a SQLite source (directly or through a view) is rebuilt on every `run`
+  and never skipped. `--watch` doesn't watch it.
+- Types come from the first row: a `DECIMAL` column arrives as `Float64`, a timestamp stored as
+  text as text, and a column whose first row is NULL as an all-NULL column, so cast in the model
+  (`CAST(amount AS DECIMAL(10, 2))`) and keep the first row complete.
+- Errors, `catalog`, the state file and plans never show the connection path, only the source
+  name. The catalog entry has `"type": "sqlite"` and the `table`, and no `location`.
+- A SQLite file inside `output_dir`, or inside a model's output, fails the run before anything is written.
+
 ### Object storage
 Sources and `output_dir` can be object storage URLs instead of local paths:
 
