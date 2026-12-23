@@ -22,6 +22,7 @@ pub mod state;
 pub mod unit_tests;
 pub mod vars;
 pub mod watch;
+pub mod web;
 
 use anyhow::Result;
 use std::path::Path;

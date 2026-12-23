@@ -122,13 +122,26 @@ async fn limited_context(
     let ctx = limited_base_context(project, cfg, limit)?;
     for (name, loc) in source_locations(project, cfg)? {
         let source = &cfg.sources[name];
-        if !loc.exists(&ctx).await? {
+        if !loc
+            .exists(&ctx)
+            .await
+            .with_context(|| format!("source '{name}'"))?
+        {
+            if loc.is_web() {
+                bail!("source '{name}' not found at {loc}");
+            }
             bail!("source '{name}' not found at {loc} (try `pqflow gen-data` first)");
         }
         let single_file = loc.is_file(&ctx).await?;
         register_source(&ctx, name, source, &loc.url(), single_file)
             .await
-            .with_context(|| format!("registering source '{name}'"))?;
+            .with_context(|| {
+                if loc.is_web() {
+                    format!("registering source '{name}' from {loc}")
+                } else {
+                    format!("registering source '{name}'")
+                }
+            })?;
     }
     Ok(ctx)
 }
