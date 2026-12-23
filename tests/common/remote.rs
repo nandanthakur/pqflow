@@ -68,6 +68,11 @@ impl Remote {
         self.store.put(&self.key(key), bytes.into()).await.unwrap();
     }
 
+    async fn upload_text(&self, text: &str, key: &str) {
+        let bytes = text.as_bytes().to_vec();
+        self.store.put(&self.key(key), bytes.into()).await.unwrap();
+    }
+
     /// Every object under `key/` as (path relative to the prefix, size).
     async fn objects(&self, key: &str) -> Vec<(String, u64)> {
         let mut out = Vec::new();
@@ -239,4 +244,57 @@ pub async fn checks_freshness(remote: &Remote) {
         .unwrap();
     assert!(matches!(outcomes[0].status, FreshnessStatus::Missing(_)));
     assert!(checks::full_report(&outcomes, &[]).contains("missing at"));
+}
+
+/// A CSV folder whose files order their columns differently is read by
+/// header name, not by position.
+pub async fn reads_csv_columns_by_name(remote: &Remote) {
+    remote
+        .upload_text("id,amount,qty\n1,10,1\n", "data/sales/v1.csv")
+        .await;
+    remote
+        .upload_text("id,qty,amount\n2,5,20\n", "data/sales/v2.csv")
+        .await;
+    let project = TempProject::new();
+    project.write(
+        "pqflow.toml",
+        &format!(
+            "output_dir = \"out\"\n[sources]\nsales = {{ path = \"{}\", format = \"csv\" }}\n",
+            remote.url("data/sales"),
+        ),
+    );
+    project.write("models/m.sql", "SELECT id, amount, qty FROM sales");
+    try_run(&project, None).await.unwrap();
+
+    let ctx = datafusion::prelude::SessionContext::new();
+    let out = project.path().join("out/m.parquet");
+    ctx.register_parquet(
+        "m",
+        out.to_str().unwrap(),
+        datafusion::prelude::ParquetReadOptions::default(),
+    )
+    .await
+    .unwrap();
+    let batches = ctx
+        .sql("SELECT id, amount, qty FROM m ORDER BY id")
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let rows: Vec<String> = batches
+        .iter()
+        .flat_map(|b| {
+            (0..b.num_rows()).map(|i| {
+                (0..3)
+                    .map(|c| {
+                        datafusion::arrow::util::display::array_value_to_string(b.column(c), i)
+                            .unwrap()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+        })
+        .collect();
+    assert_eq!(rows, ["1,10,1", "2,20,5"]);
 }

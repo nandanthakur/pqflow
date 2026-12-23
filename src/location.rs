@@ -494,7 +494,10 @@ async fn list_under(
 }
 
 /// Like `list_under`, with each object's full metadata.
-async fn list_meta(store: &Arc<dyn ObjectStore>, prefix: &ObjectPath) -> Result<Vec<ObjectMeta>> {
+pub(crate) async fn list_meta(
+    store: &Arc<dyn ObjectStore>,
+    prefix: &ObjectPath,
+) -> Result<Vec<ObjectMeta>> {
     let mut objects = Vec::new();
     let mut todo = vec![prefix.clone()];
     while let Some(dir) = todo.pop() {
