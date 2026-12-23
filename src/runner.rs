@@ -197,6 +197,33 @@ async fn register_database(
     )))
 }
 
+/// The Arrow type of a declared SQLite column type, by SQLite's affinity rules
+/// (https://sqlite.org/datatype3.html, 3.1). `None` for a column with no declared
+/// type, which has no affinity. DECIMAL and NUMERIC are read as `Float64` and
+/// date and time columns as text, the types the library decodes them as.
+#[cfg(feature = "sqlite")]
+fn sqlite_type(declared: &str) -> Option<DataType> {
+    let declared = declared.to_ascii_uppercase();
+    let has = |words: &[&str]| words.iter().any(|w| declared.contains(w));
+    Some(if has(&["INT"]) {
+        DataType::Int64
+    } else if has(&["CHAR", "CLOB", "TEXT"]) {
+        DataType::Utf8
+    } else if has(&["BLOB"]) {
+        DataType::Binary
+    } else if declared.trim().is_empty() {
+        return None;
+    } else if has(&["REAL", "FLOA", "DOUB"]) {
+        DataType::Float64
+    } else if has(&["DATE", "TIME"]) {
+        DataType::Utf8
+    } else if has(&["BOOL"]) {
+        DataType::Int64
+    } else {
+        DataType::Float64
+    })
+}
+
 /// Registers one table of a SQLite file under `name`. The file is only read:
 /// it must exist (it is never created) and the library's `setup()`, which
 /// switches the file to WAL mode, is not called. `url` is the resolved path and
@@ -209,8 +236,13 @@ async fn register_database(
     url: &str,
     written: &str,
 ) -> datafusion::error::Result<()> {
+    use datafusion::arrow::datatypes::{Field, Schema};
+    use datafusion::arrow::util::display::array_value_to_string;
     use datafusion::common::TableReference;
-    use datafusion_table_providers::sql::db_connection_pool::{JoinPushDown, Mode};
+    use datafusion_table_providers::sql::db_connection_pool::dbconnection::TableSchemas;
+    use datafusion_table_providers::sql::db_connection_pool::{
+        DbConnectionPool, JoinPushDown, Mode,
+    };
     use datafusion_table_providers::sqlite::pool::SqliteConnectionPool;
     use datafusion_table_providers::sqlite::SqliteTableFactory;
 
@@ -224,34 +256,65 @@ async fn register_database(
             "source '{name}': database file not found"
         )));
     }
-    let pool = SqliteConnectionPool::new(
-        url,
-        Mode::File,
-        JoinPushDown::AllowedFor(url.to_string()),
-        vec![],
-        Duration::ZERO,
-    )
-    .await
-    .map_err(|e| fail(e.to_string()))?;
-    let provider = SqliteTableFactory::new(Arc::new(pool))
-        .table_provider(TableReference::from(table.as_str()))
+    let reference = TableReference::from(table.as_str());
+    let open = |schemas: Arc<TableSchemas>| {
+        SqliteConnectionPool::new_with_schemas(
+            url,
+            Mode::File,
+            JoinPushDown::AllowedFor(url.to_string()),
+            vec![],
+            Duration::ZERO,
+            schemas,
+        )
+    };
+    // The library would type each column from the table's first row (a NULL there
+    // loses the column, an empty table has no columns, a whole number in a DECIMAL
+    // column makes it an integer), so the schema is pinned from the declared types.
+    let probe = open(Arc::default())
         .await
         .map_err(|e| fail(e.to_string()))?;
-    // The library types a column from the first row, and a NULL there makes
-    // every later value of the column read as NULL.
-    if let Some(field) = provider
-        .schema()
-        .fields()
-        .iter()
-        .find(|f| f.data_type() == &DataType::Null)
-    {
-        return Err(DataFusionError::Plan(format!(
-            "source '{name}' (sqlite table '{table}'): column '{}' is NULL in the first row, \
-             so its type can't be read and its values would be lost; make the first row \
-             non-NULL there",
-            field.name()
-        )));
+    let connection = probe.connect().await.map_err(|e| fail(e.to_string()))?;
+    let (table_part, schema_part) = match table.split_once('.') {
+        Some((schema, table)) => (table, Some(schema)),
+        None => (table.as_str(), None),
+    };
+    let sql = match schema_part {
+        Some(schema) => {
+            format!("SELECT name, type FROM pragma_table_info('{table_part}', '{schema}')")
+        }
+        None => format!("SELECT name, type FROM pragma_table_info('{table_part}')"),
+    };
+    let stream = connection
+        .as_async()
+        .ok_or_else(|| fail("the connection can't run queries".into()))?
+        .query_arrow(&sql, &[], None)
+        .await
+        .map_err(|e| fail(e.to_string()))?;
+    let batches = datafusion::physical_plan::common::collect(stream).await?;
+    let mut fields = Vec::new();
+    for batch in &batches {
+        for row in 0..batch.num_rows() {
+            let text = |column: usize| array_value_to_string(batch.column(column), row);
+            let (name, declared) = (text(0)?, text(1)?);
+            let data_type = sqlite_type(&declared).ok_or_else(|| {
+                fail(format!(
+                    "column '{name}' has no declared type, so it can't be read"
+                ))
+            })?;
+            fields.push(Field::new(name, data_type, true));
+        }
     }
+    if fields.is_empty() {
+        return Err(fail("table not found".into()));
+    }
+    let schemas = TableSchemas::from([(reference.clone(), Arc::new(Schema::new(fields)))]);
+    let pool = open(Arc::new(schemas))
+        .await
+        .map_err(|e| fail(e.to_string()))?;
+    let provider = SqliteTableFactory::new(Arc::new(pool))
+        .table_provider(reference)
+        .await
+        .map_err(|e| fail(e.to_string()))?;
     ctx.register_table(name, provider)?;
     Ok(())
 }

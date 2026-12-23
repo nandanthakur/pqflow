@@ -977,10 +977,14 @@ shop = { type = "sqlite", connection = "data/shop.db", table = "orders" }
   WAL mode. A database that is already in WAL mode may still get `-wal` and `-shm` files while read.
 - A model that reads a SQLite source (directly or through a view) is rebuilt on every `run`
   and never skipped. `--watch` doesn't watch it.
-- Types come from the first row: a `DECIMAL` column arrives as `Float64` and a timestamp stored
-  as text as text, so cast in the model (`CAST(amount AS DECIMAL(10, 2))`). A column that is NULL
-  in the first row can't be typed and would lose all its values, so the run fails naming the
-  source and the column; make the first row non-NULL there.
+- Types come from the declared column types (SQLite's affinity rules), not from the data: a
+  type containing `INT` is `Int64`; `CHAR`, `CLOB` or `TEXT` is text; `BLOB` is binary; `REAL`,
+  `FLOA` or `DOUB` is `Float64`; `DATE` or `TIME` is text; `BOOL` is `Int64`; anything else
+  (`DECIMAL`, `NUMERIC`) is `Float64`. Cast in the model to get other types
+  (`CAST(amount AS DECIMAL(10, 2))`, `CAST(placed AS TIMESTAMP)`). A column with no declared
+  type fails the run, naming the source and the column. An empty table works, and a NULL in the
+  first row is read as NULL. A value that doesn't fit its declared type (text in an `INTEGER`
+  column) fails the model and keeps its previous output.
 - Errors, `catalog`, the state file and plans never show the connection path, only the source
   name. The catalog entry has `"type": "sqlite"` and the `table`, and no `location`.
 - A SQLite file inside `output_dir`, or inside a model's output, fails the run before anything is written.

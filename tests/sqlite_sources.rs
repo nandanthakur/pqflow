@@ -129,9 +129,9 @@ async fn nulls_survive_into_the_output() {
     );
 }
 
-/// The library types a column from the first row: DECIMAL comes as Float64 and a
-/// timestamp as text, and a pinned Decimal or Timestamp schema panics in the
-/// library, so the model casts them.
+/// Types come from the declared column types: DECIMAL is read as Float64 and a
+/// timestamp as text (a pinned Decimal or Timestamp schema panics in the
+/// library), so the model casts them.
 #[tokio::test]
 async fn decimal_and_timestamp_columns_are_typed_by_a_cast_in_the_model() {
     let p = project(
@@ -225,8 +225,8 @@ fn catalog_lists_the_source_without_the_connection() {
     assert!(source["format"].is_null(), "{source}");
 }
 
-#[test]
-fn a_column_that_is_null_in_the_first_row_is_refused() {
+#[tokio::test]
+async fn a_column_that_is_null_in_the_first_row_is_read() {
     let p = project("SELECT id, note FROM shop");
     sqlite(
         &p,
@@ -236,10 +236,96 @@ fn a_column_that_is_null_in_the_first_row_is_refused() {
          INSERT INTO orders VALUES (3, 'c');",
     );
     let o = run(&p);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        out_rows(&p, "SELECT id FROM m WHERE note IS NULL").await,
+        [["1"]]
+    );
+    assert_eq!(
+        out_rows(&p, "SELECT note FROM m WHERE note IS NOT NULL ORDER BY id").await,
+        [["b"], ["c"]]
+    );
+}
+
+#[tokio::test]
+async fn an_empty_table_builds_an_empty_output() {
+    let p = project("SELECT id, amount, note FROM shop");
+    sqlite(
+        &p,
+        "CREATE TABLE orders (id INTEGER, amount DECIMAL(10,2), note TEXT);",
+    );
+    let o = run(&p);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(out_rows(&p, "SELECT COUNT(*) FROM m").await, [["0"]]);
+    let ctx = SessionContext::new();
+    let out = p.path().join("out/m.parquet");
+    let df = ctx
+        .read_parquet(out.to_str().unwrap(), ParquetReadOptions::default())
+        .await
+        .unwrap();
+    let types: Vec<String> = df
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| f.data_type().to_string())
+        .collect();
+    assert_eq!(types, ["Int64", "Float64", "Utf8View"]);
+    let catalog = text(&cli(&p, &["catalog"]));
+    assert!(catalog.contains("Float64"), "{catalog}");
+}
+
+#[tokio::test]
+async fn a_decimal_column_whose_first_value_is_whole_keeps_its_fractions() {
+    let p = project("SELECT id, amount FROM shop");
+    sqlite(
+        &p,
+        "CREATE TABLE orders (id INTEGER, amount DECIMAL(10,2));
+         INSERT INTO orders VALUES (1, 7);
+         INSERT INTO orders VALUES (2, 12.5);",
+    );
+    let o = run(&p);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        out_rows(&p, "SELECT amount FROM m ORDER BY id").await,
+        [["7.0"], ["12.5"]]
+    );
+}
+
+#[tokio::test]
+async fn a_schema_prefixed_table_is_read_by_its_declared_types() {
+    let p = project("SELECT id, amount FROM shop");
+    p.write(
+        "pqflow.toml",
+        &std::fs::read_to_string(p.path().join("pqflow.toml"))
+            .unwrap()
+            .replace("table = \"orders\"", "table = \"main.orders\""),
+    );
+    sqlite(
+        &p,
+        "CREATE TABLE orders (id INTEGER, amount DECIMAL(10,2));
+         INSERT INTO orders VALUES (1, 7);
+         INSERT INTO orders VALUES (2, 12.5);",
+    );
+    let o = run(&p);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        out_rows(&p, "SELECT amount FROM m ORDER BY id").await,
+        [["7.0"], ["12.5"]]
+    );
+}
+
+#[test]
+fn a_column_without_a_declared_type_is_refused() {
+    let p = project("SELECT id FROM shop");
+    sqlite(
+        &p,
+        "CREATE TABLE orders (id INTEGER, x);\nINSERT INTO orders VALUES (1, 2);",
+    );
+    let o = run(&p);
     let out = text(&o);
     assert!(!o.status.success(), "{out}");
     assert!(
-        out.contains("source 'shop'") && out.contains("'note'") && out.contains("first row"),
+        out.contains("source 'shop'") && out.contains("'x'"),
         "{out}"
     );
     assert!(!out.contains(MARK), "{out}");
