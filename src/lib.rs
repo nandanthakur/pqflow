@@ -11,6 +11,7 @@ pub mod expand;
 pub mod gen;
 #[cfg(feature = "google-sheets")]
 pub mod google_sheets;
+pub mod inspect;
 pub mod lineage;
 pub mod location;
 pub mod lock;

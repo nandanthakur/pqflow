@@ -13,7 +13,7 @@ use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt};
 use pqflow::location::{Location, Scheme};
 use pqflow::runner::{self, RunOptions};
-use pqflow::{checks, dag::Selector, gen, load_project};
+use pqflow::{checks, dag::Selector, gen, inspect, load_project};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -177,6 +177,9 @@ async fn runs_a_pipeline_on_s3() {
     let (cfg, dag) = load_project(project.path()).unwrap();
     let outcomes = checks::run(project.path(), &cfg, &dag).await.unwrap();
     assert!(outcomes.iter().all(|o| o.passed()), "{outcomes:?}");
+    let report = inspect::inspect(project.path(), &cfg, &dag, "by_country").await;
+    let totals = report.unwrap().totals;
+    assert_eq!((totals.bytes, totals.rows), (size, 8));
     let plan = runner::explain(project.path(), &cfg, &dag, "by_country")
         .await
         .unwrap();

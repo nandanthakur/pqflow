@@ -11,7 +11,7 @@ use pqflow::location::{register_object_stores, Location, Scheme};
 use pqflow::report::ModelStats;
 use pqflow::runner::{self, RunOptions};
 use pqflow::state::{StateFile, STATE_FILE};
-use pqflow::{checks, dag::Selector, gen, load_project};
+use pqflow::{checks, dag::Selector, gen, inspect, load_project};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -189,6 +189,10 @@ pub async fn runs_a_pipeline(remote: &Remote) {
         assert!(by_country.iter().any(|(k, _)| k.starts_with(&dir)), "{dir}");
     }
     let size: u64 = by_country.iter().map(|(_, s)| s).sum();
+    let (cfg, dag) = load_project(project.path()).unwrap();
+    let report = inspect::inspect(project.path(), &cfg, &dag, "by_country").await;
+    let totals = report.unwrap().totals;
+    assert_eq!((totals.bytes, totals.rows), (size, 8));
     assert_eq!(stats[1].bytes, size);
 
     let (cfg, dag) = load_project(project.path()).unwrap();
