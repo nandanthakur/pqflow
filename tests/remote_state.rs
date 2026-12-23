@@ -1,7 +1,9 @@
 //! Run state and skipping on remote storage, against stores in this process:
 //! an in-memory one (which supports conditional puts) and a local-directory
 //! one (which does not, and fails when the directory cannot be listed or
-//! written). No server and no environment variables.
+//! written). No server and no environment variables. Unix only: it closes
+//! directories with permission bits, and fails (rather than skips) when the
+//! OS does not enforce them, as when run as root.
 
 mod common;
 
@@ -133,9 +135,10 @@ async fn put_customers(store: &Arc<dyn ObjectStore>, part: &str, rows: usize) {
     });
     for id in 0..rows {
         let country = countries[id % countries.len()];
-        match swapped {
-            true => text.push_str(&format!("{country},{id}\n")),
-            false => text.push_str(&format!("{id},{country}\n")),
+        if swapped {
+            text.push_str(&format!("{country},{id}\n"));
+        } else {
+            text.push_str(&format!("{id},{country}\n"));
         }
     }
     let path = key(&format!("data/customers/{part}.csv"));
@@ -375,11 +378,6 @@ impl Drop for Locked<'_> {
     }
 }
 
-/// Whether the directory is really closed to this user (not when running as root).
-fn is_enforced(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_err()
-}
-
 #[tokio::test]
 async fn a_source_that_cannot_be_listed_is_never_skipped() {
     let dir = TempProject::new();
@@ -405,9 +403,11 @@ async fn a_source_that_cannot_be_listed_is_never_skipped() {
 
     let customers = dir.path().join("data/customers");
     let _closed = Locked::new(&customers, 0o000);
-    if !is_enforced(&customers) {
-        return;
-    }
+    assert!(
+        std::fs::read_dir(&customers).is_err(),
+        "the OS does not enforce directory permissions here (running as root?), \
+         so this test cannot make the listing fail"
+    );
     let unlistable = state::measure(&ctx, project.path(), &cfg, &dag, model)
         .await
         .unwrap();
@@ -436,11 +436,11 @@ async fn a_store_without_conditional_puts_warns_once_and_the_run_succeeds() {
     // which this store rejects, and only the first of those warns.
     let (ctx, root) = context_for(&project, &bucket);
     let (mut file, state) = StateFile::open(&ctx, &root, true).await.unwrap();
-    assert_eq!(file.warnings(), 0);
+    assert!(!file.warned());
     for _ in 0..3 {
         file.save(&ctx, &state).await.unwrap();
     }
-    assert_eq!(file.warnings(), 1);
+    assert!(file.warned());
 }
 
 #[tokio::test]
@@ -449,9 +449,11 @@ async fn another_put_error_fails_the_run_and_nothing_is_written() {
     let store = local_store(&dir);
     let (project, bucket) = remote_project(&store).await;
     let _closed = Locked::new(dir.path(), 0o555);
-    if std::fs::create_dir(dir.path().join("probe")).is_ok() {
-        return;
-    }
+    assert!(
+        std::fs::create_dir(dir.path().join("probe")).is_err(),
+        "the OS does not enforce directory permissions here (running as root?), \
+         so this test cannot make the store refuse writes"
+    );
 
     let err = try_run_with(&project, &skipping()).await.unwrap_err();
     let message = format!("{err:#}");
@@ -461,7 +463,7 @@ async fn another_put_error_fails_the_run_and_nothing_is_written() {
     let (ctx, root) = context_for(&project, &bucket);
     let (mut file, state) = StateFile::open(&ctx, &root, true).await.unwrap();
     assert!(file.save(&ctx, &state).await.is_err());
-    assert_eq!(file.warnings(), 0);
+    assert!(!file.warned());
 }
 
 const REFRESH: &str = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n\

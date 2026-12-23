@@ -274,7 +274,8 @@ pub struct StateFile {
     version: Option<UpdateVersion>,
     /// The store has no conditional put, so saves are plain puts.
     plain_puts: bool,
-    warnings: usize,
+    /// The no-conditional-put warning was printed (once per run).
+    warned: bool,
 }
 
 impl StateFile {
@@ -287,7 +288,7 @@ impl StateFile {
             location,
             version: None,
             plain_puts: false,
-            warnings: 0,
+            warned: false,
         };
         if let Some(path) = file.location.local_path() {
             let state = if read {
@@ -319,12 +320,7 @@ impl StateFile {
             }
         };
         if let Some(meta) = meta {
-            // A store that names no version cannot do conditional puts.
-            file.plain_puts = meta.e_tag.is_none() && meta.version.is_none();
-            file.version = Some(UpdateVersion {
-                e_tag: meta.e_tag,
-                version: meta.version,
-            });
+            file.remember(meta.e_tag, meta.version);
         }
         let state = match text {
             Some(text) => State::parse_file(&text, &shown)?,
@@ -355,17 +351,18 @@ impl StateFile {
             };
             match store.put_opts(&key, text.clone().into(), options).await {
                 Ok(put) => {
-                    self.plain_puts = put.e_tag.is_none() && put.version.is_none();
-                    self.version = Some(UpdateVersion {
-                        e_tag: put.e_tag,
-                        version: put.version,
-                    });
+                    self.remember(put.e_tag, put.version);
                     return Ok(());
                 }
+                Err(object_store::Error::NotFound { .. }) => bail!(
+                    "{} was removed by another run since this run read it, so this run \
+                     did not save its state (two runs overlapped); run one pqflow \
+                     command at a time on this output_dir",
+                    self.location
+                ),
                 Err(
                     object_store::Error::AlreadyExists { .. }
-                    | object_store::Error::Precondition { .. }
-                    | object_store::Error::NotFound { .. },
+                    | object_store::Error::Precondition { .. },
                 ) => bail!(
                     "two runs overlapped: {} was changed by another run since this run \
                      read it, so this run did not save its state over it; run one \
@@ -376,8 +373,8 @@ impl StateFile {
                 Err(e) => return Err(e).with_context(|| format!("writing {}", self.location)),
             }
         }
-        if self.warnings == 0 {
-            self.warnings = 1;
+        if !self.warned {
+            self.warned = true;
             eprintln!(
                 "warning: the store for {} does not support conditional writes; saving the \
                  run state with a plain put, so overlapping runs are not detected",
@@ -391,9 +388,16 @@ impl StateFile {
         Ok(())
     }
 
-    /// How many warnings about missing conditional puts this run has printed.
-    pub fn warnings(&self) -> usize {
-        self.warnings
+    /// Whether this run printed the warning about a store without conditional puts.
+    pub fn warned(&self) -> bool {
+        self.warned
+    }
+
+    /// Keep the version of the object just read or written. A store that
+    /// names no version cannot do conditional puts.
+    fn remember(&mut self, e_tag: Option<String>, version: Option<String>) {
+        self.plain_puts = e_tag.is_none() && version.is_none();
+        self.version = Some(UpdateVersion { e_tag, version });
     }
 }
 
@@ -739,7 +743,7 @@ mod tests {
             stored(&store).await,
             toml::to_string(&state_with("b")).unwrap()
         );
-        assert_eq!(file.warnings(), 0);
+        assert!(!file.warned());
     }
 
     #[tokio::test]
