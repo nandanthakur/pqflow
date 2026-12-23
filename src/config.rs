@@ -339,6 +339,12 @@ fn memory_limit<'de, D: Deserializer<'de>>(d: D) -> Result<Option<MemoryLimit>, 
 
 fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
     let err = |msg: String| format!("source '{name}': {msg}");
+    let check_web = |path: &str| -> Result<(), String> {
+        if crate::web::is_web(path) {
+            crate::web::validate(path).map_err(|e| format!("source '{name}': the source {e}"))?;
+        }
+        Ok(())
+    };
     let table = match value {
         toml::Value::String(path) => toml::Table::from_iter([("path".to_string(), path.into())]),
         toml::Value::Table(table) => table,
@@ -384,6 +390,7 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
         }
         None => return Err(err("a source table needs a path".into())),
     };
+    check_web(&path)?;
     let freshness = match table.get("freshness") {
         None => None,
         Some(toml::Value::String(text)) => Some(Freshness::parse(text).ok_or_else(|| {
@@ -867,6 +874,9 @@ impl Config {
             toml::to_string(&table).with_context(|| format!("parsing {}", path.display()))?;
         let cfg: Self = toml::from_str(&expanded)
             .map_err(|e| anyhow::anyhow!("{}", e.message()))
+            .with_context(|| format!("parsing {}", path.display()))?;
+        crate::web::refuse_output_dir(&cfg.output_dir)
+            .map_err(anyhow::Error::msg)
             .with_context(|| format!("parsing {}", path.display()))?;
         if cfg.has_legacy_order() {
             eprintln!(

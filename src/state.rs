@@ -478,6 +478,12 @@ pub async fn measure(
         let text = &source.path;
         let location =
             Location::parse(project, text).with_context(|| format!("source '{name}'"))?;
+        // A web address can't be listed and its server may change the file
+        // without a trace, so a model reading one is never up to date.
+        if location.is_web() {
+            inputs.remote = true;
+            continue;
+        }
         let Some(compression) = configured_compression(ctx, source, &location).await else {
             inputs.remote = true;
             continue;

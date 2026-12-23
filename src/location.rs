@@ -1,9 +1,11 @@
 //! Where a source or output lives: a local path or a remote object
-//! (`s3://bucket/key`, `gs://bucket/key`, `az://container/key`). Remote
+//! (`s3://bucket/key`, `gs://bucket/key`, `az://container/key`), or one file
+//! at a web address (`https://host/path`; `bucket` holds the authority). Remote
 //! operations go through the object store registered on the SessionContext
 //! for that scheme and bucket.
 
-use anyhow::{bail, Context, Result};
+use crate::web;
+use anyhow::{anyhow, bail, Context, Result};
 use datafusion::execution::object_store::ObjectStoreUrl;
 use datafusion::prelude::SessionContext;
 use object_store::path::{Path as ObjectPath, PathPart};
@@ -19,6 +21,8 @@ pub enum Scheme {
     S3,
     Gcs,
     Azure,
+    Http,
+    Https,
 }
 
 impl Scheme {
@@ -27,7 +31,14 @@ impl Scheme {
             Self::S3 => "s3",
             Self::Gcs => "gs",
             Self::Azure => "az",
+            Self::Http => "http",
+            Self::Https => "https",
         }
+    }
+
+    /// A web address: read-only, one file per location, never listed.
+    pub fn is_web(self) -> bool {
+        matches!(self, Self::Http | Self::Https)
     }
 
     /// `s3://bucket`: the URL a bucket's store is registered under.
@@ -39,6 +50,7 @@ impl Scheme {
     fn bucket_word(self) -> &'static str {
         match self {
             Self::Azure => "container",
+            Self::Http | Self::Https => "host",
             Self::S3 | Self::Gcs => "bucket",
         }
     }
@@ -49,6 +61,8 @@ impl Scheme {
             Self::S3 => "S3",
             Self::Gcs => "Google Cloud Storage",
             Self::Azure => "Azure Blob Storage",
+            Self::Http => "HTTP server",
+            Self::Https => "HTTPS server",
         }
     }
 }
@@ -76,11 +90,17 @@ impl Location {
             "s3" => Scheme::S3,
             "gs" => Scheme::Gcs,
             "az" => Scheme::Azure,
+            s if s.eq_ignore_ascii_case("http") => Scheme::Http,
+            s if s.eq_ignore_ascii_case("https") => Scheme::Https,
             _ => bail!(
                 "unsupported location '{text}': use a local path or one of \
-                 s3://bucket/key, gs://bucket/key, az://container/key"
+                 s3://bucket/key, gs://bucket/key, az://container/key, \
+                 https://host/file"
             ),
         };
+        if scheme.is_web() {
+            web::validate(text).map_err(|e| anyhow!("web address {e}"))?;
+        }
         let (bucket, key) = rest.split_once('/').unwrap_or((rest, ""));
         if bucket.is_empty() {
             bail!("location '{text}' has no {}", scheme.bucket_word());
@@ -138,6 +158,25 @@ impl Location {
         }
     }
 
+    /// True for a web address.
+    pub fn is_web(&self) -> bool {
+        self.scheme().is_some_and(Scheme::is_web)
+    }
+
+    fn check_listable(&self) -> Result<()> {
+        if self.is_web() {
+            bail!("{self} is a web address, which can't be listed");
+        }
+        Ok(())
+    }
+
+    fn check_writable(&self) -> Result<()> {
+        if self.is_web() {
+            bail!("{self} is a web address, which is read-only");
+        }
+        Ok(())
+    }
+
     pub fn local_path(&self) -> Option<&Path> {
         match self {
             Self::Local(path) => Some(path),
@@ -185,7 +224,7 @@ impl Location {
             Self::Remote { .. } => {
                 let (store, key) = self.store(ctx)?;
                 self.head_size(&store, &key).await?.is_some()
-                    || !list_under(&store, &key).await?.is_empty()
+                    || (!self.is_web() && !list_under(&store, &key).await?.is_empty())
             }
         })
     }
@@ -199,6 +238,7 @@ impl Location {
                 if let Some(size) = self.head_size(&store, &key).await? {
                     return Ok(size);
                 }
+                self.check_listable()?;
                 Ok(list_under(&store, &key).await?.iter().map(|(_, s)| s).sum())
             }
         }
@@ -232,7 +272,15 @@ impl Location {
             Self::Remote { .. } => {
                 let (store, key) = self.store(ctx)?;
                 if let Some(meta) = self.head(&store, &key).await? {
-                    return Ok(Some(meta.last_modified.into()));
+                    // The HTTP client reports a response with no `Last-Modified`
+                    // as the Unix epoch, so for a web address the epoch means
+                    // "no date". A server that really sends it reads the same way.
+                    let modified = SystemTime::from(meta.last_modified);
+                    let undated = self.is_web() && modified == SystemTime::UNIX_EPOCH;
+                    return Ok((!undated).then_some(modified));
+                }
+                if self.is_web() {
+                    return Ok(None);
                 }
                 Ok(list_meta(&store, &key)
                     .await?
@@ -246,6 +294,7 @@ impl Location {
     /// Every file/object under this directory/prefix, recursively; empty when
     /// there is none.
     pub async fn files(&self, ctx: &SessionContext) -> Result<Vec<Self>> {
+        self.check_listable()?;
         match self {
             Self::Local(path) => {
                 let mut files = Vec::new();
@@ -284,6 +333,7 @@ impl Location {
 
     /// Delete the file/object here and everything under it as a directory/prefix.
     pub async fn remove(&self, ctx: &SessionContext) -> Result<()> {
+        self.check_writable()?;
         match self {
             Self::Local(path) if path.is_dir() => std::fs::remove_dir_all(path)
                 .with_context(|| format!("removing {}", path.display())),
@@ -316,6 +366,8 @@ impl Location {
     /// replaced are deleted, then the source is deleted. Not atomic for a
     /// directory. Both must be in the same scheme and bucket.
     pub async fn rename_to(&self, ctx: &SessionContext, dest: &Location) -> Result<()> {
+        self.check_writable()?;
+        dest.check_writable()?;
         match (self, dest) {
             (Self::Local(from), Self::Local(to)) => {
                 if to.is_dir() {
@@ -366,6 +418,8 @@ impl Location {
     /// keeping sub-directory paths, then remove this directory. Existing
     /// files in `dest` are kept. Does nothing if there is no directory here.
     pub async fn move_into(&self, ctx: &SessionContext, dest: &Location) -> Result<()> {
+        self.check_writable()?;
+        dest.check_writable()?;
         match (self, dest) {
             (Self::Local(from), Self::Local(to)) => {
                 if from.is_dir() {
@@ -411,6 +465,7 @@ impl Location {
         let Self::Remote { scheme, bucket, .. } = self else {
             bail!("{self} is not an object store location");
         };
+        self.check_listable()?;
         let (store, key) = self.store(ctx)?;
         let metas = match self.head(&store, &key).await? {
             Some(meta) => vec![meta],
@@ -603,7 +658,8 @@ pub fn register_object_stores<'a>(
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&(scheme, bucket.to_string()))
-            .cloned();
+            .cloned()
+            .filter(|_| !scheme.is_web());
         if let Some(store) = injected {
             ctx.register_object_store(url.as_ref(), store);
             continue;
@@ -627,6 +683,15 @@ pub fn register_object_stores<'a>(
                              from GOOGLE_* variables"
                         )
                     })?,
+            ),
+            Scheme::Http | Scheme::Https => Arc::new(
+                object_store::http::HttpBuilder::new()
+                    .with_url(scheme.store_url(bucket))
+                    .with_client_options(
+                        object_store::ClientOptions::new().with_allow_http(scheme == Scheme::Http),
+                    )
+                    .build()
+                    .with_context(|| format!("configuring the web client for host '{bucket}'"))?,
             ),
             Scheme::Azure => Arc::new(
                 object_store::azure::MicrosoftAzureBuilder::from_env()

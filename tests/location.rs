@@ -70,7 +70,11 @@ fn parses_gs_and_az_urls() {
 #[test]
 fn rejects_unsupported_schemes() {
     let p = Path::new(".");
-    for text in ["abfss://c@acct.dfs.core.windows.net/x", "http://x"] {
+    for text in [
+        "abfss://c@acct.dfs.core.windows.net/x",
+        "ftp://x/y",
+        "S3://bucket/key",
+    ] {
         let err = Location::parse(p, text).unwrap_err().to_string();
         assert!(
             err.contains(&format!("unsupported location '{text}'")),
@@ -80,6 +84,32 @@ fn rejects_unsupported_schemes() {
             assert!(err.contains(form), "{err}");
         }
     }
+}
+
+#[test]
+fn refuses_plain_http_outside_this_machine() {
+    let err = Location::parse(Path::new("."), "http://x")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("plain http://"), "{err}");
+}
+
+#[test]
+fn parses_web_addresses() {
+    let p = Path::new(".");
+    for (text, scheme) in [
+        ("https://example.com/a/b.parquet", Scheme::Https),
+        ("HTTPS://example.com/a/b.parquet", Scheme::Https),
+        ("http://127.0.0.1:8080/a/b.parquet", Scheme::Http),
+    ] {
+        let loc = Location::parse(p, text).unwrap();
+        assert_eq!(loc.scheme(), Some(scheme));
+        assert!(loc.is_web());
+    }
+    assert_eq!(
+        Location::parse(p, "https://example.com:8443/a/b.parquet").unwrap(),
+        remote(Scheme::Https, "example.com:8443", "a/b.parquet")
+    );
 }
 
 #[test]

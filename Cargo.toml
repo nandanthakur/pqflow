@@ -13,8 +13,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
 anyhow = "1"
-# Same version DataFusion 56 uses, with S3, Google Cloud Storage and Azure support turned on.
-object_store = { version = "0.14.2", features = ["aws", "gcp", "azure"] }
+# Same version DataFusion 56 uses, with S3, Google Cloud Storage and Azure support turned on;
+# `http` also reads HTTP(S) sources.
+object_store = { version = "0.14.2", features = ["aws", "gcp", "azure", "http"] }
 # Optional: `pqflow compile --substrait` (cargo build --features substrait).
 datafusion-substrait = { version = "56.0.0", optional = true }
 # Optional: SQLite database sources (cargo build --features sqlite).
