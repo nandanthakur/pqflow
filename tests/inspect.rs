@@ -383,7 +383,7 @@ async fn a_remote_output_reports_what_the_local_one_does() {
         (
             "many",
             format!(
-                "-- pqflow: partition_by=part\nSELECT *, id % 4 AS part FROM ({})",
+                "-- pqflow: partition_by=part\nSELECT *, CONCAT('10% ', id % 4) AS part FROM ({})",
                 rows(1000)
             ),
         ),

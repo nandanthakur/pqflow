@@ -12,6 +12,7 @@ use datafusion::parquet::file::metadata::{
 use datafusion::parquet::file::page_index::column_index::ColumnIndexMetaData;
 use datafusion::parquet::file::statistics::Statistics;
 use datafusion::prelude::SessionContext;
+use object_store::path::Path as ObjectPath;
 use object_store::ObjectStoreExt;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -77,8 +78,10 @@ pub(super) async fn file_facts(
                 std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
             reader.parse_and_finish(&handle)?
         }
-        Location::Remote { .. } => {
-            let (store, key) = file.store(ctx)?;
+        Location::Remote { key, .. } => {
+            let (store, _) = file.store(ctx)?;
+            // As listed, so a partition value is already percent-encoded.
+            let key = ObjectPath::parse(key)?;
             let mut reader = reader;
             let mut tail = FIRST_READ_BYTES.min(size);
             loop {
