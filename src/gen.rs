@@ -8,7 +8,10 @@ use std::path::Path;
 pub async fn generate(project: &Path, orders: i64, customers: i64) -> Result<()> {
     let data = project.join("data");
     std::fs::create_dir_all(&data)?;
-    let ctx = SessionContext::new();
+    // Plain text columns: other tools can't read the view type VARCHAR maps to.
+    let ctx = SessionContext::new_with_config(
+        SessionConfig::new().set_bool("datafusion.sql_parser.map_string_types_to_utf8view", false),
+    );
 
     let customers_path = data.join("customers.parquet");
     let sql = format!(
@@ -29,8 +32,8 @@ pub async fn generate(project: &Path, orders: i64, customers: i64) -> Result<()>
             SELECT
                 value AS order_id,
                 CAST(1 + floor(random() * {customers}) AS BIGINT) AS customer_id,
-                -- random second within 2026 (1767225600 = 2026-01-01T00:00:00Z)
-                to_timestamp_seconds(CAST(1767225600 + floor(random() * 31536000) AS BIGINT)) AS order_ts,
+                -- random second within 2026, as milliseconds (1767225600 = 2026-01-01T00:00:00Z)
+                to_timestamp_millis(CAST(1767225600 + floor(random() * 31536000) AS BIGINT) * 1000) AS order_ts,
                 -- exact money: DECIMAL avoids float noise in sums
                 CAST(random() * 500.0 AS DECIMAL(10, 2)) AS amount,
                 CASE WHEN random() < 0.05 THEN 'CANCELLED'
