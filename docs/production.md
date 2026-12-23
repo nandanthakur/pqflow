@@ -183,9 +183,8 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
   after a retry of about 250 ms instead of waiting for the first to finish. A remote `output_dir` has no lock. Keep
   `concurrencyPolicy: Forbid` on a Kubernetes CronJob, and a schedule interval longer than
   the longest run.
-- **Run `test` after every `run`**, even when the run succeeded: a remote directory output
-  is not swapped atomically (see the next section), and the tests are what catch a
-  half-written one.
+- **Run `test` after every `run`**, even when the run succeeded: the tests are what catch
+  wrong data in a source.
 - **Compact on its own schedule.** Incremental models add a file per run; run
   `pqflow compact` weekly, in a slot where no run is scheduled.
 
@@ -196,15 +195,15 @@ Jobs ([deploying](../README.md#deploying)).
 ## 8. Choose local or remote outputs
 
 This is the most important choice in a deployment. Run state, and so skipping, works with
-either; snapshots and the run lock need a local `output_dir`, and a remote one replaces
-directory outputs by copy-then-delete.
+either, and so does replacing an output all at once; snapshots and the run lock need a local
+`output_dir`.
 
 | | Local `output_dir` (a disk or a mounted volume) | Remote `output_dir` (`s3://`, `gs://`, `az://`) |
 |---|---|---|
 | Skips unchanged models | yes | yes: the state is the object `<output_dir>/.pqflow-state.toml`, saved with a conditional write, so a run that finds it changed by another run fails with `two runs overlapped` |
 | `refresh` remembers when each partition was refreshed | yes | yes, in the same state object |
 | Snapshots, `rollback`, `query --as-of` | yes (`keep_snapshots`) | no: use the bucket's object versioning |
-| Replacing a directory output | an atomic rename | copy-then-delete: a crash can leave old and new files mixed |
+| Replacing a directory output | an atomic rename | all at once for pqflow, through the list of objects in the state; a tool that lists the folder itself can see old and new files together during a run ([output safety](../README.md#output-safety)) |
 | Run lock (`.pqflow.lock`) | yes, on one machine; a network filesystem may not enforce it between machines | no lock: overlapping runs are only detected on the state file, so keep them from overlapping with the scheduler |
 | Who can read the outputs | the machine with the disk | anything with access to the bucket |
 
@@ -221,11 +220,13 @@ detected at all. S3 only does conditional writes when asked: set `AWS_CONDITIONA
   shares) reads the outputs. Every feature works.
 - **Choose remote** when other systems (a warehouse, a notebook, a BI tool) read the
   outputs. Then:
-  - unchanged models are skipped as locally, but a directory output is still replaced by
-    copy-then-delete, so a reader outside pqflow can briefly see old and new files mixed;
+  - unchanged models are skipped as locally, and a run that dies never leaves pqflow a mix of
+    old and new rows, but let those systems read between runs: during one they can see old and
+    new files together;
   - turn on object versioning for the output bucket, which is your rollback (snapshots and
     `rollback` are unsupported);
-  - run `pqflow test` after every run to catch a half-written directory output;
+  - never delete `.pqflow-state.toml`, which says which files are the output; to rebuild
+    everything use `pqflow run --full`;
   - keep runs from overlapping with the scheduler: there is no lock, and the state file is
     the only place an overlap is noticed.
 

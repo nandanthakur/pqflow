@@ -8,13 +8,11 @@ use crate::dag::{Dag, Model};
 use crate::data_tests;
 use crate::lineage::{self, Boundaries, ColumnRef, Lineage};
 use crate::location::{register_object_stores, Location};
-use crate::runner::{
-    has_data, model_output, output_root, read_state, register_model, register_view, session,
-};
+use crate::runner::{has_data, model_output, output_root, register_model, register_view, session};
 use crate::runner::{register_source, resolve_compression};
 use crate::settings::{Every, Materialization};
 use crate::sheet_source;
-use crate::state::State;
+use crate::state::{read_saved, State};
 use crate::vars;
 use anyhow::{Context, Result};
 use datafusion::prelude::*;
@@ -387,11 +385,12 @@ async fn register(
     let result = async {
         if let Some(out) = out {
             built = out.exists(ctx).await?;
+            let listed = state.output_list(&model.name);
             if built && model.writes_directory() {
-                built = has_data(ctx, out).await?;
+                built = has_data(ctx, out, listed).await?;
             }
             if built {
-                register_model(ctx, model, out, state.built_as_defined(model)).await?;
+                register_model(ctx, model, out, state.built_as_defined(model), listed).await?;
                 return columns(ctx, &model.name).await;
             }
         }
@@ -508,7 +507,6 @@ fn model_columns(cols: Vec<ColumnEntry>, lineage: &ModelLineage) -> Vec<ModelCol
 
 pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog> {
     let root = output_root(project, cfg)?;
-    let state = read_state(&root);
     let locations: BTreeMap<&String, Result<Location>> = cfg
         .sources
         .iter()
@@ -526,6 +524,7 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
             .filter_map(|l| l.as_ref().ok())
             .chain([&root]),
     )?;
+    let state = read_saved(&ctx, &root).await?;
 
     let mut sources = Vec::new();
     for (name, loc) in &locations {

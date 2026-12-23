@@ -47,7 +47,7 @@ aws iam put-role-policy --role-name pqflow-schedule --policy-name run-pqflow \
 ## Storage permissions
 
 On the task role. pqflow lists the bucket, reads the sources and reads, writes and deletes
-its outputs. Deletes are needed because S3 swaps are copy-then-delete.
+its outputs. Deletes are needed because replacing an output deletes its old objects.
 
 ```bash
 cat > storage-policy.json <<'JSON'

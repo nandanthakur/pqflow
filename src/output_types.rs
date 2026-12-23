@@ -49,7 +49,7 @@ pub(crate) async fn register_output(
 /// merges the files' schemas before it folds those types together, so it
 /// refuses such a directory. `None` when that isn't why the read failed: the
 /// caller then reports DataFusion's own error.
-async fn mixed_text_schema(ctx: &SessionContext, url: &str) -> Option<Schema> {
+pub(crate) async fn mixed_text_schema(ctx: &SessionContext, url: &str) -> Option<Schema> {
     let table_url = ListingTableUrl::parse(url).ok()?;
     if !table_url.is_collection() {
         return None;

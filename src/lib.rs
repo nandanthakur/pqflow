@@ -17,6 +17,7 @@ pub mod location;
 pub mod lock;
 pub mod metrics;
 mod output_types;
+pub mod remote_output;
 pub mod report;
 pub mod results;
 pub mod runner;

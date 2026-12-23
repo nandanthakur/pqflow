@@ -472,3 +472,9 @@ async fn rebuilds_after_a_source_object_is_added_or_removed_on_s3() {
 async fn detects_overlapping_runs_on_s3() {
     remote::detects_overlapping_runs(&s3_remote()).await;
 }
+
+#[tokio::test]
+#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+async fn replaces_a_directory_output_all_at_once_on_s3() {
+    remote::replaces_a_directory_output_all_at_once(&s3_remote()).await;
+}

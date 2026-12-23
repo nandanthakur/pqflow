@@ -4,12 +4,14 @@ use crate::config::Config;
 use crate::dag::{Dag, Model};
 use crate::location::Location;
 use crate::lock;
-use crate::output_types::read_output;
+use crate::remote_output::{Commits, Write};
 use crate::report::thousands;
 use crate::runner::{
-    base_context, count_rows, model_output, one_writer, output_root, output_url, read_options,
-    staging_output, swap_in, write_staged, Plans,
+    base_context, count_rows, model_output, one_writer, output_root, read_model, staging_output,
+    swap_in, write_staged, Plans,
 };
+use crate::snapshot::new_run_id;
+use crate::state::StateFile;
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::*;
 use std::path::Path;
@@ -61,6 +63,16 @@ pub async fn compact(
     let root = output_root(project, cfg)?;
     let _lock = lock::acquire(&root).await?;
     let ctx = base_context(project, cfg)?;
+    let commits = match &root {
+        Location::Local(_) => None,
+        Location::Remote { .. } => {
+            let (file, state) = StateFile::open(&ctx, &root, true).await?;
+            let commits = Commits::new(file, state.clone());
+            // A run that overlaps this one fails here, before anything changes.
+            commits.save(&ctx, &state).await?;
+            Some(commits)
+        }
+    };
     let mut outcomes = Vec::new();
     for model in dag
         .models()
@@ -68,7 +80,8 @@ pub async fn compact(
         .filter(|m| only.is_none_or(|n| m.name == n))
     {
         let out = model_output(project, cfg, model)?;
-        let outcome = compact_model(&ctx, &root, model, &out, only.is_some()).await?;
+        let outcome =
+            compact_model(&ctx, &root, model, &out, only.is_some(), commits.as_ref()).await?;
         println!("{}", outcome.line());
         outcomes.push(outcome);
     }
@@ -81,6 +94,7 @@ async fn compact_model(
     model: &Model,
     out: &Location,
     named: bool,
+    commits: Option<&Commits>,
 ) -> Result<Outcome> {
     let name = model.name.clone();
     let skipped = |reason: &str| Outcome::Skipped {
@@ -99,15 +113,26 @@ async fn compact_model(
         }
         return Ok(skipped("not built"));
     }
-    let files_before = out.files(ctx).await?.len();
+    let staging = staging_output(root, &name);
+    let run_id = new_run_id();
+    // Left behind by a run or compaction that was interrupted.
+    staging.remove(ctx).await?;
+    let write = match commits {
+        Some(commits) => {
+            Some(Write::begin(ctx, model, out, &staging, &run_id, commits, None).await?)
+        }
+        None => None,
+    };
+    let listed = write.as_ref().map(Write::list);
+    let files_before = match listed {
+        Some(list) => list.len(),
+        None => out.files(ctx).await?.len(),
+    };
     if files_before == 0 {
         return Ok(skipped("no files"));
     }
 
-    let staging = staging_output(root, &name);
-    // Left behind by a run or compaction that was interrupted.
-    staging.remove(ctx).await?;
-    if let Err(e) = rewrite(ctx, model, out, &staging).await {
+    if let Err(e) = rewrite(ctx, model, out, &staging, listed).await {
         let e = e.context(format!("compacting model '{name}'"));
         return Err(match staging.remove(ctx).await {
             Ok(()) => e,
@@ -118,13 +143,22 @@ async fn compact_model(
     if !staging.exists(ctx).await? {
         return Ok(skipped("no rows"));
     }
-    swap_in(ctx, root, model, &staging, out)
-        .await
-        .with_context(|| format!("replacing the output of model '{name}'"))?;
+    match &write {
+        Some(write) => write.replace(root).await,
+        None => swap_in(ctx, root, model, &staging, out).await,
+    }
+    .with_context(|| format!("replacing the output of model '{name}'"))?;
+    let listed = match commits {
+        Some(commits) => commits.list(&name).await,
+        None => None,
+    };
     Ok(Outcome::Compacted {
         files_before,
-        files_after: out.files(ctx).await?.len(),
-        rows: count_rows(ctx, model, out).await?,
+        files_after: match &listed {
+            Some(list) => list.len(),
+            None => out.files(ctx).await?.len(),
+        },
+        rows: count_rows(ctx, model, out, listed.as_deref()).await?,
         name,
     })
 }
@@ -135,8 +169,9 @@ async fn rewrite(
     model: &Model,
     out: &Location,
     staging: &Location,
+    listed: Option<&[String]>,
 ) -> Result<()> {
-    let mut df = read_output(ctx, &output_url(model, out), read_options(model)).await?;
+    let mut df = read_model(ctx, model, out, listed).await?;
     // Without a target, an unpartitioned output must come out as one file;
     // with one, `write_staged` limits each pass itself.
     if model.target_rows_per_file.is_none() && model.partition_by.is_empty() {

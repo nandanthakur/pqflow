@@ -8,6 +8,7 @@ use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, UpdateVersion};
 use pqflow::checks::FreshnessStatus;
 use pqflow::location::{register_object_stores, Location, Scheme};
+use pqflow::remote_output::Stop;
 use pqflow::report::ModelStats;
 use pqflow::runner::{self, RunOptions};
 use pqflow::state::{StateFile, STATE_FILE};
@@ -354,6 +355,41 @@ pub async fn skips_unchanged_models(remote: &Remote) {
 
     assert!(built(&project).await.is_empty());
     assert_eq!(remote.objects("out").await, before);
+}
+
+/// A run that dies while it replaces a partitioned output leaves readers the
+/// old rows or the new ones, and the next run cleans up after it.
+pub async fn replaces_a_directory_output_all_at_once(remote: &Remote) {
+    let project = project(remote).await;
+    try_run(&project, None).await.unwrap();
+    let (cfg, dag) = load_project(project.path()).unwrap();
+    let rows = || async {
+        let report = inspect::inspect(project.path(), &cfg, &dag, "by_country").await;
+        report.unwrap().totals.rows
+    };
+    // Twice the rows, so old and new differ; then back, for the next stop.
+    let all = std::fs::read_to_string(project.path().join("models/by_country.sql")).unwrap();
+    let doubled = format!("{all} UNION ALL SELECT customer_id, country FROM all_customers");
+    for (stop, seen) in [
+        (Stop::AfterUpload, 8),
+        (Stop::AfterStateSave, 16),
+        (Stop::AfterDeletes(2), 16),
+    ] {
+        project.write("models/by_country.sql", &doubled);
+        let (cfg, dag) = load_project(project.path()).unwrap();
+        let options = RunOptions {
+            stop: Some(stop),
+            ..RunOptions::default()
+        };
+        let stopped = runner::run_with(project.path(), &cfg, &dag, &options).await;
+        assert!(stopped.is_err());
+        assert_eq!(rows().await, seen, "{stop:?}");
+
+        project.write("models/by_country.sql", &all);
+        try_run(&project, None).await.unwrap();
+        assert_eq!(rows().await, 8, "{stop:?}");
+        assert_eq!(remote.objects("out/by_country").await.len(), 4, "{stop:?}");
+    }
 }
 
 /// Uploading different content to a source object's path rebuilds its readers.
