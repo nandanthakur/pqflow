@@ -5,6 +5,7 @@ use crate::config::{
     RawRows, RawText, RefreshTier,
 };
 use crate::dag::SortKey;
+use crate::publish::Publish;
 use anyhow::{bail, Context, Result};
 use datafusion::common::config::TableParquetOptions;
 use datafusion::common::parquet_config::{
@@ -215,6 +216,7 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
                 }
                 settings.encodings = Some(parse_encodings(value)?);
             }
+            "publish" => bail!("publish can be set only in pqflow.toml, under [models.<name>]"),
             other => bail!(
                 "unknown setting '{other}' in header (expected {})",
                 expected_keys()
@@ -387,7 +389,18 @@ pub fn merge(name: &str, header: &ModelSettings, config: &ModelSettings) -> Resu
             &config.writer_version,
         )?,
         encodings: pick(name, "encodings", &header.encodings, &config.encodings)?,
+        // Never in a header.
+        publish: config.publish.clone(),
     })
+}
+
+/// Where the model's output is copied after each build.
+pub fn publish(name: &str, settings: &ModelSettings) -> Result<Option<Publish>> {
+    settings
+        .publish
+        .clone()
+        .transpose()
+        .map_err(|e| anyhow::anyhow!("model '{name}': publish {e}"))
 }
 
 pub fn materialization(name: &str, settings: &ModelSettings) -> Result<Materialization> {

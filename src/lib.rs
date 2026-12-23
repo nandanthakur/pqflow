@@ -18,6 +18,7 @@ pub mod location;
 pub mod lock;
 pub mod metrics;
 mod output_types;
+pub mod publish;
 pub mod remote_output;
 pub mod report;
 pub mod results;
@@ -54,6 +55,7 @@ pub fn load_project_with(
         .with_vars(&cfg.resolved_vars);
     metrics::validate(&cfg, &dag)?;
     unit_tests::validate(&cfg, &dag)?;
+    publish::validate(&cfg, &dag)?;
     checks::validate(&cfg, &dag)?;
     Ok((cfg, dag))
 }

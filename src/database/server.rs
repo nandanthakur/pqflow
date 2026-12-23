@@ -6,7 +6,7 @@
 #[cfg(feature = "mysql")]
 mod mysql;
 #[cfg(feature = "postgres")]
-mod postgres;
+pub(super) mod postgres;
 
 use super::Connection;
 use crate::config::{Database, DatabaseKind};
@@ -28,7 +28,7 @@ use std::future::{poll_fn, Future};
 use std::pin::Pin;
 use std::sync::Arc;
 
-type LibraryError = Box<dyn std::error::Error + Send + Sync>;
+pub(super) type LibraryError = Box<dyn std::error::Error + Send + Sync>;
 
 /// How a column is read.
 struct Column {
@@ -182,7 +182,12 @@ fn decimal(precision: &str, scale: &str) -> Option<DataType> {
 }
 
 fn failure(label: &str, connection: &Connection, error: &str) -> DataFusionError {
-    let mut text = format!("{label}: {}", connection.clean(error));
+    DataFusionError::Execution(format!("{label}: {}", explain(connection, error)))
+}
+
+/// The error without the login, and with advice when it is about certificates.
+pub(super) fn explain(connection: &Connection, error: &str) -> String {
+    let mut text = connection.clean(error);
     if ["TLS", "certificate", "SSL"]
         .iter()
         .any(|word| error.contains(word))
@@ -192,7 +197,7 @@ fn failure(label: &str, connection: &Connection, error: &str) -> DataFusionError
              ?sslrootcert=/path/to/ca.pem for a private authority, or see sslmode in the README",
         );
     }
-    DataFusionError::Execution(text)
+    text
 }
 
 /// The rows of a query with two text columns.

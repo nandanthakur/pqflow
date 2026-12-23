@@ -129,6 +129,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Late-arriving data: lookback](#late-arriving-data-lookback) | rewrite the last N days' partitions |
 | [Tiered refresh](#tiered-refresh-refresh) | rewrite old partitions less often, freeze the oldest |
 | [Views](#views) | computed on read, nothing written |
+| [Publishing to Postgres](#publishing-to-postgres) | copy a model's result into a database table |
 | [Variables](#variables) | `$key` in model SQL, set in `[vars]` or with `--vars` |
 | [Compaction](#compaction) | merge small files; cap rows per file |
 | [Data tests](#data-tests) | column checks and source freshness |
@@ -491,6 +492,40 @@ switching a model to a view deletes its old output. It is recomputed on every re
 other models, `pqflow query` and `pqflow test` always see the current rows of its inputs.
 A view can read other views. It can't set `partition_by` or `updated_at`.
 
+### Publishing to Postgres
+`publish` copies a model's result into a Postgres table, for dashboards and apps to query:
+
+```toml
+[models.mart_daily_revenue]
+publish = { type = "postgres", connection = "${BI_DB_URL}", table = "bi.daily_revenue" }
+```
+
+It is set in `pqflow.toml` only, needs the `postgres` Cargo feature (on in the release image), and
+takes the same `connection` and TLS options as a [Postgres source](#postgres-and-mysql). The
+Parquet file stays the model's real output; the copy is made from it once it is in place.
+
+- **The table.** pqflow creates it on the first publish, with a primary key on `unique_key` if the
+  model has one. The schema must exist. pqflow marks the table with a comment and **writes only to a
+  table that has its mark for that model**: any other table is refused and left as it is, so keep
+  the comment. It never drops a table, so removing `publish` or changing `table` leaves the old one.
+- **Rows.** Every publish is one transaction: readers see the old rows until the new ones are
+  committed. All rows are replaced, except that a model with `unique_key` only updates the rows
+  its run added or changed. It replaces them all after a first build, `--full-refresh`, a rollback,
+  `compact` or a publish that failed.
+- **Columns.** A new column is added to the table, which makes readers wait until that publish
+  commits. A removed or retyped column, or a changed `unique_key`, fails and asks you to drop the
+  table; the next run creates it again.
+- **When.** A model that is up to date isn't published again. A view is published on every run.
+- **If it fails**, the table keeps its old rows, `run` exits non-zero naming the model and table,
+  and models that read this one still build. The next run publishes again without rebuilding.
+  `--results` records the model as `failed`, with its rows and size.
+- `pqflow rollback` doesn't change the table and says so. The next run publishes the model again.
+- **Types.** Whole numbers, floats, booleans, dates, times, binary, text and decimals arrive
+  unchanged. Timestamps are cut to microseconds, all Postgres keeps, and one with a time zone is a
+  `timestamptz`. Lists, structs and intervals fail, naming the column: cast them in the SQL.
+- Two models can't publish to one table, nor a model to a table that is also a source. Hosts are
+  compared as written, so `localhost` and `127.0.0.1` count as different.
+
 ### Variables
 A model can use `$key` for a value you set from the outside:
 
@@ -804,7 +839,8 @@ pqflow catalog
   is `null` for a view.
 - `settings.lookback` is a number of days. `settings.refresh` is `null`, or the tiers in
   order as `{ "within_days": 3, "every_days": null }` (`null` means every run). `settings.sort_by` is
-  `null` or `{ "column": ..., "direction": "ASC" | "DESC" }` entries. `settings.unique_key` is `null` or the key columns. `tests` lists the checks from `pqflow.toml`
+  `null` or `{ "column": ..., "direction": "ASC" | "DESC" }` entries. `settings.unique_key` is `null` or the key columns. `settings.publish` is `null` or
+  `{ "type": "postgres", "table": ... }`, never the connection. `tests` lists the checks from `pqflow.toml`
   (`not_null`, `unique`, `accepted_values` with its `values`); they are not run.
 - A source that doesn't exist has `exists: false`, `columns: null` and no `reason`.
   Any other failure (a model that doesn't plan, a source that can't be read) leaves
@@ -959,7 +995,8 @@ A `models` entry has `name`, `status`, `rows`, `bytes`, `elapsed_ms` and `error`
 model failed or the run stopped first). `rows` (the rows the output holds after the run, so an incremental append counts old rows
 too) and `bytes` are set for a built table only (a view is `built` with both null),
 `elapsed_ms` for a built model and for a failed one that was being built, `error` for a
-failed one. Two models in one stage can both fail with `-j 2`.
+failed one. A model that built but couldn't be [published](#publishing-to-postgres) is `failed`
+with all of them set, or without `rows` and `bytes` if it was up to date. Two models in one stage can both fail with `-j 2`.
 A selection that matches nothing writes `models: []`.
 
 A `tests` entry has `kind` (`unit`, `freshness`, `column` or `sql`), `name`, `status` (`passed` or
@@ -1413,10 +1450,11 @@ a [Google Sheet](#google-sheets) and takes only `type`, `url` and `sheet`; one w
 | `encodings` | column to encoding, e.g. `{ order_id = "delta_binary_packed" }`; per model only | DataFusion's (dictionary first); not with `view` |
 | `sort_by` | non-empty list of output columns, each with an optional direction: `["col", "col DESC"]` ([sorted outputs](#sorted-outputs-sort_by)) | none; not with `view` |
 | `unique_key` | non-empty list of output columns that identify a row ([merging changed rows](#merging-changed-rows-unique_key)) | none: plain append; incremental only, not with `lookback` or `refresh` |
+| `publish` | `{ type = "postgres", connection, table }` ([publishing](#publishing-to-postgres)); not in a model header | none |
 
 ### Environment variables
-`output_dir`, each source `path` (short or table form), the top-level `memory_limit` and each
-`[models.<name>]` `memory_limit` expand environment variables, so one `pqflow.toml` can serve
+`output_dir`, each source `path` (short or table form) and `connection`, the top-level
+`memory_limit` and each `[models.<name>]` `memory_limit` and `publish` connection expand environment variables, so one `pqflow.toml` can serve
 every environment:
 
 ```toml

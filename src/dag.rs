@@ -3,8 +3,9 @@
 
 use crate::checks::quote_ident;
 use crate::config::{MemoryLimit, ModelSettings, OnSchemaChange};
+use crate::publish::Publish;
 use crate::settings::{
-    keep_snapshots, lookback_days, materialization, memory_limit, merge, parse_header,
+    keep_snapshots, lookback_days, materialization, memory_limit, merge, parse_header, publish,
     refresh_tiers, sort_by, unique_key, Materialization, ParquetWrite, Tier,
 };
 use crate::vars::{placeholders, Values};
@@ -83,6 +84,8 @@ pub struct Model {
     /// Columns that identify a row of an incremental model; a run merges
     /// changed rows by them. Empty means it appends.
     pub unique_key: Vec<String>,
+    /// The database table every run copies the output into.
+    pub publish: Option<Publish>,
     /// The `$key` variables this model's own SQL uses, sorted.
     pub variables: Vec<String>,
     /// Values of the `variables` that have one.
@@ -116,6 +119,7 @@ impl Model {
         let parquet = ParquetWrite::of_model(&self.name, &settings)?;
         let sort_by = sort_by(&self.name, &settings)?;
         let unique_key = unique_key(&self.name, &settings)?;
+        let publish = publish(&self.name, &settings)?;
         Ok(Self {
             partition_by: settings.partition_by.unwrap_or_default(),
             materialization,
@@ -128,6 +132,7 @@ impl Model {
             parquet,
             sort_by,
             unique_key,
+            publish,
             ..self
         })
     }
@@ -204,6 +209,7 @@ impl Dag {
                 parquet: ParquetWrite::default(),
                 sort_by: Vec::new(),
                 unique_key: Vec::new(),
+                publish: None,
                 variables: variables.clone(),
                 vars: Values::new(),
                 needed_vars: Values::new(),

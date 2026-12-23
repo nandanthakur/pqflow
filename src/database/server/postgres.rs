@@ -7,12 +7,12 @@ use datafusion_table_providers::sql::db_connection_pool::DbConnectionPool;
 use datafusion_table_providers::util::secrets::to_secret_map;
 use std::collections::HashMap;
 
-pub(super) type Pool = PostgresConnectionPool;
+pub(in crate::database) type Pool = PostgresConnectionPool;
 
 /// The digits after the point of a `numeric` declared without any.
 const BARE_NUMERIC: (u8, i8) = (38, 20);
 
-pub(super) async fn connect(connection: &Connection) -> Result<Pool, LibraryError> {
+pub(in crate::database) async fn connect(connection: &Connection) -> Result<Pool, LibraryError> {
     // The library joins these into a `key=value` string.
     let quoted = |text: &str| format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"));
     let mut params = HashMap::from([
@@ -46,7 +46,7 @@ pub(super) async fn query(
 }
 
 /// Every column with its declared type. The names were checked to be identifiers.
-pub(super) fn columns_sql(schema: &str, table: &str) -> String {
+pub(in crate::database) fn columns_sql(schema: &str, table: &str) -> String {
     format!(
         "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod)::text \
          FROM pg_catalog.pg_attribute a \

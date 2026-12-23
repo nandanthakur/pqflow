@@ -341,6 +341,12 @@ pub async fn rollback(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Re
         state.save(&path)?;
     }
     println!("rolled back {name} to snapshot {restored}");
+    if let Some(publish) = &model.publish {
+        println!(
+            "the published table {} is not changed; the next `pqflow run` publishes {name} again",
+            publish.table
+        );
+    }
     Ok(restored.clone())
 }
 

@@ -235,6 +235,31 @@ detected at all. S3 only does conditional writes when asked: set `AWS_CONDITIONA
   - keep runs from overlapping with the scheduler: there is no lock, and the state file is
     the only place an overlap is noticed.
 
+**Dashboards and apps** usually want a database, not files. Give the marts they read a
+[`publish`](../README.md#publishing-to-postgres) setting: pqflow copies each one into a Postgres
+table in one transaction after it builds, wherever `output_dir` is. Publish small marts, not raw
+or staging models: except with `unique_key`, every row is written again each time the model
+changes.
+
+```toml
+[models.mart_daily_revenue]
+publish = { type = "postgres", connection = "${BI_DB_URL}", table = "bi.daily_revenue" }
+```
+
+Give pqflow its own login and schema, and let the readers' role see what it creates:
+
+```sql
+CREATE ROLE pqflow_writer LOGIN;  -- set its password from your secret store
+CREATE SCHEMA bi;
+GRANT USAGE, CREATE ON SCHEMA bi TO pqflow_writer;
+GRANT USAGE ON SCHEMA bi TO dashboards;
+ALTER DEFAULT PRIVILEGES FOR ROLE pqflow_writer IN SCHEMA bi GRANT SELECT ON TABLES TO dashboards;
+```
+
+The login that creates a table must stay the one that publishes to it: only the owner may add
+columns. Point each environment at its own database through `${BI_DB_URL}`; two environments
+that share a table overwrite each other's rows.
+
 ## 9. Backfill and reprocess
 
 | You need to… | Run | What happens |
@@ -294,6 +319,8 @@ detected at all. S3 only does conditional writes when asked: set `AWS_CONDITIONA
   one. Give pqflow its own login that may only `SELECT` the tables or views it reads. TLS with
   certificate checking is the default; add `sslrootcert` for a private authority rather than
   turning the check off ([databases](../README.md#databases)).
+- **The login that publishes is a different one.** It needs `CREATE` and `USAGE` on one schema and
+  nothing else: no superuser, and no rights on tables pqflow didn't create.
 - **Least privilege:** read-only on the source prefixes, read-write only on the `output_dir`
   prefix. The pipeline should not be able to delete raw data even if misconfigured.
 - **Keep sources and outputs in separate prefixes or buckets.** pqflow refuses to start when
@@ -316,6 +343,10 @@ time.
 - Remote `output_dir`: restore the previous object versions from the bucket, then run
   `pqflow run --select <model>+ --full`.
 - Either way, deploy the previous image tag if a code change caused it.
+
+**A model built but wasn't published.** The error names the table, which still has its old rows.
+Fix the cause and run again: only the copy is repeated. If a column was removed or changed type,
+drop the table first; views and grants on it go too, so recreate those.
 
 **A source is stale.** `pqflow test` fails its `freshness` check, naming the source and its
 age. Fix the delivery upstream. Don't widen the limit to make the alert go away.

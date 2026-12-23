@@ -7,6 +7,7 @@ use crate::lock;
 use crate::output_types::{
     comparable, portable_type, portable_types, read_output, register_output,
 };
+use crate::publish;
 use crate::remote_output::{self, listed_objects, Commits, Stop, Write};
 use crate::report::{skipped_line, summary, ModelStats};
 use crate::results::{ModelResult, ModelStatus};
@@ -610,7 +611,7 @@ const RANK_COLUMN: &str = "__pqflow_rank";
 /// The rows of `column` past `watermark`, the largest value in the output
 /// (`inclusive` keeps the rows at it). A NULL watermark means the output has
 /// no timestamps yet, so any non-NULL one is new.
-fn newer_than(column: &str, watermark: ScalarValue, inclusive: bool) -> Expr {
+pub(crate) fn newer_than(column: &str, watermark: ScalarValue, inclusive: bool) -> Expr {
     let column = ident(column);
     match (watermark.is_null(), inclusive) {
         (true, _) => column.is_not_null(),
@@ -1808,6 +1809,7 @@ async fn run_stages(
         &output_root(project, cfg)?,
         dag.models().iter().filter(|m| is_selected(&m.name)),
     )?;
+    publish::check_supported(dag.models().iter().filter(|m| is_selected(&m.name)))?;
     let run_id = snapshot::new_run_id();
     println!("run id: {run_id}");
     let started = Instant::now();
@@ -1857,8 +1859,10 @@ async fn run_stages(
     let mut values_changed = BTreeSet::new();
     // Unselected views that do not plan; an error only if a selected model reads one.
     let mut broken_views = BTreeMap::new();
+    let mut unpublished = Vec::new();
     for stage in dag.stages() {
         let mut to_build = Vec::new();
+        let mut to_publish = Vec::new();
         for model in stage {
             *current = is_selected(&model.name).then(|| model.name.clone());
             if is_selected(&model.name) {
@@ -1885,6 +1889,7 @@ async fn run_stages(
                 println!("{}", view_stats.line(name_width));
                 record_built(records, &view_stats);
                 stats.push(view_stats);
+                to_publish.push((model, None, None));
                 continue;
             }
             let out = model_output(project, cfg, model)?;
@@ -1922,6 +1927,7 @@ async fn run_stages(
                     if let Some(r) = records.iter_mut().find(|r| r.name == model.name) {
                         r.status = ModelStatus::Skipped;
                     }
+                    to_publish.push((model, Some(out), None));
                     continue;
                 }
                 if options.explain {
@@ -1929,6 +1935,11 @@ async fn run_stages(
                     println!("── plan: {} ──\n{plan}", model.name);
                 }
                 measured.insert(model.name.clone(), inputs);
+                let since = match options.full_refresh || restart_models {
+                    true => None,
+                    false => published_watermark(&ctx, model, &out, &state).await?,
+                };
+                to_publish.push((model, Some(out.clone()), since));
                 let last = state.refreshed(model);
                 let refresh = RefreshRun {
                     now,
@@ -2007,6 +2018,29 @@ async fn run_stages(
         } else {
             Ok(())
         };
+        // After the save, so a publish that is cut short never costs a build.
+        let result = match result {
+            Ok(()) => {
+                to_publish.retain(|(m, ..)| {
+                    !names.contains(&m.name) || stats.iter().any(|s| s.name == m.name)
+                });
+                unpublished
+                    .extend(publish_stage(&ctx, to_publish, &mut state, records, name_width).await);
+                match saved.as_ref() == Some(&state) {
+                    true => Ok(()),
+                    false => commits
+                        .save(&ctx, &state)
+                        .await
+                        .map(|()| saved = Some(state.clone())),
+                }
+            }
+            failed => failed,
+        };
+        // Said here too: a failed build ends the run before the summary.
+        let failure = failure.map(|e| match unpublished.is_empty() {
+            true => e,
+            false => e.context(unpublished.join("\n")),
+        });
         match (failure, result) {
             (Some(e), Ok(())) => return Err(e),
             (Some(e), Err(save)) => {
@@ -2019,7 +2053,86 @@ async fn run_stages(
     let order = |name: &str| dag.models().iter().position(|m| m.name == name);
     stats.sort_by_key(|s| order(&s.name));
     println!("{}", summary(&stats, skipped, started.elapsed()));
+    if !unpublished.is_empty() {
+        bail!(
+            "{}\nthe models are built; the next run publishes them again",
+            unpublished.join("\n")
+        );
+    }
     Ok(stats)
+}
+
+/// The watermark of an output a merge is about to update, when that output is
+/// what the model's table holds: the table then only needs the rows from it on.
+async fn published_watermark(
+    ctx: &SessionContext,
+    model: &Model,
+    out: &Location,
+    state: &State,
+) -> Result<Option<ScalarValue>> {
+    let (Some(publish), Materialization::Incremental { updated_at }) =
+        (&model.publish, &model.materialization)
+    else {
+        return Ok(None);
+    };
+    let listed = state.output_list(&model.name);
+    if model.unique_key.is_empty() || !has_data(ctx, out, listed).await? {
+        return Ok(None);
+    }
+    let current = state::output_id(ctx, out).await;
+    if !current.is_some_and(|id| state.is_published(&model.name, &publish.record(model, id))) {
+        return Ok(None);
+    }
+    max_value(ctx, model, out, updated_at, listed)
+        .await
+        .map(Some)
+}
+
+/// Publish the stage's models whose table does not hold their current output,
+/// each with its output and the watermark its changed rows start at. A failure is returned
+/// as text and stops nothing: the output is good and other models may read it.
+async fn publish_stage(
+    ctx: &SessionContext,
+    models: Vec<(&Model, Option<Location>, Option<ScalarValue>)>,
+    state: &mut State,
+    records: &mut [ModelResult],
+    name_width: usize,
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (model, out, since) in models {
+        let Some(publish) = &model.publish else {
+            continue;
+        };
+        let name = &model.name;
+        // A view has no output to compare, so it is published every time.
+        let record = match &out {
+            Some(out) => state::output_id(ctx, out)
+                .await
+                .map(|id| publish.record(model, id)),
+            None => None,
+        };
+        if record.as_ref().is_some_and(|r| state.is_published(name, r)) {
+            continue;
+        }
+        match publish::publish(ctx, model, publish, since.as_ref(), name_width).await {
+            Ok(line) => {
+                println!("{line}");
+                if let Some(record) = record {
+                    state.record_published(name, record);
+                }
+            }
+            Err(e) => {
+                let error = format!("{e:#}");
+                if let Some(r) = records.iter_mut().find(|r| r.name == *name) {
+                    // Rows and size stay: the model was built.
+                    r.status = ModelStatus::Failed;
+                    r.error = Some(error.clone());
+                }
+                failures.push(error);
+            }
+        }
+    }
+    failures
 }
 
 /// Plan a view's SQL and register it by name; it is read, not stored, so every

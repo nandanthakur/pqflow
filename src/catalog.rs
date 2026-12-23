@@ -3,7 +3,7 @@
 //! isn't built. A source or model that fails is listed with a `reason`.
 
 use crate::checks::cases;
-use crate::config::{Check, Config, Severity};
+use crate::config::{Check, Config, DatabaseKind, Severity};
 use crate::dag::{Dag, Model};
 use crate::data_tests;
 use crate::lineage::{self, Boundaries, ColumnRef, Lineage};
@@ -172,6 +172,15 @@ struct Settings {
     encodings: Option<BTreeMap<String, &'static str>>,
     sort_by: Option<Vec<SortEntry>>,
     unique_key: Option<Vec<String>>,
+    publish: Option<PublishEntry>,
+}
+
+/// Never the connection, which holds a login.
+#[derive(Serialize)]
+struct PublishEntry {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    table: String,
 }
 
 /// One `sort_by` key.
@@ -609,6 +618,10 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
                         .collect()
                 }),
                 unique_key: (!model.unique_key.is_empty()).then(|| model.unique_key.clone()),
+                publish: model.publish.as_ref().map(|p| PublishEntry {
+                    kind: DatabaseKind::Postgres.name(),
+                    table: p.table.clone(),
+                }),
             },
             output: out.as_ref().map(|o| o.url()),
             built,
