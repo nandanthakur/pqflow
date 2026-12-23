@@ -7,9 +7,10 @@ use crate::common::TempProject;
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt};
 use pqflow::checks::FreshnessStatus;
-use pqflow::location::{Location, Scheme};
+use pqflow::location::{register_object_stores, Location, Scheme};
 use pqflow::report::ModelStats;
 use pqflow::runner::{self, RunOptions};
+use pqflow::state::{StateFile, STATE_FILE};
 use pqflow::{checks, dag::Selector, gen, load_project};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -297,4 +298,117 @@ pub async fn reads_csv_columns_by_name(remote: &Remote) {
         })
         .collect();
     assert_eq!(rows, ["1,10,1", "2,20,5"]);
+}
+
+/// The models a skipping run built, in run order; the rest were skipped.
+async fn built(project: &TempProject) -> Vec<String> {
+    let (cfg, dag) = load_project(project.path()).unwrap();
+    let options = RunOptions {
+        skip_up_to_date: true,
+        ..RunOptions::default()
+    };
+    let stats = runner::run_with(project.path(), &cfg, &dag, &options)
+        .await
+        .unwrap();
+    stats.into_iter().map(|s| s.name).collect()
+}
+
+const ALL: [&str; 3] = ["all_customers", "by_country", "inc"];
+
+/// A second run with unchanged objects skips every model and keeps the state
+/// object at the root of the output.
+pub async fn skips_unchanged_models(remote: &Remote) {
+    let project = project(remote).await;
+    assert_eq!(built(&project).await, ALL);
+    assert!(remote.exists(&format!("out/{STATE_FILE}")).await);
+    let before = remote.objects("out").await;
+
+    assert!(built(&project).await.is_empty());
+    assert_eq!(remote.objects("out").await, before);
+}
+
+/// Uploading different content to a source object's path rebuilds its readers.
+pub async fn rebuilds_after_a_source_object_changes(remote: &Remote) {
+    let project = project(remote).await;
+    assert_eq!(built(&project).await, ALL);
+
+    gen::generate(project.path(), 10, 11).await.unwrap();
+    remote
+        .upload(
+            &project.path().join("data/customers.parquet"),
+            "data/customers.parquet",
+        )
+        .await;
+    assert_eq!(built(&project).await, ALL);
+    assert!(built(&project).await.is_empty());
+}
+
+/// Adding an object under a source folder, and deleting it again, each
+/// rebuild the models that read the folder.
+pub async fn rebuilds_after_a_source_object_is_added_or_removed(remote: &Remote) {
+    // The files order their columns differently, which is what makes a remote
+    // CSV folder readable (it is then read by header name).
+    remote
+        .upload_text("id,amount,qty\n1,10,1\n", "data/sales/v1.csv")
+        .await;
+    remote
+        .upload_text("id,qty,amount\n2,5,20\n", "data/sales/v2.csv")
+        .await;
+    let project = TempProject::new();
+    project.write(
+        "pqflow.toml",
+        &format!(
+            "output_dir = \"{}\"\n[sources]\nsales = {{ path = \"{}\", format = \"csv\" }}\n",
+            remote.url("out"),
+            remote.url("data/sales"),
+        ),
+    );
+    project.write("models/m.sql", "SELECT id, amount, qty FROM sales");
+    assert_eq!(built(&project).await, ["m"]);
+    assert!(built(&project).await.is_empty());
+
+    remote
+        .upload_text("id,amount,qty\n3,30,3\n", "data/sales/v3.csv")
+        .await;
+    assert_eq!(built(&project).await, ["m"]);
+    assert!(built(&project).await.is_empty());
+
+    remote
+        .store
+        .delete(&remote.key("data/sales/v3.csv"))
+        .await
+        .unwrap();
+    assert_eq!(built(&project).await, ["m"]);
+    assert!(built(&project).await.is_empty());
+}
+
+/// A save from a version another run has replaced fails, and the object keeps
+/// the other run's content.
+pub async fn detects_overlapping_runs(remote: &Remote) {
+    let project = project(remote).await;
+    assert_eq!(built(&project).await, ALL);
+
+    let (cfg, _) = load_project(project.path()).unwrap();
+    let root = Location::parse(project.path(), &cfg.output_dir).unwrap();
+    let ctx = datafusion::prelude::SessionContext::new();
+    register_object_stores(&ctx, [&root]).unwrap();
+    let (mut stale, state) = StateFile::open(&ctx, &root, true).await.unwrap();
+
+    gen::generate(project.path(), 10, 11).await.unwrap();
+    remote
+        .upload(
+            &project.path().join("data/customers.parquet"),
+            "data/customers.parquet",
+        )
+        .await;
+    assert_eq!(built(&project).await, ALL);
+    let key = remote.key(&format!("out/{STATE_FILE}"));
+    let second_run = remote.store.get(&key).await.unwrap().bytes().await.unwrap();
+
+    let err = stale.save(&ctx, &state).await.unwrap_err();
+    let message = format!("{err:#}");
+    assert!(message.contains("two runs overlapped"), "{message}");
+    assert!(message.contains(STATE_FILE), "{message}");
+    let after = remote.store.get(&key).await.unwrap().bytes().await.unwrap();
+    assert_eq!(after, second_run);
 }

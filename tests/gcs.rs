@@ -45,3 +45,27 @@ async fn checks_freshness_of_gcs_sources() {
 async fn reads_csv_columns_by_name_on_gcs() {
     remote::reads_csv_columns_by_name(&gcs()).await;
 }
+
+#[tokio::test]
+#[ignore = "needs fake-gcs-server: docker compose up -d, then scripts/gcs-test.sh"]
+async fn skips_unchanged_models_on_gcs() {
+    remote::skips_unchanged_models(&gcs()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs fake-gcs-server: docker compose up -d, then scripts/gcs-test.sh"]
+async fn rebuilds_after_a_source_object_changes_on_gcs() {
+    remote::rebuilds_after_a_source_object_changes(&gcs()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs fake-gcs-server: docker compose up -d, then scripts/gcs-test.sh"]
+async fn rebuilds_after_a_source_object_is_added_or_removed_on_gcs() {
+    remote::rebuilds_after_a_source_object_is_added_or_removed(&gcs()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs fake-gcs-server: docker compose up -d, then scripts/gcs-test.sh"]
+async fn detects_overlapping_runs_on_gcs() {
+    remote::detects_overlapping_runs(&gcs()).await;
+}
