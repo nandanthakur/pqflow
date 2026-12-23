@@ -3,6 +3,7 @@
 use crate::config::Config;
 use crate::dag::{Dag, Selector};
 use crate::location::Location;
+use crate::lock::LockHeld;
 use crate::report::ModelStats;
 use crate::runner::{self, RunOptions};
 use anyhow::Result;
@@ -187,6 +188,10 @@ pub async fn step_with(
         ..RunOptions::default()
     };
     let result = runner::run_with(project, &cfg, &dag, &options).await;
+    // Another command holds the output lock: keep the old snapshot so the next poll reruns these changes.
+    if matches!(&result, Err(e) if e.downcast_ref::<LockHeld>().is_some()) {
+        return (before.clone(), Some(result));
+    }
     (after, Some(result))
 }
 

@@ -11,6 +11,7 @@ pub mod expand;
 pub mod gen;
 pub mod lineage;
 pub mod location;
+pub mod lock;
 pub mod metrics;
 pub mod report;
 pub mod results;

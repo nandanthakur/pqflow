@@ -3,6 +3,7 @@
 use crate::config::Config;
 use crate::dag::{Dag, Model};
 use crate::location::Location;
+use crate::lock;
 use crate::report::thousands;
 use crate::runner::{
     base_context, count_rows, model_output, one_writer, output_root, output_url, read_options,
@@ -56,8 +57,9 @@ pub async fn compact(
             bail!("unknown model '{name}'");
         }
     }
-    let ctx = base_context(project, cfg)?;
     let root = output_root(project, cfg)?;
+    let _lock = lock::acquire(&root).await?;
+    let ctx = base_context(project, cfg)?;
     let mut outcomes = Vec::new();
     for model in dag
         .models()

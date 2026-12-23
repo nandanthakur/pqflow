@@ -169,9 +169,11 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
   can report which model failed without parsing output. The file is written when the command
   fails too (models that never started are `not_run`), not at all when `pqflow.toml` doesn't
   load; the path must be local ([results file](../README.md#results-file)).
-- **Never let two runs overlap.** pqflow takes no lock, and `pqflow compact` must not run
-  next to `pqflow run`. Use `concurrencyPolicy: Forbid` on a Kubernetes CronJob, or a
-  schedule interval longer than the longest run.
+- **Never let two runs overlap.** A local `output_dir` is locked on one machine
+  (`<output_dir>/.pqflow.lock`): a second `pqflow run`, `compact` or `rollback` fails at
+  after a retry of about 250 ms instead of waiting for the first to finish. A remote `output_dir` has no lock. Keep
+  `concurrencyPolicy: Forbid` on a Kubernetes CronJob, and a schedule interval longer than
+  the longest run.
 - **Run `test` after every `run`**, even when the run succeeded: a remote directory output
   is not swapped atomically (see the next section), and the tests are what catch a
   half-written one.
@@ -193,6 +195,7 @@ state, which pqflow keeps only in a local `output_dir`.
 | `refresh` remembers when each partition was refreshed | yes | no: every partition that isn't frozen is due on every run |
 | Snapshots, `rollback`, `query --as-of` | yes (`keep_snapshots`) | no: use the bucket's object versioning |
 | Replacing a directory output | an atomic rename | copy-then-delete: a crash can leave old and new files mixed |
+| Run lock (`.pqflow.lock`) | yes, on one machine; a network filesystem may not enforce it between machines | no: keep runs from overlapping with the scheduler |
 | Who can read the outputs | the machine with the disk | anything with access to the bucket |
 
 Models that read a **remote source** also always rebuild, whichever `output_dir` you use.
