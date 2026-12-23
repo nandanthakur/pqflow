@@ -141,7 +141,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Sorted outputs](#sorted-outputs-sort_by) | `sort_by` sorts every write |
 | [Parquet write options](#parquet-write-options) | compression, row-group size, bloom filters, statistics |
 | [Exact money](#exact-money) | `DECIMAL` amounts |
-| [Sources and formats](#sources-and-formats) | Parquet, CSV, JSON and Arrow sources |
+| [Sources and formats](#sources-and-formats) | Parquet, CSV, JSON and Arrow sources, local, remote or over HTTPS |
 | [Object storage](#object-storage) | `s3://`, `gs://` and `az://` sources and outputs |
 
 ### Run part of the graph
@@ -974,6 +974,26 @@ sources work the same way. Freshness, `pqflow catalog` (which shows each source'
 watch mode and the output guard treat every format like Parquet. Changing a source's `format`
 rebuilds the models that read it. Outputs are always Parquet.
 
+**Web sources.** A source can be one file at an `https://` address, in any format:
+
+```toml
+[sources]
+orders = "https://data.example.com/exports/orders.parquet"
+rates = { path = "https://data.example.com/rates", format = "csv", freshness = "24h" }
+```
+
+Each web source is **one file**: no folders, no query string or fragment, and no user name or
+password in the URL (all refused when the project loads, naming the source; a URL with
+credentials is never printed). `http://` is accepted only for `localhost` and `127.0.0.1`.
+Web sources are read-only (`output_dir` can't be a web address), and pqflow sends no
+credentials or headers. The server must answer `HEAD` and ranged `GET` requests (`Range`
+with a `206` response). A model that reads a web source is **never skipped**, because there
+is no listing to compare. `freshness` uses the server's `Last-Modified` header; a server
+that sends none fails the check with `server gave no date`. `pqflow test --unit` never
+contacts a web source: its column types come from the TOML values, as for a source with no
+files. `pqflow catalog` and `pqflow query` read it over the network. Excel files aren't
+supported yet.
+
 ### Object storage
 Sources and `output_dir` can be object storage URLs instead of local paths:
 
@@ -1247,7 +1267,12 @@ built, usually because a required variable is missing, such as `AWS_REGION`,
 pqflow.toml is never read for credentials.
 
 **`unsupported location '...': use a local path or one of s3://bucket/key, ...`.** The
-URL scheme isn't `s3`, `gs` or `az`. `abfss://` and `https://` forms aren't supported.
+URL scheme isn't `s3`, `gs`, `az`, `https` or (for `localhost`) `http`. `abfss://` isn't
+supported.
+
+**`freshness` fails with `server gave no date at https://...`.** The server's response has no
+`Last-Modified` header, so pqflow can't tell how old the file is. Remove `freshness` from
+that source, or have the server send the header.
 
 **A directory source returns no rows.** A directory reads only files ending in its format's
 extension (`.parquet`, `.csv`, `.json` or `.arrow`). Rename the files, or point the source at
