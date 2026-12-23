@@ -2,6 +2,10 @@
 //! are ignored by default: `docker compose up -d`, then `scripts/s3-test.sh`.
 
 mod common;
+// Only the shared scenarios for run state are used here; the rest have S3 tests of their own below.
+#[allow(dead_code)]
+#[path = "common/remote.rs"]
+mod remote;
 
 use common::TempProject;
 use object_store::aws::{AmazonS3, AmazonS3Builder};
@@ -11,6 +15,7 @@ use pqflow::location::{Location, Scheme};
 use pqflow::runner::{self, RunOptions};
 use pqflow::{checks, dag::Selector, gen, load_project};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A unique key prefix in the test bucket, plus a client for checking it.
@@ -428,4 +433,39 @@ async fn reads_csv_columns_by_name_on_s3() {
         })
         .collect();
     assert_eq!(rows, ["1,10,1", "2,20,5"]);
+}
+
+fn s3_remote() -> remote::Remote {
+    remote::Remote::new(Scheme::S3, "PQFLOW_S3_TEST_BUCKET", |bucket| {
+        Arc::new(
+            AmazonS3Builder::from_env()
+                .with_bucket_name(bucket)
+                .build()
+                .unwrap(),
+        )
+    })
+}
+
+#[tokio::test]
+#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+async fn skips_unchanged_models_on_s3() {
+    remote::skips_unchanged_models(&s3_remote()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+async fn rebuilds_after_a_source_object_changes_on_s3() {
+    remote::rebuilds_after_a_source_object_changes(&s3_remote()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+async fn rebuilds_after_a_source_object_is_added_or_removed_on_s3() {
+    remote::rebuilds_after_a_source_object_is_added_or_removed(&s3_remote()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+async fn detects_overlapping_runs_on_s3() {
+    remote::detects_overlapping_runs(&s3_remote()).await;
 }

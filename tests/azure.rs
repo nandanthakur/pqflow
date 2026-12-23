@@ -45,3 +45,27 @@ async fn checks_freshness_of_azure_sources() {
 async fn reads_csv_columns_by_name_on_azure() {
     remote::reads_csv_columns_by_name(&azure()).await;
 }
+
+#[tokio::test]
+#[ignore = "needs Azurite: docker compose up -d, then scripts/azure-test.sh"]
+async fn skips_unchanged_models_on_azure() {
+    remote::skips_unchanged_models(&azure()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Azurite: docker compose up -d, then scripts/azure-test.sh"]
+async fn rebuilds_after_a_source_object_changes_on_azure() {
+    remote::rebuilds_after_a_source_object_changes(&azure()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Azurite: docker compose up -d, then scripts/azure-test.sh"]
+async fn rebuilds_after_a_source_object_is_added_or_removed_on_azure() {
+    remote::rebuilds_after_a_source_object_is_added_or_removed(&azure()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Azurite: docker compose up -d, then scripts/azure-test.sh"]
+async fn detects_overlapping_runs_on_azure() {
+    remote::detects_overlapping_runs(&azure()).await;
+}

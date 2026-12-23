@@ -8,7 +8,7 @@ use crate::report::{skipped_line, summary, ModelStats};
 use crate::results::{ModelResult, ModelStatus};
 use crate::settings::{Every, Materialization, Tier};
 use crate::snapshot;
-use crate::state::{self, Inputs, State};
+use crate::state::{self, Inputs, State, StateFile};
 use crate::vars;
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::array::{AsArray, RecordBatch};
@@ -1531,14 +1531,11 @@ async fn run_stages(
         .unwrap_or(0);
 
     let root = output_root(project, cfg)?;
-    // Only a local output_dir keeps state; with a remote one every model is rebuilt.
-    let state_path = State::path(&root);
-    let mut state = match &state_path {
-        Some(path) if !options.reset_state => State::load(path)?,
-        _ => State::default(),
-    };
+    // A reset starts empty, but a remote state's version is still read, so the
+    // first save replaces that object only if no other run changed it.
+    let (mut state_file, mut state) = StateFile::open(&ctx, &root, !options.reset_state).await?;
     // What the file holds, once known; a reset has to write it at least once.
-    let mut saved = (state_path.is_some() && !options.reset_state).then(|| state.clone());
+    let mut saved = (!options.reset_state).then(|| state.clone());
     state.retain_models(dag);
     let mut stats = Vec::new();
     let mut skipped = 0;
@@ -1584,51 +1581,43 @@ async fn run_stages(
             if is_selected(&model.name) {
                 // Sources are measured before the build, so one changed while
                 // the model runs is seen as changed next time.
-                let mut restart_models = false;
-                let inputs = match state_path {
-                    Some(_) => Some(state::measure(project, cfg, dag, model)?),
-                    None => None,
-                };
-                if let Some(inputs) = &inputs {
-                    let upstream_rebuilt = state::reads(dag, model)
+                let inputs = state::measure(&ctx, project, cfg, dag, model).await?;
+                let upstream_rebuilt = state::reads(dag, model)
+                    .tables
+                    .keys()
+                    .any(|t| rebuilt.contains(*t));
+                // `--full-refresh` asks for incremental models to restart.
+                let incremental =
+                    matches!(model.materialization, Materialization::Incremental { .. });
+                let changed = state.vars_changed(model)
+                    || state::reads(dag, model)
                         .tables
                         .keys()
-                        .any(|t| rebuilt.contains(*t));
-                    // `--full-refresh` asks for incremental models to restart.
-                    let incremental =
-                        matches!(model.materialization, Materialization::Incremental { .. });
-                    let changed = state.vars_changed(model)
-                        || state::reads(dag, model)
-                            .tables
-                            .keys()
-                            .any(|t| values_changed.contains(*t));
-                    if changed {
-                        values_changed.insert(model.name.clone());
+                        .any(|t| values_changed.contains(*t));
+                if changed {
+                    values_changed.insert(model.name.clone());
+                }
+                let restart_models = changed && incremental;
+                let restart = (options.full_refresh || changed) && incremental;
+                if options.skip_up_to_date
+                    && !restart
+                    && !upstream_rebuilt
+                    && state.is_up_to_date(model, &inputs)
+                    && out.exists(&ctx).await?
+                {
+                    println!("{}", skipped_line(&model.name, name_width));
+                    register_model(&ctx, model, &out, true).await?;
+                    skipped += 1;
+                    if let Some(r) = records.iter_mut().find(|r| r.name == model.name) {
+                        r.status = ModelStatus::Skipped;
                     }
-                    restart_models = changed && incremental;
-                    let restart = (options.full_refresh || changed) && incremental;
-                    if options.skip_up_to_date
-                        && !restart
-                        && !upstream_rebuilt
-                        && state.is_up_to_date(model, inputs)
-                        && out.exists(&ctx).await?
-                    {
-                        println!("{}", skipped_line(&model.name, name_width));
-                        register_model(&ctx, model, &out, true).await?;
-                        skipped += 1;
-                        if let Some(r) = records.iter_mut().find(|r| r.name == model.name) {
-                            r.status = ModelStatus::Skipped;
-                        }
-                        continue;
-                    }
+                    continue;
                 }
                 if options.explain {
                     let plan = explain_model(&ctx, model).await?;
                     println!("── plan: {} ──\n{plan}", model.name);
                 }
-                if let Some(inputs) = inputs {
-                    measured.insert(model.name.clone(), inputs);
-                }
+                measured.insert(model.name.clone(), inputs);
                 let last = state.refreshed(model);
                 let refresh = RefreshRun {
                     now,
@@ -1650,6 +1639,17 @@ async fn run_stages(
         }
         *current = None;
         let names: Vec<String> = to_build.iter().map(|(m, ..)| m.name.clone()).collect();
+        // Nothing renames a remote output into place atomically, so a run that
+        // dies mid-build must not leave an entry saying the model is up to date.
+        if root.local_path().is_none() && !names.is_empty() {
+            for name in &names {
+                state.forget(name);
+            }
+            // Saved even when nothing changed: a run that overlaps this one
+            // fails here, before building, rather than after.
+            state_file.save(&ctx, &state).await?;
+            saved = Some(state.clone());
+        }
         let (built, mut refreshed, unchanged, failure) = build_stage(
             &ctx,
             &root,
@@ -1681,11 +1681,13 @@ async fn run_stages(
                 .map(|s| s.name.clone()),
         );
         stats.extend(built);
-        let result = match &state_path {
-            Some(path) if saved.as_ref() != Some(&state) => {
-                state.save(path).map(|()| saved = Some(state.clone()))
-            }
-            _ => Ok(()),
+        let result = if saved.as_ref() != Some(&state) {
+            state_file
+                .save(&ctx, &state)
+                .await
+                .map(|()| saved = Some(state.clone()))
+        } else {
+            Ok(())
         };
         match (failure, result) {
             (Some(e), Ok(())) => return Err(e),
