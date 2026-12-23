@@ -334,3 +334,44 @@ async fn a_unit_test_given_table_has_the_union_columns() {
     let outcomes = unit_tests::run(p.path(), &cfg, &dag).await.unwrap();
     assert!(outcomes[0].passed(), "{outcomes:?}");
 }
+
+#[tokio::test]
+async fn agreeing_headers_with_different_types_fail_naming_both_files() {
+    let p = project("", "SELECT * FROM t");
+    write(&p, "data/t/a.csv", "id,amount\n1,10\n");
+    write(&p, "data/t/b.csv", "id,amount\n2,2.5\n");
+    let err = run_error(&p).await;
+    for part in [
+        "registering source 't'",
+        "'amount'",
+        "Int64",
+        "Float64",
+        "a.csv",
+        "b.csv",
+    ] {
+        assert!(err.contains(part), "{part}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn agreeing_headers_with_an_empty_column_are_a_type_clash() {
+    let p = project("", "SELECT * FROM t");
+    write(&p, "data/t/a.csv", "id,amount\n1,10\n");
+    write(&p, "data/t/b.csv", "id,amount\n2,\n");
+    let err = run_error(&p).await;
+    assert!(err.contains("'amount'") && err.contains("b.csv"), "{err}");
+}
+
+#[tokio::test]
+async fn file_names_with_url_characters_are_all_read() {
+    let p = project("", "SELECT * FROM t");
+    write(&p, "data/t/a#1.csv", "id,amount\n1,10\n");
+    write(&p, "data/t/q?1.csv", "id,amount\n2,20\n");
+    write(&p, "data/t/sp ace.csv", "id,amount\n3,30\n");
+    write(&p, "data/t/b.csv", "amount,id\n40,4\n");
+    run(&p).await.unwrap();
+    assert_eq!(
+        table(&p, "SELECT * FROM m ORDER BY id").await,
+        strings(&[&["1", "10"], &["2", "20"], &["3", "30"], &["4", "40"]])
+    );
+}

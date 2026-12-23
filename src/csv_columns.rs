@@ -37,12 +37,14 @@ pub(crate) async fn register_by_name(
         check_same_count(name, &files)?;
         return Ok(false);
     }
-    // Types aren't compared here: the listing table's own inference covers them.
-    let names = |f: &CsvFile| -> Vec<String> {
-        f.schema.fields().iter().map(|f| f.name().clone()).collect()
+    // Files that agree in names, order and types are read as one listing table.
+    let columns = |f: &CsvFile| -> Vec<(String, DataType)> {
+        (f.schema.fields().iter())
+            .map(|f| (f.name().clone(), f.data_type().clone()))
+            .collect()
     };
-    let first = names(&files[0]);
-    if files.iter().all(|f| names(f) == first) {
+    let first = columns(&files[0]);
+    if files.iter().all(|f| columns(f) == first) {
         return Ok(false);
     }
     let union = union_columns(name, &files)?;
@@ -96,17 +98,33 @@ async fn read_files(ctx: &SessionContext, source: &Source, url: &str) -> Result<
         let schema = format
             .infer_schema(&state, &store, std::slice::from_ref(&meta))
             .await?;
+        let root = store_url.as_str().trim_end_matches('/');
         files.push(CsvFile {
-            path: meta.location.to_string(),
-            url: format!(
-                "{}/{}",
-                store_url.as_str().trim_end_matches('/'),
-                meta.location
-            ),
+            path: format!("{root}/{}", meta.location),
+            url: format!("{root}/{}", encode_path(meta.location.as_ref())),
             schema,
         });
     }
     Ok(files)
+}
+
+/// `path` as the path of a URL: each segment percent-encoded, so a `#`, `?`,
+/// space or `%` in a file name stays part of the name.
+fn encode_path(path: &str) -> String {
+    path.split('/')
+        .map(|segment| {
+            segment
+                .bytes()
+                .map(|b| match b {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                        (b as char).to_string()
+                    }
+                    _ => format!("%{b:02X}"),
+                })
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn check_same_count(name: &str, files: &[CsvFile]) -> Result<()> {
