@@ -3,3 +3,9 @@ Copyright 2026 The pqflow Authors
 
 This product includes software developed by the pqflow contributors.
 It is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Google Sheets source (src/google_sheets.rs) is adapted from ROAPI
+(https://github.com/roapi/roapi, columnq/src/table/google_spreadsheets.rs at
+commit 181e9a4f6b4c9932808318431b82a8ded0f47273),
+Copyright (2021) QP Hou, licensed under the Apache License, Version 2.0.
+The adapted file was modified.

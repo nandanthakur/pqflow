@@ -466,6 +466,11 @@ pub async fn measure(
     let Reads { sources, tables } = reads(dag, model);
     let mut inputs = Inputs::default();
     for name in sources {
+        // A sheet has no files to stamp and is never fetched just to measure it.
+        if cfg.sources.sheets.contains_key(name) {
+            inputs.remote = true;
+            continue;
+        }
         let source = cfg
             .sources
             .get(name)

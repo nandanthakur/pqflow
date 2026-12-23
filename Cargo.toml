@@ -7,7 +7,7 @@ description = "A tiny dbt-style runner: Parquet sources -> SQL models -> Parquet
 
 [dependencies]
 datafusion = "56"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -18,12 +18,16 @@ anyhow = "1"
 object_store = { version = "0.14.2", features = ["aws", "gcp", "azure", "http"] }
 # Optional: `pqflow compile --substrait` (cargo build --features substrait).
 datafusion-substrait = { version = "56.0.0", optional = true }
+# Optional: Google Sheets sources (cargo build --features google-sheets).
+yup-oauth2 = { version = "12", default-features = false, features = ["service-account", "hyper-rustls", "aws-lc-rs"], optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"], optional = true }
 # Optional: SQLite database sources (cargo build --features sqlite).
 datafusion-table-providers = { version = "0.16", default-features = false, optional = true }
 
 [features]
 default = []
 substrait = ["dep:datafusion-substrait"]
+google-sheets = ["dep:yup-oauth2", "dep:reqwest"]
 sqlite = ["dep:datafusion-table-providers", "datafusion-table-providers/sqlite"]
 
 [profile.dev]

@@ -4,14 +4,18 @@
 # pqflow.toml, run from /project. The default command is `pqflow run`; pass
 # another pqflow command to override it (`docker run IMAGE test`).
 #
+# The image is built with the `google-sheets` feature (Google Sheets sources).
+# FEATURES is a comma-separated list of Cargo features; it replaces that default.
+#
 #   docker build -t pqflow .
-#   docker build --build-arg FEATURES=substrait -t pqflow .   # with compile --substrait
+#   docker build --build-arg FEATURES=google-sheets,substrait -t pqflow .   # also compile --substrait
+#   docker build --build-arg FEATURES= -t pqflow .                          # neither
 
 ARG RUST_VERSION=1
 ARG DEBIAN_RELEASE=bookworm
 
 FROM rust:${RUST_VERSION}-${DEBIAN_RELEASE} AS build
-ARG FEATURES=""
+ARG FEATURES="google-sheets"
 WORKDIR /src
 
 # Dependencies first, against stub sources, so DataFusion (most of the build time)

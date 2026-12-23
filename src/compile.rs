@@ -5,7 +5,7 @@
 
 use crate::dag::Model;
 use crate::runner::{context, name_width, output_root, reads_line};
-use crate::{load_project_with, vars};
+use crate::{load_project_with, sheet_source, vars};
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::SessionContext;
 use std::fmt::Write;
@@ -37,6 +37,7 @@ pub async fn compile_with(project: &Path, substrait: bool, cli_vars: &[String]) 
         None
     };
     let ctx = context(project, &cfg).await?;
+    sheet_source::register_needed(&ctx, &cfg, &dag, &sheet_source::reads_of(dag.models())).await?;
     let width = name_width(&dag);
     let mut text = String::new();
     let mut failed = 0;

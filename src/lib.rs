@@ -9,6 +9,8 @@ mod csv_columns;
 pub mod dag;
 pub mod expand;
 pub mod gen;
+#[cfg(feature = "google-sheets")]
+pub mod google_sheets;
 pub mod lineage;
 pub mod location;
 pub mod lock;
@@ -17,6 +19,7 @@ pub mod report;
 pub mod results;
 pub mod runner;
 pub mod settings;
+pub mod sheet_source;
 pub mod snapshot;
 pub mod state;
 pub mod unit_tests;

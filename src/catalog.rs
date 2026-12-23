@@ -12,6 +12,7 @@ use crate::runner::{
 };
 use crate::runner::{register_source, resolve_compression};
 use crate::settings::{Every, Materialization};
+use crate::sheet_source;
 use crate::state::State;
 use crate::vars;
 use anyhow::{Context, Result};
@@ -318,6 +319,32 @@ async fn source_entry(
     entry
 }
 
+/// A Google Sheet source: its url as written, and its columns once fetched.
+async fn sheet_entry(ctx: &SessionContext, cfg: &Config, name: &str) -> SourceEntry {
+    let mut entry = SourceEntry {
+        name: name.to_string(),
+        origin: Origin::File {
+            format: "google_sheet",
+            compression: None,
+            location: Some(cfg.sources.sheets[name].url.clone()),
+            exists: None,
+        },
+        columns: None,
+        tests: tests_for(cfg, name),
+        reason: None,
+    };
+    let registered = async {
+        sheet_source::register(ctx, cfg, name).await?;
+        columns(ctx, name).await
+    }
+    .await;
+    match registered {
+        Ok(cols) => entry.columns = Some(cols),
+        Err(e) => entry.reason = Some(reason(&e)),
+    }
+    entry
+}
+
 /// Register the model (its output if built, else its planned SQL) and return
 /// its columns, and whether it is built.
 async fn register(
@@ -378,6 +405,13 @@ async fn plan_lineage(
         if registered.is_ok() {
             if let Ok(cols) = table_columns(&ctx, name).await {
                 known.insert((*name).clone(), cols);
+            }
+        }
+    }
+    for name in cfg.sources.sheets.keys() {
+        if sheet_source::register(&ctx, cfg, name).await.is_ok() {
+            if let Ok(cols) = table_columns(&ctx, name).await {
+                known.insert(name.clone(), cols);
             }
         }
     }
@@ -467,6 +501,10 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
     for (name, loc) in &locations {
         sources.push(source_entry(&ctx, cfg, name, loc).await);
     }
+    for name in cfg.sources.sheets.keys() {
+        sources.push(sheet_entry(&ctx, cfg, name).await);
+    }
+    sources.sort_by(|a, b| a.name.cmp(&b.name));
 
     let lineage = plan_lineage(cfg, dag, &locations, &root).await?;
     let mut models = Vec::new();
