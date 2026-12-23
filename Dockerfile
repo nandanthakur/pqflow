@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 #
-# pqflow as a batch-job image: the release binary plus this project's models and
-# pqflow.toml, run from /project. The default command is `pqflow run`; pass
+# pqflow as a batch-job image: the release binary plus this project's models,
+# data_tests and pqflow.toml, run from /project. The default command is `pqflow run`; pass
 # another pqflow command to override it (`docker run IMAGE test`).
 #
 # The image is built with the `google-sheets` feature (Google Sheets sources).
@@ -46,6 +46,7 @@ COPY --from=build /usr/local/bin/pqflow /usr/local/bin/pqflow
 WORKDIR /project
 COPY --chown=pqflow:pqflow pqflow.toml ./
 COPY --chown=pqflow:pqflow models ./models
+COPY --chown=pqflow:pqflow data_tests ./data_tests
 RUN chown pqflow:pqflow /project
 USER pqflow
 

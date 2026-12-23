@@ -316,7 +316,7 @@ async fn cli_prints_json() {
     // The substrait feature turns on serde_json's `preserve_order`, so sort.
     let mut keys: Vec<&String> = doc.as_object().unwrap().keys().collect();
     keys.sort();
-    assert_eq!(keys, ["metrics", "models", "sources", "vars"]);
+    assert_eq!(keys, ["data_tests", "metrics", "models", "sources", "vars"]);
 }
 
 #[tokio::test]

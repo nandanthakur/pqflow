@@ -2,11 +2,14 @@
 # Pin the pqflow version; upgrade it on purpose, in its own pull request.
 FROM ghcr.io/nandanthakur/pqflow:v0.1.0
 
-# The base image carries pqflow's sample project in /project; replace it.
+# A folder of its own: the base image carries pqflow's sample project in
+# /project, whose models and tests must not mix with yours.
 USER root
-RUN rm -r /project/models /project/pqflow.toml
+WORKDIR /pipeline
+RUN chown pqflow:pqflow /pipeline
 COPY --chown=pqflow:pqflow pqflow.toml ./
 COPY --chown=pqflow:pqflow models ./models
+COPY --chown=pqflow:pqflow data_tests ./data_tests
 USER pqflow
 
 # The base image's entrypoint runs pqflow. The scheduler overrides the command

@@ -87,7 +87,7 @@ Things to know before you choose:
 | Layer | What | When | Needs |
 |-------|------|------|-------|
 | Unit tests (`[unit_tests.<name>]`) | a model's logic on rows you write | every pull request | nothing: no data files, no credentials |
-| Data tests (`[tests.<table>]`, source `freshness`) | the real data | after every scheduled run | the built outputs and the sources |
+| Data tests (`[tests.<table>]`, `data_tests/*.sql`, source `freshness`) | the real data | after every scheduled run | the built outputs and the sources |
 
 **Unit tests** catch logic changes: a filter dropped, a join key changed, a status renamed.
 Write one for each rule a model encodes, with a row that the rule keeps and a row it drops.
@@ -112,7 +112,12 @@ country code, a source that stopped arriving.
   `{ check = "unique", severity = "warn" }`: it prints `⚠ ... (warn)` and
   `pqflow test` still exits 0.
 
-`pqflow test` runs the unit tests, the freshness checks and the column checks, and exits
+- A rule that spans columns or tables goes in `data_tests/<name>.sql`, a SELECT that returns the
+  rows that break it. Reconcile totals this way: two marts built from one fact table must add
+  up to the same revenue ([SQL tests](../README.md#tests-written-in-sql)). Copy the folder into
+  your image with `models/`.
+
+`pqflow test` runs the unit tests, the freshness checks, the column checks and the SQL tests, and exits
 non-zero when any of them fails ([data tests](../README.md#data-tests)).
 
 ## 4. Check every pull request

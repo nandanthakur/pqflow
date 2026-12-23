@@ -5,6 +5,7 @@
 use crate::checks::cases;
 use crate::config::{Check, Config, Severity};
 use crate::dag::{Dag, Model};
+use crate::data_tests;
 use crate::lineage::{self, Boundaries, ColumnRef, Lineage};
 use crate::location::{register_object_stores, Location};
 use crate::runner::{
@@ -27,6 +28,32 @@ pub struct Catalog {
     sources: Vec<SourceEntry>,
     models: Vec<ModelEntry>,
     metrics: Vec<MetricEntry>,
+    data_tests: Vec<DataTestEntry>,
+}
+
+/// A `data_tests/<name>.sql` file; `reason` says why it can't run.
+#[derive(Serialize)]
+struct DataTestEntry {
+    name: String,
+    sql: String,
+    severity: &'static str,
+    reads: Vec<String>,
+    variables: Vec<String>,
+    reason: Option<String>,
+}
+
+fn data_test_entry(test: data_tests::SqlTest) -> DataTestEntry {
+    DataTestEntry {
+        severity: match test.severity {
+            Severity::Error => "error",
+            Severity::Warn => "warn",
+        },
+        name: test.name,
+        sql: test.sql,
+        reads: test.reads.into_iter().collect(),
+        variables: test.variables,
+        reason: test.invalid,
+    }
 }
 
 /// A `[vars]` key with its default, typed as written.
@@ -602,6 +629,10 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
         sources,
         models,
         metrics,
+        data_tests: data_tests::load(project)?
+            .into_iter()
+            .map(data_test_entry)
+            .collect(),
     })
 }
 
