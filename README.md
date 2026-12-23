@@ -935,8 +935,9 @@ whatever order the file system lists them in), then each new column as it first 
 file that lacks a column reads `NULL` there. A header that repeats a column name fails, naming
 the file; so does a column with different types in two files (for example `Int64` in one and
 `Utf8` in another, which includes a column with no values), naming the source, the column and a
-file for each type. Types are not widened. A folder whose headers all agree, and a single
-file, are read as one table. With `has_header = false` columns stay **positional**: files must
+file (as a full path or URL) for each type. A zero-byte file is ignored, but a file with only a
+header has no values, so its columns read as text and clash with typed columns in other files. Types are not widened. A folder whose files all agree in column names, order and types, and a single
+file, are read as one table; two files that give a same-named column `Int64` and `Float64` fail the same way. With `has_header = false` columns stay **positional**: files must
 have the same number of columns, and a file with a different count fails, naming it. Folders
 with differing headers don't get projection or filter pushdown.
 
@@ -1218,7 +1219,7 @@ URL scheme isn't `s3`, `gs` or `az`. `abfss://` and `https://` forms aren't supp
 extension (`.parquet`, `.csv`, `.json` or `.arrow`). Rename the files, or point the source at
 one file.
 
-**`source 'x' column 'c' is Int64 in a.csv but Utf8 in b.csv`.** A CSV folder's files give one
+**`source 'x' column 'c' is Int64 in <folder>/a.csv but Utf8 in <folder>/b.csv`.** A CSV folder's files give one
 column different types. Fix the value that made the second file's column text (or an empty
 column that has no values to infer from) so every file agrees. A repeated header name, or a
 `has_header = false` file with a different column count, also fails naming the file.
