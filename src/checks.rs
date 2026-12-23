@@ -5,7 +5,7 @@
 use crate::config::{Check, Config, Freshness, Severity};
 use crate::dag::Dag;
 use crate::location::Location;
-use crate::runner::{base_context, context_with_models, model_output};
+use crate::runner::{base_context, context_with_models_for, model_output};
 use anyhow::{bail, Context, Result};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -127,13 +127,14 @@ pub async fn run(project: &Path, cfg: &Config, dag: &Dag) -> Result<Vec<Outcome>
         bail!("tests name '{table}', which is neither a model nor a source");
     }
 
-    let ctx = context_with_models(project, cfg, dag).await?;
     let targets = cases.iter().filter_map(|c| match &c.check {
         Check::Relationships { table, .. } => Some(table),
         _ => None,
     });
-    let needed: std::collections::BTreeSet<&String> = cfg.tests.keys().chain(targets).collect();
-    for model in needed.into_iter().filter_map(|t| dag.get(t)) {
+    let needed: std::collections::BTreeSet<String> =
+        cfg.tests.keys().chain(targets).cloned().collect();
+    let ctx = context_with_models_for(project, cfg, dag, &needed).await?;
+    for model in needed.iter().filter_map(|t| dag.get(t)) {
         if !model.has_output() {
             crate::vars::check(dag, model)?;
             let df = ctx

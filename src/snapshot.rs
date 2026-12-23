@@ -12,9 +12,11 @@ use crate::runner::{
     context, model_output, output_root, register_model, register_view, session, staging_output,
     swap_layout,
 };
+use crate::sheet_source;
 use crate::state::State;
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::{ParquetReadOptions, SessionContext};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -350,10 +352,29 @@ pub async fn context_as_of(
     dag: &Dag,
     run_id: &str,
 ) -> Result<SessionContext> {
+    context_as_of_for(
+        project,
+        cfg,
+        dag,
+        run_id,
+        &sheet_source::reads_of(dag.models()),
+    )
+    .await
+}
+
+/// `context_as_of`, fetching only the sheets that reading `tables` needs.
+async fn context_as_of_for(
+    project: &Path,
+    cfg: &Config,
+    dag: &Dag,
+    run_id: &str,
+    tables: &BTreeSet<String>,
+) -> Result<SessionContext> {
     check_name("run id", run_id)?;
     let root = output_root(project, cfg)?;
     require_local(&root, "read a snapshot")?;
     let ctx = context(project, cfg).await?;
+    sheet_source::register_needed(&ctx, cfg, dag, tables).await?;
     let mut found = false;
     for model in dag.models().iter().filter(|m| m.has_output()) {
         let snapshot = snapshot_dir(&root, &model.name, run_id);
@@ -407,7 +428,8 @@ pub async fn query_as_of(
     run_id: &str,
     sql: &str,
 ) -> Result<()> {
-    let ctx = context_as_of(project, cfg, dag, run_id).await?;
+    let tables = crate::dag::table_refs(sql).unwrap_or_default();
+    let ctx = context_as_of_for(project, cfg, dag, run_id, &tables).await?;
     crate::vars::plan_query(&ctx, sql, &cfg.resolved_vars)
         .await?
         .show()

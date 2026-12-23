@@ -131,7 +131,6 @@ async fn limited_context(
             .await
             .with_context(|| format!("registering source '{name}'"))?;
     }
-    sheet_source::register_all(&ctx, cfg).await?;
     Ok(ctx)
 }
 
@@ -1520,6 +1519,13 @@ async fn run_stages(
         i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
     });
     let ctx = limited_context(project, cfg, cfg.memory_limit.as_ref()).await?;
+    // Views are planned whether or not they are selected.
+    let reads = sheet_source::reads_of(
+        dag.models()
+            .iter()
+            .filter(|m| is_selected(&m.name) || !m.has_output()),
+    );
+    sheet_source::register_needed(&ctx, cfg, dag, &reads).await?;
     check_upstream_built(&ctx, project, cfg, dag, &is_selected).await?;
     if let Some(dir) = output_root(project, cfg)?.local_path() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -2065,13 +2071,25 @@ pub(crate) fn read_state(root: &Location) -> State {
         .unwrap_or_default()
 }
 
-/// A context with every source and every model output built so far.
+/// A context with every source and every model output built so far. Sheets
+/// are fetched only if a model reads them.
 pub async fn context_with_models(
     project: &Path,
     cfg: &Config,
     dag: &Dag,
 ) -> Result<SessionContext> {
+    context_with_models_for(project, cfg, dag, &sheet_source::reads_of(dag.models())).await
+}
+
+/// `context_with_models`, fetching only the sheets that reading `tables` needs.
+pub async fn context_with_models_for(
+    project: &Path,
+    cfg: &Config,
+    dag: &Dag,
+    tables: &BTreeSet<String>,
+) -> Result<SessionContext> {
     let ctx = context(project, cfg).await?;
+    sheet_source::register_needed(&ctx, cfg, dag, tables).await?;
     let state = read_state(&output_root(project, cfg)?);
     for model in dag.models().iter().filter(|m| m.has_output()) {
         let out = model_output(project, cfg, model)?;
@@ -2088,7 +2106,9 @@ pub async fn context_with_models(
 }
 
 pub async fn query(project: &Path, cfg: &Config, dag: &Dag, sql: &str) -> Result<()> {
-    let ctx = context_with_models(project, cfg, dag).await?;
+    // A query that does not parse is reported by the planner below.
+    let tables = crate::dag::table_refs(sql).unwrap_or_default();
+    let ctx = context_with_models_for(project, cfg, dag, &tables).await?;
     vars::plan_query(&ctx, sql, &cfg.resolved_vars)
         .await?
         .show()

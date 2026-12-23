@@ -246,7 +246,9 @@ fn one_tab(id: &str, rows: Value) -> Fake {
 async fn ctx_for(project: &TempProject) -> SessionContext {
     let (cfg, _) = load_project(project.path()).unwrap();
     let ctx = SessionContext::new();
-    sheet_source::register_all(&ctx, &cfg).await.unwrap();
+    for name in cfg.sources.sheets.keys() {
+        sheet_source::register(&ctx, &cfg, name).await.unwrap();
+    }
     ctx
 }
 
@@ -705,7 +707,9 @@ async fn a_failed_fetch_is_not_asked_for_twice() {
 }
 
 /// The key-file path comes only from the variable. Tests that change it run in
-/// this one test; every other test reads through `use_api` and never looks.
+/// this one test; every other test reads through `use_api` and never looks. A
+/// new test that reads `GOOGLE_APPLICATION_CREDENTIALS` must join this one,
+/// because the process environment is shared between parallel tests.
 #[tokio::test]
 async fn the_login_errors_say_what_to_do_and_show_no_secret() {
     const KEY: &str = "KEY-CONTENT-4f9a";
@@ -771,4 +775,65 @@ async fn reads_a_real_sheet() {
     let batch = sheet_source::rows(&cfg, "pets").await.unwrap();
     assert!(batch.num_columns() > 0);
     println!("{} columns, {} rows", batch.num_columns(), batch.num_rows());
+}
+
+#[tokio::test]
+async fn a_sheet_is_fetched_only_by_commands_that_read_it() {
+    let id = "lazy-sheet";
+    let fake = one_tab(id, json!([["n"], [1]]));
+    let p = project(
+        id,
+        "",
+        &[
+            ("unrelated", "SELECT 1 AS one"),
+            ("v", "SELECT n FROM pets"),
+        ],
+    );
+    p.write(
+        "pqflow.toml",
+        &format!(
+            "output_dir = \"out\"\n[sources]\npets = {{ type = \"google_sheet\", url = \"https://docs.google.com/spreadsheets/d/{id}/edit\" }}\n\
+             [models.v]\nmaterialized = \"view\"\n"
+        ),
+    );
+    let (cfg, dag) = load_project(p.path()).unwrap();
+    let only = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
+    // Selecting the model that reads no sheet leaves the sheet alone, but a view is always planned.
+    let options = RunOptions {
+        selected: Some(&only(&["unrelated"])),
+        ..RunOptions::default()
+    };
+    runner::run_with(p.path(), &cfg, &dag, &options)
+        .await
+        .unwrap();
+    assert_eq!(fake.values_requests(), 1, "the view reads the sheet");
+
+    // With no view reading it, nothing fetches it.
+    let id = "lazy-sheet-2";
+    let fake = one_tab(id, json!([["n"], [1]]));
+    let p = project(
+        id,
+        "",
+        &[
+            ("unrelated", "SELECT 1 AS one"),
+            ("reader", "SELECT n FROM pets"),
+        ],
+    );
+    let (cfg, dag) = load_project(p.path()).unwrap();
+    let options = RunOptions {
+        selected: Some(&only(&["unrelated"])),
+        ..RunOptions::default()
+    };
+    runner::run_with(p.path(), &cfg, &dag, &options)
+        .await
+        .unwrap();
+    runner::query(p.path(), &cfg, &dag, "SELECT * FROM unrelated")
+        .await
+        .unwrap();
+    assert_eq!(fake.targets().len(), 0);
+    // A query that names it fetches it once.
+    runner::query(p.path(), &cfg, &dag, "SELECT n FROM pets")
+        .await
+        .unwrap();
+    assert_eq!(fake.values_requests(), 1);
 }

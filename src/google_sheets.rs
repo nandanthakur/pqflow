@@ -39,6 +39,7 @@ const FIRST_RETRY_DELAY: Duration = Duration::from_millis(200);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Where the API is and how to log in, for tests only: see [`use_api`].
+#[derive(Clone)]
 pub struct Api {
     pub base: String,
     pub token: String,
@@ -63,11 +64,7 @@ fn test_api(spreadsheet_id: &str) -> Option<Api> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(spreadsheet_id)
-        .map(|api| Api {
-            base: api.base.clone(),
-            token: api.token.clone(),
-            retry_delay: api.retry_delay,
-        })
+        .cloned()
 }
 
 #[derive(Deserialize)]

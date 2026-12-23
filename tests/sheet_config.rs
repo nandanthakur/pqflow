@@ -309,3 +309,40 @@ mod without_the_feature {
         assert_names_the_feature(source["reason"].as_str().unwrap());
     }
 }
+
+/// A sheet no model, check, metric or query reads is never fetched: commands
+/// succeed with it listed, in the default build (where reading it would fail)
+/// and with `google-sheets` (where it would need credentials).
+#[tokio::test]
+async fn an_unread_sheet_is_not_fetched_by_any_command() {
+    use common::write_events;
+    use pqflow::runner::{self, RunOptions};
+    use pqflow::{checks, compile, metrics};
+
+    let p = TempProject::new();
+    p.write(
+        "pqflow.toml",
+        &format!(
+            "output_dir = \"out\"\n[sources]\nevents = \"data/events.parquet\"\n\
+             pets = {{ type = \"google_sheet\", url = \"{URL}\" }}\n\
+             [tests.events]\nid = [\"not_null\"]\n\
+             [metrics.n]\ntable = \"events\"\nexpression = \"COUNT(*)\"\n"
+        ),
+    );
+    p.write("models/m.sql", "SELECT id FROM events");
+    write_events(&p, &[(1, 1, "SE"), (2, 2, "DK")]).await;
+    let (cfg, dag) = load_project(p.path()).unwrap();
+    runner::run_with(p.path(), &cfg, &dag, &RunOptions::default())
+        .await
+        .unwrap();
+    runner::query(p.path(), &cfg, &dag, "SELECT * FROM events")
+        .await
+        .unwrap();
+    runner::query(p.path(), &cfg, &dag, "SELECT * FROM m")
+        .await
+        .unwrap();
+    metrics::run(p.path(), &cfg, &dag, "n", &[]).await.unwrap();
+    let outcomes = checks::run(p.path(), &cfg, &dag).await.unwrap();
+    assert!(outcomes.iter().all(|o| o.passed()));
+    compile::compile_with(p.path(), false, &[]).await.unwrap();
+}

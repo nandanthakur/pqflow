@@ -1031,9 +1031,13 @@ SELECT CAST("Lease Expiration" AS DATE) AS expires FROM budget
 ```
 
 **What it does and doesn't do.**
-- Each sheet is fetched once per command, however many models, checks or catalog entries read
-  it, and every command that reads sources (`run`, `query`, `test`, `metric`, `catalog`,
-  `compile`) reads every sheet in the project. A 429 or 5xx answer is retried three times.
+- A sheet is fetched only when the command reads it: a selected model (or a view) reads it, a
+  column check or metric names it, or the `query` SQL names it (through views too). A sheet
+  nothing reads is never fetched, so it needs no credentials for that command; `pqflow
+  catalog` lists every source, so it fetches every sheet. `compile` plans every model.
+- Each sheet is fetched at most once per command, however many models, checks or catalog
+  entries read it; a failed fetch is not tried again. A 429 or 5xx answer is retried three
+  times.
 - A model that reads a sheet, directly or through other models, is **never skipped** as up to
   date: pqflow cannot tell that a sheet changed without fetching it. The run state holds no
   sheet URL or data.
@@ -1043,7 +1047,8 @@ SELECT CAST("Lease Expiration" AS DATE) AS expires FROM budget
   that has to read it fails naming the source and the feature, and `pqflow catalog` gives that
   as the source's `reason`.
 - Limits: one tab per source, no A1 ranges or named ranges, no formulas (the API gives each
-  cell's value), no merged cell handling, no writing back.
+  cell's value), no merged cell handling, no writing back. In a column that mixes decimals with whole numbers
+  (`DOUBLE`), whole numbers above 2^53 lose precision.
 
 ### Object storage
 Sources and `output_dir` can be object storage URLs instead of local paths:
