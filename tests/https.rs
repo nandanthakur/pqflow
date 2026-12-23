@@ -277,8 +277,12 @@ async fn reads_a_csv_source_with_options() {
     );
     assert!(query.status.success(), "{}", stderr(&query));
     let text = stdout(&query);
-    let (a, b) = (text.find(" a ").unwrap(), text.find(" b ").unwrap());
-    assert!(a < b, "{text}");
+    let rows: Vec<Vec<&str>> = text
+        .lines()
+        .filter(|l| l.starts_with('|'))
+        .map(|l| l.trim_matches('|').split('|').map(str::trim).collect())
+        .collect();
+    assert_eq!(rows[1..], [vec!["1", "a"], vec!["2", "b"]], "{text}");
 }
 
 #[tokio::test]

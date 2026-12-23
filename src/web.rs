@@ -21,6 +21,9 @@ pub fn validate(url: &str) -> Result<(), String> {
                     (pqflow never sends credentials to a web source)"
             .into());
     }
+    if authority.is_empty() {
+        return Err("has no host in its URL".into());
+    }
     if scheme.eq_ignore_ascii_case("http") {
         let host = match authority.rsplit_once(':') {
             Some((host, port)) if !port.contains(']') => host,
@@ -86,6 +89,7 @@ mod tests {
             "https://host/x.parquet#top",
             "https://host/dir/",
             "https://host",
+            "https:///x.parquet",
             "https://host?a=1",
         ] {
             let err = validate(url).unwrap_err();

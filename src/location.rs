@@ -86,12 +86,12 @@ impl Location {
         let Some((scheme, rest)) = text.split_once("://") else {
             return Ok(Self::Local(project.join(text)));
         };
-        let scheme = match scheme.to_ascii_lowercase().as_str() {
+        let scheme = match scheme {
             "s3" => Scheme::S3,
             "gs" => Scheme::Gcs,
             "az" => Scheme::Azure,
-            "http" => Scheme::Http,
-            "https" => Scheme::Https,
+            s if s.eq_ignore_ascii_case("http") => Scheme::Http,
+            s if s.eq_ignore_ascii_case("https") => Scheme::Https,
             _ => bail!(
                 "unsupported location '{text}': use a local path or one of \
                  s3://bucket/key, gs://bucket/key, az://container/key, \

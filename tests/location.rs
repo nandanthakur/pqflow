@@ -70,7 +70,11 @@ fn parses_gs_and_az_urls() {
 #[test]
 fn rejects_unsupported_schemes() {
     let p = Path::new(".");
-    for text in ["abfss://c@acct.dfs.core.windows.net/x", "ftp://x/y"] {
+    for text in [
+        "abfss://c@acct.dfs.core.windows.net/x",
+        "ftp://x/y",
+        "S3://bucket/key",
+    ] {
         let err = Location::parse(p, text).unwrap_err().to_string();
         assert!(
             err.contains(&format!("unsupported location '{text}'")),
