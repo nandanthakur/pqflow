@@ -17,10 +17,13 @@ anyhow = "1"
 object_store = { version = "0.14.2", features = ["aws", "gcp", "azure"] }
 # Optional: `pqflow compile --substrait` (cargo build --features substrait).
 datafusion-substrait = { version = "56.0.0", optional = true }
+# Optional: SQLite database sources (cargo build --features sqlite).
+datafusion-table-providers = { version = "0.16", default-features = false, optional = true }
 
 [features]
 default = []
 substrait = ["dep:datafusion-substrait"]
+sqlite = ["dep:datafusion-table-providers", "datafusion-table-providers/sqlite"]
 
 [profile.dev]
 # DataFusion is heavy; keep debug builds fast-ish

@@ -38,7 +38,12 @@ struct VarEntry {
 #[derive(Serialize)]
 struct SourceEntry {
     name: String,
-    format: &'static str,
+    format: Option<&'static str>,
+    /// `"sqlite"` for a database source, left out for a file source.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    table: Option<String>,
     location: Option<String>,
     exists: Option<bool>,
     columns: Option<Vec<ColumnEntry>>,
@@ -204,7 +209,9 @@ async fn source_entry(
     let source = &cfg.sources[name];
     let mut entry = SourceEntry {
         name: name.to_string(),
-        format: source.format.name(),
+        format: (source.database.is_none()).then(|| source.format.name()),
+        kind: source.database.as_ref().map(|_| "sqlite"),
+        table: source.database.as_ref().map(|d| d.table.clone()),
         location: None,
         exists: None,
         columns: None,
@@ -218,6 +225,20 @@ async fn source_entry(
             return entry;
         }
     };
+    if source.database.is_some() {
+        let registered = async {
+            register_source(ctx, name, source, &loc.url(), true)
+                .await
+                .with_context(|| format!("registering source '{name}'"))?;
+            columns(ctx, name).await
+        }
+        .await;
+        match registered {
+            Ok(cols) => entry.columns = Some(cols),
+            Err(e) => entry.reason = Some(reason(&e)),
+        }
+        return entry;
+    }
     entry.location = Some(loc.url());
     match loc.exists(ctx).await {
         Ok(exists) => entry.exists = Some(exists),

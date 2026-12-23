@@ -264,6 +264,11 @@ pub fn measure(project: &Path, cfg: &Config, dag: &Dag, model: &Model) -> Result
             .sources
             .get(name)
             .with_context(|| format!("model '{}' reads unknown source '{name}'", model.name))?;
+        if source.database.is_some() {
+            // Changes inside a database can't be seen from the file's stamp.
+            inputs.remote = true;
+            continue;
+        }
         let text = &source.path;
         let location =
             Location::parse(project, text).with_context(|| format!("source '{name}'"))?;

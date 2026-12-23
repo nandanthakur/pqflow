@@ -1,5 +1,5 @@
 use crate::checks::quote_ident;
-use crate::config::{Config, MemoryLimit, OnSchemaChange, Source, SourceFormat};
+use crate::config::{Config, Database, MemoryLimit, OnSchemaChange, Source, SourceFormat};
 use crate::csv_columns;
 use crate::dag::{Dag, Model, SortKey};
 use crate::location::{register_object_stores, Location};
@@ -122,6 +122,12 @@ async fn limited_context(
     let ctx = limited_base_context(project, cfg, limit)?;
     for (name, loc) in source_locations(project, cfg)? {
         let source = &cfg.sources[name];
+        if source.database.is_some() {
+            register_source(&ctx, name, source, &loc.url(), true)
+                .await
+                .with_context(|| format!("registering source '{name}'"))?;
+            continue;
+        }
         if !loc.exists(&ctx).await? {
             bail!("source '{name}' not found at {loc} (try `pqflow gen-data` first)");
         }
@@ -144,6 +150,9 @@ pub(crate) async fn register_source(
     url: &str,
     single_file: bool,
 ) -> datafusion::error::Result<()> {
+    if let Some(database) = &source.database {
+        return register_database(ctx, name, database, url, &source.path).await;
+    }
     let extension = |default: &'static str| if single_file { "" } else { default };
     match source.format {
         SourceFormat::Parquet => {
@@ -172,6 +181,64 @@ pub(crate) async fn register_source(
             ctx.register_arrow(name, url, options).await
         }
     }
+}
+
+#[cfg(not(feature = "sqlite"))]
+async fn register_database(
+    _ctx: &SessionContext,
+    name: &str,
+    _database: &Database,
+    _url: &str,
+    _written: &str,
+) -> datafusion::error::Result<()> {
+    Err(DataFusionError::Plan(format!(
+        "source '{name}' is a sqlite source, but this build has no SQLite support; \
+         rebuild with `cargo build --features sqlite`"
+    )))
+}
+
+/// Registers one table of a SQLite file under `name`. The file is only read:
+/// it must exist (it is never created) and the library's `setup()`, which
+/// switches the file to WAL mode, is not called. `url` is the resolved path and
+/// `written` the path as in pqflow.toml; neither may appear in an error.
+#[cfg(feature = "sqlite")]
+async fn register_database(
+    ctx: &SessionContext,
+    name: &str,
+    database: &Database,
+    url: &str,
+    written: &str,
+) -> datafusion::error::Result<()> {
+    use datafusion::common::TableReference;
+    use datafusion_table_providers::sql::db_connection_pool::{JoinPushDown, Mode};
+    use datafusion_table_providers::sqlite::pool::SqliteConnectionPool;
+    use datafusion_table_providers::sqlite::SqliteTableFactory;
+
+    let table = &database.table;
+    let fail = |error: String| {
+        let error = error.replace(url, name).replace(written, name);
+        DataFusionError::Plan(format!("sqlite table '{table}': {error}"))
+    };
+    if !Path::new(url).is_file() {
+        return Err(DataFusionError::Plan(format!(
+            "source '{name}': database file not found"
+        )));
+    }
+    let pool = SqliteConnectionPool::new(
+        url,
+        Mode::File,
+        JoinPushDown::AllowedFor(url.to_string()),
+        vec![],
+        Duration::ZERO,
+    )
+    .await
+    .map_err(|e| fail(e.to_string()))?;
+    let provider = SqliteTableFactory::new(Arc::new(pool))
+        .table_provider(TableReference::from(table.as_str()))
+        .await
+        .map_err(|e| fail(e.to_string()))?;
+    ctx.register_table(name, provider)?;
+    Ok(())
 }
 
 pub(crate) fn output_root(project: &Path, cfg: &Config) -> Result<Location> {
@@ -1412,6 +1479,12 @@ fn check_outputs_apart_from_sources(project: &Path, cfg: &Config, dag: &Dag) -> 
     targets.push(("output_dir".to_string(), root));
     for (name, source) in source_locations(project, cfg)? {
         if let Some((what, target)) = targets.iter().find(|(_, t)| source.overlaps(t)) {
+            if cfg.sources[name].database.is_some() {
+                bail!(
+                    "source '{name}' overlaps {what} ({target}): \
+                     change output_dir or the connection; nothing was written"
+                );
+            }
             bail!(
                 "source '{name}' ({source}) overlaps {what} ({target}): \
                  change output_dir or the source path; nothing was written"
