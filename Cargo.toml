@@ -21,7 +21,7 @@ datafusion-substrait = { version = "56.0.0", optional = true }
 # Optional: Google Sheets sources (cargo build --features google-sheets).
 yup-oauth2 = { version = "12", default-features = false, features = ["service-account", "hyper-rustls", "aws-lc-rs"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"], optional = true }
-# Optional: SQLite database sources (cargo build --features sqlite).
+# Optional: database sources (cargo build --features postgres,mysql,sqlite).
 datafusion-table-providers = { version = "0.16", default-features = false, optional = true }
 
 [features]
@@ -29,6 +29,8 @@ default = []
 substrait = ["dep:datafusion-substrait"]
 google-sheets = ["dep:yup-oauth2", "dep:reqwest"]
 sqlite = ["dep:datafusion-table-providers", "datafusion-table-providers/sqlite"]
+postgres = ["dep:datafusion-table-providers", "datafusion-table-providers/postgres"]
+mysql = ["dep:datafusion-table-providers", "datafusion-table-providers/mysql"]
 
 [profile.dev]
 # DataFusion is heavy; keep debug builds fast-ish

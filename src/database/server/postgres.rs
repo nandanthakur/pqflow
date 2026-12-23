@@ -1,0 +1,118 @@
+use super::{Column, Comparable, LibraryError};
+use crate::database::Connection;
+use datafusion::arrow::datatypes::{DataType, TimeUnit};
+use datafusion::execution::SendableRecordBatchStream;
+use datafusion_table_providers::sql::db_connection_pool::postgrespool::PostgresConnectionPool;
+use datafusion_table_providers::sql::db_connection_pool::DbConnectionPool;
+use datafusion_table_providers::util::secrets::to_secret_map;
+use std::collections::HashMap;
+
+pub(super) type Pool = PostgresConnectionPool;
+
+/// The digits after the point of a `numeric` declared without any.
+const BARE_NUMERIC: (u8, i8) = (38, 20);
+
+pub(super) async fn connect(connection: &Connection) -> Result<Pool, LibraryError> {
+    // The library joins these into a `key=value` string.
+    let quoted = |text: &str| format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"));
+    let mut params = HashMap::from([
+        ("host".to_string(), quoted(&connection.host)),
+        ("port".to_string(), connection.port.to_string()),
+        ("user".to_string(), quoted(&connection.user)),
+        ("db".to_string(), quoted(&connection.database)),
+        ("application_name".to_string(), "pqflow".to_string()),
+    ]);
+    for (key, value) in [
+        ("pass", &connection.password),
+        ("sslmode", &connection.sslmode),
+        ("sslrootcert", &connection.sslrootcert),
+    ] {
+        if let Some(value) = value {
+            params.insert(key.to_string(), value.clone());
+        }
+    }
+    Ok(PostgresConnectionPool::new(to_secret_map(params)).await?)
+}
+
+pub(super) async fn query(
+    pool: &Pool,
+    sql: &str,
+) -> Result<SendableRecordBatchStream, LibraryError> {
+    let connection = pool.connect().await?;
+    let connection = connection
+        .as_async()
+        .ok_or("the connection can't run queries")?;
+    connection.query_arrow(sql, &[], None).await
+}
+
+/// Every column with its declared type. The names were checked to be identifiers.
+pub(super) fn columns_sql(schema: &str, table: &str) -> String {
+    format!(
+        "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod)::text \
+         FROM pg_catalog.pg_attribute a \
+         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = '{schema}' AND c.relname = '{table}' \
+         AND c.relkind IN ('r', 'v', 'm', 'f', 'p') AND a.attnum > 0 AND NOT a.attisdropped \
+         ORDER BY a.attnum"
+    )
+}
+
+/// Any type without an Arrow counterpart is read as Postgres prints it.
+pub(super) fn column(name: String, declared: &str) -> Column {
+    let quoted = format!("\"{}\"", name.replace('"', "\"\""));
+    let as_is = |data_type| (data_type, quoted.clone());
+    let text = |data_type| (data_type, format!("{quoted}::text"));
+    // Microseconds and days as numbers: the library loses dates outside the
+    // nanosecond range, and Postgres refuses `infinity` here.
+    let micros = format!("(extract(epoch from {quoted}) * 1000000)::bigint");
+    let micros_of = |zone: Option<&str>| {
+        let zone = zone.map(Into::into);
+        (
+            DataType::Timestamp(TimeUnit::Microsecond, zone),
+            micros.clone(),
+        )
+    };
+    let ((data_type, select), filter) = match declared {
+        "smallint" => (as_is(DataType::Int16), true),
+        "integer" => (as_is(DataType::Int32), true),
+        "bigint" => (as_is(DataType::Int64), true),
+        "boolean" => (as_is(DataType::Boolean), true),
+        "real" => (as_is(DataType::Float32), false),
+        "double precision" => (as_is(DataType::Float64), false),
+        "bytea" => (as_is(DataType::Binary), false),
+        "date" => (
+            (DataType::Date32, format!("({quoted} - DATE '1970-01-01')")),
+            true,
+        ),
+        "timestamp with time zone" => (micros_of(Some("UTC")), false),
+        "text" => (as_is(DataType::Utf8), true),
+        _ if declared.starts_with("character varying") => (as_is(DataType::Utf8), true),
+        _ if declared.starts_with("timestamp") && !declared.contains("with time zone") => {
+            (micros_of(None), true)
+        }
+        _ => (text(numeric(declared).unwrap_or(DataType::Utf8)), false),
+    };
+    Column {
+        select: format!("{select} AS {quoted}"),
+        filter: filter.then(|| Comparable {
+            text: data_type == DataType::Utf8,
+            sql: quoted,
+        }),
+        data_type,
+        name,
+    }
+}
+
+/// `numeric` or `numeric(p,s)`; `None` for other types and for one Arrow can't hold.
+fn numeric(declared: &str) -> Option<DataType> {
+    let digits = declared.strip_prefix("numeric")?;
+    if digits.is_empty() {
+        return Some(DataType::Decimal128(BARE_NUMERIC.0, BARE_NUMERIC.1));
+    }
+    let (precision, scale) = digits
+        .strip_prefix('(')?
+        .strip_suffix(')')?
+        .split_once(',')?;
+    super::decimal(precision, scale)
+}

@@ -185,6 +185,11 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
   the longest run.
 - **Run `test` after every `run`**, even when the run succeeded: the tests are what catch
   wrong data in a source.
+- **Go easy on a source database.** A model that reads one is rebuilt on every run, and every
+  command that reads data connects to each database source. Schedule runs outside busy hours,
+  point the connection at a read replica if you have one, and land big tables in a `stg_` model
+  first: an incremental model whose filter is a comparison on a date or number reads only the new
+  rows, because the filter runs in the database.
 - **Compact on its own schedule.** Incremental models add a file per run; run
   `pqflow compact` weekly, in a slot where no run is scheduled.
 
@@ -284,6 +289,11 @@ detected at all. S3 only does conditional writes when asked: set `AWS_CONDITIONA
   or `pqflow.toml`, which has no key setting for it. pqflow asks only for the read-only
   `spreadsheets.readonly` scope and sends the token only to Google's Sheets API. Share each
   sheet with the service account's email address and nobody else, with view access.
+- **A database URL is a secret.** Write `connection = "${ORDERS_DB_URL}"` and set the variable
+  from a secret store; pqflow warns about a password written in `pqflow.toml` and never prints
+  one. Give pqflow its own login that may only `SELECT` the tables or views it reads. TLS with
+  certificate checking is the default; add `sslrootcert` for a private authority rather than
+  turning the check off ([databases](../README.md#databases)).
 - **Least privilege:** read-only on the source prefixes, read-write only on the `output_dir`
   prefix. The pipeline should not be able to delete raw data even if misconfigured.
 - **Keep sources and outputs in separate prefixes or buckets.** pqflow refuses to start when

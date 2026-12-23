@@ -144,7 +144,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Inspect an output](#inspect-an-output) | file, column and sort-order facts, with suggested settings |
 | [Portable column types](#column-types-other-tools-can-read) | text and timestamps other Parquet tools can read |
 | [Exact money](#exact-money) | `DECIMAL` amounts |
-| [Sources and formats](#sources-and-formats) | Parquet, CSV, JSON and Arrow sources, local, remote or over HTTPS; CSV and JSON may be compressed; SQLite tables; [Google Sheets](#google-sheets) |
+| [Sources and formats](#sources-and-formats) | Parquet, CSV, JSON and Arrow sources, local, remote or over HTTPS; CSV and JSON may be compressed; [Postgres, MySQL and SQLite tables](#databases); [Google Sheets](#google-sheets) |
 | [Object storage](#object-storage) | `s3://`, `gs://` and `az://` sources and outputs |
 
 ### Run part of the graph
@@ -1123,24 +1123,75 @@ contacts a web source: its column types come from the TOML values, as for a sour
 files. `pqflow catalog` and `pqflow query` read it over the network. Excel files aren't
 supported yet.
 
-#### SQLite
-A source can be one table of a local SQLite file. This needs a build with the `sqlite` feature
-(`cargo build --features sqlite`); the default build has no SQLite, and a `run`, `query`,
-`compile` or `metric` on a project with a SQLite source fails there, naming the source and this
-command. `dag`, `test --unit` with `given` rows and `catalog` still work.
+#### Databases
+A source can be one table or view of a Postgres, MySQL or SQLite database:
 
 ```toml
 [sources]
-shop = { type = "sqlite", connection = "data/shop.db", table = "orders" }
+orders = { type = "postgres", connection = "${ORDERS_DB_URL}", table = "public.orders" }
+stock = { type = "mysql", connection = "${STOCK_DB_URL}", table = "stock" }
+stores = { type = "sqlite", connection = "data/stores.db", table = "stores" }
 ```
 
+Each type is a Cargo feature, off by default and on in the release image:
+`cargo build --features postgres,mysql,sqlite`. Without it, `run`, `query`, `compile` and `metric`
+fail on a project with such a source, naming the source and the feature; `dag`, `test --unit`
+with `given` rows and `catalog` still work.
+
+What all three share:
+
+- **pqflow only reads.** It never writes to, creates or alters anything in a source database.
+- `table` is a name made of letters, digits and `_`, optionally `schema.table`. For anything
+  else, or to pick columns or rows, read a view. `type` can't be combined with `path`, `format`,
+  `compression`, `has_header`, `delimiter` or `freshness`.
+- A database has no modification time, so a model that reads one, directly or through a view, is
+  rebuilt on every `run` and never skipped. `--watch` doesn't watch it.
+- Every command that reads data connects to **every** database source, also for models left out
+  by `--select`. Two sources of one database are read separately, not in one transaction.
+- The connection never appears in output, errors, plans, the catalog or the state file. The
+  catalog shows the `type` and `table`.
+
+##### Postgres and MySQL
+`connection` is `postgres://user:password@host:5432/database` or
+`mysql://user:password@host:3306/database`; the port is optional. Keep it in an environment
+variable: a password written in `pqflow.toml` gives a warning. Percent-encode special characters
+in the user and password (`@` is `%40`, `/` is `%2F`, `%` is `%25`). Use a login that may only
+`SELECT`.
+
+**TLS is on, and the server's certificate is checked**, unless the URL says otherwise with
+`?sslmode=`:
+
+| | Postgres | MySQL |
+|---|---|---|
+| check the certificate and host name (default) | `verify-full` | `required` |
+| check the certificate only | `verify-ca` | |
+| encrypt without checking | `require` | `preferred` |
+| encrypt if the server can | `prefer` | |
+| no TLS | `disable` | `disabled` |
+
+For a private certificate authority add `&sslrootcert=/path/to/ca.pem`.
+
+- `table` without a schema is in `public` for Postgres and in the URL's database for MySQL.
+  Postgres names are matched exactly, so `Orders` is not `orders`.
+- **Types.** Whole numbers, floats, booleans, dates, binary and `numeric(p, s)` / `decimal(p, s)`
+  keep their type. Timestamps have microseconds; a Postgres `timestamptz` and a MySQL `timestamp`
+  are read in UTC. A Postgres `numeric` without a precision is `DECIMAL(38, 20)`: more decimals
+  are rounded, and a value with more than 18 digits before the point fails. MySQL's `boolean` is a
+  `tinyint`, so it is read as 0 and 1. Everything else (`uuid`, `json`, enums, arrays, `time`,
+  `interval`) is read as the text the database prints. A MySQL `geometry` column fails the source,
+  naming the column.
+- A Postgres `infinity` date or a `NaN` numeric fails the model. MySQL's zero date is NULL.
+- **Filters.** Only the columns a model uses are selected. Comparisons, `BETWEEN` and `IN` between
+  a column and a constant run in the database for whole numbers, dates, booleans and timestamps
+  without a time zone, and `=` and `IN` for text. DataFusion checks every row again, so a
+  case-insensitive MySQL collation doesn't change a result. Other filters run in pqflow, which
+  then reads the whole table; a view in the database avoids that.
+
+##### SQLite
 - `connection` is a local path (`${NAME}` and `${NAME:-default}` expand; a relative path is
-  relative to the project; a URL is an error). `table` is an identifier, optionally `schema.table`.
-  `type` can't be combined with `path`, `format`, `compression`, `has_header`, `delimiter` or `freshness`.
+  relative to the project; a URL is an error).
 - The file is only read: it must exist (pqflow never creates it), and pqflow doesn't switch it to
   WAL mode. A database that is already in WAL mode may still get `-wal` and `-shm` files while read.
-- A model that reads a SQLite source (directly or through a view) is rebuilt on every `run`
-  and never skipped. `--watch` doesn't watch it.
 - Types come from the declared column types (SQLite's affinity rules), not from the data: a
   type containing `INT` is `Int64`; `CHAR`, `CLOB` or `TEXT` is text; `BLOB` is binary; `REAL`,
   `FLOA` or `DOUB` is `Float64`; `DATE` or `TIME` is text; `BOOL` is `Int64`; anything else
@@ -1155,8 +1206,6 @@ shop = { type = "sqlite", connection = "data/shop.db", table = "orders" }
 - Filters run in pqflow, not in SQLite: only the columns a model uses are selected, and every
   `WHERE` is evaluated by DataFusion, because SQLite's casts, date handling and case-insensitive
   `LIKE` would return other rows. A filter therefore reads the whole table.
-- Errors that pqflow raises while opening the table, `catalog`, the state file and plans never
-  show the connection path, only the source name. The catalog entry has `"type": "sqlite"` and the `table`, and no `location`.
 - A SQLite file inside `output_dir`, or inside a model's output, fails the run before anything is written.
 
 #### Compressed CSV and JSON
@@ -1321,6 +1370,8 @@ events    = { path = "data/events.parquet", freshness = "24h" }
 refunds   = { path = "data/refunds.csv", delimiter = ";", has_header = true }
 # one tab of a Google Sheet (see "Google Sheets"; needs the google-sheets feature)
 budget    = { type = "google_sheet", url = "https://docs.google.com/spreadsheets/d/<id>/edit#gid=0" }
+# one database table (see "Databases"; needs the postgres, mysql or sqlite feature)
+sales     = { type = "postgres", connection = "${SALES_DB_URL}", table = "public.sales" }
 
 # Optional per-model settings (or put them in a `-- pqflow:` header in the model)
 [models.customer_revenue]
@@ -1337,7 +1388,9 @@ model = "stg_orders"
 
 A source is a path string or a table with `path` and the optional keys `freshness`, `format`,
 `has_header` and `delimiter`; no other key is allowed. A table with `type = "google_sheet"` is
-a [Google Sheet](#google-sheets) and takes only `type`, `url` and `sheet`. `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
+a [Google Sheet](#google-sheets) and takes only `type`, `url` and `sheet`; one with `type =
+"postgres"`, `"mysql"` or `"sqlite"` is a [database table](#databases) and takes only `type`,
+`connection` and `table`. `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
 `1 day` for one). A bad value fails every command that loads the project.
 
 | Model setting | Values | Default |
@@ -1472,12 +1525,13 @@ docker build -t pqflow .                                  # release binary + mod
 docker run --rm pqflow                                    # pqflow run
 docker run --rm pqflow test                               # any other pqflow command
 docker build --build-arg FEATURES=google-sheets,substrait -t pqflow .   # also compile --substrait
-docker build --build-arg FEATURES= -t pqflow .            # without Google Sheets support
+docker build --build-arg FEATURES= -t pqflow .            # without sheets and databases
 ```
 
-The image is built with the `google-sheets` feature by default, so it reads
-[Google Sheets sources](#google-sheets). Mount the service account key file as a secret and set
-`GOOGLE_APPLICATION_CREDENTIALS` to its path.
+The image is built with the `google-sheets`, `postgres`, `mysql` and `sqlite` features by default,
+so it reads [Google Sheets](#google-sheets) and [database](#databases) sources. For a sheet, mount
+the service account key file as a secret and set `GOOGLE_APPLICATION_CREDENTIALS` to its path; for a
+database, pass its URL in an environment variable.
 
 The image runs from `/project` as a non-root user. `models/`, `data_tests/` and `pqflow.toml` are built
 into it, so each release is one image; tag it with the git commit. For production, point
@@ -1666,12 +1720,14 @@ Delete the old `[models] order = [...]` line.
 ```bash
 cargo fmt && cargo clippy -- -D warnings && cargo test
 cargo clippy --all-targets --features google-sheets -- -D warnings && cargo test --features google-sheets
+cargo clippy --all-targets --features postgres,mysql,sqlite -- -D warnings && cargo test --features postgres,mysql,sqlite
 ```
 
 The second line builds the optional Google Sheets reader and runs its tests against a local fake
 of Google's API. One more test reads a real sheet and is `#[ignore]`d: set `PQFLOW_TEST_SHEET_URL`
 and `GOOGLE_APPLICATION_CREDENTIALS`, then run
-`cargo test --features google-sheets -- --ignored reads_a_real_sheet`.
+`cargo test --features google-sheets -- --ignored reads_a_real_sheet`. The third line needs the
+`sqlite3` command and, on Linux, OpenSSL's headers (`libssl-dev`).
 
 Tests live in `tests/`. Each one builds a throwaway project from small generated Parquet
 files, so there are no binary fixtures. The object storage tests run against local emulators and are
@@ -1682,6 +1738,7 @@ docker compose up -d     # MinIO :9000, fake-gcs-server :4443, Azurite :10000, e
 scripts/s3-test.sh       # MinIO (S3)
 scripts/gcs-test.sh      # fake-gcs-server (Google Cloud Storage)
 scripts/azure-test.sh    # Azurite (Azure Blob Storage)
+docker compose up -d --wait postgres mysql && scripts/db-test.sh   # Postgres :5433, MySQL :3307
 ```
 
 Each script sets the emulator's local defaults for any variable you haven't set. MinIO no
