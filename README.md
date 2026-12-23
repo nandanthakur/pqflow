@@ -810,9 +810,9 @@ and symlinks are resolved). It checks paths only, before anything is written or 
 so a mistyped `output_dir` can't delete your raw data.
 
 `run`, `compact` and `rollback` on a local `output_dir` first take an exclusive OS lock on
-`<output_dir>/.pqflow.lock` (`File::try_lock`). If another command holds it they fail at
-once, naming the directory, with nothing changed; they never wait. The file stays on disk
-and is never read, and the lock goes away when the command ends or is killed, so there is
+`<output_dir>/.pqflow.lock` (`File::try_lock`). If another command holds it they fail,
+after retrying for about 250 ms, naming the directory, with nothing changed; they never
+wait for the other command to finish. The file stays on disk and is never read, and the lock goes away when the command ends or is killed, so there is
 nothing stale to clean up. `query`, `test`, `metric`, `dag`, `catalog` and `compile` take no
 lock. A remote `output_dir` is not locked. On a filesystem without lock support pqflow warns
 once and runs unlocked, and a network filesystem may not enforce the lock between machines.
@@ -1196,7 +1196,7 @@ exits non-zero. Examples, each overriding the image entrypoint to run both comma
 Plan for these:
 
 - **Never let two runs overlap.** A local `output_dir` is locked on one machine
-  (`.pqflow.lock`), so a second `run`, `compact` or `rollback` fails at once; a remote
+  (`.pqflow.lock`), so a second `run`, `compact` or `rollback` fails (after a retry of about 250 ms); a remote
   `output_dir` has no lock. Keep `concurrencyPolicy: Forbid` on a CronJob, or a schedule
   longer than a run.
 - **A remote (`s3://`, `gs://`, `az://`) `output_dir` keeps no run state**, so every model rebuilds on every run, and

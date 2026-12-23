@@ -7,10 +7,18 @@ use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// The lock file in `output_dir`. It is never deleted, truncated or read; the
 /// OS lock on it is what counts, and a killed command releases it.
 pub const LOCK_FILE: &str = ".pqflow.lock";
+
+/// How long `acquire` keeps retrying a held lock, and the pause between tries.
+/// A process being spawned briefly holds a copy of every open file descriptor
+/// of its parent, including this lock's, until it execs; the retry rides that
+/// out. It is a fixed bound, not a wait for another command to finish.
+const RETRY_TOTAL: Duration = Duration::from_millis(250);
+const RETRY_STEP: Duration = Duration::from_millis(10);
 
 /// ENOLCK: Linux numbers it 37, macOS and the BSDs 77.
 const ENOLCK: i32 = if cfg!(target_os = "linux") { 37 } else { 77 };
@@ -44,9 +52,9 @@ pub fn lacks_lock_support(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::Unsupported || e.raw_os_error() == Some(ENOLCK)
 }
 
-/// Take the lock on a local `root` without waiting. `None` for a remote root,
+/// Take the lock on a local `root`, retrying a held lock for `RETRY_TOTAL` at most. `None` for a remote root,
 /// and for a filesystem without lock support (warned about once per process).
-pub fn acquire(root: &Location) -> Result<Option<OutputLock>> {
+pub async fn acquire(root: &Location) -> Result<Option<OutputLock>> {
     static WARNED: AtomicBool = AtomicBool::new(false);
     let Some(dir) = root.local_path() else {
         return Ok(None);
@@ -60,7 +68,16 @@ pub fn acquire(root: &Location) -> Result<Option<OutputLock>> {
         .truncate(false)
         .open(&path)
         .with_context(|| format!("opening {}", path.display()))?;
-    match file.try_lock() {
+    let started = Instant::now();
+    let result = loop {
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) if started.elapsed() < RETRY_TOTAL => {
+                tokio::time::sleep(RETRY_STEP).await;
+            }
+            other => break other,
+        }
+    };
+    match result {
         Ok(()) => Ok(Some(OutputLock { _file: file })),
         Err(TryLockError::WouldBlock) => Err(LockHeld {
             output_dir: dir.display().to_string(),

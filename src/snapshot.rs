@@ -291,7 +291,7 @@ pub async fn rollback(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Re
     }
     let root = output_root(project, cfg)?;
     require_local(&root, "roll back")?;
-    let _lock = lock::acquire(&root)?;
+    let _lock = lock::acquire(&root).await?;
     let ids = list(&root, name)?;
     let Some(restored) = ids.last() else {
         bail!("model '{name}' has no snapshots to roll back to");

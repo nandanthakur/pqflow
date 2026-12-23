@@ -171,7 +171,7 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
   load; the path must be local ([results file](../README.md#results-file)).
 - **Never let two runs overlap.** A local `output_dir` is locked on one machine
   (`<output_dir>/.pqflow.lock`): a second `pqflow run`, `compact` or `rollback` fails at
-  once instead of waiting. A remote `output_dir` has no lock. Keep
+  after a retry of about 250 ms instead of waiting for the first to finish. A remote `output_dir` has no lock. Keep
   `concurrencyPolicy: Forbid` on a Kubernetes CronJob, and a schedule interval longer than
   the longest run.
 - **Run `test` after every `run`**, even when the run succeeded: a remote directory output

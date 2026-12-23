@@ -58,7 +58,7 @@ pub async fn compact(
         }
     }
     let root = output_root(project, cfg)?;
-    let _lock = lock::acquire(&root)?;
+    let _lock = lock::acquire(&root).await?;
     let ctx = base_context(project, cfg)?;
     let mut outcomes = Vec::new();
     for model in dag

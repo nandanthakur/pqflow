@@ -106,6 +106,30 @@ async fn run_fails_at_once_and_changes_nothing() {
 }
 
 #[tokio::test]
+async fn a_lock_held_only_briefly_is_acquired() {
+    let project = project().await;
+    let held = hold(&project);
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        drop(held);
+    });
+    run(&project).await.unwrap();
+    release.join().unwrap();
+}
+
+#[tokio::test]
+async fn a_lock_held_longer_still_fails_and_changes_nothing() {
+    let project = project().await;
+    let before = tree(&out(&project));
+    let _held = hold(&project);
+    let started = std::time::Instant::now();
+    let err = run(&project).await.unwrap_err();
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert_locked(&err, &project);
+    assert_eq!(tree(&out(&project)), before);
+}
+
+#[tokio::test]
 async fn compact_fails_and_changes_nothing() {
     let project = project().await;
     let before = tree(&out(&project));
@@ -189,11 +213,11 @@ async fn idle_watch_step_takes_no_lock() {
     assert!(is_free(&project));
 }
 
-#[test]
-fn remote_root_is_not_locked() {
+#[tokio::test]
+async fn remote_root_is_not_locked() {
     let project = TempProject::new();
     let root = Location::parse(project.path(), "s3://bucket/out").unwrap();
-    assert!(lock::acquire(&root).unwrap().is_none());
+    assert!(lock::acquire(&root).await.unwrap().is_none());
     assert!(!project.path().join(LOCK_FILE).exists());
     assert!(!project.path().join("s3:").exists());
 }
