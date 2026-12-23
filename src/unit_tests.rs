@@ -108,7 +108,7 @@ enum Known {
 async fn schemas(project: &Path, cfg: &Config, dag: &Dag) -> Result<HashMap<String, Known>> {
     let ctx = base_context(project, cfg)?;
     let mut known = HashMap::new();
-    for (name, source) in &cfg.sources {
+    for (name, source) in cfg.sources.iter() {
         let loc =
             Location::parse(project, &source.path).with_context(|| format!("source '{name}'"))?;
         let found = async {

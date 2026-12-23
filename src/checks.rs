@@ -100,7 +100,7 @@ pub fn cases(cfg: &Config) -> Vec<Case> {
 pub fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
     for case in cases(cfg) {
         if let Check::Relationships { table, .. } = &case.check {
-            if dag.get(table).is_none() && !cfg.sources.contains_key(table) {
+            if dag.get(table).is_none() && !cfg.sources.has(table) {
                 bail!(
                     "relationships test on {}.{}: table '{table}' is neither a model nor a source",
                     case.table,
@@ -122,7 +122,7 @@ pub async fn run(project: &Path, cfg: &Config, dag: &Dag) -> Result<Vec<Outcome>
     if let Some(table) = cfg
         .tests
         .keys()
-        .find(|t| dag.get(t).is_none() && !cfg.sources.contains_key(*t))
+        .find(|t| dag.get(t).is_none() && !cfg.sources.has(t))
     {
         bail!("tests name '{table}', which is neither a model nor a source");
     }

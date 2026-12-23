@@ -4,6 +4,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env::VarError;
+use std::ops::Deref;
 use std::path::Path;
 use std::time::Duration;
 
@@ -12,9 +13,10 @@ pub struct Config {
     #[serde(default = "default_output_dir")]
     pub output_dir: String,
     /// table name -> path (relative to project dir), as a string or
-    /// `{ path, freshness, format, has_header, delimiter }`
+    /// `{ path, freshness, format, has_header, delimiter }`, or a Google Sheet
+    /// as `{ type = "google_sheet", url, sheet }`
     #[serde(deserialize_with = "sources")]
-    pub sources: BTreeMap<String, Source>,
+    pub sources: Sources,
     /// Per-model settings as `[models.<name>]`, plus the pre-M2 `order` list.
     #[serde(default)]
     pub models: Models,
@@ -62,6 +64,111 @@ pub struct Source {
     /// CSV only: one ASCII byte.
     pub delimiter: u8,
 }
+
+/// Every `[sources]` entry. Derefs to the file sources, so code that reads
+/// files never sees a sheet; the sheets are listed apart in `sheets`.
+#[derive(Debug, Default)]
+pub struct Sources {
+    files: BTreeMap<String, Source>,
+    pub sheets: BTreeMap<String, SheetSource>,
+    /// The sheets fetched so far by this command (one fetch per sheet).
+    pub fetched: SheetCache,
+}
+
+impl Deref for Sources {
+    type Target = BTreeMap<String, Source>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.files
+    }
+}
+
+impl Sources {
+    /// The names of all sources, files and sheets.
+    pub fn names(&self) -> BTreeSet<String> {
+        self.files
+            .keys()
+            .chain(self.sheets.keys())
+            .cloned()
+            .collect()
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.files.contains_key(name) || self.sheets.contains_key(name)
+    }
+}
+
+/// A Google Sheet source: one tab of a spreadsheet. `url` is only read for its
+/// spreadsheet id and `gid`; it is never requested.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SheetSource {
+    /// As written, after `${NAME}` expansion.
+    pub url: String,
+    pub id: String,
+    /// The tab's `#gid=N` in the url.
+    pub gid: Option<u64>,
+    /// A tab title; wins over the `gid`.
+    pub sheet: Option<String>,
+}
+
+const SHEET_URL_PREFIX: &str = "https://docs.google.com/spreadsheets/d/";
+
+impl SheetSource {
+    /// `url` must be `https://docs.google.com/spreadsheets/d/<id>/...`, with an
+    /// optional `gid=N` in the fragment or the query.
+    pub fn parse(url: &str, sheet: Option<String>) -> Result<Self, String> {
+        let rest = url.strip_prefix(SHEET_URL_PREFIX).ok_or_else(|| {
+            format!("url must start with {SHEET_URL_PREFIX} followed by the spreadsheet id")
+        })?;
+        let (before_fragment, fragment) = match rest.split_once('#') {
+            Some((before, fragment)) => (before, Some(fragment)),
+            None => (rest, None),
+        };
+        let (path, query) = match before_fragment.split_once('?') {
+            Some((path, query)) => (path, Some(query)),
+            None => (before_fragment, None),
+        };
+        let id = path.split('/').next().unwrap_or("");
+        if id.is_empty() {
+            return Err(format!(
+                "url has no spreadsheet id after {SHEET_URL_PREFIX}"
+            ));
+        }
+        // The id goes into a request path, so it may hold only what Google ids hold.
+        if !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("url has a spreadsheet id with characters Google ids never have".into());
+        }
+        let gid_in = |part: Option<&str>| {
+            part?
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("gid="))
+                .map(str::to_string)
+        };
+        let gid = match gid_in(fragment).or_else(|| gid_in(query)) {
+            None => None,
+            Some(text) => Some(
+                text.parse::<u64>()
+                    .map_err(|_| format!("url has gid=\"{text}\", which is not a whole number"))?,
+            ),
+        };
+        Ok(Self {
+            url: url.to_string(),
+            id: id.to_string(),
+            gid,
+            sheet,
+        })
+    }
+}
+
+/// The sheets a command has fetched, by source name. A failed fetch is kept as
+/// its message, so a second ask gets the same answer without another request.
+#[derive(Debug, Default)]
+pub struct SheetCache(
+    pub tokio::sync::Mutex<BTreeMap<String, Result<datafusion::arrow::array::RecordBatch, String>>>,
+);
 
 /// How a source's files are read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,17 +333,83 @@ fn memory_limit<'de, D: Deserializer<'de>>(d: D) -> Result<Option<MemoryLimit>, 
         .transpose()
 }
 
-fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
+/// One `[sources]` entry as parsed.
+enum Parsed {
+    File(Source),
+    Sheet(SheetSource),
+}
+
+fn parse_sheet_source(name: &str, table: &toml::Table) -> Result<SheetSource, String> {
+    let err = |msg: String| format!("source '{name}': {msg}");
+    match table.get("type") {
+        Some(toml::Value::String(kind)) if kind == "google_sheet" => {}
+        Some(toml::Value::String(kind)) => {
+            return Err(err(format!(
+                "type \"{kind}\" is not supported; the only type is \"google_sheet\""
+            )))
+        }
+        Some(other) => {
+            return Err(err(format!(
+                "type must be a string (\"google_sheet\"), got {}",
+                other.type_str()
+            )))
+        }
+        None => unreachable!("the caller found a type key"),
+    }
+    for key in table.keys() {
+        match key.as_str() {
+            "type" | "url" | "sheet" => {}
+            "freshness" => {
+                return Err(err(
+                    "freshness does not apply to a google_sheet source: a sheet has no file age to check"
+                        .into(),
+                ))
+            }
+            other => {
+                return Err(err(format!(
+                    "\"{other}\" does not apply to a google_sheet source; it takes only type, url and sheet"
+                )))
+            }
+        }
+    }
+    let url = match table.get("url") {
+        Some(toml::Value::String(url)) => url,
+        Some(other) => {
+            return Err(err(format!(
+                "url must be a string, got {}",
+                other.type_str()
+            )))
+        }
+        None => return Err(err("a google_sheet source needs a url".into())),
+    };
+    let sheet = match table.get("sheet") {
+        None => None,
+        Some(toml::Value::String(title)) if !title.is_empty() => Some(title.clone()),
+        Some(toml::Value::String(_)) => return Err(err("sheet is empty".into())),
+        Some(other) => {
+            return Err(err(format!(
+                "sheet must be a tab title string, got {}",
+                other.type_str()
+            )))
+        }
+    };
+    SheetSource::parse(url, sheet).map_err(err)
+}
+
+fn parse_source(name: &str, value: toml::Value) -> Result<Parsed, String> {
     let err = |msg: String| format!("source '{name}': {msg}");
     let table = match value {
         toml::Value::String(path) => {
-            return Ok(Source {
+            return Ok(Parsed::File(Source {
                 format: SourceFormat::guess(&path),
                 path,
                 freshness: None,
                 has_header: true,
                 delimiter: b',',
-            })
+            }))
+        }
+        toml::Value::Table(table) if table.contains_key("type") => {
+            return parse_sheet_source(name, &table).map(Parsed::Sheet)
         }
         toml::Value::Table(table) => table,
         other => {
@@ -326,23 +499,27 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
             )))
         }
     };
-    Ok(Source {
+    Ok(Parsed::File(Source {
         path,
         freshness,
         format,
         has_header,
         delimiter,
-    })
+    }))
 }
 
-fn sources<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Source>, D::Error> {
-    BTreeMap::<String, toml::Value>::deserialize(d)?
-        .into_iter()
-        .map(|(name, value)| {
-            let source = parse_source(&name, value).map_err(D::Error::custom)?;
-            Ok((name, source))
-        })
-        .collect()
+fn sources<'de, D: Deserializer<'de>>(d: D) -> Result<Sources, D::Error> {
+    let mut sources = Sources::default();
+    for (name, value) in BTreeMap::<String, toml::Value>::deserialize(d)? {
+        match parse_source(&name, value).map_err(D::Error::custom)? {
+            Parsed::File(source) => sources.files.insert(name, source),
+            Parsed::Sheet(sheet) => {
+                sources.sheets.insert(name, sheet);
+                None
+            }
+        };
+    }
+    Ok(sources)
 }
 
 /// One `[metrics.<name>]`. `table` and `expression` are `Option` so a missing
@@ -655,7 +832,7 @@ impl Config {
     }
 
     pub fn source_names(&self) -> BTreeSet<String> {
-        self.sources.keys().cloned().collect()
+        self.sources.names()
     }
 }
 
@@ -693,6 +870,10 @@ fn expand_table(
                 toml::Value::Table(source) => {
                     if let Some(path) = source.get_mut("path") {
                         expand_value(path, &label, true, lookup)?;
+                    }
+                    if let Some(url) = source.get_mut("url") {
+                        let label = format!("source '{name}' url");
+                        expand_value(url, &label, true, lookup)?;
                     }
                 }
                 other => expand_value(other, &label, true, lookup)?,

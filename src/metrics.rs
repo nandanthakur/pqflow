@@ -30,7 +30,7 @@ pub fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
         if metric.expression.as_deref().unwrap_or("").trim().is_empty() {
             bail!("metric '{name}' has no expression");
         }
-        if !cfg.sources.contains_key(table) && dag.get(table).is_none() {
+        if !cfg.sources.has(table) && dag.get(table).is_none() {
             bail!("metric '{name}' uses table '{table}', which is neither a model nor a source");
         }
         let mut seen = BTreeSet::new();

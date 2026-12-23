@@ -7,6 +7,7 @@ use crate::lock;
 use crate::report::{skipped_line, summary, ModelStats};
 use crate::results::{ModelResult, ModelStatus};
 use crate::settings::{Every, Materialization, Tier};
+use crate::sheet_source;
 use crate::snapshot;
 use crate::state::{self, Inputs, State, StateFile};
 use crate::vars;
@@ -130,6 +131,7 @@ async fn limited_context(
             .await
             .with_context(|| format!("registering source '{name}'"))?;
     }
+    sheet_source::register_all(&ctx, cfg).await?;
     Ok(ctx)
 }
 
