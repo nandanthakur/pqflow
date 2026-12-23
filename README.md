@@ -163,8 +163,9 @@ skips a model (printing `- name  up to date`) when all of this still holds:
 
 - its SQL and settings (`partition_by`, `materialized` with `updated_at`, `lookback`,
   `refresh`, `target_rows_per_file`) are the same;
-- every local source it reads has the same path in `pqflow.toml` and the same files, each
-  with the same modification time and size;
+- every source it reads has the same path in `pqflow.toml` and the same files, each
+  with the same modification time and size (a remote source's objects are listed, and their
+  ETags are compared too);
 - the outputs of the models it reads have the same files, modification times and sizes,
   and none of them was rebuilt in this run (a `refresh` model that rewrote no partition
   does not count as rebuilt);
@@ -188,7 +189,17 @@ rebuilds everything and fixes it.
 
 Good to know:
 
-- Models that read a remote source (`s3://`, `gs://`, `az://`) always rebuild, and a remote `output_dir` keeps no state.
+- A remote `output_dir` (`s3://`, `gs://`, `az://`) keeps the state in the object
+  `<output_dir>/.pqflow-state.toml`, loaded at the start of a run and saved after each
+  stage. Before a stage builds, the entries of its models are dropped and saved, so a run
+  that dies mid-build rebuilds them next time. The save is a conditional put: if the object
+  changed since this run read it, the run fails with `two runs overlapped` and the other
+  run's state stays. A store that rejects conditional puts (S3 needs `AWS_CONDITIONAL_PUT=etag`)
+  gets a plain put and one warning per run; overlaps then go unnoticed. `--full` still reads
+  the object's version first, so it replaces only the state it started from.
+- A source that can't be listed (a failed request) is never skipped: the model is built, and
+  the build reports what is wrong. A new, changed or deleted object under a remote source
+  rebuilds its readers.
 - Only modification time and size are compared, not contents. A file whose timestamp is
   put back to an older value with the same size (`cp -p`, `rsync -t`) is not noticed; use
   `--full` after that.
@@ -440,7 +451,7 @@ whole days (`"1 day"` works); `every` can also be `"run"`. The `within` values m
   partition that still exists gets the run's time, whether or not it was rewritten. If
   the model's definition changed, the model failed last time, or you ran `--full`, the
   times are unknown and every partition that is not frozen is due. A remote `output_dir`
-  keeps no state, so every partition that is not frozen is due on every run.
+  keeps the times in its state object, so they work the same.
 - **`--full-refresh`** refreshes every partition that is not frozen, due or not, and
   never rebuilds the whole output or removes frozen partitions (the first run is the only
   full build). **`--include-frozen`** makes frozen partitions due too, so one that
@@ -515,8 +526,7 @@ other commands use the `[vars]` defaults only.
   model that doesn't use it stays skipped. An *incremental* model whose values changed
   is rebuilt whole, as `--full-refresh` would, so `--vars start=2026-01-01` backfills
   instead of appending after the old watermark; the same goes for an incremental model
-  that reads a table rebuilt for that reason (this needs run state, so it is local
-  `output_dir` only). Values are written to `.pqflow-state.toml` and shown in errors, so
+  that reads a table rebuilt for that reason. Values are written to `.pqflow-state.toml` and shown in errors, so
   don't pass secrets through `--vars`. A `refresh` model is never rebuilt whole:
   a changed value reaches the partitions its tiers rebuild, and older frozen partitions
   keep the old value until `--include-frozen` rebuilds them.
@@ -814,7 +824,9 @@ so a mistyped `output_dir` can't delete your raw data.
 after retrying for about 250 ms, naming the directory, with nothing changed; they never
 wait for the other command to finish. The file stays on disk and is never read, and the lock goes away when the command ends or is killed, so there is
 nothing stale to clean up. `query`, `test`, `metric`, `dag`, `catalog` and `compile` take no
-lock. A remote `output_dir` is not locked. On a filesystem without lock support pqflow warns
+lock. A remote `output_dir` is not locked; two overlapping runs are only noticed when the
+second saves the state object (`two runs overlapped`), after its models may have written.
+On a filesystem without lock support pqflow warns
 once and runs unlocked, and a network filesystem may not enforce the lock between machines.
 
 ### Snapshots and rollback
@@ -978,8 +990,10 @@ orders = "gs://my-lake/raw/orders.parquet"
 Everything works the same on all three, and a project can mix them. Each bucket or
 container gets one store, built only from its own cloud's environment variables;
 `pqflow.toml` has no place for secrets. `abfss://` and other Azure forms are not
-supported. A remote `output_dir` keeps no run state (every model rebuilds) and no
-snapshots; see [output safety](#output-safety) for how swaps work there.
+supported. A remote `output_dir` keeps its run state in `.pqflow-state.toml` at its root
+(see [skipping up-to-date models](#skipping-up-to-date-models)) but no snapshots; directory
+outputs are replaced by copy-then-delete, so a reader outside pqflow can see old and new files
+mixed (see [output safety](#output-safety)).
 
 ## Configuration
 A project is a folder with a `pqflow.toml` and a `models/` directory:
@@ -1199,16 +1213,19 @@ Plan for these:
   (`.pqflow.lock`), so a second `run`, `compact` or `rollback` fails (after a retry of about 250 ms); a remote
   `output_dir` has no lock. Keep `concurrencyPolicy: Forbid` on a CronJob, or a schedule
   longer than a run.
-- **A remote (`s3://`, `gs://`, `az://`) `output_dir` keeps no run state**, so every model rebuilds on every run, and
-  snapshots and rollback are unavailable. Use incremental models, `lookback` or `refresh`
-  to keep runs cheap, and the bucket's object versioning to recover old outputs.
+- **A remote (`s3://`, `gs://`, `az://`) `output_dir` keeps its run state** in
+  `.pqflow-state.toml` at its root, so unchanged models are skipped, but snapshots and
+  rollback are unavailable: use the bucket's object versioning to recover old outputs. There
+  is no lock; overlapping runs are only detected on the state file.
+- **S3 does conditional writes only when asked**: set `AWS_CONDITIONAL_PUT=etag`, or a run
+  warns and saves its state with a plain put.
 - **Directory outputs on remote storage aren't swapped atomically** (see [output safety](#output-safety)).
   Running `pqflow test` after each run catches a half-written output.
 - **Set `memory_limit` below the container's memory** (`"3GB"` in a 4 GB task) so a large
   model spills or fails with a clear message instead of being killed.
 
 If the data fits on one machine and only pqflow reads the outputs, a VM with a local
-`output_dir` and a cron job is simpler, and keeps run state, snapshots and atomic swaps.
+`output_dir` and a cron job is simpler, and keeps snapshots, the run lock and atomic swaps.
 
 ## Troubleshooting
 
