@@ -10,7 +10,7 @@ use crate::output_types::{
 };
 use crate::report::{skipped_line, summary, ModelStats};
 use crate::results::{ModelResult, ModelStatus};
-use crate::settings::{Every, Materialization, Tier};
+use crate::settings::{Encoding, Every, Materialization, Tier};
 use crate::sheet_source;
 use crate::snapshot;
 use crate::source_columns;
@@ -34,6 +34,8 @@ use datafusion::execution::SessionStateBuilder;
 use datafusion::functions_aggregate::expr_fn::{count, max};
 use datafusion::functions_aggregate::string_agg::string_agg_udaf;
 use datafusion::logical_expr::{ExprFunctionExt, LogicalPlanBuilder, SortExpr};
+use datafusion::parquet::arrow::ArrowSchemaConverter;
+use datafusion::parquet::basic::Type as ParquetType;
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
 use datafusion::physical_plan::{collect, collect_partitioned, displayable, ExecutionPlan};
 use datafusion::prelude::*;
@@ -720,6 +722,7 @@ async fn write_model(
     )?;
     check_columns(model, &df)?;
     check_bloom_columns(model, &df)?;
+    check_parquet_columns(model, &df)?;
 
     let incremental = matches!(model.materialization, Materialization::Incremental { .. });
     let has_output = incremental && has_data(ctx, out).await?;
@@ -1195,6 +1198,76 @@ fn check_bloom_columns(model: &Model, df: &DataFrame) -> Result<()> {
     }
     Ok(())
 }
+
+/// Encoded columns must be flat columns of the output whose Parquet type
+/// takes the encoding.
+fn check_parquet_columns(model: &Model, df: &DataFrame) -> Result<()> {
+    let Some(encodings) = &model.parquet.encodings else {
+        return Ok(());
+    };
+    let name = &model.name;
+    let schema = df.schema().as_arrow();
+    let descriptor = ArrowSchemaConverter::new()
+        .convert(schema)
+        .with_context(|| format!("model '{name}': converting its columns to Parquet types"))?;
+    let types = descriptor.root_schema().get_fields();
+    for (column, encoding) in encodings {
+        if model.partition_by.contains(column) {
+            bail!(
+                "model '{name}' sets encodings for '{column}', which is a partition_by column \
+                 and is not written to the files"
+            );
+        }
+        let Ok(index) = schema.index_of(column) else {
+            bail!("model '{name}' sets encodings for '{column}', which is not one of its columns");
+        };
+        if schema.field(index).data_type().is_nested() {
+            bail!(
+                "model '{name}' sets encodings for '{column}', which is a nested column; \
+                 encodings apply to flat columns only"
+            );
+        }
+        let physical = types[index].get_physical_type();
+        let allowed: &[ParquetType] = match encoding {
+            Encoding::Plain => &ALL_PARQUET_TYPES,
+            Encoding::Dictionary => &ALL_PARQUET_TYPES[1..],
+            Encoding::DeltaBinaryPacked => &[ParquetType::INT32, ParquetType::INT64],
+            Encoding::DeltaLengthByteArray => &[ParquetType::BYTE_ARRAY],
+            Encoding::DeltaByteArray => {
+                &[ParquetType::BYTE_ARRAY, ParquetType::FIXED_LEN_BYTE_ARRAY]
+            }
+            Encoding::ByteStreamSplit => &[
+                ParquetType::FLOAT,
+                ParquetType::DOUBLE,
+                ParquetType::INT32,
+                ParquetType::INT64,
+                ParquetType::FIXED_LEN_BYTE_ARRAY,
+            ],
+        };
+        if !allowed.contains(&physical) {
+            let list: Vec<String> = allowed.iter().map(|t| t.to_string()).collect();
+            bail!(
+                "model '{name}' sets encoding '{}' for '{column}', a {physical} column; that \
+                 encoding supports {}",
+                encoding.name(),
+                list.join(", ")
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Parquet physical types, BOOLEAN first: it is the one a dictionary can't hold.
+const ALL_PARQUET_TYPES: [ParquetType; 8] = [
+    ParquetType::BOOLEAN,
+    ParquetType::INT32,
+    ParquetType::INT64,
+    ParquetType::INT96,
+    ParquetType::FLOAT,
+    ParquetType::DOUBLE,
+    ParquetType::BYTE_ARRAY,
+    ParquetType::FIXED_LEN_BYTE_ARRAY,
+];
 
 /// Partition and watermark columns must be among the model's columns.
 fn check_columns(model: &Model, df: &DataFrame) -> Result<()> {

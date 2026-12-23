@@ -139,7 +139,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Snapshots and rollback](#snapshots-and-rollback) | keep replaced outputs, restore one, query it |
 | [Run stats and query plans](#run-stats-and-query-plans) | rows, size, time, `--explain` and `--analyze` |
 | [Sorted outputs](#sorted-outputs-sort_by) | `sort_by` sorts every write |
-| [Parquet write options](#parquet-write-options) | compression, row-group size, bloom filters, statistics |
+| [Parquet write options](#parquet-write-options) | compression, row-group and page size, bloom filters, statistics, column encodings |
 | [Portable column types](#column-types-other-tools-can-read) | text and timestamps other Parquet tools can read |
 | [Exact money](#exact-money) | `DECIMAL` amounts |
 | [Sources and formats](#sources-and-formats) | Parquet, CSV, JSON and Arrow sources, local, remote or over HTTPS; CSV and JSON may be compressed; SQLite tables; [Google Sheets](#google-sheets) |
@@ -1235,6 +1235,8 @@ compression = "zstd(3)"
 max_row_group_size = 100000
 bloom_filter_columns = ["customer_id"]
 statistics = "page"
+max_page_rows = 20000
+writer_version = "1.0"
 
 # Each source becomes a table models can select from
 [sources]
@@ -1280,6 +1282,9 @@ a [Google Sheet](#google-sheets) and takes only `type`, `url` and `sheet`. `fres
 | `max_row_group_size` | positive whole number: most rows in a row group | the top-level value, else DataFusion's (1,048,576); not with `view` |
 | `bloom_filter_columns` | non-empty list of output columns that get a bloom filter | the top-level value, else none; not with `view` |
 | `statistics` | `none`, `chunk` or `page` | the top-level value, else DataFusion's (`page`); not with `view` |
+| `max_page_rows` | most rows in one data page, a positive whole number ([when it helps](#which-write-options-help)) | the top-level value, else DataFusion's (20,000); not with `view` |
+| `writer_version` | `"1.0"` or `"2.0"`, the Parquet format version | the top-level value, else `"1.0"`; not with `view` |
+| `encodings` | column to encoding, e.g. `{ order_id = "delta_binary_packed" }`; per model only | DataFusion's (dictionary first); not with `view` |
 | `sort_by` | non-empty list of output columns, each with an optional direction: `["col", "col DESC"]` ([sorted outputs](#sorted-outputs-sort_by)) | none; not with `view` |
 | `unique_key` | non-empty list of output columns that identify a row ([merging changed rows](#merging-changed-rows-unique_key)) | none: plain append; incremental only, not with `lookback` or `refresh` |
 
@@ -1307,10 +1312,11 @@ orders = "${PQFLOW_SOURCE_ROOT}/orders/"
 - Credentials still come only from the `AWS_*`, `GOOGLE_*` and `AZURE_*` variables.
 
 ### Parquet write options
-`compression`, `max_row_group_size`, `bloom_filter_columns` and `statistics` control how every
-Parquet file a model writes is built: whole, partitioned, appended, lookback and refresh
-rewrites, and `pqflow compact`. Set them in a model's header or `[models.<name>]` (not both), or
-as top-level keys in `pqflow.toml` for every model that doesn't set its own. Settings left unset
+`compression`, `max_row_group_size`, `bloom_filter_columns`, `statistics`, `max_page_rows`,
+`writer_version` and `encodings` control how every Parquet file a model writes is built: whole,
+partitioned, appended, lookback and refresh rewrites, and `pqflow compact`. Set them in a model's header or `[models.<name>]` (not both), or
+as top-level keys in `pqflow.toml` for every model that doesn't set its own (all but
+`encodings`, which is per model). Settings left unset
 anywhere keep DataFusion's defaults, and a view can't set them (it ignores the top-level ones).
 
 ```sql
@@ -1333,6 +1339,36 @@ and a model without that column needs its own list. Changing a setting reruns th
 only files written from then on use it: an incremental append keeps its older files as they
 are, and a `lookback` or `refresh` partition changes only when its rows do (`--full-refresh`
 rebuilds a `lookback` model).
+
+#### Which write options help
+None of these is on by default, because each helps some data and hurts other data. The numbers
+are from 1,000,000 generated order rows in one `zstd(3)` file; measure on your own.
+
+1. **Sort first.** [`sort_by`](#sorted-outputs-sort_by) the column most queries filter on. A
+   lookup of one customer went from reading 29.3 MB to 1.88 MB. Without sorting, the options
+   below barely change what a filter reads.
+2. **`max_page_rows`** makes lookups on a *sorted* column read less: 1.59 MB with pages of
+   5,000 rows, for the same file size.
+3. **`encodings`** shrink columns whose neighbouring values are alike:
+
+   ```sql
+   -- pqflow: encodings={ order_id = "delta_binary_packed" }
+   ```
+
+   | Encoding | For | Column types |
+   |----------|-----|--------------|
+   | `delta_binary_packed` | IDs and timestamps in or near order: an ordered ID went from 1,279 KB to 2 KB | integers, dates, timestamps, `DECIMAL` up to 18 digits |
+   | `delta_length_byte_array`, `delta_byte_array` | long text with few repeats; the second when neighbours share a prefix, such as sorted URLs | text and binary; the second also wide `DECIMAL` |
+   | `byte_stream_split` | measurements that rarely repeat | numbers and wide `DECIMAL` |
+   | `plain` | columns that don't compress at all | all |
+   | `dictionary` | repeated values; the default | all but boolean |
+
+   Any encoding but `dictionary` turns the dictionary off for that column, so the wrong one
+   makes files bigger: `byte_stream_split` took a price column with repeated values from
+   2,110 KB to 5,130 KB. Lists, structs, maps and `partition_by` columns can't be given one.
+   `alp` is refused, because it is still in preview in the Parquet spec.
+4. **`writer_version = "2.0"`** made files 6 to 8% smaller, but every tool that reads them has
+   to support Parquet's version 2 data pages.
 
 Metrics for `pqflow metric` go in `[metrics.<name>]`. A name uses letters, digits, `_` and `-`.
 A bad entry fails every command that loads the project.

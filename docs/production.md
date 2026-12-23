@@ -259,6 +259,10 @@ detected at all. S3 only does conditional writes when asked: set `AWS_CONDITIONA
   plan with rows, time and spill per operator.
 - **Keep `lookback` and `refresh` windows small.** The rows inside the window are held in
   memory during the compare.
+- **Make lookups cheaper in this order**: `sort_by` the column people filter on, then a lower
+  `max_page_rows`. Give ordered ID and timestamp columns
+  `encodings = { … = "delta_binary_packed" }` to shrink them. Set `writer_version = "2.0"`
+  only when every reader supports it ([which options help](../README.md#which-write-options-help)).
 - **Watch the file count.** `pqflow compact` merges small files; `target_rows_per_file` caps
   file size on every write.
 - **Snapshots use disk.** `keep_snapshots = 2` keeps two extra copies of every table that is
