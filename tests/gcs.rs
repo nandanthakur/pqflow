@@ -39,3 +39,9 @@ async fn failed_write_keeps_the_previous_gcs_output() {
 async fn checks_freshness_of_gcs_sources() {
     remote::checks_freshness(&gcs()).await;
 }
+
+#[tokio::test]
+#[ignore = "needs fake-gcs-server: docker compose up -d, then scripts/gcs-test.sh"]
+async fn reads_csv_columns_by_name_on_gcs() {
+    remote::reads_csv_columns_by_name(&gcs()).await;
+}

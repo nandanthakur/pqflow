@@ -39,3 +39,9 @@ async fn failed_write_keeps_the_previous_azure_output() {
 async fn checks_freshness_of_azure_sources() {
     remote::checks_freshness(&azure()).await;
 }
+
+#[tokio::test]
+#[ignore = "needs Azurite: docker compose up -d, then scripts/azure-test.sh"]
+async fn reads_csv_columns_by_name_on_azure() {
+    remote::reads_csv_columns_by_name(&azure()).await;
+}

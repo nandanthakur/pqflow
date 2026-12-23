@@ -40,6 +40,11 @@ Name every model after its layer:
   no model downstream repeats them or forgets one.
 - **Marts never read sources directly.** When a source changes shape, only its staging model
   changes.
+- **CSV sources are matched by header name.** In a folder of CSV files with headers, a
+  reordered column is still the same column, and a column a file doesn't have reads `NULL`.
+  A column that is a number in one file and text in another, or a header that repeats a name,
+  fails the run naming the source and the file. With `has_header = false` columns are
+  positional, and files must have the same number of columns.
 - **The prefix sorts the files.** `pqflow dag` and `models/` then read in layer order.
 
 pqflow finds the run order from each model's SQL, so the prefixes are a convention for
