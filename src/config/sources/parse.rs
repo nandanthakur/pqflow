@@ -4,6 +4,7 @@ use super::{
     Compression, FileSource, Freshness, SheetCache, SheetSource, Source, SourceFormat, Sources,
 };
 use crate::database::{Database, DatabaseType, TYPES};
+use datafusion::arrow::datatypes::DataType;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
@@ -100,9 +101,14 @@ fn parse_sheet(table: &toml::Table) -> Result<SheetSource, String> {
     SheetSource::parse(url, sheet)
 }
 
-/// A table of a database: `{ type = "postgres", connection, table }`.
+/// A table of a database: `{ type = "postgres", connection, table }`, and `columns` where
+/// they can be declared.
 fn parse_database(kind: &'static DatabaseType, table: &toml::Table) -> Result<Database, String> {
     let kind_name = kind.name;
+    let takes = match kind.column_type() {
+        Some(_) => "type, connection, table and columns",
+        None => "type, connection and table",
+    };
     for key in [
         "path",
         "format",
@@ -113,8 +119,7 @@ fn parse_database(kind: &'static DatabaseType, table: &toml::Table) -> Result<Da
     ] {
         if table.contains_key(key) {
             return Err(format!(
-                "{key} does not apply to a {kind_name} source; it takes only type, connection and \
-                 table"
+                "{key} does not apply to a {kind_name} source; it takes only {takes}"
             ));
         }
     }
@@ -124,15 +129,62 @@ fn parse_database(kind: &'static DatabaseType, table: &toml::Table) -> Result<Da
         None => Err(format!("a {kind_name} source needs a {key}")),
     };
     let connection = text("connection")?;
+    let columns = declared_columns(kind, table.get("columns"))?;
     let table = text("table")?;
-    if !is_table_name(&table) {
+    if kind.takes_any_name() {
+        if table.is_empty() || table.contains('\0') {
+            return Err("table must be the name of a collection".into());
+        }
+    } else if !is_table_name(&table) {
         return Err(format!(
             "table \"{table}\" must be an identifier (letters, digits and _, not starting \
              with a digit), optionally prefixed with one schema name and a dot"
         ));
     }
     let at = kind.locate(&connection)?;
-    Ok(Database { kind, table, at })
+    Ok(Database {
+        kind,
+        table,
+        columns,
+        at,
+    })
+}
+
+/// `columns = { name = "type" }`, in the order of their names; none when it is absent.
+fn declared_columns(
+    kind: &DatabaseType,
+    columns: Option<&toml::Value>,
+) -> Result<Vec<(String, DataType)>, String> {
+    let Some(columns) = columns else {
+        return Ok(Vec::new());
+    };
+    let column_type = kind.column_type().ok_or_else(|| {
+        format!(
+            "columns does not apply to a {} source: its tables have columns of their own",
+            kind.name
+        )
+    })?;
+    let columns = match columns {
+        toml::Value::Table(columns) if !columns.is_empty() => columns,
+        toml::Value::Table(_) => return Err("columns is empty".into()),
+        other => {
+            return Err(format!(
+                "columns must be a table such as {{ id = \"bigint\" }}, got {}",
+                other.type_str()
+            ))
+        }
+    };
+    columns
+        .iter()
+        .map(|(name, declared)| {
+            let text = declared.as_str().ok_or_else(|| {
+                let got = declared.type_str();
+                format!("column \"{name}\" must have a type in quotes, got {got}")
+            })?;
+            let data_type = column_type(text).map_err(|e| format!("column \"{name}\": {e}"))?;
+            Ok((name.clone(), data_type))
+        })
+        .collect()
 }
 
 fn parse_file(table: &toml::Table) -> Result<FileSource, String> {

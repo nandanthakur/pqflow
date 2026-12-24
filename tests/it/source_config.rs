@@ -35,19 +35,19 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ path = "a.parquet", table = "t" }"#,
-            r#"source 's': connection and table need a type ("postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql", "oracle", "flight_sql" or "odbc"); a file source needs a path"#,
+            r#"source 's': connection and table need a type ("postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql", "oracle", "flight_sql", "odbc" or "mongodb"); a file source needs a path"#,
         ),
         (
             r#"{ path = "a.parquet", connection = "a.db" }"#,
-            r#"source 's': connection and table need a type ("postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql", "oracle", "flight_sql" or "odbc"); a file source needs a path"#,
+            r#"source 's': connection and table need a type ("postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql", "oracle", "flight_sql", "odbc" or "mongodb"); a file source needs a path"#,
         ),
         (
             r#""postgres://bob:pw@h/d""#,
-            r#"source 's': a database URL is not a path; use { type = "postgres", "mysql", "clickhouse", "mssql" or "oracle", connection = "...", table = "..." }"#,
+            r#"source 's': a database URL is not a path; use { type = "postgres", "mysql", "clickhouse", "mssql", "oracle" or "mongodb", connection = "...", table = "..." }"#,
         ),
         (
             r#"{ path = "mysql://bob:pw@h/d" }"#,
-            r#"source 's': a database URL is not a path; use { type = "postgres", "mysql", "clickhouse", "mssql" or "oracle", connection = "...", table = "..." }"#,
+            r#"source 's': a database URL is not a path; use { type = "postgres", "mysql", "clickhouse", "mssql", "oracle" or "mongodb", connection = "...", table = "..." }"#,
         ),
         (
             r#""https://bob:pw@h.example/a.csv""#,
@@ -147,11 +147,11 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ type = 5 }"#,
-            r#"source 's': type must be a string ("postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql", "oracle", "flight_sql", "odbc" or "google_sheet"), got integer"#,
+            r#"source 's': type must be a string ("postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql", "oracle", "flight_sql", "odbc", "mongodb" or "google_sheet"), got integer"#,
         ),
         (
             r#"{ type = "db2", connection = "x", table = "t" }"#,
-            r#"source 's': type "db2" is not supported; the supported types are "postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql", "oracle", "flight_sql", "odbc" and "google_sheet""#,
+            r#"source 's': type "db2" is not supported; the supported types are "postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql", "oracle", "flight_sql", "odbc", "mongodb" and "google_sheet""#,
         ),
         (
             r#"{ type = "sqlite", table = "t" }"#,

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the tests that need a database server from docker-compose.yml: the sources
-# (tests/it/server_sources.rs) and, with postgres, publishing (tests/it/publish.rs).
+# (tests/it/server_sources.rs, tests/it/mongodb_sources.rs) and, with postgres, publishing (tests/it/publish.rs).
 #
 #   docker compose up -d --wait postgres mysql && scripts/db-test.sh postgres mysql
 #
@@ -20,6 +20,8 @@ export PQFLOW_CLICKHOUSE_TEST_URL="${PQFLOW_CLICKHOUSE_TEST_URL:-clickhouse://pq
 export PQFLOW_MSSQL_TEST_URL="${PQFLOW_MSSQL_TEST_URL:-mssql://pqflow_reader:pq%2Fflow%40reader1A@localhost:1434/pqflow_test?sslmode=require}"
 export PQFLOW_MSSQL_ADMIN_PASSWORD="${PQFLOW_MSSQL_ADMIN_PASSWORD:-pqFlow-admin-1}"
 
+export PQFLOW_MONGODB_TEST_URL="${PQFLOW_MONGODB_TEST_URL:-mongodb://pqflow_reader:pq%2Fflow%40reader@localhost:27018/pqflow_test?tls=false}"
+
 # Needs Oracle Instant Client where the system looks for libraries, or in LD_LIBRARY_PATH.
 export PQFLOW_ORACLE_TEST_URL="${PQFLOW_ORACLE_TEST_URL:-oracle://pqflow_reader:pq%2Fflow%40reader@localhost:1522/FREEPDB1?sslmode=disable}"
 
@@ -31,9 +33,9 @@ while [[ $# -gt 0 && "$1" != "--" ]]; do
   shift
 done
 [[ $# -eq 0 ]] || shift
-[[ ${#servers[@]} -gt 0 ]] || servers=(postgres mysql clickhouse mssql)
+[[ ${#servers[@]} -gt 0 ]] || servers=(postgres mysql clickhouse mssql mongodb)
 if [[ $# -eq 0 ]]; then
-  set -- server_sources::
+  set -- server_sources:: mongodb_sources::
   [[ " ${servers[*]} " != *" postgres "* ]] || set -- "$@" publish::
 fi
 features="$(IFS=,; echo "${servers[*]}")"

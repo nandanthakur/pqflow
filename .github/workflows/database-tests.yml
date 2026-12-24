@@ -48,7 +48,7 @@ jobs:
           done
       - run: cargo test --features "$FEATURES" --locked
       - run: scripts/odbc-test.sh
-      - run: docker compose up -d --wait postgres mysql clickhouse mssql
+      - run: docker compose up -d --wait postgres mysql clickhouse mssql mongodb
       - run: scripts/db-test.sh
 
   # Apart from `databases`: the server's image is large, and the tests need Oracle's client.

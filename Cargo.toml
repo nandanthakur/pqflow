@@ -23,7 +23,7 @@ calamine = { version = "0.40", features = ["dates"] }
 # Optional: Google Sheets sources (cargo build --features google-sheets).
 yup-oauth2 = { version = "12", default-features = false, features = ["service-account", "hyper-rustls", "aws-lc-rs"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"], optional = true }
-# Optional: database sources (cargo build --features postgres,mysql,sqlite,duckdb,clickhouse,mssql,oracle,flight_sql,odbc).
+# Optional: database sources (cargo build --features postgres,mysql,sqlite,duckdb,clickhouse,mssql,oracle,flight_sql,odbc,mongodb).
 datafusion-table-providers = { version = "0.16", default-features = false, optional = true }
 # The version datafusion-table-providers uses, for its `AccessMode`: it opens files read-write by default.
 duckdb = { version = "1.20001", default-features = false, optional = true }
@@ -39,6 +39,10 @@ prost = { version = "0.14", optional = true }
 arrow-odbc = { version = "26", optional = true }
 # Oracle sources; needs Oracle Instant Client to run. datafusion-table-providers' reader cuts decimals to their column's digits.
 oracle = { version = "0.6", default-features = false, optional = true }
+# MongoDB sources; datafusion-table-providers' reader turns values that don't fit their column into NULL.
+mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls", "dns-resolver"], optional = true }
+# The client's values as JSON. Version 2 would turn on serde_json's `preserve_order`, which reorders the columns of JSON sources.
+bson = { version = "3", default-features = false, features = ["serde_json-1"], optional = true }
 # Optional: run large models on a Ballista cluster (cargo build --features cluster).
 ballista = { version = "56", default-features = false, optional = true }
 
@@ -56,10 +60,13 @@ mssql = ["database-server", "datafusion-table-providers/mssql"]
 flight_sql = ["database-table", "dep:arrow-flight", "dep:tonic", "dep:base64", "dep:futures", "dep:prost"]
 odbc = ["database-table", "dep:arrow-odbc"]
 oracle = ["database-table", "dep:oracle"]
-# What those that take SQL share (src/database/server.rs), and all that pqflow writes a SELECT for
-# (src/database/table.rs); on their own they add no source type.
+mongodb = ["database-scan", "dep:mongodb", "dep:bson"]
+# What those that take SQL share (src/database/server.rs), all that pqflow writes a SELECT for
+# (src/database/table.rs), and all that pqflow writes a query for (src/database/scan.rs); on their
+# own they add no source type.
 database-server = ["database-table"]
-database-table = []
+database-table = ["database-scan"]
+database-scan = []
 
 [profile.dev]
 # DataFusion is heavy; keep debug builds fast-ish

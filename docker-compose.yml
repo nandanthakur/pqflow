@@ -145,6 +145,22 @@ services:
       interval: 2s
       retries: 60
 
+  mongodb:
+    image: mongo:8
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: mongodb
+      MONGO_INITDB_DATABASE: pqflow_test
+    ports:
+      - "27018:27017"
+    volumes:
+      - ./tests/fixtures/mongodb.js:/docker-entrypoint-initdb.d/fixtures.js:ro
+    healthcheck:
+      # Not on localhost: the server that loads the fixtures listens there only.
+      test: ["CMD", "mongosh", "--quiet", "--host", "mongodb", "--eval", "db.runCommand({ ping: 1 })"]
+      interval: 2s
+      retries: 60
+
   # Apart from the others in scripts/db-test.sh: its tests need Oracle Instant Client.
   oracle:
     image: gvenzl/oracle-free:slim
