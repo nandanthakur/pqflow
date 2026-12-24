@@ -135,6 +135,7 @@ events = { type = "duckdb", connection = "data/events.duckdb", table = "main.eve
 clicks = { type = "clickhouse", connection = "${CLICKHOUSE_URL}", table = "analytics.clicks" }
 sales = { type = "mssql", connection = "${SALES_DB_URL}", table = "dbo.sales" }
 trips = { type = "flight_sql", connection = "${FLIGHT_SQL_URL}", table = "public.trips" }
+ledger = { type = "odbc", connection = "${LEDGER_ODBC}", table = "finance.ledger" }
 ```
 
 | `type` | Reads | In the release image |
@@ -146,6 +147,7 @@ trips = { type = "flight_sql", connection = "${FLIGHT_SQL_URL}", table = "public
 | [`clickhouse`](#clickhouse) | a server | yes |
 | [`mssql`](#sql-server) | SQL Server or Azure SQL | yes |
 | [`flight_sql`](#flight-sql) | any server that speaks Arrow Flight SQL | no |
+| [`odbc`](#odbc) | anything with an ODBC driver | no |
 
 Each type is a Cargo feature of the same name, off by default:
 `cargo build --features postgres,mysql`. Without it, `run`, `query`, `compile` and `metric`
@@ -313,6 +315,31 @@ For a private certificate authority add `&sslrootcert=/path/to/ca.pem`.
   read. A view on the server that filters avoids that.
 - A result in several parts is read one part after the other, always from the address in
   `connection`. A server that keeps the parts on other machines fails.
+
+#### ODBC
+For a database that has a driver but no type of its own here. If it has one, use that: it reads
+less and knows the database's types.
+
+- `connection` is an ODBC connection string, `Driver={name};Server=host;UID=user;PWD=password`, or
+  `DSN=name;…`. Its keys are the driver's; pqflow only checks that it names a driver or a DSN. A
+  value with `;` or `}` in it goes in braces, with `}` written twice. Keep the string, or at least
+  its password, in an environment variable. TLS is up to the driver too, and often off by default.
+- **The driver is yours to install.** Building and running pqflow with this feature needs unixODBC
+  (`unixodbc-dev` to build on Debian, `unixodbc` to run); the drivers it knows are in
+  `odbcinst.ini` (`odbcinst -q -d` lists them). A missing one fails, naming the source and the
+  driver. [Deploying](deploying.md#an-image-with-an-odbc-driver) has an image with one.
+- `table` and the column names are quoted the way the driver says, so they are matched as the
+  database matches quoted names: `ORDERS` in Oracle, `orders` in Postgres.
+- **Types** are those the driver reports. A `DECIMAL` with more than 38 digits, and a type ODBC has
+  no name for, are text. Timestamps are microseconds; when the driver reports more than six digits
+  they are nanoseconds, and a year after 2262 fails the model.
+- **A value is read whole or fails the model.** One longer than 1 MiB (or than the length the
+  driver reports for its column) fails, as does a number that doesn't fit the reported type. Read a
+  view that casts the column.
+- **Filters** and `LIMIT` run in pqflow, because databases differ in both: only the columns a
+  model uses are selected, but every row of the table is read.
+- pqflow only sends `SELECT`s, but a driver may do more: SQLite's creates a missing database file
+  unless the string has `NoCreat=1`.
 
 ### Compressed CSV and JSON
 CSV and JSON sources can be gzip, bzip2, xz or zstd files, local or remote. A single file's

@@ -78,12 +78,13 @@ fn other_types_fail_naming_the_source_and_the_types() {
         "clickhouse",
         "mssql",
         "flight_sql",
+        "odbc",
     ] {
         assert!(e.contains(kind), "{e}");
     }
 }
 
-const SERVERS: [(&str, &str); 5] = [
+const SERVERS: [(&str, &str); 6] = [
     (
         "postgres",
         "postgres://bob:${db_load_pw:-hunter2}@db.invalid/shop",
@@ -103,6 +104,10 @@ const SERVERS: [(&str, &str); 5] = [
     (
         "flight_sql",
         "https://bob:${db_load_pw:-hunter2}@db.invalid",
+    ),
+    (
+        "odbc",
+        "Driver={No Driver};Server=db.invalid;PWD=${db_load_pw:-hunter2}",
     ),
 ];
 
@@ -146,6 +151,9 @@ fn a_bad_server_connection_fails_without_showing_it() {
         ("flight_sql", "https://bob:hunter2@h/d"),
         ("flight_sql", "https://bob:hunter2@h?token=x"),
         ("flight_sql", "grpc://bob:hunter2@h"),
+        ("odbc", "postgres://bob:hunter2@h/d"),
+        ("odbc", "Server=h;PWD=hunter2"),
+        ("odbc", "Driver={X;PWD=hunter2"),
     ] {
         let e = load_error(&server(kind, connection));
         assert!(e.contains("source 'shop'"), "{connection}: {e}");
@@ -188,6 +196,8 @@ fn a_server_source_without_the_feature_names_it() {
         "mssql",
         #[cfg(feature = "flight_sql")]
         "flight_sql",
+        #[cfg(feature = "odbc")]
+        "odbc",
         "",
     ];
     for (kind, connection) in SERVERS {

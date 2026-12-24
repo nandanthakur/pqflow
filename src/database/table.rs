@@ -49,6 +49,19 @@ pub(super) struct Column {
     pub(super) filter: Option<Comparable>,
 }
 
+/// Who stops after the rows of a `LIMIT`.
+pub(super) enum Limit {
+    /// The database, which takes `LIMIT n`.
+    #[cfg_attr(
+        not(any(feature = "database-server", feature = "flight_sql")),
+        allow(dead_code)
+    )]
+    There,
+    /// DataFusion, for a database that may not.
+    #[cfg_attr(not(feature = "odbc"), allow(dead_code))]
+    Here,
+}
+
 pub(super) struct Comparable {
     pub(super) sql: String,
     /// Text: only `=` and `IN` are pushed, since a collation orders text and may
@@ -70,6 +83,7 @@ struct Table {
     /// The literal a filter compares with, given as standard SQL; `None` keeps the filter
     /// here.
     literal: Box<Literal>,
+    limit: Limit,
     /// `source 'orders' (postgres table 'public.orders')`, for errors.
     label: String,
     /// The table's quoted name.
@@ -94,6 +108,7 @@ pub(super) fn provider(
     pool: Box<dyn Pool>,
     clean: Box<Clean>,
     literal: Box<Literal>,
+    limit: Limit,
     label: String,
     from: String,
     columns: Vec<Column>,
@@ -108,6 +123,7 @@ pub(super) fn provider(
         pool,
         clean,
         literal,
+        limit,
         label,
         from,
         columns,
@@ -138,7 +154,7 @@ impl Table {
             sql.push_str(&format!(" WHERE {}", conditions.join(" AND ")));
         }
         // A limit below a filter would cut rows the filter has not seen yet.
-        if let (Some(limit), true) = (limit, filters.is_empty()) {
+        if let (Some(limit), Limit::There, true) = (limit, &self.limit, filters.is_empty()) {
             sql.push_str(&format!(" LIMIT {limit}"));
         }
         sql

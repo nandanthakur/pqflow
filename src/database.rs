@@ -16,7 +16,7 @@
 //!
 //! Tests: `tests/it/db_source_load.rs` needs no feature, `tests/it/sqlite_sources.rs` needs
 //! `sqlite`, `tests/it/duckdb_sources.rs` needs `duckdb`, `tests/it/flight_sources.rs` needs
-//! `flight_sql`, and `tests/it/server_sources.rs` needs the server `scripts/db-test.sh` is given.
+//! `flight_sql`, `tests/it/odbc_sources.rs` needs `odbc` and a driver, and `tests/it/server_sources.rs` needs the server `scripts/db-test.sh` is given.
 
 mod clickhouse;
 mod connection;
@@ -24,6 +24,7 @@ mod duckdb;
 mod flight_sql;
 mod mssql;
 mod mysql;
+mod odbc;
 pub(crate) mod postgres;
 #[cfg(feature = "database-server")]
 mod server;
@@ -32,7 +33,7 @@ mod sqlite;
 pub(crate) mod table;
 
 pub(crate) use connection::has_written_password;
-pub use connection::Connection;
+pub use connection::{Connection, RawConnection};
 
 use connection::ServerUrl;
 use datafusion::catalog::TableProvider;
@@ -45,7 +46,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 /// Every type, in the order messages list them.
-pub(crate) static TYPES: [&DatabaseType; 7] = [
+pub(crate) static TYPES: [&DatabaseType; 8] = [
     &postgres::TYPE,
     &mysql::TYPE,
     &sqlite::TYPE,
@@ -53,6 +54,7 @@ pub(crate) static TYPES: [&DatabaseType; 7] = [
     &clickhouse::TYPE,
     &mssql::TYPE,
     &flight_sql::TYPE,
+    &odbc::TYPE,
 ];
 
 pub struct DatabaseType {
@@ -71,6 +73,11 @@ enum Form {
         url: ServerUrl,
         open: Option<OpenServer>,
     },
+    /// Whatever the type itself makes sense of. `check` never quotes it in its error.
+    Raw {
+        check: fn(&str) -> std::result::Result<(), String>,
+        open: Option<OpenRaw>,
+    },
 }
 
 /// Takes the source's name, the table, and the file's path as resolved and as written.
@@ -79,6 +86,9 @@ type OpenFile = for<'a> fn(&'a str, &'a str, &'a str, &'a str) -> Opening<'a>;
 /// Takes the source's name, the table and the connection.
 type OpenServer = for<'a> fn(&'a str, &'a str, &'a Connection) -> Opening<'a>;
 
+/// Takes the source's name, the table and the connection.
+type OpenRaw = for<'a> fn(&'a str, &'a str, &'a RawConnection) -> Opening<'a>;
+
 type Opening<'a> = Pin<Box<dyn Future<Output = Result<Arc<dyn TableProvider>>> + Send + 'a>>;
 
 impl DatabaseType {
@@ -86,10 +96,10 @@ impl DatabaseType {
         TYPES.into_iter().find(|t| t.name == name)
     }
 
-    /// The URL schemes that are this type's alone; none for a file.
+    /// The URL schemes that are this type's alone.
     pub(crate) fn schemes(&self) -> &'static [&'static str] {
         match &self.form {
-            Form::File { .. } => &[],
+            Form::File { .. } | Form::Raw { .. } => &[],
             Form::Server { url, .. } if url.web => &[],
             Form::Server { url, .. } => url.schemes,
         }
@@ -103,6 +113,10 @@ impl DatabaseType {
             }
             Form::File { .. } => Ok(DatabaseAt::File(connection.to_string())),
             Form::Server { url, .. } => Connection::parse(url, connection).map(DatabaseAt::Server),
+            Form::Raw { check, .. } => {
+                check(connection)?;
+                Ok(DatabaseAt::Raw(RawConnection(connection.to_string())))
+            }
         }
     }
 }
@@ -137,14 +151,15 @@ pub enum DatabaseAt {
     /// A local file, as written.
     File(String),
     Server(Connection),
+    Raw(RawConnection),
 }
 
 impl Database {
-    /// The database's file; a server has none.
+    /// The database's file, if it is known to be one.
     pub fn path(&self) -> Option<&str> {
         match &self.at {
             DatabaseAt::File(path) => Some(path),
-            DatabaseAt::Server(_) => None,
+            DatabaseAt::Server(_) | DatabaseAt::Raw(_) => None,
         }
     }
 }
@@ -174,9 +189,11 @@ pub(crate) async fn register(
             let open = open.ok_or_else(unsupported)?;
             open(name, table, connection).await?
         }
-        (Form::File { .. }, DatabaseAt::Server(_)) | (Form::Server { .. }, DatabaseAt::File(_)) => {
-            unreachable!("source '{name}' was located by its own type")
+        (Form::Raw { open, .. }, DatabaseAt::Raw(connection)) => {
+            let open = open.ok_or_else(unsupported)?;
+            open(name, table, connection).await?
         }
+        _ => unreachable!("source '{name}' was located by its own type"),
     };
     ctx.register_table(name, provider)?;
     Ok(())
