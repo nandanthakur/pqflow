@@ -72,6 +72,10 @@ mod read {
             Some(column(name.to_string(), declared))
         }
 
+        fn join_keys(&self) -> bool {
+            true
+        }
+
         // A plain number is an `integer`, and Postgres can't look up a `smallint` in a list of
         // those. In quotes it has the column's type.
         fn literal(&self, value: &ScalarValue, standard: String) -> Option<String> {

@@ -2,7 +2,7 @@
 //! table's columns with their declared types, and the connections of
 //! `datafusion-table-providers`, which connects and streams rows for most.
 
-use super::table::{failure, label, provider, Column, LibraryError, Limit, Pool};
+use super::table::{failure, label, provider, Abilities, Column, LibraryError, Limit, Pool};
 use datafusion::arrow::datatypes::DataType;
 use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::catalog::TableProvider;
@@ -29,6 +29,11 @@ pub(super) trait Server: Send + Sync + Sized + 'static {
 
     /// `None` for a type that can't be read.
     fn column(&self, name: &str, declared: &str) -> Option<Column>;
+
+    /// Whether it gets the keys of a join.
+    fn join_keys(&self) -> bool {
+        false
+    }
 
     /// The literal a filter compares with, given as standard SQL. `None` keeps the filter
     /// here.
@@ -111,13 +116,17 @@ pub(super) async fn open(
         return Err(fail("table not found, or this user may not see it".into()));
     }
     let from = server.quoted(schema, table);
+    let join_keys = server.join_keys();
     let server = Arc::new(server);
     let for_literals = Arc::clone(&server);
     Ok(provider(
         pool,
         Box::new(move |error| server.clean(error)),
         Box::new(move |value, standard| for_literals.literal(value, standard)),
-        Limit::There,
+        Abilities {
+            limit: Limit::There,
+            join_keys,
+        },
         label,
         from,
         columns,

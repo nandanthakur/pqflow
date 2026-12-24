@@ -17,9 +17,22 @@ pub(crate) fn session() -> Result<SessionContext> {
     session_with(None)
 }
 
+/// The most different keys of a join that a scan gets one by one, and not as a range.
+/// Measured on a database table of 5M rows with 100,000 keys: a join to 1,000 of them took
+/// Postgres a seventh of the time of one that reads the whole table, and MySQL three quarters.
+/// With 3,000 and an index on the key, MySQL took twice as long as without a list.
+const JOIN_KEYS: usize = 1000;
+
+/// The most memory those keys may take. DataFusion counts the buffers they are in, and a join in
+/// parts has one for 8,192 rows in each: with 8 CPUs its own 128 KB is too little for any key.
+const JOIN_KEYS_SIZE: usize = 4 * 1024 * 1024;
+
 pub(crate) fn session_with(limit: Option<&MemoryLimit>) -> Result<SessionContext> {
     let runtime = runtime_builder(limit).build_arc()?;
     let mut config = SessionConfig::new();
+    let optimizer = &mut config.options_mut().optimizer;
+    optimizer.hash_join_inlist_pushdown_max_distinct_values = JOIN_KEYS;
+    optimizer.hash_join_inlist_pushdown_max_size = JOIN_KEYS_SIZE;
     if let Some(limit) = limit {
         fit_to_limit(&mut config, limit, 1);
     }

@@ -26,6 +26,12 @@ mod clickhouse;
 mod connection;
 mod duckdb;
 mod flight_sql;
+#[cfg(feature = "database-scan")]
+#[cfg_attr(
+    not(any(feature = "database-table", feature = "mongodb")),
+    allow(dead_code)
+)]
+mod join_keys;
 mod mongodb;
 mod mssql;
 mod mysql;

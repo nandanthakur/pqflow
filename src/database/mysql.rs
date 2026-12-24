@@ -87,6 +87,10 @@ mod read {
             )
         }
 
+        fn join_keys(&self) -> bool {
+            true
+        }
+
         // `None` for geometry.
         fn column(&self, name: &str, declared: &str) -> Option<Column> {
             let declared = declared.to_ascii_lowercase();

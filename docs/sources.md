@@ -210,6 +210,16 @@ For a private certificate authority add `&sslrootcert=/path/to/ca.pem`.
   case-insensitive MySQL collation doesn't change a result. Other filters run in pqflow, which
   then reads the whole table; a view in the database avoids that. So does a filter that would make
   the query longer than 250,000 bytes: an `IN` list has room for about 30,000 whole numbers.
+- **Joins to a small table.** A table joined to a small one is read after it, and only the rows
+  that can match are asked for: those with one of its keys when it has up to 1,000 rows, else those
+  between its smallest and its largest key. So 5,000 keys close together save a lot, and 5,000
+  spread over the whole table save nothing. A join on several columns sends a range for each. An
+  index on the key helps most in MySQL. Keys are sent for the types a filter runs in the database
+  for (text only as a list), when both keys have the same type or are whole numbers. A join that
+  keeps every row of the large table reads it all, and so does a subquery with a `LIMIT`. pqflow
+  finds the small side itself when that is a file or a model under 4 MB; put any other first
+  (`FROM small JOIN large`), such as a second database table. `run --analyze` shows the keys that
+  were sent and the rows that were read.
 
 #### SQLite
 - `connection` is a local path (`${NAME}` and `${NAME:-default}` expand; a relative path is

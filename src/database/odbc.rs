@@ -105,7 +105,9 @@ pub(super) fn has_password(connection: &str) -> bool {
 #[cfg(feature = "odbc")]
 mod read {
     use super::{attributes, found_by, is_secret};
-    use crate::database::table::{self, blocking, Column, LibraryError, Limit, Pool, Rows};
+    use crate::database::table::{
+        self, blocking, Abilities, Column, LibraryError, Limit, Pool, Rows,
+    };
     use crate::database::RawConnection;
     use arrow_odbc::odbc_api::{
         environment, Connection, ConnectionOptions, Cursor, ResultSetMetadata,
@@ -149,7 +151,10 @@ mod read {
             Box::new(odbc),
             Box::new(clean),
             Box::new(|_, _| None),
-            Limit::Here,
+            Abilities {
+                limit: Limit::Here,
+                join_keys: false,
+            },
             label,
             from,
             columns,

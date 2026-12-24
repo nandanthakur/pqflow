@@ -33,7 +33,9 @@ pub(super) const URL: ServerUrl = ServerUrl {
 
 #[cfg(feature = "oracle")]
 mod read {
-    use crate::database::table::{self, blocking, Column, Comparable, LibraryError, Limit};
+    use crate::database::table::{
+        self, blocking, Abilities, Column, Comparable, LibraryError, Limit,
+    };
     use crate::database::table::{Pool, Rows};
     use crate::database::Connection;
     use datafusion::arrow::array::{
@@ -83,7 +85,10 @@ mod read {
             Box::new(server),
             Box::new(move |error| connection.clean(error)),
             Box::new(literal),
-            Limit::Rownum,
+            Abilities {
+                limit: Limit::Rownum,
+                join_keys: false,
+            },
             label,
             from,
             columns,
