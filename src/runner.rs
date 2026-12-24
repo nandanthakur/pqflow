@@ -14,6 +14,7 @@ use crate::publish;
 use crate::remote_output::{self, listed_objects, Commits, Stop, Write};
 use crate::report::{skipped_line, summary, ModelStats};
 use crate::results::{ModelResult, ModelStatus};
+use crate::row_cache::cache_rows;
 use crate::settings::{Encoding, Every, Materialization, Tier};
 use crate::sheet_source;
 use crate::snapshot;
@@ -29,7 +30,6 @@ use datafusion::datasource::file_format::format_as_file_type;
 use datafusion::datasource::file_format::options::ArrowReadOptions;
 use datafusion::datasource::file_format::parquet::ParquetFormatFactory;
 use datafusion::datasource::listing::ListingTableUrl;
-use datafusion::datasource::MemTable;
 use datafusion::error::DataFusionError;
 use datafusion::execution::cache::cache_manager::CacheManagerConfig;
 use datafusion::execution::memory_pool::FairSpillPool;
@@ -40,7 +40,7 @@ use datafusion::logical_expr::{LogicalPlanBuilder, SortExpr};
 use datafusion::parquet::arrow::ArrowSchemaConverter;
 use datafusion::parquet::basic::Type as ParquetType;
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
-use datafusion::physical_plan::{collect, collect_partitioned, displayable, ExecutionPlan};
+use datafusion::physical_plan::{collect, displayable, ExecutionPlan};
 use datafusion::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -756,9 +756,11 @@ async fn existing_rows_without(
         })
         .collect::<Vec<Expr>>();
     let keys: Vec<&str> = model.unique_key.iter().map(String::as_str).collect();
-    Ok(old.select(aligned)?.join(
-        latest.clone().select_columns(&keys)?,
-        JoinType::LeftAnti,
+    // The left side goes into the join's hash table, which can't spill: the new
+    // keys, not the whole output.
+    Ok(latest.clone().select_columns(&keys)?.join(
+        old.select(aligned)?,
+        JoinType::RightAnti,
         &keys,
         &keys,
         None,
@@ -778,7 +780,7 @@ impl Plans {
         Plans(on.then(Default::default))
     }
 
-    fn push(&self, label: &str, plan: &Arc<dyn ExecutionPlan>) {
+    pub(crate) fn push(&self, label: &str, plan: &Arc<dyn ExecutionPlan>) {
         if let Some(blocks) = &self.0 {
             blocks
                 .lock()
@@ -823,19 +825,6 @@ async fn copy_parquet(
     let batches = collect(physical.clone(), task_ctx).await?;
     plans.push(label, &physical);
     Ok(written_rows(&batches))
-}
-
-/// `DataFrame::cache`: run `df` once and read its rows back from memory. The
-/// executed plan is kept under the label `select`.
-async fn cache_rows(df: DataFrame, plans: &Plans) -> Result<DataFrame> {
-    let task_ctx = Arc::new(df.task_ctx());
-    let context = SessionContext::new_with_state(df.clone().into_parts().0);
-    let plan = df.create_physical_plan().await?;
-    let schema = plan.schema();
-    let partitions = collect_partitioned(plan.clone(), task_ctx).await?;
-    plans.push("select", &plan);
-    let table = MemTable::try_new(schema, partitions)?;
-    Ok(context.read_table(Arc::new(table))?)
 }
 
 /// Name of the column that numbers the files of a chunked write; it is never
