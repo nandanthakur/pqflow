@@ -26,13 +26,13 @@ pub(super) const URL: ServerUrl = ServerUrl {
     default_port: 3306,
     ssl_modes: &["disabled", "preferred", "required"],
     root_cert: true,
+    web: false,
 };
 
 #[cfg(feature = "mysql")]
 mod read {
-    use crate::database::server::{
-        self, decimal, explain, Column, Comparable, LibraryError, Pool, Server,
-    };
+    use crate::database::server::{self, decimal, Server};
+    use crate::database::table::{Column, Comparable, LibraryError, Pool};
     use crate::database::Connection;
     use datafusion::arrow::datatypes::{DataType, TimeUnit};
     use datafusion_table_providers::sql::db_connection_pool::mysqlpool::MySQLConnectionPool;
@@ -67,7 +67,7 @@ mod read {
         }
 
         fn clean(&self, error: &str) -> String {
-            explain(&self.0, error)
+            self.0.explain(error)
         }
 
         fn quoted(&self, schema: Option<&str>, table: &str) -> String {
@@ -144,6 +144,7 @@ mod read {
                 filter: filter.then(|| Comparable {
                     text: data_type == DataType::Utf8,
                     sql: quoted,
+                    slack: 0,
                 }),
                 data_type,
             })

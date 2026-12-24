@@ -133,6 +133,8 @@ stock = { type = "mysql", connection = "${STOCK_DB_URL}", table = "stock" }
 stores = { type = "sqlite", connection = "data/stores.db", table = "stores" }
 events = { type = "duckdb", connection = "data/events.duckdb", table = "main.events" }
 clicks = { type = "clickhouse", connection = "${CLICKHOUSE_URL}", table = "analytics.clicks" }
+sales = { type = "mssql", connection = "${SALES_DB_URL}", table = "dbo.sales" }
+trips = { type = "flight_sql", connection = "${FLIGHT_SQL_URL}", table = "public.trips" }
 ```
 
 | `type` | Reads | In the release image |
@@ -142,6 +144,8 @@ clicks = { type = "clickhouse", connection = "${CLICKHOUSE_URL}", table = "analy
 | [`sqlite`](#sqlite) | a local file | yes |
 | [`duckdb`](#duckdb) | a local file | no |
 | [`clickhouse`](#clickhouse) | a server | yes |
+| [`mssql`](#sql-server) | SQL Server or Azure SQL | yes |
+| [`flight_sql`](#flight-sql) | any server that speaks Arrow Flight SQL | no |
 
 Each type is a Cargo feature of the same name, off by default:
 `cargo build --features postgres,mysql`. Without it, `run`, `query`, `compile` and `metric`
@@ -263,6 +267,52 @@ For a private certificate authority add `&sslrootcert=/path/to/ca.pem`.
   Any other type, such as `AggregateFunction` or `Variant`, fails the source, naming the column.
 - **Filters** run in ClickHouse as they do in [Postgres and MySQL](#postgres-and-mysql), for
   dates and times from 1970 to 2199. Those on nanosecond timestamps run in pqflow.
+
+#### SQL Server
+- `connection` is `mssql://user:password@host:1433/database`, for SQL Server and Azure SQL; the
+  port is optional. The login is a SQL Server one: Windows and Microsoft Entra logins aren't
+  supported. The advice on [passwords and logins](#postgres-and-mysql) holds here too; the role
+  `db_datareader` is enough.
+- **TLS is on, and the server's certificate is checked** against the system's certificate
+  authorities, or also `?sslrootcert=/path/to/ca.pem`. A server without a certificate of its own
+  makes one that no authority signed: `?sslmode=require` encrypts without checking it, so anyone
+  between pqflow and the server could read the password. `?sslmode=disable` turns TLS off.
+- `table` without a schema is in the login's default schema, usually `dbo`.
+- **Types.**
+
+  | SQL Server | Read as |
+  |---|---|
+  | `bit`, `tinyint` to `bigint`, `real`, `float`, `date` | the same type; `tinyint` has no sign |
+  | `decimal(p, s)`, `numeric(p, s)` | `DECIMAL(p, s)` |
+  | `money`, `smallmoney` | `DECIMAL(19, 4)`, `DECIMAL(10, 4)` |
+  | `datetime2`, `datetimeoffset` | `TIMESTAMP` in microseconds: the seventh digit is cut off. An offset is turned into UTC |
+  | `datetime`, `smalldatetime` | `TIMESTAMP`; a `datetime` ends in .000, .003 or .007 seconds, as SQL Server prints it |
+  | `varchar`, `nvarchar`, `text`, `ntext`, `xml` | text |
+  | `char`, `nchar` | text without the spaces that pad it |
+  | `uniqueidentifier`, `time` | text |
+  | `binary`, `varbinary`, `image`, `rowversion` | binary |
+
+  Any other type (`sql_variant`, `geography`, `geometry`, `hierarchyid`) fails the source, naming
+  the column. An alias type reads as the type it stands for.
+- **Filters** run in SQL Server as they do in [Postgres and MySQL](#postgres-and-mysql); the
+  collation, often one that ignores case, doesn't change a result.
+
+#### Flight SQL
+- `connection` is `https://user:password@host:443`, without a database; the port is optional, and
+  so is the login (`https://host`). The advice on [passwords and logins](#postgres-and-mysql)
+  holds here too. Logins with a token or an API key aren't supported yet.
+- **TLS is on, and the server's certificate is checked** against the system's certificate
+  authorities, or also `?sslrootcert=/path/to/ca.pem`. Plain `http://` works only for `localhost`
+  and `127.0.0.1`.
+- The server must take names in double quotes, `"public"."trips"`, which most engines do. They
+  are matched as the server matches quoted names, often exactly.
+- **Types** are the Arrow types the server sends, so nothing is converted. A type that Parquet
+  can't store fails the model; cast it in the model or in a view.
+- **Filters** run in pqflow, because the engines behind this protocol don't share a way to write
+  or compare values: only the columns a model uses are selected, but every row of the table is
+  read. A view on the server that filters avoids that.
+- A result in several parts is read one part after the other, always from the address in
+  `connection`. A server that keeps the parts on other machines fails.
 
 ### Compressed CSV and JSON
 CSV and JSON sources can be gzip, bzip2, xz or zstd files, local or remote. A single file's

@@ -15,6 +15,10 @@ export PQFLOW_POSTGRES_PUBLISH_URL="${PQFLOW_POSTGRES_PUBLISH_URL:-postgres://pq
 export PQFLOW_MYSQL_TEST_URL="${PQFLOW_MYSQL_TEST_URL:-mysql://pqflow_reader:pq%2Fflow%40reader@127.0.0.1:3307/pqflow_test?sslmode=preferred}"
 export PQFLOW_CLICKHOUSE_TEST_URL="${PQFLOW_CLICKHOUSE_TEST_URL:-clickhouse://pqflow_reader:pq%2Fflow%40reader@localhost:8124/pqflow_test?sslmode=disable}"
 
+# `require` encrypts without checking the certificate, which the server makes itself.
+export PQFLOW_MSSQL_TEST_URL="${PQFLOW_MSSQL_TEST_URL:-mssql://pqflow_reader:pq%2Fflow%40reader1A@localhost:1434/pqflow_test?sslmode=require}"
+export PQFLOW_MSSQL_ADMIN_PASSWORD="${PQFLOW_MSSQL_ADMIN_PASSWORD:-pqFlow-admin-1}"
+
 [[ -d "$HOME/.cargo/bin" ]] && export PATH="$HOME/.cargo/bin:$PATH"
 
 servers=()
@@ -23,7 +27,7 @@ while [[ $# -gt 0 && "$1" != "--" ]]; do
   shift
 done
 [[ $# -eq 0 ]] || shift
-[[ ${#servers[@]} -gt 0 ]] || servers=(postgres mysql clickhouse)
+[[ ${#servers[@]} -gt 0 ]] || servers=(postgres mysql clickhouse mssql)
 if [[ $# -eq 0 ]]; then
   set -- server_sources::
   [[ " ${servers[*]} " != *" postgres "* ]] || set -- "$@" publish::

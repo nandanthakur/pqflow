@@ -31,6 +31,7 @@ mod empty_outputs;
 mod examples;
 mod excel;
 mod expand;
+mod flight_sources;
 mod formats;
 mod freshness;
 mod gcs;

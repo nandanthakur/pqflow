@@ -11,6 +11,9 @@ pub(crate) struct ServerUrl {
     pub(super) ssl_modes: &'static [&'static str],
     /// Whether `sslrootcert` may name a certificate authority.
     pub(super) root_cert: bool,
+    /// `http(s)://[user:password@]host[:port]`, with no database. `http` is `sslmode`
+    /// `disable`, for this machine only.
+    pub(super) web: bool,
 }
 
 /// Never printed: `Debug` hides every field.
@@ -18,8 +21,10 @@ pub(crate) struct ServerUrl {
 pub struct Connection {
     pub host: String,
     pub port: u16,
+    /// Empty for no login.
     pub user: String,
     pub password: Option<String>,
+    /// Empty for a server whose URL has none.
     pub database: String,
     pub sslmode: Option<String>,
     pub sslrootcert: Option<String>,
@@ -37,8 +42,10 @@ impl Connection {
     pub(crate) fn parse(form: &ServerUrl, url: &str) -> Result<Self, String> {
         let shape = || {
             format!(
-                "connection must look like {}://user:password@host:{}/database",
-                form.schemes[0], form.default_port
+                "connection must look like {}://user:password@host:{}{}",
+                form.schemes[0],
+                form.default_port,
+                if form.web { "" } else { "/database" }
             )
         };
         let (scheme, rest) = url.split_once("://").ok_or_else(shape)?;
@@ -56,17 +63,28 @@ impl Connection {
                 shape()
             )
         };
-        let (authority, database) = rest.split_once('/').ok_or_else(hint)?;
-        let (login, address) = authority.split_once('@').ok_or_else(hint)?;
-        if address.contains('@') || database.contains(['/', '@', '#']) {
+        let (authority, database) = match rest.split_once('/') {
+            Some((authority, "")) if form.web => (authority, None),
+            None if form.web => (rest, None),
+            Some((authority, database)) if !form.web => (authority, Some(database)),
+            _ => return Err(hint()),
+        };
+        let (login, address) = match authority.split_once('@') {
+            Some((login, address)) => (Some(login), address),
+            None if form.web => (None, authority),
+            None => return Err(hint()),
+        };
+        if address.contains('@') || database.is_some_and(|d| d.contains(['/', '@', '#'])) {
             return Err(hint());
         }
-        let (user, password) = match login.split_once(':') {
-            Some((user, password)) => (user, Some(password)),
-            None => (login, None),
+        let (user, password) = match login.map(|login| login.split_once(':').ok_or(login)) {
+            Some(Ok((user, password))) => (Some(user), Some(password)),
+            Some(Err(user)) => (Some(user), None),
+            None => (None, None),
         };
         let (host, port) = split_address(address).ok_or_else(hint)?;
         let port = match port {
+            None if scheme == "http" => 80,
             None => form.default_port,
             Some(port) => port
                 .parse()
@@ -84,19 +102,30 @@ impl Connection {
         let mut connection = Self {
             host: part(host, "host")?,
             port,
-            user: part(user, "user")?,
+            user: user.map_or(Ok(String::new()), |user| part(user, "user"))?,
             password: match password {
                 None | Some("") => None,
                 Some(password) => Some(part(password, "password")?),
             },
-            database: part(database, "database name")?,
+            database: database.map_or(Ok(String::new()), |d| part(d, "database name"))?,
             sslmode: None,
             sslrootcert: None,
         };
+        if scheme == "http" {
+            let host = &connection.host;
+            if !(host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1") {
+                return Err(
+                    "connection uses http://, which is only for localhost and 127.0.0.1; use \
+                     https://"
+                        .into(),
+                );
+            }
+            connection.sslmode = Some("disable".into());
+        }
         for pair in query.split('&').filter(|pair| !pair.is_empty()) {
             let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
             match key {
-                "sslmode" => {
+                "sslmode" if !form.ssl_modes.is_empty() => {
                     let modes = form.ssl_modes;
                     if !modes.contains(&value) {
                         return Err(format!(
@@ -111,9 +140,10 @@ impl Connection {
                 }
                 // Not quoted: it may be the tail of a password with a raw `?`.
                 _ => {
-                    let read = match form.root_cert {
-                        true => "sslmode and sslrootcert are",
-                        false => "sslmode is",
+                    let read = match (form.ssl_modes, form.root_cert) {
+                        ([], _) => "sslrootcert is",
+                        (_, true) => "sslmode and sslrootcert are",
+                        (_, false) => "sslmode is",
                     };
                     return Err(format!(
                         "connection has an unsupported option after ?; only {read} read"
@@ -121,21 +151,55 @@ impl Connection {
                 }
             }
         }
+        if scheme == "http" && connection.sslrootcert.is_some() {
+            return Err("connection has an sslrootcert, which needs https://".into());
+        }
         Ok(connection)
+    }
+
+    /// `host:port` as a URL has it.
+    #[cfg_attr(
+        not(any(feature = "clickhouse", feature = "flight_sql")),
+        allow(dead_code)
+    )]
+    pub(super) fn address(&self) -> String {
+        match self.host.contains(':') {
+            true => format!("[{}]:{}", self.host, self.port),
+            false => format!("{}:{}", self.host, self.port),
+        }
     }
 
     /// `text` with nothing of the login in it. Masking a password would show where
     /// it matched, so a text that contains it is dropped whole.
-    #[cfg_attr(not(feature = "database-server"), allow(dead_code))]
+    #[cfg_attr(not(feature = "database-table"), allow(dead_code))]
     pub fn clean(&self, text: &str) -> String {
         if self.password.as_ref().is_some_and(|p| text.contains(p)) {
             return "the database reported an error; it is not shown because its text contains \
                     the password"
                 .into();
         }
+        if self.user.is_empty() {
+            return text.to_string();
+        }
         [format!("'{}'", self.user), format!("\"{}\"", self.user)]
             .iter()
             .fold(text.to_string(), |text, user| text.replace(user, "(user)"))
+    }
+
+    /// `clean`, with advice when the error is about certificates.
+    #[cfg_attr(not(feature = "database-table"), allow(dead_code))]
+    pub fn explain(&self, error: &str) -> String {
+        let mut text = self.clean(error);
+        if ["TLS", "certificate", "SSL"]
+            .iter()
+            .any(|word| error.contains(word))
+        {
+            text.push_str(
+                "\nThe server's certificate is checked unless the connection says otherwise: add \
+             ?sslrootcert=/path/to/ca.pem for a private authority, or see sslmode in docs/sources.md",
+            );
+        }
+        text
     }
 }
 
@@ -224,6 +288,31 @@ mod tests {
         );
         let c = postgres("postgres://u:@[::1]:5433/d").unwrap();
         assert_eq!((c.host.as_str(), c.port, c.password), ("::1", 5433, None));
+    }
+
+    #[test]
+    fn a_web_server_needs_no_login_and_http_is_for_this_machine() {
+        let web = |url: &str| Connection::parse(&crate::database::flight_sql::URL, url);
+        let c = web("https://bob:hunter2@h?sslrootcert=ca.pem").unwrap();
+        assert_eq!((c.user.as_str(), c.port, c.sslmode), ("bob", 443, None));
+        assert_eq!(c.sslrootcert.as_deref(), Some("ca.pem"));
+        let c = web("http://localhost:32010/").unwrap();
+        assert_eq!((c.user.as_str(), c.port), ("", 32010));
+        assert_eq!(c.sslmode.as_deref(), Some("disable"));
+        assert_eq!(c.clean("a '' b"), "a '' b");
+        for url in [
+            "http://bob:hunter2@db.example",
+            "http://bob:hunter2@[::1]:80",
+            "https://bob:hunter2@h/db",
+            "https://bob:hunter2/x@h",
+            "https://:hunter2@h",
+            "https://bob:hunter2@h?sslmode=disable",
+            "http://bob:hunter2@localhost?sslrootcert=ca.pem",
+            "flight_sql://bob:hunter2@h",
+        ] {
+            let e = web(url).expect_err(url);
+            assert!(!e.contains("hunter2"), "{url}: {e}");
+        }
     }
 
     #[test]

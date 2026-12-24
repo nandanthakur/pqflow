@@ -21,7 +21,8 @@ pub(super) const TYPE: DatabaseType = DatabaseType {
 
 #[cfg(feature = "duckdb")]
 mod read {
-    use crate::database::server::{self, decimal, Column, Comparable, LibraryError, Pool, Server};
+    use crate::database::server::{self, decimal, Server};
+    use crate::database::table::{Column, Comparable, LibraryError, Pool};
     use datafusion::arrow::datatypes::{DataType, TimeUnit};
     use datafusion::catalog::TableProvider;
     use datafusion::error::DataFusionError;
@@ -185,6 +186,7 @@ mod read {
             filter: filter.then(|| Comparable {
                 text: data_type == DataType::Utf8,
                 sql: quoted,
+                slack: 0,
             }),
             data_type,
         }
