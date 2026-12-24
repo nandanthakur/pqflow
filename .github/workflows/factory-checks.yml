@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   checks:
     runs-on: ubuntu-latest
@@ -60,4 +63,4 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets --features duckdb --locked -- -D warnings
-      - run: cargo test --features duckdb --locked --test it -- duckdb_sources:: db_source_load::
+      - run: "cargo test --features duckdb --locked --test it -- duckdb_sources:: db_source_load::"
