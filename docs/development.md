@@ -1,0 +1,42 @@
+# Development
+
+```bash
+cargo fmt && cargo clippy -- -D warnings && cargo test
+cargo clippy --all-targets --features google-sheets -- -D warnings && cargo test --features google-sheets
+cargo clippy --all-targets --features postgres,mysql,sqlite -- -D warnings && cargo test --features postgres,mysql,sqlite
+cargo clippy --all-targets --features cluster -- -D warnings && cargo test --features cluster
+```
+
+The second line builds the optional Google Sheets reader and runs its tests against a local fake
+of Google's API. One more test reads a real sheet and is `#[ignore]`d: set `PQFLOW_TEST_SHEET_URL`
+and `GOOGLE_APPLICATION_CREDENTIALS`, then run
+`cargo test --features google-sheets -- --ignored reads_a_real_sheet`. The third line needs the
+`sqlite3` command and, on Linux, OpenSSL's headers (`libssl-dev`).
+
+Tests live in `tests/`. Each one builds a throwaway project from small generated Parquet
+files, so there are no binary fixtures. The object storage tests run against local emulators and are
+skipped by a plain `cargo test`:
+
+```bash
+docker compose up -d     # MinIO :9000, fake-gcs-server :4443, Azurite :10000, each with a pqflow-test bucket or container
+scripts/s3-test.sh       # MinIO (S3)
+scripts/gcs-test.sh      # fake-gcs-server (Google Cloud Storage)
+scripts/azure-test.sh    # Azurite (Azure Blob Storage)
+docker compose up -d --wait postgres mysql && scripts/db-test.sh   # Postgres :5433, MySQL :3307
+scripts/cluster-test.sh  # Ballista schedulers and workers it starts itself, over MinIO
+```
+
+`cluster-test.sh` needs the two Ballista programs
+(`cargo install --locked ballista-scheduler@56.0.0 ballista-executor@56.0.0`); CI runs it in
+ `.github/workflows/cluster-tests.yml`.
+
+Each script sets the emulator's local defaults for any variable you haven't set. MinIO no
+longer publishes public images, so `docker-compose.yml` uses a release that must already be
+in your Docker cache; CI (`.github/workflows/s3-tests.yml`) builds that same release from
+source instead. fake-gcs-server runs from the `tustvold/fake-gcs-server` fork, the one
+`object_store`'s own CI uses, because upstream doesn't accept the XML API uploads
+`object_store` sends. It and Azurite are public images, run by
+`.github/workflows/remote-tests.yml`.
+
+`CLAUDE.md` describes the code layout, conventions and roadmap. The diagram in the
+README is `docs/workflow.svg`, and the logo is `docs/logo.svg` (mark only: `docs/logo-mark.svg`); edit them as text.

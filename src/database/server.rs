@@ -194,7 +194,7 @@ pub(super) fn explain(connection: &Connection, error: &str) -> String {
     {
         text.push_str(
             "\nThe server's certificate is checked unless the connection says otherwise: add \
-             ?sslrootcert=/path/to/ca.pem for a private authority, or see sslmode in the README",
+             ?sslrootcert=/path/to/ca.pem for a private authority, or see sslmode in docs/sources.md",
         );
     }
     text

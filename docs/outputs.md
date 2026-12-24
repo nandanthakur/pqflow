@@ -1,0 +1,307 @@
+# Outputs
+
+How outputs are written, kept, tuned and copied elsewhere.
+
+- [Output safety](#output-safety)
+- [Snapshots and rollback](#snapshots-and-rollback)
+- [Compaction](#compaction)
+- [Sorted outputs: `sort_by`](#sorted-outputs-sort_by)
+- [Parquet write options](#parquet-write-options)
+  - [Which write options help](#which-write-options-help)
+- [Inspect an output](#inspect-an-output)
+- [Column types other tools can read](#column-types-other-tools-can-read)
+- [Exact money](#exact-money)
+- [Publishing to Postgres](#publishing-to-postgres)
+
+## Output safety
+A model is written to `<output_dir>/.<name>.staging` first and moved into place only
+after the write succeeds, so a model that fails (a bad cast, say) keeps its previous
+output, and a failed append adds no files. Leftover staging from an interrupted run is
+removed the next time that model runs.
+
+On `s3://`, `gs://` and `az://` a single file is replaced in one copy. A directory output
+(partitioned or incremental) can't be renamed there, so the run state, `.pqflow-state.toml`,
+lists the objects each one consists of, and pqflow reads only those:
+
+1. A run uploads the new objects under names no other run uses (`pqflow-<run id>-<n>.parquet`).
+2. It saves the state with the new list. The output changes at this moment, all at once,
+   including every partition a `lookback` or `refresh` run replaces.
+3. It deletes the objects the list no longer names.
+
+A run that dies before step 2 leaves the old rows, and one that dies after it the new ones;
+the model's next run deletes what was left behind. Files you put in the folder yourself are
+neither read nor deleted. The first run on an output that an older pqflow wrote lists every
+`.parquet` file in it.
+
+- **Another tool that lists the folder** (Spark, DuckDB, a warehouse) doesn't see the list, so
+  during a run, or after one that died, it can see old and new files together. Let it read
+  between runs.
+- **Don't delete the state object** of a remote `output_dir`; use `pqflow run --full`, which
+  keeps the lists. Without them pqflow reads every file in the folder again, and takes files a
+  dead run left behind for output.
+- An incremental model adds a few objects per run, and reading it costs one listing per run
+  recorded. `pqflow compact` brings that back to one.
+
+`pqflow compact` writes to the same staging directory and replaces the old files only
+after the new ones are written, so a failed compaction leaves the output as it was.
+
+`pqflow run` also refuses to start when `output_dir`, or any model's output or staging
+path, overlaps a source (the same path, or one inside the other, local or remote, with the same scheme and bucket; `..`
+and symlinks are resolved). It checks paths only, before anything is written or removed,
+so a mistyped `output_dir` can't delete your raw data.
+
+`run`, `compact` and `rollback` on a local `output_dir` first take an exclusive OS lock on
+`<output_dir>/.pqflow.lock` (`File::try_lock`). If another command holds it they fail,
+after retrying for about 250 ms, naming the directory, with nothing changed; they never
+wait for the other command to finish. The file stays on disk and is never read, and the lock goes away when the command ends or is killed, so there is
+nothing stale to clean up. `query`, `test`, `metric`, `dag`, `catalog` and `compile` take no
+lock. A remote `output_dir` is not locked; two overlapping runs are only noticed when the
+second saves the state object (`two runs overlapped`), after its models may have written.
+On a filesystem without lock support pqflow warns
+once and runs unlocked, and a network filesystem may not enforce the lock between machines.
+
+## Snapshots and rollback
+`keep_snapshots = 3` at the top of `pqflow.toml` keeps the last 3 outputs a model
+replaced. A model can set its own with `keep_snapshots` in `[models.<name>]` or a
+`-- pqflow: keep_snapshots=1` header (not both; not on a view, though the project default
+doesn't touch views). It is a whole number of 0 or more; the default, 0, keeps nothing and
+creates no `.snapshots/` directory.
+
+When a run replaces a model's whole output (a table rebuild, `--full-refresh` of an
+incremental model, or a change of layout such as adding `partition_by`), the old output moves to
+`<output_dir>/.snapshots/<model>/<run-id>/`, as the `<model>.parquet` file or `<model>/`
+directory it was. Only the newest N snapshots of a model are kept. These make no snapshot:
+incremental appends, `lookback` and `refresh` partition rewrites (they change an output
+rather than replace it), views (a table that becomes a view just loses its output),
+`pqflow compact`, a model's first build, and a build that fails (it keeps its output and
+every snapshot).
+
+Every run prints `run id: <id>` (a UTC timestamp with microseconds, such as
+`20261209T205543123456`) and, for each snapshot kept, `snapshot orders -> .snapshots/orders/<id>`.
+
+- `pqflow rollback orders` restores the newest snapshot of `orders`. The output it replaces
+  becomes a new snapshot when `orders` keeps any (otherwise it is deleted). Rollback drops the
+  model's entry from `.pqflow-state.toml`, so the next `pqflow run` rebuilds it; models
+  downstream of it are not touched, and rebuild through the usual up-to-date check.
+- `pqflow query --as-of <run-id> "<sql>"` reads each model that has a snapshot for that run
+  from it, and every other model from its current output; views are computed on top. It
+  fails when no model has a snapshot for the run id.
+
+Run ids and model names are checked before any path is built; one that is empty or
+contains `/`, `\` or `..` is refused. Snapshots are local only: with a remote
+`output_dir` (`s3://`, `gs://`, `az://`), a run that would keep snapshots, `rollback` and `query --as-of` fail with a
+message saying so. `pqflow run` also refuses to start when a source overlaps `.snapshots`.
+
+## Compaction
+Each incremental run adds a file, so a directory output slowly fills with small files.
+`pqflow compact` rewrites them into fewer, keeping the partitions and the rows:
+
+```
+$ pqflow compact orders_daily
+✓ orders_daily  14 -> 3 files  98,214 rows
+```
+
+With no name it compacts every model that writes a directory (`partition_by` or
+incremental). A single-file table has nothing to merge, so it and a model that has not
+been built are reported with a `- name  nothing to compact (...)` line and left alone.
+`pqflow compact <name>` fails if that model was never built (run `pqflow run` first).
+Only that model's files change: nothing upstream or downstream is rebuilt, and sources
+are not read. The next `pqflow run` does rebuild the models that read a compacted output,
+because its files changed.
+
+Set `target_rows_per_file` (header or `[models.<name>]`, a positive whole number) on a
+model that writes a directory to cap the size of its files. It applies to every write of
+that output: ordinary runs, lookback rewrites and compaction. Every file holds at most
+`target_rows_per_file` rows; a partition of n rows gets ceil(n / N) files per write.
+Without it, compaction writes one file per partition (one file in total for an
+unpartitioned output). Setting it on a single-file table is an error. DataFusion has no
+per-file row cap for partitioned writes, so pqflow numbers the rows and writes them in
+passes; the model's result is held in memory once per run (in temporary files with a
+[`memory_limit`](running.md#memory-limits)), and each pass scans it, so a very small target on a large partition makes the write slower.
+
+Compaction is not automatic, and it must not run at the same time as `pqflow run` for the
+same project. With `sort_by`, each file is sorted within itself after compaction (not across files). If the model's `partition_by` no longer
+matches the output, compaction fails before changing anything; run
+`pqflow run --full-refresh`.
+
+## Sorted outputs: `sort_by`
+`sort_by = ["order_date", "customer_id DESC"]` (header or `[models.<name>]`, not both) sorts
+the rows of every write by those columns: whole, partitioned, appended, lookback and refresh
+rewrites, chunks and `pqflow compact`. ASC puts NULLs last and DESC first, as `ORDER BY` does.
+A column the SELECT doesn't produce fails the run before anything is written.
+
+- A single-file table is also registered with that order, so `ORDER BY` on the sort column in
+  a downstream model or `pqflow query` plans without a sort. The order is declared only when
+  `.pqflow-state.toml` records the model as built with its current `sort_by`; otherwise a
+  stale output would be returned unsorted.
+- A directory output (`partition_by`, incremental, `target_rows_per_file`) is sorted within
+  each file only. DataFusion declares one order per table, so pqflow declares none across
+  files; an append adds a sorted file, not rows merged into the old ones. DataFusion does
+  read each file's own order from its Parquet footer and merges the files for a query.
+- Snapshots (`query --as-of`), `compile` and remote outputs declare no order. Remote writes
+  are still sorted.
+- `sort_by` is part of the run state, so changing it rebuilds the model. A view can't set it.
+
+## Parquet write options
+`compression`, `max_row_group_size`, `bloom_filter_columns`, `statistics`, `max_page_rows`,
+`writer_version` and `encodings` control how every Parquet file a model writes is built: whole,
+partitioned, appended, lookback and refresh rewrites, and `pqflow compact`. Set them in a model's header or `[models.<name>]` (not both), or
+as top-level keys in `pqflow.toml` for every model that doesn't set its own (all but
+`encodings`, which is per model). Settings left unset
+anywhere keep DataFusion's defaults, and a view can't set them (it ignores the top-level ones).
+
+```sql
+-- pqflow: compression=zstd(6)
+-- pqflow: max_row_group_size=100000
+-- pqflow: bloom_filter_columns=["customer_id"]
+-- pqflow: statistics=chunk
+SELECT ...
+```
+
+```toml
+compression = "snappy"           # top level: every model without its own
+[models.customer_revenue]
+bloom_filter_columns = ["customer_id"]
+```
+
+A bloom column must be a column of the output and not a `partition_by` column, or the run
+fails naming the model; a top-level `bloom_filter_columns` therefore applies to every model,
+and a model without that column needs its own list. Changing a setting reruns the model, but
+only files written from then on use it: an incremental append keeps its older files as they
+are, and a `lookback` or `refresh` partition changes only when its rows do (`--full-refresh`
+rebuilds a `lookback` model).
+
+### Which write options help
+None of these is on by default, because each helps some data and hurts other data. The numbers
+are from 1,000,000 generated order rows in one `zstd(3)` file; measure on your own.
+
+1. **Sort first.** [`sort_by`](#sorted-outputs-sort_by) the column most queries filter on. A
+   lookup of one customer went from reading 29.3 MB to 1.88 MB. Without sorting, the options
+   below barely change what a filter reads.
+2. **`max_page_rows`** makes lookups on a *sorted* column read less: 1.59 MB with pages of
+   5,000 rows, for the same file size.
+3. **`encodings`** shrink columns whose neighbouring values are alike:
+
+   ```sql
+   -- pqflow: encodings={ order_id = "delta_binary_packed" }
+   ```
+
+   | Encoding | For | Column types |
+   |----------|-----|--------------|
+   | `delta_binary_packed` | IDs and timestamps in or near order: an ordered ID went from 1,279 KB to 2 KB | integers, dates, timestamps, `DECIMAL` up to 18 digits |
+   | `delta_length_byte_array`, `delta_byte_array` | long text with few repeats; the second when neighbours share a prefix, such as sorted URLs | text and binary; the second also wide `DECIMAL` |
+   | `byte_stream_split` | measurements that rarely repeat | numbers and wide `DECIMAL` |
+   | `plain` | columns that don't compress at all | all |
+   | `dictionary` | repeated values; the default | all but boolean |
+
+   Any encoding but `dictionary` turns the dictionary off for that column, so the wrong one
+   makes files bigger: `byte_stream_split` took a price column with repeated values from
+   2,110 KB to 5,130 KB. Lists, structs, maps and `partition_by` columns can't be given one.
+   `alp` is refused, because it is still in preview in the Parquet spec.
+4. **`writer_version = "2.0"`** made files 6 to 8% smaller, but every tool that reads them has
+   to support Parquet's version 2 data pages.
+
+## Inspect an output
+`pqflow inspect <model>` shows how a built output is laid out, and suggests settings its own
+numbers point to. It reads only the files' metadata, never their rows, and changes nothing. It
+works on local and remote outputs.
+
+```console
+$ pqflow inspect orders_sorted
+orders_sorted -> ./target/pqflow/orders_sorted.parquet
+
+1 file, 400,000 rows, 4.8 MB, 1 row group
+400,000 rows per file, 400,000 per row group on average
+
+column       type                 size      share  ratio  encodings                 bloom  page stats  row group overlap  page overlap
+order_id     INT64                1.2 MB    27.3%  2.8x   PLAIN RLE_DICTIONARY      yes    yes         n/a                100.0%
+customer_id  INT64                5.7 KB    0.1%   2.1x   PLAIN RLE RLE_DICTIONARY  no     yes         n/a                11.8%
+order_ts     INT64 (Timestamp)    2.2 MB    50.9%  1.5x   PLAIN RLE RLE_DICTIONARY  no     yes         n/a                100.0%
+amount       INT64 (Decimal)      898.2 KB  20.3%  1.3x   PLAIN RLE RLE_DICTIONARY  no     yes         n/a                100.0%
+status       BYTE_ARRAY (String)  60.0 KB   1.4%   1.7x   PLAIN RLE_DICTIONARY      no     yes         n/a                100.0%
+
+sort order in the files: customer_id ASC
+sort_by setting: customer_id ASC
+
+Suggestions
+1. The bloom filter on order_id covers a single row group of 400,000 rows, so a match skips nothing. 50,000 rows a group is a starting point.
+   max_row_group_size = 50000
+2. The files are sorted by customer_id, and its pages hold 23,529 rows on average. A lookup reads whole pages; 5,000 rows is a starting point.
+   max_page_rows = 5000
+```
+
+- **Overlap** says whether a filter on a column can skip data: how much of the other row groups
+  or pages share values with one of them, on average. Near 0% a filter skips almost
+  everything; at 100% it reads everything. `n/a` means there is only one, or no usable
+  statistics.
+- **Suggestions** are starting points to measure, not promised savings. An output under 1 MB
+  gets none.
+- `--json` prints the same facts and suggestions as one JSON document.
+
+Which settings for which output:
+
+| Output | Settings |
+|--------|----------|
+| looked up by one key | `sort_by` the key, then a lower `max_page_rows` |
+| time series | `partition_by` the date, `sort_by` the time |
+| looked up by random IDs | `bloom_filter_columns` on the ID and a smaller `max_row_group_size` |
+| many small appends | [`pqflow compact`](#compaction) |
+| small summary tables | the defaults |
+
+[Parquet write options](#which-write-options-help) explains each setting.
+
+## Column types other tools can read
+Three column types have no portable form in Parquet, so every write converts them, inside
+lists, structs and maps too:
+
+| In the model | In the file | Why |
+|--------------|-------------|-----|
+| `Utf8View` text | `Utf8` | other tools, such as pyarrow, may not know the view types and refuse the file |
+| `BinaryView` | `Binary` | the same |
+| a timestamp in whole seconds, such as `to_timestamp_seconds(...)` | milliseconds, same time zone | Parquet timestamps have no seconds unit, so other tools would see a plain integer |
+
+Values, column names and order don't change, and there is nothing to configure.
+
+Outputs written before this conversion existed stay readable by pqflow and are not rebuilt.
+`pqflow run --full` rewrites table outputs and `pqflow compact` rewrites directory outputs.
+Until then an incremental output can hold old and new files, which pqflow reads together but
+other tools may not. An old incremental output with a timestamp in seconds has to be rewritten,
+with either `pqflow compact` or `--full-refresh`, before it takes new rows.
+
+## Exact money
+The sample `amount` column is `DECIMAL(10, 2)`, so revenue sums exactly, with no
+`33288.019999999` float noise.
+
+## Publishing to Postgres
+`publish` copies a model's result into a Postgres table, for dashboards and apps to query:
+
+```toml
+[models.mart_daily_revenue]
+publish = { type = "postgres", connection = "${BI_DB_URL}", table = "bi.daily_revenue" }
+```
+
+It is set in `pqflow.toml` only, needs the `postgres` Cargo feature (on in the release image), and
+takes the same `connection` and TLS options as a [Postgres source](sources.md#postgres-and-mysql). The
+Parquet file stays the model's real output; the copy is made from it once it is in place.
+
+- **The table.** pqflow creates it on the first publish, with a primary key on `unique_key` if the
+  model has one. The schema must exist. pqflow marks the table with a comment and **writes only to a
+  table that has its mark for that model**: any other table is refused and left as it is, so keep
+  the comment. It never drops a table, so removing `publish` or changing `table` leaves the old one.
+- **Rows.** Every publish is one transaction: readers see the old rows until the new ones are
+  committed. All rows are replaced, except that a model with `unique_key` only updates the rows
+  its run added or changed. It replaces them all after a first build, `--full-refresh`, a rollback,
+  `compact` or a publish that failed.
+- **Columns.** A new column is added to the table, which makes readers wait until that publish
+  commits. A removed or retyped column, or a changed `unique_key`, fails and asks you to drop the
+  table; the next run creates it again.
+- **When.** A model that is up to date isn't published again. A view is published on every run.
+- **If it fails**, the table keeps its old rows, `run` exits non-zero naming the model and table,
+  and models that read this one still build. The next run publishes again without rebuilding.
+  `--results` records the model as `failed`, with its rows and size.
+- `pqflow rollback` doesn't change the table and says so. The next run publishes the model again.
+- **Types.** Whole numbers, floats, booleans, dates, times, binary, text and decimals arrive
+  unchanged. Timestamps are cut to microseconds, all Postgres keeps, and one with a time zone is a
+  `timestamptz`. Lists, structs and intervals fail, naming the column: cast them in the SQL.
+- Two models can't publish to one table, nor a model to a table that is also a source. Hosts are
+  compared as written, so `localhost` and `127.0.0.1` count as different.

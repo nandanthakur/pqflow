@@ -1,0 +1,131 @@
+# Testing
+
+Checks on the data, and tests of the SQL.
+
+- [Data tests](#data-tests)
+  - [Tests written in SQL](#tests-written-in-sql)
+- [Unit tests](#unit-tests)
+
+## Data tests
+Declare column checks per table (a model or a source) in `pqflow.toml`:
+
+```toml
+[tests.stg_orders]
+order_id = ["not_null", "unique"]
+status   = [{ accepted_values = ["complete", "pending"] }]
+```
+
+Run them with `pqflow test` after `pqflow run`. Each check becomes a SQL query that
+returns the bad rows, and it passes when that query returns nothing. A failure prints its
+query so you can run it yourself, and `pqflow test` exits non-zero so CI notices.
+
+A source can also set a `freshness` limit (see Configuration). `pqflow test` then checks
+that the newest file under the source is no older than the limit, with no `[tests]` entry
+and no `pqflow run` needed. Each checked source gets a line before the column checks:
+
+```
+✓ freshness  orders  age 3h, limit 24h
+✗ freshness  customers  age 48h, limit 24h
+```
+
+A missing source or one with no files fails too. A file dated in the future counts as age
+zero. Freshness checks count in the `N of M tests failed` total.
+
+`relationships` checks that every non-NULL value of a column exists in a column of
+another model or source, compared as text. The target must be a model or a source, or
+`pqflow` refuses to load the project:
+
+```toml
+[tests.stg_orders]
+customer_id = ["not_null", { relationships = { table = "customers", column = "customer_id" } }]
+```
+
+Its failing rows are the distinct missing values. NULLs on either side are ignored. Values
+are compared as text, so cast both sides to one type in the model when they differ (a
+`DECIMAL(10, 2)` `1.00` never matches the integer `1`).
+
+Any check can take a `severity`: `{ check = "unique", severity = "warn" }` (`"error"` is
+the default). A failing `warn` check prints `⚠ ... (warn)` with its query, and
+`pqflow test` still exits 0; the last line says `all 5 tests passed, 1 warning`. A warn
+check that can't run (an unknown column, an unbuilt model) still fails the command.
+Freshness checks are always errors.
+
+### Tests written in SQL
+A rule about several columns or tables goes in `data_tests/<name>.sql`: one SELECT that
+returns the rows that break it. `pqflow test` runs every file in that folder after the column
+checks, and a test passes when it returns no rows.
+
+```sql
+-- pqflow: severity=warn
+-- Orders over the credit limit.
+SELECT o.order_id, o.amount
+FROM stg_orders o
+WHERE o.amount > $credit_limit
+```
+
+It reads models and sources by name and uses `$key` [variables](models.md#variables) as a model does.
+`severity` is the only header key; the default is `error`. A failure prints the row count and
+the file:
+
+```
+✗ sql  over_credit_limit  3 failing rows
+    data_tests/over_credit_limit.sql
+```
+
+A test that can't run (a syntax error, an unknown table, an unbuilt model, anything but one
+SELECT) prints `could not run` with the reason. It counts as failed whatever its severity, and
+the other SQL tests still run. `pqflow test --unit` runs none of them.
+
+Good to know: `unique` and `accepted_values` ignore NULLs, so pair them with `not_null`.
+`accepted_values` compares as text, so a numeric column uses `["1", "2"]`.
+
+## Unit tests
+A unit test runs one model's SQL on rows you write in `pqflow.toml` and compares the output
+with the rows you expect. It reads no data files and no built outputs, and writes nothing.
+
+```toml
+[unit_tests.stg_orders_drops_cancelled]
+model = "stg_orders"
+ordered = false          # optional; true compares rows in sequence
+given.orders = [
+  { order_id = 1, customer_id = 10, order_ts = "2026-01-05", amount = 12.5, status = "COMPLETE" },
+  { order_id = 2, customer_id = 11, order_ts = "2026-01-06", amount = 7.0, status = "CANCELLED" },
+]
+expect = [
+  { order_id = 1, customer_id = 10, order_date = 2026-01-05, amount = 12.5, status = "complete" },
+]
+```
+
+`given.<table>` holds the rows of each source or model the model reads; a model it reads is
+only given rows, its own SQL is never run. A table with no `given` entry fails that case.
+Run the cases with `pqflow test --unit`, or with plain `pqflow test`, which prints them
+first and counts them in the same `N of M tests failed` total. `--unit` runs no freshness or
+column checks. `--vars` values bind a model's `$key` as in a run.
+
+**Types.** A cell is a string, integer, float, boolean or local date (`2026-01-05`); TOML
+has no null, so none can be written. A column's type comes from the source's files when they
+exist, or from the model planned in run order, so a `DECIMAL(10, 2)` column reads `12.5` as a
+decimal. Otherwise it comes from the values: integer, float (integer with float is float),
+string, boolean or date. With a known schema each given row must list exactly its columns.
+A value that does not fit its type fails that case, naming the column. This means the same
+case can type a column differently in a checkout with data files and one without.
+
+**Comparison.** Expected cells are cast to the output column's type, then both sides are
+printed the same way, so `"12.50"` matches a `DECIMAL(10, 2)` of 12.5. Output columns and
+expected keys must be the same set. Rows match as a multiset unless `ordered = true`.
+
+**Load errors.** A test with no `model` or no `expect`, an unknown model, a `given` table
+the model does not read, or a cell that is not one of the types above fails every command
+that loads the project, naming the test.
+
+**Output.**
+
+```
+✓ unit  stg_orders_drops_cancelled  (stg_orders)
+✗ unit  other  (stg_orders)
+    expected, not produced: {order_id: 1, ...}
+    produced, not expected: {order_id: 1, ...}
+```
+
+A failure lists the expected rows not produced and the produced rows not expected (with
+`ordered = true`, the first differing row), or the error that stopped the case.
