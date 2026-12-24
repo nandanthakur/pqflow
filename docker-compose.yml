@@ -38,7 +38,9 @@ services:
     # The fork object_store's CI uses: upstream rejects the XML API PUT that
     # object_store sends (fsouza/fake-gcs-server#1164). -public-host must match
     # the Host header the tests send, or `/<bucket>/<object>` paths are 404.
-    image: tustvold/fake-gcs-server
+    # Built from the fork's support-xml-api branch, because its published image,
+    # which CI runs, is amd64 only.
+    build: https://github.com/tustvold/fake-gcs-server.git#46f2f7232d7250f960df496ca60da81326196038
     command: ["-scheme", "http", "-port", "4443", "-backend", "memory", "-public-host", "localhost:4443"]
     ports:
       - "4443:4443"

@@ -54,8 +54,9 @@ longer publishes public images, so `docker-compose.yml` uses a release that must
 in your Docker cache; CI (`.github/workflows/s3-tests.yml`) builds that same release from
 source instead. fake-gcs-server runs from the `tustvold/fake-gcs-server` fork, the one
 `object_store`'s own CI uses, because upstream doesn't accept the XML API uploads
-`object_store` sends. It and Azurite are public images, run by
-`.github/workflows/remote-tests.yml`.
+`object_store` sends. The fork's published image is amd64 only, so `docker-compose.yml`
+builds it from source for your machine, while CI (`.github/workflows/remote-tests.yml`) runs
+the published one. Azurite is a public image in both.
 
 The three object storages share one test body, `tests/common/remote.rs`, and
 `scripts/create-azurite-container.sh` makes Azurite's container. Substrait is the one optional
