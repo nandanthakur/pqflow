@@ -52,15 +52,21 @@ system looks for libraries or in `LD_LIBRARY_PATH`.
 
 Each script sets the emulator's local defaults for any variable you haven't set. MinIO no
 longer publishes public images, so `docker-compose.yml` uses a release that must already be
-in your Docker cache; CI (`.github/workflows/s3-tests.yml`) builds that same release from
+in your Docker cache; CI (`.github/workflows/storage-tests.yml`) builds that same release from
 source instead. fake-gcs-server runs from the `tustvold/fake-gcs-server` fork, the one
 `object_store`'s own CI uses, because upstream doesn't accept the XML API uploads
 `object_store` sends. It and Azurite are public images, run by
-`.github/workflows/remote-tests.yml`.
+the same workflow.
 
 The three object storages share one test body, `tests/common/remote.rs`, and
 `scripts/create-azurite-container.sh` makes Azurite's container. Substrait is the one optional
 feature CI doesn't build: run `cargo test --features substrait` after changing `src/compile.rs`.
+
+CI tests every pull request in `factory-checks` (no features), `database-tests` (the image's
+features with `cassandra`, `flight_sql` and `odbc`, then Oracle and DuckDB), `storage-tests` and
+`cluster-tests`. On `main`, `database-tests` and `storage-tests` run only when the dependencies
+change, and weekly, and a newer merge cancels the tests of the one before.
+
 [`examples/production/`](../examples/production/) is run by `tests/it/examples.rs`, so a change that
 breaks it fails `cargo test`.
 

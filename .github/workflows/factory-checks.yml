@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request, or a newer merge to main, cancels the run it replaces.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   checks:
     runs-on: ubuntu-latest
@@ -17,71 +22,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
-      - run: cargo clippy --all-targets --locked --features google-sheets -- -D warnings
-      - run: cargo test --locked --features google-sheets
-
-  # Apart from `checks`, so the two run at the same time.
-  cluster-feature:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets --locked --features cluster -- -D warnings
-      - run: cargo test --locked --features cluster
-
-  databases:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y sqlite3 unixodbc-dev libsqliteodbc
-      # Each feature alone, then all of them.
-      - run: |
-          for features in sqlite postgres mysql clickhouse mssql oracle flight_sql odbc mongodb cassandra postgres,mysql,clickhouse,mssql,oracle,flight_sql,odbc,mongodb,cassandra,sqlite; do
-            cargo clippy --all-targets --features "$features" --locked -- -D warnings
-          done
-      - run: cargo test --features postgres,mysql,clickhouse,mssql,flight_sql,odbc,mongodb,cassandra,sqlite --locked
-      - run: scripts/odbc-test.sh
-        env:
-          FEATURES: postgres,mysql,clickhouse,mssql,flight_sql,odbc,mongodb,cassandra,sqlite
-      - run: docker compose up -d --wait postgres mysql clickhouse mssql mongodb cassandra
-      - run: scripts/db-test.sh
-
-  # Apart from `databases`: the server's image is large, and the tests need Oracle's client.
-  oracle:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      # The steps of docs/deploying.md. Ubuntu has libaio under another name.
-      - run: |
-          sudo apt-get update && sudo apt-get install -y libaio1t64
-          sudo ln -sf libaio.so.1t64 /usr/lib/x86_64-linux-gnu/libaio.so.1
-          curl -fsSLo /tmp/client.zip https://download.oracle.com/otn_software/linux/instantclient/instantclient-basiclite-linuxx64.zip
-          sudo unzip -q /tmp/client.zip -d /opt/oracle
-          ls -d /opt/oracle/instantclient_* | sudo tee /etc/ld.so.conf.d/oracle.conf
-          sudo ldconfig
-      - run: docker compose up -d --wait oracle
-      - run: scripts/db-test.sh oracle
-
-  # Apart from `databases`: it compiles DuckDB from C++.
-  duckdb:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets --features duckdb --locked -- -D warnings
-      - run: "cargo test --features duckdb --locked --test it -- duckdb_sources:: db_source_load::"

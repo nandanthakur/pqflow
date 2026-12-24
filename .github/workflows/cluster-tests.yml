@@ -1,6 +1,7 @@
 name: cluster-tests
 
-# The Ballista tests (tests/it/cluster.rs): a scheduler and workers over a real MinIO server.
+# Everything that needs the `cluster` feature: clippy, the rules (tests/it/cluster_rules.rs) and
+# the Ballista tests (tests/it/cluster.rs), a scheduler and workers over a real MinIO server.
 # MinIO no longer publishes public container images, so this builds the same
 # release docker-compose.yml pins from its open-source code.
 
@@ -8,6 +9,11 @@ on:
   pull_request:
   push:
     branches: [main]
+
+# A new push to a pull request, or a newer merge to main, cancels the run it replaces.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 env:
   MINIO_RELEASE: RELEASE.2024-01-16T16-07-38Z
@@ -54,7 +60,14 @@ jobs:
             --aws-sigv4 "aws:amz:us-east-1:s3" http://localhost:9000/pqflow-test
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - run: cargo clippy --all-targets --locked --features cluster -- -D warnings
+      - run: "cargo test --locked --features cluster --test it -- cluster_rules::"
 
       - name: Restore Ballista build
         id: ballista-cache
