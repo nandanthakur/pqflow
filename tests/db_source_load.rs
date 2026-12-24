@@ -69,12 +69,96 @@ fn type_with_path_or_neither_fails_naming_the_source() {
 }
 
 #[test]
-fn other_types_fail_naming_the_source_and_sqlite() {
-    for t in ["postgres", "mysql", "nope"] {
-        let e = load_error(&format!(
-            "{{ type = \"{t}\", connection = \"a.db\", table = \"t\" }}"
-        ));
-        assert!(e.contains("source 'shop'") && e.contains("sqlite"), "{e}");
+fn other_types_fail_naming_the_source_and_the_types() {
+    let e = load_error("{ type = \"nope\", connection = \"a.db\", table = \"t\" }");
+    assert!(e.contains("source 'shop'"), "{e}");
+    for kind in ["postgres", "mysql", "sqlite"] {
+        assert!(e.contains(kind), "{e}");
+    }
+}
+
+const SERVERS: [(&str, &str); 2] = [
+    (
+        "postgres",
+        "postgres://bob:${db_load_pw:-hunter2}@db.invalid/shop",
+    ),
+    (
+        "mysql",
+        "mysql://bob:${db_load_pw:-hunter2}@db.invalid/shop",
+    ),
+];
+
+fn server(kind: &str, connection: &str) -> String {
+    format!("{{ type = \"{kind}\", connection = \"{connection}\", table = \"public.orders\" }}")
+}
+
+#[test]
+fn loads_server_sources_without_showing_the_connection() {
+    for (kind, connection) in SERVERS {
+        let p = project(&server(kind, connection));
+        let cfg = Config::load(p.path()).unwrap();
+        let source = &cfg.sources["shop"];
+        assert!(source.on_server() && source.path.is_empty());
+        assert!(!format!("{source:?}").contains("hunter2"));
+        let o = cli(&p, &["dag"]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert!(!text(&o).contains("hunter2"), "{}", text(&o));
+    }
+}
+
+#[test]
+fn a_bad_server_connection_fails_without_showing_it() {
+    for (kind, connection) in [
+        ("postgres", "mysql://bob:hunter2@h/d"),
+        ("postgres", "hunter2"),
+        ("mysql", "mysql://bob:hunter2@h"),
+        ("mysql", "mysql://bob:hunter2${oops@h/d"),
+        ("mysql", "mysql://bob:hunter2${o-o}@h/d"),
+    ] {
+        let e = load_error(&server(kind, connection));
+        assert!(e.contains("source 'shop'"), "{connection}: {e}");
+        assert!(!e.contains("hunter2"), "{connection}: {e}");
+    }
+    let e = load_error("\"postgres://bob:hunter2@h/d\"");
+    assert!(e.contains("source 'shop'") && e.contains("type ="), "{e}");
+    assert!(!e.contains("hunter2"), "{e}");
+}
+
+#[test]
+fn a_toml_error_on_a_connection_line_does_not_quote_it() {
+    let e = load_error("{ type = \"mysql\", connection = \"mysql://bob:hunter2@h/d\" table }");
+    assert!(e.contains("line 3") && !e.contains("hunter2"), "{e}");
+}
+
+#[test]
+fn a_password_in_the_file_gives_a_warning() {
+    let p = project(&server("mysql", "mysql://bob:hunter2@h/d"));
+    let out = text(&cli(&p, &["dag"]));
+    assert!(
+        out.contains("warning: source 'shop'") && !out.contains("hunter2"),
+        "{out}"
+    );
+    let p = project(&server("mysql", "mysql://bob:${db_load_pw:-}@h/d"));
+    let out = text(&cli(&p, &["dag"]));
+    assert!(!out.contains("warning"), "{out}");
+}
+
+#[cfg(not(any(feature = "postgres", feature = "mysql")))]
+#[test]
+fn a_server_source_without_the_feature_names_it() {
+    for (kind, connection) in SERVERS {
+        let p = project(&server(kind, connection));
+        for (command, succeeds) in [("run", false), ("catalog", true)] {
+            let o = cli(&p, &[command]);
+            assert_eq!(o.status.success(), succeeds, "{}", text(&o));
+            let out = text(&o);
+            assert!(out.contains("source 'shop'"), "{out}");
+            assert!(
+                out.contains(&format!("cargo build --features {kind}")),
+                "{out}"
+            );
+            assert!(!out.contains("hunter2"), "{out}");
+        }
     }
 }
 

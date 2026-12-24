@@ -80,3 +80,35 @@ services:
       - |
         apk add --no-cache bash curl openssl > /dev/null
         /scripts/create-azurite-container.sh azurite:10000 pqflow-test
+
+  # Databases for the source tests on localhost:5433 and localhost:3307 (not the
+  # usual ports, which a local server may use); run the tests with `scripts/db-test.sh`.
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: pqflow_test
+    ports:
+      - "5433:5432"
+    volumes:
+      - ./tests/fixtures/postgres.sql:/docker-entrypoint-initdb.d/fixtures.sql:ro
+    healthcheck:
+      # Over TCP: the server that loads the fixtures listens on a socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "pqflow_test"]
+      interval: 2s
+      retries: 60
+
+  mysql:
+    image: mysql:8.4
+    command: ["--character-set-server=utf8mb4"]
+    environment:
+      MYSQL_ROOT_PASSWORD: mysql
+      MYSQL_DATABASE: pqflow_test
+    ports:
+      - "3307:3306"
+    volumes:
+      - ./tests/fixtures/mysql.sql:/docker-entrypoint-initdb.d/fixtures.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 2s
+      retries: 60

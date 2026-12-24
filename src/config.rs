@@ -1,3 +1,4 @@
+use crate::database::{has_written_password, Connection};
 use crate::expand::expand;
 use anyhow::{bail, Context, Result};
 use datafusion::datasource::file_format::file_compression_type::FileCompressionType;
@@ -74,18 +75,85 @@ pub struct Source {
     /// CSV and JSON only: as written in `compression`. Unset, a single file's
     /// compression is guessed from its name (`Source::configured`).
     pub compression: Option<Compression>,
-    /// Set for a database source, whose `path` is then the local connection file.
+    /// Set for a database source, whose `path` is then the SQLite file, or empty
+    /// for a table on a server.
     pub database: Option<Database>,
 }
 
 /// The table a database source reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Database {
+    pub kind: DatabaseKind,
     /// An identifier, optionally prefixed with `schema.`.
     pub table: String,
+    /// Postgres and MySQL only.
+    pub server: Option<Connection>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatabaseKind {
+    Postgres,
+    Mysql,
+    Sqlite,
+}
+
+impl DatabaseKind {
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "postgres" => Self::Postgres,
+            "mysql" => Self::Mysql,
+            "sqlite" => Self::Sqlite,
+            _ => return None,
+        })
+    }
+
+    /// The `type` value, which is also the Cargo feature.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Postgres => "postgres",
+            Self::Mysql => "mysql",
+            Self::Sqlite => "sqlite",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Postgres => "Postgres",
+            Self::Mysql => "MySQL",
+            Self::Sqlite => "SQLite",
+        }
+    }
+
+    pub fn schemes(self) -> &'static [&'static str] {
+        match self {
+            Self::Postgres => &["postgres", "postgresql"],
+            Self::Mysql => &["mysql"],
+            Self::Sqlite => &[],
+        }
+    }
+
+    pub fn default_port(self) -> u16 {
+        match self {
+            Self::Mysql => 3306,
+            _ => 5432,
+        }
+    }
+
+    pub fn ssl_modes(self) -> &'static [&'static str] {
+        match self {
+            Self::Postgres => &["disable", "prefer", "require", "verify-ca", "verify-full"],
+            Self::Mysql => &["disabled", "preferred", "required"],
+            Self::Sqlite => &[],
+        }
+    }
 }
 
 impl Source {
+    /// Whether the source is a table on a database server, so it has no files.
+    pub fn on_server(&self) -> bool {
+        self.database.as_ref().is_some_and(|d| d.server.is_some())
+    }
+
     /// The compression the source is set to read: the `compression` key, else
     /// the guess from a single file's name. A folder is never guessed.
     pub fn configured(&self, single_file: bool) -> Compression {
@@ -482,18 +550,19 @@ fn parse_typed_source(
     table: &toml::Table,
 ) -> Result<Parsed, String> {
     match kind {
-        toml::Value::String(t) if t == "sqlite" => {
-            parse_database_source(name, table).map(Parsed::File)
-        }
         toml::Value::String(t) if t == "google_sheet" => {
             parse_sheet_source(name, table).map(Parsed::Sheet)
         }
-        toml::Value::String(t) => Err(format!(
-            "source '{name}': type \"{t}\" is not supported; the supported types are \"sqlite\" \
-             and \"google_sheet\""
-        )),
+        toml::Value::String(t) => match DatabaseKind::parse(t) {
+            Some(kind) => parse_database_source(name, kind, table).map(Parsed::File),
+            None => Err(format!(
+                "source '{name}': type \"{t}\" is not supported; the supported types are \
+                 \"postgres\", \"mysql\", \"sqlite\" and \"google_sheet\""
+            )),
+        },
         other => Err(format!(
-            "source '{name}': type must be a string (\"sqlite\" or \"google_sheet\"), got {}",
+            "source '{name}': type must be a string (\"postgres\", \"mysql\", \"sqlite\" or \
+             \"google_sheet\"), got {}",
             other.type_str()
         )),
     }
@@ -583,7 +652,9 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Parsed, String> {
     }
     if table.contains_key("connection") || table.contains_key("table") {
         return Err(err(
-            "connection and table need type = \"sqlite\"; a file source needs a path".into(),
+            "connection and table need a type (\"postgres\", \"mysql\" or \"sqlite\"); a file \
+             source needs a path"
+                .into(),
         ));
     }
     let path = match table.get("path") {
@@ -596,6 +667,17 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Parsed, String> {
         }
         None => return Err(err("a source table needs a path".into())),
     };
+    // Not quoted: a database URL usually holds a password.
+    if ["postgres://", "postgresql://", "mysql://"]
+        .iter()
+        .any(|s| path.starts_with(s))
+    {
+        return Err(err(
+            "a database URL is not a path; use { type = \"postgres\" or \"mysql\", \
+             connection = \"...\", table = \"...\" }"
+                .into(),
+        ));
+    }
     check_web(&path)?;
     let freshness = match table.get("freshness") {
         None => None,
@@ -702,9 +784,14 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Parsed, String> {
     }))
 }
 
-/// A table of a local SQLite file: `{ type = "sqlite", connection, table }`.
-fn parse_database_source(name: &str, table: &toml::Table) -> Result<Source, String> {
+/// A table of a database: `{ type = "postgres", connection, table }`.
+fn parse_database_source(
+    name: &str,
+    kind: DatabaseKind,
+    table: &toml::Table,
+) -> Result<Source, String> {
     let err = |msg: String| format!("source '{name}': {msg}");
+    let kind_name = kind.name();
     for key in [
         "path",
         "format",
@@ -715,7 +802,8 @@ fn parse_database_source(name: &str, table: &toml::Table) -> Result<Source, Stri
     ] {
         if table.contains_key(key) {
             return Err(err(format!(
-                "{key} does not apply to a sqlite source; it takes only type, connection and table"
+                "{key} does not apply to a {kind_name} source; it takes only type, connection and \
+                 table"
             )));
         }
     }
@@ -725,7 +813,7 @@ fn parse_database_source(name: &str, table: &toml::Table) -> Result<Source, Stri
             "{key} must be a string, got {}",
             other.type_str()
         ))),
-        None => Err(err(format!("a sqlite source needs a {key}"))),
+        None => Err(err(format!("a {kind_name} source needs a {key}"))),
     };
     let connection = text("connection")?;
     let table_name = text("table")?;
@@ -735,17 +823,28 @@ fn parse_database_source(name: &str, table: &toml::Table) -> Result<Source, Stri
              with a digit), optionally prefixed with one schema name and a dot"
         )));
     }
-    if connection.contains("://") {
-        return Err(err("connection must be a local file path, not a URL".into()));
-    }
+    let (path, server) = match kind {
+        DatabaseKind::Sqlite if connection.contains("://") => {
+            return Err(err("connection must be a local file path, not a URL".into()));
+        }
+        DatabaseKind::Sqlite => (connection, None),
+        _ => (
+            String::new(),
+            Some(Connection::parse(kind, &connection).map_err(err)?),
+        ),
+    };
     Ok(Source {
-        path: connection,
+        path,
         freshness: None,
         format: SourceFormat::Parquet,
         has_header: true,
         delimiter: b',',
         compression: None,
-        database: Some(Database { table: table_name }),
+        database: Some(Database {
+            kind,
+            table: table_name,
+            server,
+        }),
     })
 }
 
@@ -1069,7 +1168,8 @@ impl Config {
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
         let mut table: toml::Table =
-            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+            parse_toml(&text).with_context(|| format!("parsing {}", path.display()))?;
+        warn_written_passwords(&table);
         expand_table(&mut table, &lookup).with_context(|| format!("parsing {}", path.display()))?;
         // Through text, not `Value::try_into`, which would turn a TOML date in
         // `[vars]` into a string and hide the error `vars` reports for it.
@@ -1099,6 +1199,41 @@ impl Config {
     pub fn source_names(&self) -> BTreeSet<String> {
         self.sources.names()
     }
+}
+
+/// Parses pqflow.toml. The error leaves out the line it is about when that line
+/// may hold a database password.
+fn parse_toml(text: &str) -> Result<toml::Table> {
+    toml::from_str(text).map_err(|e: toml::de::Error| {
+        let at = e.span().map_or(0, |span| span.start.min(text.len()));
+        let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let line = text[start..].lines().next().unwrap_or_default();
+        if line.contains("://") {
+            let number = text[..start].lines().count() + 1;
+            return anyhow::anyhow!("line {number} is not valid TOML");
+        }
+        e.into()
+    })
+}
+
+fn warn_written_passwords(table: &toml::Table) {
+    let Some(toml::Value::Table(sources)) = table.get("sources") else {
+        return;
+    };
+    for (name, source) in sources {
+        let connection = source.get("connection").and_then(toml::Value::as_str);
+        if connection.is_some_and(has_written_password) {
+            eprintln!(
+                "warning: source '{name}': the connection has a password written in pqflow.toml; \
+                 put it in an environment variable and write ${{NAME}} instead"
+            );
+        }
+    }
+}
+
+/// Whether `expand` accepts every `${` in `text`, apart from unset variables.
+fn is_expandable(text: &str) -> bool {
+    expand("", text, |_| Ok(Some(String::new()))).is_ok()
 }
 
 /// Expands `value` if it is a string; `label` names it in errors.
@@ -1142,6 +1277,13 @@ fn expand_table(
                     }
                     if let Some(connection) = source.get_mut("connection") {
                         let label = format!("source '{name}' connection");
+                        // `expand` quotes the text around a malformed `${`, and that
+                        // text may be a password.
+                        if connection.as_str().is_some_and(|text| !is_expandable(text)) {
+                            bail!(
+                                "{label} has a ${{ that is not a ${{NAME}} or ${{NAME:-default}}"
+                            );
+                        }
                         expand_value(connection, &label, true, lookup)?;
                     }
                 }

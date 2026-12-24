@@ -281,7 +281,7 @@ async fn source_entry(
         origin: match &source.database {
             Some(database) => Origin::Database {
                 format: None,
-                kind: "sqlite",
+                kind: database.kind.name(),
                 table: database.table.clone(),
             },
             None => Origin::File {
@@ -423,6 +423,10 @@ async fn plan_lineage(
     for (name, loc) in locations {
         let Ok(loc) = loc else { continue };
         let registered = async {
+            if cfg.sources[*name].on_server() {
+                register_source(&ctx, name, &cfg.sources[*name], "", true).await?;
+                return Ok(());
+            }
             if !loc.exists(&ctx).await? {
                 return Ok(());
             }
@@ -511,6 +515,7 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
         .sources
         .iter()
         .map(|(name, source)| {
+            // A table on a server has an empty path, so nothing of its connection is here.
             let loc =
                 Location::parse(project, &source.path).with_context(|| format!("source '{name}'"));
             (name, loc)

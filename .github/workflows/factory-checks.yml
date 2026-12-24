@@ -20,7 +20,7 @@ jobs:
       - run: cargo clippy --all-targets --locked --features google-sheets -- -D warnings
       - run: cargo test --locked --features google-sheets
 
-  sqlite:
+  databases:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,5 +29,11 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y sqlite3
-      - run: cargo clippy --all-targets --features sqlite --locked -- -D warnings
-      - run: cargo test --features sqlite --locked
+      # Each feature alone, then all three.
+      - run: |
+          for features in sqlite postgres mysql postgres,mysql,sqlite; do
+            cargo clippy --all-targets --features "$features" --locked -- -D warnings
+          done
+      - run: cargo test --features postgres,mysql,sqlite --locked
+      - run: docker compose up -d --wait postgres mysql
+      - run: scripts/db-test.sh

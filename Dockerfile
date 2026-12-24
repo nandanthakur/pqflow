@@ -4,18 +4,19 @@
 # data_tests and pqflow.toml, run from /project. The default command is `pqflow run`; pass
 # another pqflow command to override it (`docker run IMAGE test`).
 #
-# The image is built with the `google-sheets` feature (Google Sheets sources).
+# The image is built with the `google-sheets`, `postgres`, `mysql` and `sqlite` features
+# (Google Sheets and database sources).
 # FEATURES is a comma-separated list of Cargo features; it replaces that default.
 #
 #   docker build -t pqflow .
 #   docker build --build-arg FEATURES=google-sheets,substrait -t pqflow .   # also compile --substrait
-#   docker build --build-arg FEATURES= -t pqflow .                          # neither
+#   docker build --build-arg FEATURES= -t pqflow .                          # none
 
 ARG RUST_VERSION=1
 ARG DEBIAN_RELEASE=bookworm
 
 FROM rust:${RUST_VERSION}-${DEBIAN_RELEASE} AS build
-ARG FEATURES="google-sheets"
+ARG FEATURES="google-sheets,postgres,mysql,sqlite"
 WORKDIR /src
 
 # Dependencies first, against stub sources, so DataFusion (most of the build time)
@@ -37,8 +38,9 @@ RUN touch src/main.rs src/lib.rs \
 FROM debian:${DEBIAN_RELEASE}-slim
 # ca-certificates: S3 over TLS uses the system roots. tini: pqflow doesn't
 # handle signals as PID 1, so tini forwards SIGTERM when a scheduler stops it.
+# libssl3: TLS to Postgres and MySQL (the build image has its headers).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates tini \
+    && apt-get install -y --no-install-recommends ca-certificates libssl3 tini \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --create-home pqflow
 

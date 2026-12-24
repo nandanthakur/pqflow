@@ -7,6 +7,7 @@ pub mod compile;
 pub mod config;
 pub mod dag;
 pub mod data_tests;
+pub mod database;
 pub mod expand;
 pub mod gen;
 #[cfg(feature = "google-sheets")]
