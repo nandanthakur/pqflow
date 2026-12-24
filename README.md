@@ -86,6 +86,10 @@ run order to maintain by hand.
 
 ## Documentation
 
+New to pqflow? The [wiki](https://github.com/nandanthakur/pqflow/wiki) has a [tutorial](https://github.com/nandanthakur/pqflow/wiki/Tutorial), a guide for
+[dbt users](https://github.com/nandanthakur/pqflow/wiki/Coming-from-dbt) and [how a run works](https://github.com/nandanthakur/pqflow/wiki/How-a-Run-Works). The guides
+below are the reference.
+
 | Guide | What's in it |
 |-------|--------------|
 | [Commands](docs/commands.md) | every command and flag |
