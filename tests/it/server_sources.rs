@@ -474,7 +474,8 @@ fn list(count: usize, item: impl Fn(usize) -> String) -> String {
 async fn sends_lists_of_thousands_of_keys_to_the_database() {
     let ids = list(5000, |i| i.to_string());
     let first = Date32Type::parse("2026-01-04").unwrap();
-    let days = list(5000, |i| {
+    // Oracle writes a date in 57 bytes, and a filter of 250,000 is not sent.
+    let days = list(3000, |i| {
         let day = Date32Array::from(vec![first + i as i32]);
         format!("'{}'", array_value_to_string(&day, 0).unwrap())
     });
