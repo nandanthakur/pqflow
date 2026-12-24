@@ -2,7 +2,7 @@
 //! into a Postgres table. The Parquet output stays the real one, so a failed
 //! publish loses nothing and is retried from it.
 
-use crate::config::{is_table_name, Config, Database, DatabaseKind};
+use crate::config::{is_table_name, Config, DatabaseAt, DatabaseKind};
 use crate::dag::{Dag, Model};
 use crate::database::{self, Connection};
 use crate::report::{duration, thousands};
@@ -149,16 +149,13 @@ pub(crate) fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
                 publish.table
             );
         }
-        for (name, source) in cfg.sources.iter() {
-            let Some(Database {
-                kind: DatabaseKind::Postgres,
-                table,
-                server: Some(connection),
-            }) = &source.database
+        for (name, database) in cfg.sources.databases() {
+            let (DatabaseKind::Postgres, DatabaseAt::Server(connection)) =
+                (database.kind, &database.at)
             else {
                 continue;
             };
-            if Target::of(connection, table) == target {
+            if Target::of(connection, &database.table) == target {
                 bail!(
                     "model '{}' publishes to the table {}, which is source '{name}'",
                     model.name,

@@ -12,7 +12,7 @@
 //! Reads one sheet of an Excel or OpenDocument workbook. A workbook can't be
 //! read in part, so it is loaded whole when its source is registered.
 
-use crate::config::Source;
+use crate::config::FileSource;
 use crate::location::list_meta;
 use crate::source_columns::combine;
 use calamine::{
@@ -44,7 +44,7 @@ const MILLIS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
 pub(crate) async fn register(
     ctx: &SessionContext,
     name: &str,
-    source: &Source,
+    source: &FileSource,
     url: &str,
     single_file: bool,
 ) -> Result<()> {

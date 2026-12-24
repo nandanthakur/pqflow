@@ -246,7 +246,7 @@ fn one_tab(id: &str, rows: Value) -> Fake {
 async fn ctx_for(project: &TempProject) -> SessionContext {
     let (cfg, _) = load_project(project.path()).unwrap();
     let ctx = SessionContext::new();
-    for name in cfg.sources.sheets.keys() {
+    for (name, _) in cfg.sources.sheets() {
         sheet_source::register(&ctx, &cfg, name).await.unwrap();
     }
     ctx

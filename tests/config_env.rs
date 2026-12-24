@@ -59,9 +59,15 @@ fn short_and_table_sources_expand() {
          events = { path = \"${cfg_env_src}/events.parquet\", freshness = \"24h\" }\n",
     );
     let cfg = load(&p, &[("cfg_env_src", "/data")]).unwrap();
-    assert_eq!(cfg.sources["orders"].path, "/data/orders.parquet");
-    assert_eq!(cfg.sources["events"].path, "/data/events.parquet");
-    assert!(cfg.sources["events"].freshness.is_some());
+    assert_eq!(
+        cfg.sources["orders"].path().unwrap(),
+        "/data/orders.parquet"
+    );
+    assert_eq!(
+        cfg.sources["events"].path().unwrap(),
+        "/data/events.parquet"
+    );
+    assert!(cfg.sources["events"].file().unwrap().freshness.is_some());
 }
 
 #[test]
@@ -85,8 +91,8 @@ fn special_characters_in_a_value_change_nothing_else() {
     let p = project(text);
     let cfg = load(&p, &[("cfg_env_odd", value)]).unwrap();
     assert_eq!(cfg.output_dir, value);
-    assert_eq!(cfg.sources["events"].path, value);
-    assert_eq!(cfg.sources["other"].path, "x.parquet");
+    assert_eq!(cfg.sources["events"].path().unwrap(), value);
+    assert_eq!(cfg.sources["other"].path().unwrap(), "x.parquet");
     assert_eq!(cfg.keep_snapshots, 2);
     assert_eq!(cfg.sources.len(), 2);
     assert!(cfg.tests.is_empty() && cfg.metrics.is_empty());

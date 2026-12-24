@@ -1,7 +1,7 @@
 //! Registering the config's sources as tables, whatever their kind or format.
 
 use crate::arrow_source;
-use crate::config::{Compression, Config, MemoryLimit, Source, SourceFormat};
+use crate::config::{Compression, Config, FileSource, MemoryLimit, SourceFormat};
 use crate::database;
 use crate::excel;
 use crate::location::{list_meta, register_object_stores, Location, Scheme};
@@ -35,24 +35,24 @@ fn limited_base_context(
     Ok(ctx)
 }
 
-/// Where each source's files are; a source on a database server has none.
+/// Where each source's files are. A table on a server and a sheet have none.
 pub(crate) fn source_locations<'a>(
     project: &Path,
     cfg: &'a Config,
 ) -> Result<Vec<(&'a String, Location)>> {
     cfg.sources
         .iter()
-        .filter(|(_, source)| !source.on_server())
-        .map(|(name, source)| {
-            let loc = Location::parse(project, &source.path)
-                .with_context(|| format!("source '{name}'"))?;
+        .filter_map(|(name, source)| Some((name, source.path()?)))
+        .map(|(name, path)| {
+            let loc = Location::parse(project, path).with_context(|| format!("source '{name}'"))?;
             Ok((name, loc))
         })
         .collect()
 }
 
 /// A SessionContext with object stores for every bucket in the config and
-/// all sources registered.
+/// every source registered but the sheets: `sheet_source` registers those when
+/// something reads them.
 pub(crate) async fn context(project: &Path, cfg: &Config) -> Result<SessionContext> {
     limited_context(project, cfg, None).await
 }
@@ -63,19 +63,14 @@ pub(crate) async fn limited_context(
     limit: Option<&MemoryLimit>,
 ) -> Result<SessionContext> {
     let ctx = limited_base_context(project, cfg, limit)?;
-    for (name, source) in cfg.sources.iter().filter(|(_, s)| s.on_server()) {
-        register_source(&ctx, name, source, "", true)
+    for (name, database) in cfg.sources.databases() {
+        database::register(&ctx, project, name, database)
             .await
             .with_context(|| format!("registering source '{name}'"))?;
     }
-    for (name, loc) in source_locations(project, cfg)? {
-        let source = &cfg.sources[name];
-        if source.database.is_some() {
-            register_source(&ctx, name, source, &loc.url(), true)
-                .await
-                .with_context(|| format!("registering source '{name}'"))?;
-            continue;
-        }
+    for (name, file) in cfg.sources.files() {
+        let loc =
+            Location::parse(project, &file.path).with_context(|| format!("source '{name}'"))?;
         if !loc
             .exists(&ctx)
             .await
@@ -87,7 +82,7 @@ pub(crate) async fn limited_context(
             bail!("source '{name}' not found at {loc} (try `pqflow gen-data` first)");
         }
         let single_file = loc.is_file(&ctx).await?;
-        register_source(&ctx, name, source, &loc.url(), single_file)
+        register_file(&ctx, name, file, &loc.url(), single_file)
             .await
             .with_context(|| {
                 if loc.is_web() {
@@ -100,14 +95,14 @@ pub(crate) async fn limited_context(
     Ok(ctx)
 }
 
-/// The compression `register_source` reads a source with. A single file, or a
+/// The compression `register_file` reads a source with. A single file, or a
 /// source with a `compression` key, is read as configured. A CSV or JSON
 /// folder without one is listed: its files must all be of one kind, else the
 /// source is ambiguous and this fails naming one file of each kind.
 pub(crate) async fn resolve_compression(
     ctx: &SessionContext,
     name: &str,
-    source: &Source,
+    source: &FileSource,
     url: &str,
     single_file: bool,
 ) -> datafusion::error::Result<Compression> {
@@ -153,21 +148,18 @@ pub(crate) async fn resolve_compression(
     }
 }
 
-/// Register a source with the reader for its format. A directory reads only
+/// Register a file source with the reader for its format. A directory reads only
 /// the files with the format's own extension (and its compression's, see
 /// `resolve_compression`); DataFusion applies that filter to a single file
 /// too, so one is registered with no extension filter and is read whatever it
 /// is called.
-pub(crate) async fn register_source(
+pub(crate) async fn register_file(
     ctx: &SessionContext,
     name: &str,
-    source: &Source,
+    source: &FileSource,
     url: &str,
     single_file: bool,
 ) -> datafusion::error::Result<()> {
-    if let Some(database) = &source.database {
-        return database::register(ctx, name, source, database, url).await;
-    }
     if source.format == SourceFormat::Excel {
         return excel::register(ctx, name, source, url, single_file).await;
     }

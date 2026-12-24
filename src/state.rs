@@ -3,7 +3,7 @@
 //! `output_dir`, or an object at the root of a remote one; modification time
 //! and size (and the ETag, for an object) are the change signals.
 
-use crate::config::{Compression, Config, Source, SourceFormat};
+use crate::config::{Compression, Config, FileSource, Source, SourceFormat};
 use crate::dag::{Dag, Model};
 use crate::files::{record, Snapshot};
 use crate::location::{Location, Scheme};
@@ -559,21 +559,20 @@ pub async fn measure(
     let Reads { sources, tables } = reads(dag, model);
     let mut inputs = Inputs::default();
     for name in sources {
-        // A sheet has no files to stamp and is never fetched just to measure it.
-        if cfg.sources.sheets.contains_key(name) {
-            inputs.remote = true;
-            continue;
-        }
         let source = cfg
             .sources
             .get(name)
             .with_context(|| format!("model '{}' reads unknown source '{name}'", model.name))?;
-        if source.database.is_some() {
-            // Changes inside a database can't be seen from the file's stamp.
-            inputs.remote = true;
-            continue;
-        }
-        let text = &source.path;
+        let file = match source {
+            Source::File(file) => file,
+            // A sheet has no files to stamp and is never fetched just to measure
+            // it. Changes inside a database can't be seen from its file's stamp.
+            Source::Sheet(_) | Source::Database(_) => {
+                inputs.remote = true;
+                continue;
+            }
+        };
+        let text = &file.path;
         let location =
             Location::parse(project, text).with_context(|| format!("source '{name}'"))?;
         // A web address can't be listed and its server may change the file
@@ -582,7 +581,7 @@ pub async fn measure(
             inputs.remote = true;
             continue;
         }
-        let Some(compression) = configured_compression(ctx, source, &location).await else {
+        let Some(compression) = configured_compression(ctx, file, &location).await else {
             inputs.remote = true;
             continue;
         };
@@ -590,11 +589,11 @@ pub async fn measure(
             Some(files) => {
                 let input = SourceInput {
                     path: text.clone(),
-                    format: source.format,
+                    format: file.format,
                     compression: Some(compression).filter(|c| *c != Compression::None),
-                    sheet: source.sheet.clone(),
-                    has_header: (!source.has_header).then_some(false),
-                    delimiter: Some(source.delimiter).filter(|d| *d != b','),
+                    sheet: file.sheet.clone(),
+                    has_header: (!file.has_header).then_some(false),
+                    delimiter: Some(file.delimiter).filter(|d| *d != b','),
                     files,
                 };
                 inputs.sources.insert(name.to_string(), input);
@@ -618,7 +617,7 @@ pub async fn measure(
 /// must never read as "uncompressed".
 async fn configured_compression(
     ctx: &SessionContext,
-    source: &Source,
+    source: &FileSource,
     location: &Location,
 ) -> Option<Compression> {
     if source.compression.is_some() || Compression::guess(&source.path) == Compression::None {

@@ -156,12 +156,11 @@ async fn inputs(
     let reads = reads(dag, model);
     for name in reads.sources {
         let label = format!("source '{name}'");
-        let size = match cfg.sources.get(name) {
-            None => Err("is a Google Sheet"),
-            Some(source) => match unreadable(source) {
-                Some(why) => Err(why),
-                None => size(ctx, &Location::parse(project, &source.path)?, &label).await?,
-            },
+        let size = match &cfg.sources[name] {
+            Source::Sheet(_) => Err("is a Google Sheet"),
+            Source::Database(_) => Err("is a database"),
+            Source::File(file) if file.format == SourceFormat::Excel => Err("is an Excel workbook"),
+            Source::File(file) => size(ctx, &Location::parse(project, &file.path)?, &label).await?,
         };
         inputs.push(Input { label, size });
     }
@@ -171,13 +170,6 @@ async fn inputs(
         inputs.push(Input { label, size });
     }
     Ok(inputs)
-}
-
-fn unreadable(source: &Source) -> Option<&'static str> {
-    if source.database.is_some() {
-        return Some("is a database");
-    }
-    (source.format == SourceFormat::Excel).then_some("is an Excel workbook")
 }
 
 /// Ballista's stock workers have an S3 client and no other.

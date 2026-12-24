@@ -49,12 +49,20 @@ fn plain_and_table_sources_load() {
          [sources.items]\npath = \"data/items.parquet\"\n",
     )
     .unwrap();
-    assert_eq!(cfg.sources["orders"].path, "data/orders.parquet");
-    assert_eq!(cfg.sources["orders"].freshness, None);
-    assert_eq!(cfg.sources["customers"].path, "data/customers.parquet");
-    let f = cfg.sources["customers"].freshness.as_ref().unwrap();
+    assert_eq!(cfg.sources["orders"].path().unwrap(), "data/orders.parquet");
+    assert_eq!(cfg.sources["orders"].file().unwrap().freshness, None);
+    assert_eq!(
+        cfg.sources["customers"].path().unwrap(),
+        "data/customers.parquet"
+    );
+    let f = cfg.sources["customers"]
+        .file()
+        .unwrap()
+        .freshness
+        .as_ref()
+        .unwrap();
     assert_eq!((f.limit, f.text.as_str()), (24 * HOUR, "24h"));
-    assert_eq!(cfg.sources["items"].freshness, None);
+    assert_eq!(cfg.sources["items"].file().unwrap().freshness, None);
 }
 
 #[test]

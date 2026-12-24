@@ -104,7 +104,7 @@ pub fn cases(cfg: &Config) -> Vec<Case> {
 pub fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
     for case in cases(cfg) {
         if let Check::Relationships { table, .. } = &case.check {
-            if dag.get(table).is_none() && !cfg.sources.has(table) {
+            if dag.get(table).is_none() && !cfg.sources.contains_key(table) {
                 bail!(
                     "relationships test on {}.{}: table '{table}' is neither a model nor a source",
                     case.table,
@@ -126,7 +126,7 @@ pub async fn run(project: &Path, cfg: &Config, dag: &Dag) -> Result<Vec<Outcome>
     if let Some(table) = cfg
         .tests
         .keys()
-        .find(|t| dag.get(t).is_none() && !cfg.sources.has(t))
+        .find(|t| dag.get(t).is_none() && !cfg.sources.contains_key(*t))
     {
         bail!("tests name '{table}', which is neither a model nor a source");
     }
@@ -262,17 +262,17 @@ pub async fn run_freshness(
 ) -> Result<Vec<FreshnessOutcome>> {
     let checked: Vec<_> = cfg
         .sources
-        .iter()
-        .filter_map(|(name, s)| Some((name, s, s.freshness.as_ref()?)))
+        .files()
+        .filter_map(|(name, f)| Some((name, f, f.freshness.as_ref()?)))
         .collect();
     if checked.is_empty() {
         return Ok(Vec::new());
     }
     let ctx = base_context(project, cfg)?;
     let mut outcomes = Vec::with_capacity(checked.len());
-    for (name, source, freshness) in checked {
+    for (name, file, freshness) in checked {
         let label = || format!("source '{name}'");
-        let loc = Location::parse(project, &source.path).with_context(label)?;
+        let loc = Location::parse(project, &file.path).with_context(label)?;
         let status = if !loc.exists(&ctx).await.with_context(label)? {
             FreshnessStatus::Missing(loc.to_string())
         } else {
