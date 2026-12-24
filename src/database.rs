@@ -1,7 +1,6 @@
 //! Database sources: one table each, only ever read. Each kind needs the Cargo
 //! feature of its name; a build without it still loads the project.
 
-mod connection;
 #[cfg(feature = "postgres")]
 mod publish;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -9,7 +8,7 @@ mod server;
 #[cfg(feature = "sqlite")]
 mod sqlite;
 
-pub use connection::{has_written_password, Connection};
+pub use crate::config::Connection;
 #[cfg(feature = "postgres")]
 pub(crate) use publish::publish;
 
@@ -19,6 +18,13 @@ use crate::config::{DatabaseAt, DatabaseKind};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::prelude::SessionContext;
 use std::path::Path;
+
+/// What a publish wrote.
+pub(crate) struct Written {
+    pub rows: u64,
+    /// The whole table was replaced, not only the changed rows updated.
+    pub replaced: bool,
+}
 
 /// Registers the table of a database source under `name`.
 pub(crate) async fn register(
@@ -59,9 +65,9 @@ pub(crate) async fn register(
 #[cfg(not(feature = "postgres"))]
 pub(crate) async fn publish(
     _model: &crate::dag::Model,
-    _publish: &crate::publish::Publish,
+    _publish: &crate::config::Publish,
     _all: datafusion::prelude::DataFrame,
     _changed: Option<datafusion::prelude::DataFrame>,
-) -> anyhow::Result<crate::publish::Written> {
+) -> anyhow::Result<Written> {
     anyhow::bail!("this build has no Postgres support")
 }

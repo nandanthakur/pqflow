@@ -2,11 +2,10 @@
 //! how its text is read, so a new setting of a type listed here needs nothing
 //! but its field in `ModelSettings`.
 
-use crate::config::{
-    ClusterRule, Materialized, ModelSettings, OnSchemaChange, RawLimit, RawRows, RawText,
+use super::{
+    ClusterRule, Materialized, ModelSettings, OnSchemaChange, Publish, RawLimit, RawRows, RawText,
     RefreshTier,
 };
-use crate::publish::Publish;
 use anyhow::{bail, Context, Result};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;

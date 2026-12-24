@@ -1,7 +1,14 @@
-//! Quoted names, literals and filters for the SQL and expressions pqflow builds.
+//! Quoted names, literals and filters for the SQL and expressions pqflow builds,
+//! and the `$key` placeholders in the SQL it reads.
 
+use anyhow::{bail, Result};
 use datafusion::common::ScalarValue;
 use datafusion::prelude::{ident, lit, Expr};
+use datafusion::sql::sqlparser::ast::{Expr as SqlExpr, Value as SqlValue, Visit, Visitor};
+use datafusion::sql::sqlparser::dialect::GenericDialect;
+use datafusion::sql::sqlparser::parser::Parser;
+use std::collections::BTreeSet;
+use std::ops::ControlFlow;
 
 pub(crate) fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
@@ -20,5 +27,71 @@ pub(crate) fn newer_than(column: &str, watermark: ScalarValue, inclusive: bool) 
         (true, _) => column.is_not_null(),
         (false, true) => column.gt_eq(lit(watermark)),
         (false, false) => column.gt(lit(watermark)),
+    }
+}
+
+/// Letters, digits and `_`, not starting with a digit.
+pub(crate) fn is_identifier(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+#[derive(Default)]
+struct Placeholders {
+    named: BTreeSet<String>,
+    positional: Option<String>,
+}
+
+impl Visitor for Placeholders {
+    type Break = ();
+
+    fn pre_visit_expr(&mut self, expr: &SqlExpr) -> ControlFlow<()> {
+        if let SqlExpr::Value(v) = expr {
+            if let SqlValue::Placeholder(text) = &v.value {
+                match text.strip_prefix('$') {
+                    Some(name) if is_identifier(name) => {
+                        self.named.insert(name.to_string());
+                    }
+                    Some(_) => self.positional = self.positional.take().or(Some(text.clone())),
+                    None => {}
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+/// The variables a SQL text uses, sorted. Found in the parsed SQL, so a `$`
+/// in a string or a comment is not one. A positional `$1` is an error.
+pub fn placeholders(sql: &str) -> Result<Vec<String>> {
+    let statements = Parser::parse_sql(&GenericDialect {}, sql)?;
+    let mut found = Placeholders::default();
+    let _ = statements.visit(&mut found);
+    if let Some(text) = found.positional {
+        bail!("positional placeholders are not supported: found {text}; use a named variable such as $name");
+    }
+    Ok(found.named.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_placeholders_in_the_ast_only() {
+        let sql = "SELECT '$no' AS a, $b FROM t -- $c\nWHERE x = $a LIMIT $n";
+        assert_eq!(placeholders(sql).unwrap(), ["a", "b", "n"]);
+    }
+
+    #[test]
+    fn rejects_positional_placeholders() {
+        let e = placeholders("SELECT $1").unwrap_err().to_string();
+        assert!(
+            e.contains("positional placeholders are not supported"),
+            "{e}"
+        );
     }
 }

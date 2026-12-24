@@ -1,23 +1,55 @@
 //! What a model's settings mean: the rules between them, and the values the rest
-//! of the code uses. `header` reads them from the model file.
+//! of the code uses.
 
-pub(crate) mod header;
-
-pub(crate) use header::header_lines;
-pub use header::{header_keys, parse_header};
+pub(crate) use crate::config::header_lines;
+pub use crate::config::{header_keys, parse_header};
 
 use crate::config::{
-    bad_memory_limit, ClusterRule, Config, Materialized, MemoryLimit, ModelSettings, RawLimit,
-    RawRows, RawText,
+    bad_memory_limit, ClusterRule, Config, Materialized, MemoryLimit, ModelSettings, Publish,
+    RawLimit, RawRows, RawText,
 };
-use crate::dag::SortKey;
-use crate::publish::Publish;
+use crate::sql::quote_ident;
 use anyhow::{bail, Context, Result};
 use datafusion::common::config::TableParquetOptions;
 use datafusion::common::parquet_config::{
     DFParquetCompression, DFParquetStatistics, DFParquetWriterVersion,
 };
+use datafusion::logical_expr::SortExpr;
+use datafusion::prelude::ident;
 use std::collections::BTreeMap;
+
+/// One `sort_by` entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortKey {
+    pub column: String,
+    pub descending: bool,
+}
+
+impl SortKey {
+    pub fn direction(&self) -> &'static str {
+        if self.descending {
+            "DESC"
+        } else {
+            "ASC"
+        }
+    }
+
+    /// `"col" ASC NULLS LAST` or `"col" DESC NULLS FIRST`: NULLs sort as the
+    /// largest value, as in DataFusion's `ORDER BY`.
+    pub fn sql_order(&self) -> String {
+        let nulls = if self.descending { "FIRST" } else { "LAST" };
+        format!(
+            "{} {} NULLS {nulls}",
+            quote_ident(&self.column),
+            self.direction()
+        )
+    }
+
+    /// The same order as a sort expression.
+    pub fn sort_expr(&self) -> SortExpr {
+        ident(&self.column).sort(!self.descending, self.descending)
+    }
+}
 
 /// How a model's output is built.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

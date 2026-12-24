@@ -1,7 +1,7 @@
 //! The connection of a Postgres or MySQL source: a URL, parsed by hand so that
 //! no error or debug output can show it.
 
-use crate::config::DatabaseKind;
+use super::DatabaseKind;
 use std::fmt;
 
 /// Never printed: `Debug` hides every field.
