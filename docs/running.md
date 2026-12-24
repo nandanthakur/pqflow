@@ -1,0 +1,235 @@
+# Running models
+
+What `pqflow run` builds, in what order, with how much memory, and what it reports.
+
+- [Run part of the graph](#run-part-of-the-graph)
+- [Skipping up-to-date models](#skipping-up-to-date-models)
+- [Parallel runs](#parallel-runs)
+- [Memory limits](#memory-limits)
+- [Large models on a cluster](#large-models-on-a-cluster)
+- [Watch mode](#watch-mode)
+- [Run stats and query plans](#run-stats-and-query-plans)
+- [Results file](#results-file)
+
+## Run part of the graph
+`--select` (`-s`) takes one selector:
+
+| Selector  | Runs |
+|-----------|------|
+| `model`   | just that model |
+| `model+`  | the model and everything downstream of it |
+| `+model`  | the model and everything upstream of it |
+| `+model+` | both |
+
+Models outside the selection aren't rebuilt; their last outputs are read instead. If one
+of them hasn't been built yet, pqflow stops before running anything and suggests `+model`.
+
+## Skipping up-to-date models
+After a run, pqflow writes `.pqflow-state.toml` into `output_dir`. The next `pqflow run`
+skips a model (printing `- name  up to date`) when all of this still holds:
+
+- its SQL and settings (`partition_by`, `materialized` with `updated_at`, `lookback`,
+  `refresh`, `target_rows_per_file`) are the same;
+- every source it reads has the same path in `pqflow.toml` and the same files, each
+  with the same modification time and size (a remote source's objects are listed, and their
+  ETags are compared too);
+- the outputs of the models it reads have the same files, modification times and sizes,
+  and none of them was rebuilt in this run (a `refresh` model that rewrote no partition
+  does not count as rebuilt);
+- its own output still exists.
+
+A view is never skipped: it is planned on every run, and the models that read it are
+skipped or rebuilt by what is under it. A `refresh` model is never skipped either: its
+partitions come due as time passes. A model downstream of a `refresh` model is skipped
+when its inputs are unchanged, and rebuilt when a partition of that model changed. The file also keeps, for each `refresh` model, when
+each of its partitions was last refreshed (a `refreshed` table of date to unix seconds).
+A model that fails loses its entry, so it runs again next time. `--select` only considers
+the selected models and leaves the other entries in the file as they are.
+
+Upgrading to a pqflow that adds a setting to the fingerprint (as `refresh` did) rebuilds
+each model once, because its stored fingerprint no longer matches.
+
+`pqflow run --full` ignores the state: every selected model is rebuilt and the file is
+replaced with this run's entries. If the state file can't be parsed (or comes from another
+version), `pqflow run` stops before building anything; `--full` rebuilds everything and fixes
+it. So does deleting the file of a local `output_dir`.
+
+Good to know:
+
+- A remote `output_dir` (`s3://`, `gs://`, `az://`) keeps the state in the object
+  `<output_dir>/.pqflow-state.toml`, loaded at the start of a run and saved after each
+  stage. Before a stage builds, the entries of its models are dropped and saved, so a run
+  that dies mid-build rebuilds them next time. The save is a conditional put: if the object
+  changed since this run read it, the run fails with `two runs overlapped` and the other
+  run's state stays. A store that rejects conditional puts (S3 needs `AWS_CONDITIONAL_PUT=etag`)
+  gets a plain put and one warning per run; overlaps then go unnoticed. So does a Google
+  Cloud Storage server that sends no object generation (the conditional update needs it; pqflow
+  asks for it with a head request after a put, and treats an object with another ETag than
+  the one just written as an overlap). `--full` still reads
+  the object's version first, so it replaces only the state it started from.
+- A source that can't be listed (a failed request) is never skipped: the model is built, and
+  the build reports what is wrong. A new, changed or deleted object under a remote source
+  rebuilds its readers.
+- Only modification time and size are compared, not contents. A file whose timestamp is
+  put back to an older value with the same size (`cp -p`, `rsync -t`) is not noticed; use
+  `--full` after that.
+- `--full` is separate from `--full-refresh`, which only restarts incremental models.
+
+## Parallel runs
+Models that don't depend on each other run at the same time, up to `--jobs` (`-j`,
+default one per CPU). Their lines can print in any order. If a model fails, the models
+already running finish, nothing new starts, and you get the first error. Use `-j 1` to
+run one model at a time. To cap their memory, see [Memory limits](#memory-limits).
+
+## Memory limits
+`memory_limit = "2GB"` at the top of `pqflow.toml` caps the memory `pqflow run` gives
+DataFusion's operators. A model can set its own with `memory_limit` in `[models.<name>]`
+or a `-- pqflow: memory_limit="512MB"` header (not both; not on a view). A limit is a whole
+number above zero and `MB` or `GB` (1024-based), such as `"512MB"` or `"2 GB"`.
+
+- Sorts and aggregates that outgrow the limit spill to the OS temp directory and
+  finish. Operators that can't spill, such as the build side of a hash join, fail when
+  they reach the limit.
+- Each operator uses one partition per 256 MB of the limit, up to the number of CPUs: one
+  below `512MB`, which is slower, and all eight on an 8-core machine from `2GB`. Models that
+  a stage runs at once divide the run-wide limit first, so three of them under `"2GB"` get
+  two partitions each. Fewer `--jobs` or a limit of its own gives a heavy model more.
+- A model that fails on its limit stops the run with
+  `model '<name>' exceeded its memory_limit of <limit>` (or `the memory_limit of` for the
+  run-wide limit) and keeps its previous output.
+- The rows that `lookback`, `refresh`, `target_rows_per_file` and `unique_key` models hold
+  between steps go to the OS temp directory too. Without a limit they stay in memory.
+- The limit covers the memory DataFusion's operators and the Parquet writer track. It
+  doesn't cover remote uploads or the process as a whole, which can use two to four times a
+  small limit while operators spill, so check a job's real peak before sizing its container.
+  A limit of a few MB is too small for the Parquet writer.
+- Models without their own limit run in parallel (`--jobs`) and share the run-wide limit.
+- A model with its own limit gets a separate pool, so the total can exceed the run-wide
+  limit while it runs next to other models.
+- Only `run` (and `run --watch`) applies the limit; `query`, `test`, `metric`, `catalog`,
+  `compile` and `compact` don't.
+
+## Large models on a cluster
+A model that reads more than one machine can handle can run its SELECT on a
+[Ballista](https://datafusion.apache.org/ballista/) cluster, DataFusion's distributed engine:
+
+```toml
+[cluster]
+scheduler = "${PQFLOW_SCHEDULER}"   # df://host:50050
+min_input = "10GB"                  # the default
+
+[models.daily_revenue]
+cluster = "always"                  # or "never"; also a `-- pqflow:` header
+```
+
+It needs a pqflow built with `--features cluster` (the release image isn't) and a Ballista
+56 scheduler and workers, which you run ([Kubernetes example](../deploy/kubernetes/ballista.yaml)).
+
+**Which models run there.** Those whose input files add up to `min_input` or more, counted
+through views. Everything the model reads must be on `s3://`: a local file, `gs://`, `az://`,
+`https://`, a database, a Google Sheet or an Excel workbook keeps it on this machine.
+`cluster = "always"` skips the size check and fails when workers can't read an input;
+`"never"` keeps the model here. A view has no setting: it is computed where the model reading
+it runs. `run` ends a cluster model's line with `(cluster)`, and `run --explain` says which
+rule decided. `query`, `test`, `metric` and `compile` always work on this machine.
+
+**Workers only compute.** pqflow receives the model's rows, then sorts, writes and swaps the
+output itself, so a worker that dies can't leave files or duplicates behind. The scheduler
+plans lost work again; if the query still fails, pqflow runs the model once more, then fails
+the run and keeps the previous output. A scheduler that can't be reached fails the run and
+names the address: pqflow never falls back to this machine.
+
+Before you set one up:
+
+- **Every result row passes through the pqflow machine.** A cluster helps models that read a
+  lot and return little, such as aggregates. It doesn't help one that copies most of its input.
+  `lookback`, `refresh` and `unique_key` models fetch the rows of their window, then compare here.
+- **Small models are often slower there** than on one machine, which is why `min_input` is high.
+- **One model uses at most 16 tasks at a time**, so more than 16 worker vCPUs only help
+  models that run together.
+- **The scheduler has no login or encryption.** Whoever reaches its port can run queries with the
+  workers' permissions. Keep it on a private network.
+- **Scheduler and workers read S3 with their own identity**, set through `AWS_*` or their
+  cloud role. pqflow never sends its credentials. Give them read access to the sources and to
+  `output_dir`, and nothing else.
+- **pqflow connects to the workers too**, to fetch results, so it must run in their network.
+- `memory_limit` covers only what pqflow does here. Workers have their own `--memory-pool-size`.
+
+To try it on this machine, `docker compose --profile cluster up -d` starts MinIO, a scheduler on
+`df://localhost:50050` and two workers. Without Docker, `cargo install --locked
+ballista-scheduler@56.0.0 ballista-executor@56.0.0` installs both programs.
+
+## Watch mode
+`pqflow run --watch` builds everything once, then checks once a second for changes:
+
+| You change | pqflow reruns |
+|------------|---------------|
+| a model, or add a new one | that model and everything downstream |
+| a local source file | the models that read it, and everything downstream |
+| `pqflow.toml`, or delete a model | everything |
+
+Watch mode never skips a model, but it records what it builds in `.pqflow-state.toml`,
+so a later `pqflow run` can skip them.
+
+Each rebuild takes the [run lock](outputs.md#output-safety) and releases it afterwards, so an idle
+watch holds none. If another command holds it, the rebuild fails with the lock error and
+the same changes run again at the next poll.
+
+A failing run prints its error and keeps watching, so you can fix the SQL and save
+again. Remote sources and Google Sheets aren't watched. `--watch` works with `--jobs`, but not with
+`--select`, `--full`, `--full-refresh`, `--explain` or `--analyze`.
+
+## Run stats and query plans
+Each model line shows the rows this run wrote (`+146 of 1,146 rows` for an incremental
+append), its size on disk across every file, and the time spent planning and writing.
+`--explain` prints DataFusion's physical plan for each selected model before it runs.
+
+`--analyze` prints, after each built model's run line, the plan that wrote it, with
+DataFusion's metrics per operator (output rows, elapsed compute, spill, `bytes_scanned`,
+`row_groups_pruned_statistics`, page pruning). Each block starts with
+`── analyze: <model> · <label> ──`. The label is `write` for a single write,
+`pass k of N` for a `target_rows_per_file` write, `partition <column>=<day>` for each
+partition a `lookback` or `refresh` run replaces, and `select` for the SELECT those models
+run first (and `target_rows_per_file` runs to number its rows); a partition that was kept
+prints nothing. The SELECT runs once, and the plan shown is the one that wrote the output, so
+a run with `--analyze` writes the same files as one without. Views and models skipped as up
+to date print no block, and a failed model prints none. It can't be combined with `--watch`.
+
+## Results file
+`pqflow run --results <file>` and `pqflow test --results <file>` also write one JSON document
+for the command, for a scheduler or a dashboard to read. The path must be local (a value
+with `://` is refused) and its directory must exist; `--results` can't be combined with
+`--watch`. The file is written to `<file>.tmp` and renamed into place, so a reader never sees
+half a document, and it is written when the command fails too. Printed output and exit codes
+don't change. A pqflow.toml that doesn't load, or bad `--vars`, writes no file. If the file
+can't be written the command exits non-zero, with the command's own error first when it
+failed.
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `version` | integer | Always `1` |
+| `command` | string | `run` or `test` |
+| `started_at` | string | UTC start, `YYYY-MM-DDTHH:MM:SSZ`, taken before the config loads |
+| `elapsed_ms` | integer | Milliseconds from then to the end of the command |
+| `success` | boolean | Whether the command exited 0 |
+| `error` | string or null | The error text when it failed |
+| `models` | array | `run` only: one entry per selected model, in run order |
+| `tests` | array | `test` only: unit tests, then freshness checks, column checks and SQL tests |
+
+A `models` entry has `name`, `status`, `rows`, `bytes`, `elapsed_ms` and `error`. `status` is
+`built`, `skipped` (up to date), `failed` or `not_run` (never started, because an earlier
+model failed or the run stopped first). `rows` (the rows the output holds after the run, so an incremental append counts old rows
+too) and `bytes` are set for a built table only (a view is `built` with both null),
+`elapsed_ms` for a built model and for a failed one that was being built, `error` for a
+failed one. A model that built but couldn't be [published](outputs.md#publishing-to-postgres) is `failed`
+with all of them set, or without `rows` and `bytes` if it was up to date. Two models in one stage can both fail with `-j 2`.
+A selection that matches nothing writes `models: []`.
+
+A `tests` entry has `kind` (`unit`, `freshness`, `column` or `sql`), `name`, `status` (`passed` or
+`failed`), `failing_rows` and `error`. The name is the unit test's name, the source's name,
+`<table>.<column> <check>` for a column check, or the file name without `.sql` for a SQL test.
+`failing_rows` is set for column checks and SQL tests that ran; `error` holds a failed unit
+test's detail, a failed freshness check's detail (`missing at <path>`) or why a SQL test
+couldn't run. When the source of a freshness check is missing, the column checks
+can't run, so the file ends after the freshness entries and `error` says why. A warn-severity
+check that finds rows is recorded as `failed`; it doesn't make the command fail.

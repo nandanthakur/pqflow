@@ -1,0 +1,318 @@
+# Sources and storage
+
+What a model can read, and where files can live.
+
+- [Sources and formats](#sources-and-formats)
+  - [Files whose columns differ](#files-whose-columns-differ)
+  - [Excel workbooks](#excel-workbooks)
+  - [Databases](#databases)
+  - [Compressed CSV and JSON](#compressed-csv-and-json)
+- [Google Sheets](#google-sheets)
+- [Object storage](#object-storage)
+
+## Sources and formats
+A source can be Parquet, CSV, JSON (one object per line), Arrow (the IPC file format) or an
+[Excel workbook](#excel-workbooks). When
+`format` is absent it comes from the last part of the path, ignoring case and a trailing `/`:
+`.csv` is CSV; `.json`, `.ndjson` and `.jsonl` are JSON; `.arrow` and `.ipc` are Arrow;
+`.xlsx`, `.xls`, `.xlsb` and `.ods` are Excel;
+anything else, including no extension, is Parquet. An explicit `format` always wins:
+
+```toml
+[sources]
+orders = "data/orders.csv"
+events = { path = "data/events.dat", format = "csv", delimiter = ";", has_header = false }
+```
+
+CSV takes two options: `has_header` (default `true`) and `delimiter` (default `,`, one ASCII
+character). `has_header` also applies to Excel; setting either on any other source fails when the
+project loads. Column names and types are inferred from the data.
+
+### Files whose columns differ
+The files of one source folder may add, drop, reorder and widen columns, in every format:
+
+- **Columns are matched by name.** The source has every column of every file: the first file's
+  columns, then each new one as it first appears. Files are taken in path order, whatever order
+  the file system lists them in. A file that lacks a column reads `NULL` there.
+- **Whole numbers widen.** Two integer types become the narrowest integer that holds both, an
+  integer and a floating-point number become `DOUBLE`, and an integer and a `DECIMAL` become a
+  `DECIMAL` that holds both exactly.
+- **A column with no values** in a CSV or JSON file takes the other files' type.
+- **Any other type difference fails**, for example text in one file and a number in another. The
+  error names the source, the column, and a file (as a full path or URL) for each type.
+
+A CSV header that repeats a column name fails, naming the file, and a zero-byte file is ignored.
+CSV with `has_header = false` is **positional**: files must have the same number of columns, and
+one with a different count fails, naming it.
+
+CSV and Arrow folders whose files differ are read file by file, without projection or filter
+pushdown; Parquet and JSON keep theirs. Types come from the first 1,000 rows of each file. For a
+remote JSON folder that means every file is downloaded once to find its columns.
+
+A project with an Arrow source on `az://` doesn't split large files between threads, in any
+format: Azure refuses the request that reading part of an Arrow file needs. Separate files are
+still read in parallel.
+
+A directory source reads only the files that end in the format's extension: `.parquet`,
+`.csv`, `.json` or `.arrow` (any of the four for Excel). A single file is read whatever it is called. Local and remote
+sources work the same way. Freshness, `pqflow catalog` (which shows each source's `format`),
+watch mode and the output guard treat every format like Parquet. Changing a source's `format`,
+`has_header`, `delimiter` or `sheet` rebuilds the models that read it. Outputs are always Parquet.
+
+**Web sources.** A source can be one file at an `https://` address, in any format:
+
+```toml
+[sources]
+orders = "https://data.example.com/exports/orders.parquet"
+rates = { path = "https://data.example.com/rates", format = "csv", freshness = "24h" }
+```
+
+Each web source is **one file**: no folders, no query string or fragment, and no user name or
+password in the URL (all refused when the project loads, naming the source; a URL with
+credentials is never printed). `http://` is accepted only for `localhost` and `127.0.0.1`.
+Web sources are read-only (`output_dir` can't be a web address), and pqflow sends no
+credentials or headers. The server must answer `HEAD` and ranged `GET` requests (`Range`
+with a `206` response). A model that reads a web source is **never skipped**, because there
+is no listing to compare. `freshness` uses the server's `Last-Modified` header; a server
+that sends none fails the check with `server gave no date`. `pqflow test --unit` never
+contacts a web source: its column types come from the TOML values, as for a source with no
+files. `pqflow catalog` and `pqflow query` read it over the network. Excel files aren't
+supported yet.
+
+### Excel workbooks
+A source can be one sheet of an Excel (`.xlsx`, `.xls`, `.xlsb`) or OpenDocument (`.ods`)
+workbook, local, in object storage or at an `https://` address:
+
+```toml
+[sources]
+budget = { path = "data/budget.xlsx", sheet = "2026" }
+targets = { path = "data/targets", format = "excel", sheet = "Plan" }  # a folder
+```
+
+- `sheet` defaults to the first sheet; an unknown one fails and lists the sheets there are.
+- **The header** is the first row with a value, wherever it is on the sheet. Names are kept as
+  written (quote `"Unit Price"` in SQL). A repeated name, or values under an empty header cell,
+  fail. With `has_header = false` the columns are `column_1`, `column_2` and so on. Rows without
+  any value are skipped.
+- **Types come from the cells:** only whole numbers are `BIGINT`, whole and decimal numbers
+  `DOUBLE`, `TRUE` / `FALSE` `BOOLEAN`, days `DATE`, and days with a time `TIMESTAMP` in
+  milliseconds. Any other mix is text, as are a time without a day (`08:30:00`), a duration and a
+  column without values. An empty cell is `NULL`.
+- A formula gives the value the workbook was saved with. An error such as `#REF!` anywhere on the
+  sheet fails, naming the sheet and cell.
+- **A folder** reads that sheet from every workbook in it and
+  [matches columns by name](#files-whose-columns-differ).
+- A workbook is loaded into memory whole each time a command reads the sources, so this suits files
+  up to about 100 MB. One over 500 MB is refused: export the sheet as CSV.
+
+### Databases
+A source can be one table or view of a Postgres, MySQL or SQLite database:
+
+```toml
+[sources]
+orders = { type = "postgres", connection = "${ORDERS_DB_URL}", table = "public.orders" }
+stock = { type = "mysql", connection = "${STOCK_DB_URL}", table = "stock" }
+stores = { type = "sqlite", connection = "data/stores.db", table = "stores" }
+```
+
+Each type is a Cargo feature, off by default and on in the release image:
+`cargo build --features postgres,mysql,sqlite`. Without it, `run`, `query`, `compile` and `metric`
+fail on a project with such a source, naming the source and the feature; `dag`, `test --unit`
+with `given` rows and `catalog` still work.
+
+What all three share:
+
+- **pqflow only reads.** It never writes to, creates or alters anything in a source database.
+- `table` is a name made of letters, digits and `_`, optionally `schema.table`. For anything
+  else, or to pick columns or rows, read a view. `type` can't be combined with `path`, `format`,
+  `compression`, `has_header`, `delimiter` or `freshness`.
+- A database has no modification time, so a model that reads one, directly or through a view, is
+  rebuilt on every `run` and never skipped. `--watch` doesn't watch it.
+- Every command that reads data connects to **every** database source, also for models left out
+  by `--select`. Two sources of one database are read separately, not in one transaction.
+- The connection never appears in output, errors, plans, the catalog or the state file. The
+  catalog shows the `type` and `table`.
+
+#### Postgres and MySQL
+`connection` is `postgres://user:password@host:5432/database` or
+`mysql://user:password@host:3306/database`; the port is optional. Keep it in an environment
+variable: a password written in `pqflow.toml` gives a warning. Percent-encode special characters
+in the user and password (`@` is `%40`, `/` is `%2F`, `%` is `%25`). Use a login that may only
+`SELECT`.
+
+**TLS is on, and the server's certificate is checked**, unless the URL says otherwise with
+`?sslmode=`:
+
+| | Postgres | MySQL |
+|---|---|---|
+| check the certificate and host name (default) | `verify-full` | `required` |
+| check the certificate only | `verify-ca` | |
+| encrypt without checking | `require` | `preferred` |
+| encrypt if the server can | `prefer` | |
+| no TLS | `disable` | `disabled` |
+
+For a private certificate authority add `&sslrootcert=/path/to/ca.pem`.
+
+- `table` without a schema is in `public` for Postgres and in the URL's database for MySQL.
+  Postgres names are matched exactly, so `Orders` is not `orders`.
+- **Types.** Whole numbers, floats, booleans, dates, binary and `numeric(p, s)` / `decimal(p, s)`
+  keep their type. Timestamps have microseconds; a Postgres `timestamptz` and a MySQL `timestamp`
+  are read in UTC. A Postgres `numeric` without a precision is `DECIMAL(38, 20)`: more decimals
+  are rounded, and a value with more than 18 digits before the point fails. MySQL's `boolean` is a
+  `tinyint`, so it is read as 0 and 1. Everything else (`uuid`, `json`, enums, arrays, `time`,
+  `interval`) is read as the text the database prints. A MySQL `geometry` column fails the source,
+  naming the column.
+- A Postgres `infinity` date or a `NaN` numeric fails the model. MySQL's zero date is NULL.
+- **Filters.** Only the columns a model uses are selected. Comparisons, `BETWEEN` and `IN` between
+  a column and a constant run in the database for whole numbers, dates, booleans and timestamps
+  without a time zone, and `=` and `IN` for text. DataFusion checks every row again, so a
+  case-insensitive MySQL collation doesn't change a result. Other filters run in pqflow, which
+  then reads the whole table; a view in the database avoids that.
+
+#### SQLite
+- `connection` is a local path (`${NAME}` and `${NAME:-default}` expand; a relative path is
+  relative to the project; a URL is an error).
+- The file is only read: it must exist (pqflow never creates it), and pqflow doesn't switch it to
+  WAL mode. A database that is already in WAL mode may still get `-wal` and `-shm` files while read.
+- Types come from the declared column types (SQLite's affinity rules), not from the data: a
+  type containing `INT` is `Int64`; `CHAR`, `CLOB` or `TEXT` is text; `BLOB` is binary; `REAL`,
+  `FLOA` or `DOUB` is `Float64`; `DATE` or `TIME` is text; `BOOL` is `Int64`; anything else
+  (`DECIMAL`, `NUMERIC`) is `Float64`. Cast in the model to get other types
+  (`CAST(amount AS DECIMAL(10, 2))`, `CAST(placed AS TIMESTAMP)`). A column with no declared
+  type fails the run, naming the source and the column. An empty table works, and a NULL in the
+  first row is read as NULL. A value that doesn't fit its declared type (text in an `INTEGER`
+  column) fails the model and keeps its previous output; so does a `DATE` or `TIMESTAMP` column
+  that holds integers (Unix times), with a message like `Invalid column type Integer at index: 1,
+  name: placed`. Errors found while reading rows come from the SQLite library, so they name the
+  column and the model but not the source.
+- Filters run in pqflow, not in SQLite: only the columns a model uses are selected, and every
+  `WHERE` is evaluated by DataFusion, because SQLite's casts, date handling and case-insensitive
+  `LIKE` would return other rows. A filter therefore reads the whole table.
+- A SQLite file inside `output_dir`, or inside a model's output, fails the run before anything is written.
+
+### Compressed CSV and JSON
+CSV and JSON sources can be gzip, bzip2, xz or zstd files, local or remote. A single file's
+compression comes from the last part of its name, ignoring case (`.gz`, `.bz2`, `.xz`,
+`.zst`), and its format from the part before it: `orders.csv.gz` is gzip CSV and
+`events.ndjson.zst` is zstd JSON. The `compression` key (`none`, `gzip`, `bzip2`, `xz` or
+`zstd`) overrides the name:
+
+```toml
+[sources]
+orders = "data/orders.csv.gz"
+legacy = { path = "data/orders.dat", format = "csv", compression = "gzip" }
+```
+
+A compressed name whose remaining part names no format, such as a bare `orders.gz` or
+`orders.dat` with `compression = "gzip"`, fails at load until you set `format`.
+`compression` on a Parquet or Arrow source (including `x.parquet.gz`) fails at load. This
+`compression` is how a source is read; it is not the Parquet write option of the same name.
+
+A folder's compression is never guessed from its name. It reads the files ending in `.csv` or
+`.json` plus the compression's extension (`.csv.gz`, `.json.zst`, ...), case-sensitively, and
+all of them must be of one kind. A folder that holds several kinds (`orders.csv` and
+`orders.csv.gz`) fails when it is read, naming a file of each kind; set `compression` to read
+one kind and ignore the rest. Folder matching still covers `.json` only, not `.ndjson` or
+`.jsonl`. `has_header`, `delimiter` and the by-name column matching work on compressed CSV.
+Freshness reads the newest file under the path. `pqflow catalog` shows each source's
+`compression`. Changing a source's `compression` rebuilds the models that read it.
+
+## Google Sheets
+A source can be one tab of a Google Sheet, read through the Sheets API with a service account.
+It is read-only, and needs a build with the `google-sheets` Cargo feature (the release image has
+it; with `cargo`, build with `--features google-sheets`):
+
+```toml
+[sources]
+budget = { type = "google_sheet", url = "https://docs.google.com/spreadsheets/d/<id>/edit#gid=0", sheet = "2026" }
+```
+
+`type` and `url` are required. `url` must be `https://docs.google.com/spreadsheets/d/<id>/...`;
+`${NAME}` works in it like in a path. pqflow reads only the spreadsheet id and the `gid` from
+it (`#gid=N` or `?gid=N`) and never requests the URL itself. The tab is `sheet` (a tab title),
+else the URL's `gid`, else the first tab; an unknown title or `gid` fails and lists the tabs
+there are. `path`, `format`, `has_header`, `delimiter` and `freshness` are load errors: a sheet
+has no file age to check.
+
+**Set up a service account:**
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), create a project (or pick
+   one) and enable the **Google Sheets API** for it.
+2. Create a **service account** in that project (IAM & Admin, Service Accounts).
+3. Open the account's **Keys** tab and add a key of type **JSON**. Keep the file; it is a
+   secret.
+4. **Share the sheet** with the service account's email address (`...@...iam.gserviceaccount.com`),
+   with view access. Nothing else in your Google account is reachable.
+5. Set `GOOGLE_APPLICATION_CREDENTIALS` to the path of the key file:
+   `export GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/sheets-key.json`.
+
+pqflow asks only for the `spreadsheets.readonly` scope, reads the key file's path from
+`GOOGLE_APPLICATION_CREDENTIALS` and nowhere else, and sends the token only to Google's Sheets
+API (`sheets.googleapis.com`). A missing variable, an unreadable key file and an HTTP 403 (the
+sheet is not shared with the account) each fail with a message that names the source and says
+what to do. No error, log, catalog entry or state file holds the token or the key.
+
+**Typing.** The first row is the header, with names kept exactly as written
+(`Unit Price` stays `Unit Price`; quote it in SQL). An empty or repeated header cell fails,
+naming the source and the column's position, and so does a row with more values than the
+header has. Column types come from the values the API returns:
+
+| Values in the column | Type |
+|----------------------|------|
+| only whole numbers | `BIGINT` |
+| whole and decimal numbers | `DOUBLE` |
+| only `TRUE` / `FALSE` | `BOOLEAN` |
+| anything else, or only text | text |
+
+An empty cell (and the cells a short row leaves out) is `NULL` and never changes a column's
+type. A column with no values at all is text; so is every column of a sheet that has a header
+and no rows. Numbers and booleans in a text column become their plain text (`1`, `1.5`, `true`).
+Dates arrive as text, as the sheet shows them; convert them in SQL:
+
+```sql
+SELECT CAST("Lease Expiration" AS DATE) AS expires FROM budget
+```
+
+**What it does and doesn't do.**
+- A sheet is fetched only when the command reads it: a selected model (or a view) reads it, a
+  column check or metric names it, or the `query` SQL names it (through views too). A sheet
+  nothing reads is never fetched, so it needs no credentials for that command; `pqflow
+  catalog` lists every source, so it fetches every sheet. `compile` plans every model.
+- Each sheet is fetched at most once per command, however many models, checks or catalog
+  entries read it; a failed fetch is not tried again. A 429 or 5xx answer is retried three
+  times.
+- A model that reads a sheet, directly or through other models, is **never skipped** as up to
+  date: pqflow cannot tell that a sheet changed without fetching it. The run state holds no
+  sheet URL or data.
+- `run --watch` does not watch sheets, and `freshness` is not allowed on them.
+- `test --unit` needs no credentials: the `given` rows of a unit test replace the sheet.
+- Without the `google-sheets` feature a project with a sheet source still loads, but a command
+  that has to read it fails naming the source and the feature, and `pqflow catalog` gives that
+  as the source's `reason`.
+- Limits: one tab per source, no A1 ranges or named ranges, no formulas (the API gives each
+  cell's value), no merged cell handling, no writing back. In a column that mixes decimals with whole numbers
+  (`DOUBLE`), whole numbers above 2^53 lose precision.
+
+## Object storage
+Sources and `output_dir` can be object storage URLs instead of local paths:
+
+| Cloud | URL | Credentials and endpoint from |
+|-------|-----|-------------------------------|
+| Amazon S3 | `s3://bucket/key` | `AWS_*`: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`; `AWS_ENDPOINT` and `AWS_ALLOW_HTTP=true` for S3-compatible servers such as MinIO |
+| Google Cloud Storage | `gs://bucket/key` | `GOOGLE_*`: `GOOGLE_SERVICE_ACCOUNT` or `GOOGLE_SERVICE_ACCOUNT_PATH`, `GOOGLE_APPLICATION_CREDENTIALS`; `GOOGLE_BASE_URL`, `GOOGLE_SKIP_SIGNATURE=true` and a `GOOGLE_SERVICE_ACCOUNT_KEY` with `"disable_oauth": true` for emulators |
+| Azure Blob Storage | `az://container/key` | `AZURE_*`: `AZURE_STORAGE_ACCOUNT_NAME`, `AZURE_STORAGE_ACCESS_KEY`; `AZURE_STORAGE_USE_EMULATOR=true` or `AZURE_STORAGE_ENDPOINT` for emulators |
+
+```toml
+output_dir = "gs://my-lake/pqflow"
+
+[sources]
+orders = "gs://my-lake/raw/orders.parquet"
+```
+
+Everything works the same on all three, and a project can mix them. Each bucket or
+container gets one store, built only from its own cloud's environment variables;
+`pqflow.toml` has no place for secrets. `abfss://` and other Azure forms are not
+supported. A remote `output_dir` keeps its run state in `.pqflow-state.toml` at its root
+(see [skipping up-to-date models](running.md#skipping-up-to-date-models)) but no snapshots. A crash never
+leaves pqflow a mix of old and new rows, but another tool reading the folder during a run can
+see one (see [output safety](outputs.md#output-safety)).

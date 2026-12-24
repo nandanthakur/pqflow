@@ -1,4 +1,4 @@
-# A Ballista cluster for pqflow's large models (README, "Large models on a cluster"):
+# A Ballista cluster for pqflow's large models (docs/running.md, "Large models on a cluster"):
 # one scheduler and workers that scale with CPU use. Apply it in the namespace of
 # cronjob.yaml, then in the project's pqflow.toml:
 #

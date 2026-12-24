@@ -1,0 +1,106 @@
+# Deploying
+
+For best practices across the whole workflow (project layout, testing, environments,
+scheduling, backfills and runbooks) read [Running pqflow in production](production.md),
+and start from [`examples/production/`](../examples/production/).
+
+pqflow is a batch job: it starts, builds the models, writes Parquet and exits. In
+production you run it on a schedule from a container image.
+
+```bash
+docker build -t pqflow .                                  # release binary + models/ + pqflow.toml
+docker run --rm pqflow                                    # pqflow run
+docker run --rm pqflow test                               # any other pqflow command
+docker build --build-arg FEATURES=google-sheets,substrait -t pqflow .   # also compile --substrait
+docker build --build-arg FEATURES= -t pqflow .            # without sheets and databases
+docker build --build-arg FEATURES=postgres,cluster -t pqflow .          # large models on a cluster
+```
+
+The image is built with the `google-sheets`, `postgres`, `mysql` and `sqlite` features by default,
+so it reads [Google Sheets](sources.md#google-sheets) and [database](sources.md#databases) sources. For a sheet, mount
+the service account key file as a secret and set `GOOGLE_APPLICATION_CREDENTIALS` to its path; for a
+database, pass its URL in an environment variable.
+
+The image runs from `/project` as a non-root user. `models/`, `data_tests/` and `pqflow.toml` are built
+into it, so each release is one image; tag it with the git commit. For production, point
+`[sources]` and `output_dir` at `s3://`, `gs://` or `az://` and give the container a cloud
+identity instead of keys in config: on AWS an IAM role (ECS task role, EKS service account
+or EC2 instance profile) through the `AWS_*` environment; on Google Cloud a service
+account (Workload Identity on GKE, the attached account on Cloud Run) found through
+`GOOGLE_*` / `GOOGLE_APPLICATION_CREDENTIALS`; on Azure `AZURE_STORAGE_ACCOUNT_NAME` with
+its access key or a managed identity setup the `AZURE_*` variables describe. A local run needs
+the data mounted: `docker run --rm -v "$PWD/data:/project/data" pqflow`.
+
+`.github/workflows/image.yml` builds the image on every pull request and runs the sample
+pipeline inside it. Pull requests never log in or push. On `main` and on `v*` tags it pushes
+the one image it built to GitHub Container Registry, and to each of Amazon ECR, Azure
+Container Registry and Google Artifact Registry whose repository variables are all set
+(Settings > Secrets and variables > Actions > Variables). A registry with a variable missing
+is skipped with a notice naming it; an enabled registry that fails makes the run fail.
+Every registry gets the same tags: the commit SHA, plus the tag name on a `v*` tag or
+`latest` on `main`. No keys are stored: every cloud login is OIDC, so the job gets
+short-lived credentials.
+
+| Registry | Enabled by | Image |
+|----------|------------|-------|
+| GHCR | always | `ghcr.io/<owner>/pqflow` |
+| Amazon ECR | `AWS_REGION`, `AWS_ROLE_ARN`, `ECR_REPOSITORY` | `<account>.dkr.ecr.<region>.amazonaws.com/<ECR_REPOSITORY>` |
+| Azure Container Registry | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ACR_NAME` | `<ACR_NAME>.azurecr.io/pqflow` |
+| Google Artifact Registry | `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `GAR_REPOSITORY` | `<GAR_REPOSITORY>/pqflow` |
+
+One-off setup. For each cloud, trust GitHub's OIDC issuer
+(`https://token.actions.githubusercontent.com`) for this repository, with a subject that
+allows `ref:refs/heads/main` and `ref:refs/tags/v*`.
+
+- **GHCR:** nothing beyond the first push, which creates the package. It is private by
+  default; make it public in the package settings if you want. The repository (or
+  organisation) setting *Workflow permissions* must let the workflow's `GITHUB_TOKEN`
+  write packages.
+- **ECR:** create the repository (`aws ecr create-repository --repository-name pqflow`)
+  and an IAM role whose trust policy allows `sts:AssumeRoleWithWebIdentity` from GitHub's
+  OIDC provider for this repository. Give it push rights on the repository
+  (`ecr:GetAuthorizationToken` and the `ecr:BatchCheckLayerAvailability`,
+  `InitiateLayerUpload`, `UploadLayerPart`, `CompleteLayerUpload` and `PutImage` actions).
+  Set `AWS_REGION`, `AWS_ROLE_ARN` (the role's ARN) and `ECR_REPOSITORY`.
+- **ACR:** create the registry. Register a Microsoft Entra app with a federated
+  credential for this repository and assign it the `AcrPush` role on the registry. Set
+  `AZURE_CLIENT_ID` (the app), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` and `ACR_NAME`
+  (the registry name, without `.azurecr.io`).
+- **GAR:** create a Docker-format Artifact Registry repository. Create a workload
+  identity pool and a GitHub OIDC provider in it, mapping `attribute.repository` from the
+  token's `repository` claim. Create a service account, give it
+  `roles/artifactregistry.writer` on the repository, and let GitHub impersonate it by
+  granting `roles/iam.workloadIdentityUser` on the service account to
+  `principalSet://iam.googleapis.com/<pool resource name>/attribute.repository/<owner>/<repo>`.
+  Set `GCP_WORKLOAD_IDENTITY_PROVIDER` (the provider's full resource name),
+  `GCP_SERVICE_ACCOUNT` (its email) and `GAR_REPOSITORY`
+  (`<region>-docker.pkg.dev/<project>/<repository>`).
+
+A typical setup runs `pqflow run && pqflow test` on a schedule and alarms when the run
+exits non-zero. Examples, each overriding the image entrypoint to run both commands:
+
+- [Kubernetes CronJob](../deploy/kubernetes/cronjob.yaml) (EKS, AKS, GKE identity examples)
+- [Ballista cluster on Kubernetes](../deploy/kubernetes/ballista.yaml) for [large models](running.md#large-models-on-a-cluster), with worker autoscaling
+- [AWS ECS Fargate + EventBridge Scheduler](../deploy/aws-ecs.md)
+- [Azure Container Apps Jobs](../deploy/azure-container-apps.md)
+- [Google Cloud Run Jobs + Cloud Scheduler](../deploy/gcp-cloud-run.md)
+
+Plan for these:
+
+- **Never let two runs overlap.** A local `output_dir` is locked on one machine
+  (`.pqflow.lock`), so a second `run`, `compact` or `rollback` fails (after a retry of about 250 ms); a remote
+  `output_dir` has no lock. Keep `concurrencyPolicy: Forbid` on a CronJob, or a schedule
+  longer than a run.
+- **A remote (`s3://`, `gs://`, `az://`) `output_dir` keeps its run state** in
+  `.pqflow-state.toml` at its root, so unchanged models are skipped, but snapshots and
+  rollback are unavailable: use the bucket's object versioning to recover old outputs. There
+  is no lock; overlapping runs are only detected on the state file.
+- **S3 does conditional writes only when asked**: set `AWS_CONDITIONAL_PUT=etag`, or a run
+  warns and saves its state with a plain put.
+- **Tools that read a remote directory output directly should read between runs**: during one
+  they can see old and new files together ([output safety](outputs.md#output-safety)). pqflow itself doesn't.
+- **Set `memory_limit` below the container's memory** (`"3GB"` in a 4 GB task) so a large
+  model spills or fails with a clear message instead of being killed.
+
+If the data fits on one machine and only pqflow reads the outputs, a VM with a local
+`output_dir` and a cron job is simpler, and keeps snapshots, the run lock and atomic swaps.

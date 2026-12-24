@@ -1,12 +1,12 @@
 # Running pqflow in production
 
-The [README](../README.md) explains each feature. This guide puts them in order: how to lay
+The other pages in this folder explain each feature. This guide puts them in order: how to lay
 out a project, test it, ship it, run it on a schedule, and recover when something goes
 wrong. [`examples/production/`](../examples/production/) follows every recommendation here
 and runs in pqflow's own test suite, so copy it to start a new project.
 
-Each section gives a recommendation, then the reason for it. Links go to the README's
-reference sections for the details.
+Each section gives a recommendation, then the reason for it. Links go to the
+reference pages for the details.
 
 ## Contents
 
@@ -51,7 +51,7 @@ Name every model after its layer:
   numbers widen to decimals. A column that is a number in one file and text in another fails the
   run naming the source and both files. CSV with `has_header = false` is positional, and its
   files must have the same number of columns
-  ([details](../README.md#files-whose-columns-differ)).
+  ([details](sources.md#files-whose-columns-differ)).
 - **The prefix sorts the files.** `pqflow dag` and `models/` then read in layer order.
 
 pqflow finds the run order from each model's SQL, so the prefixes are a convention for
@@ -76,14 +76,14 @@ Things to know before you choose:
   `updated_at` is appended again. Add `unique_key` to merge changed rows by key (it
   rewrites the whole output on every run, and rows deleted from the source stay until
   `--full-refresh`), or use `lookback` or `refresh` when rows change after they are first
-  written ([incremental models](../README.md#incremental-models)).
+  written ([incremental models](models.md#incremental-models)).
 - **A `refresh` model is never skipped**, because its partitions come due as time passes.
   A model downstream of it is skipped when the refresh rewrote nothing and its own inputs
   are unchanged, and rebuilt when a partition changed. Put `refresh` on the fact tables that need it, and keep what reads them cheap.
 - **Every write is Parquet.** Set `sort_by` to the columns queries filter or join on most,
   and `bloom_filter_columns` to high-cardinality lookup keys
-  ([sorted outputs](../README.md#sorted-outputs-sort_by),
-  [Parquet write options](../README.md#parquet-write-options)).
+  ([sorted outputs](outputs.md#sorted-outputs-sort_by),
+  [Parquet write options](outputs.md#parquet-write-options)).
 
 ## 3. Test in two layers
 
@@ -96,7 +96,7 @@ Things to know before you choose:
 Write one for each rule a model encodes, with a row that the rule keeps and a row it drops.
 `given.<table>` takes the rows of each table the model reads, including other models, so a
 mart can be tested without building the fact table under it
-([unit tests](../README.md#unit-tests)).
+([unit tests](testing.md#unit-tests)).
 
 **Data tests** catch bad data: a duplicate key, a NULL where there must be none, a new
 country code, a source that stopped arriving.
@@ -117,11 +117,11 @@ country code, a source that stopped arriving.
 
 - A rule that spans columns or tables goes in `data_tests/<name>.sql`, a SELECT that returns the
   rows that break it. Reconcile totals this way: two marts built from one fact table must add
-  up to the same revenue ([SQL tests](../README.md#tests-written-in-sql)). Copy the folder into
+  up to the same revenue ([SQL tests](testing.md#tests-written-in-sql)). Copy the folder into
   your image with `models/`.
 
 `pqflow test` runs the unit tests, the freshness checks, the column checks and the SQL tests, and exits
-non-zero when any of them fails ([data tests](../README.md#data-tests)).
+non-zero when any of them fails ([data tests](testing.md#data-tests)).
 
 ## 4. Check every pull request
 
@@ -140,7 +140,7 @@ committed to the repository, or a read-only role on staging storage.
 
 Keep one `pqflow.toml` and supply what differs per environment as environment variables:
 `output_dir`, each source path, and `memory_limit` accept `${NAME}` and `${NAME:-default}`
-(see the README's Configuration section). Unset variables without a default fail the run
+(see [environment variables](configuration.md#environment-variables)). Unset variables without a default fail the run
 before anything is written.
 
 - **Dev** uses the defaults: `output_dir = "${PQFLOW_OUTPUT_DIR:-target/pqflow}"`, and a local
@@ -180,7 +180,7 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
   command with every model's or test's status, rows, bytes and error, so a scheduler wrapper
   can report which model failed without parsing output. The file is written when the command
   fails too (models that never started are `not_run`), not at all when `pqflow.toml` doesn't
-  load; the path must be local ([results file](../README.md#results-file)).
+  load; the path must be local ([results file](running.md#results-file)).
 - **Never let two runs overlap.** A local `output_dir` is locked on one machine
   (`<output_dir>/.pqflow.lock`): a second `pqflow run`, `compact` or `rollback` fails at
   after a retry of about 250 ms instead of waiting for the first to finish. A remote `output_dir` has no lock. Keep
@@ -198,7 +198,7 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
 
 The [`deploy/`](../deploy/) folder has a Kubernetes CronJob with identity examples for EKS,
 AKS and GKE, and recipes for AWS ECS Fargate, Azure Container Apps Jobs and Google Cloud Run
-Jobs ([deploying](../README.md#deploying)).
+Jobs ([deploying](deploying.md)).
 
 ## 8. Choose local or remote outputs
 
@@ -211,7 +211,7 @@ either, and so does replacing an output all at once; snapshots and the run lock 
 | Skips unchanged models | yes | yes: the state is the object `<output_dir>/.pqflow-state.toml`, saved with a conditional write, so a run that finds it changed by another run fails with `two runs overlapped` |
 | `refresh` remembers when each partition was refreshed | yes | yes, in the same state object |
 | Snapshots, `rollback`, `query --as-of` | yes (`keep_snapshots`) | no: use the bucket's object versioning |
-| Replacing a directory output | an atomic rename | all at once for pqflow, through the list of objects in the state; a tool that lists the folder itself can see old and new files together during a run ([output safety](../README.md#output-safety)) |
+| Replacing a directory output | an atomic rename | all at once for pqflow, through the list of objects in the state; a tool that lists the folder itself can see old and new files together during a run ([output safety](outputs.md#output-safety)) |
 | Run lock (`.pqflow.lock`) | yes, on one machine; a network filesystem may not enforce it between machines | no lock: overlapping runs are only detected on the state file, so keep them from overlapping with the scheduler |
 | Who can read the outputs | the machine with the disk | anything with access to the bucket |
 
@@ -239,7 +239,7 @@ detected at all. S3 only does conditional writes when asked: set `AWS_CONDITIONA
     the only place an overlap is noticed.
 
 **Dashboards and apps** usually want a database, not files. Give the marts they read a
-[`publish`](../README.md#publishing-to-postgres) setting: pqflow copies each one into a Postgres
+[`publish`](outputs.md#publishing-to-postgres) setting: pqflow copies each one into a Postgres
 table in one transaction after it builds, wherever `output_dir` is. Publish small marts, not raw
 or staging models: except with `unique_key`, every row is written again each time the model
 changes.
@@ -275,7 +275,7 @@ that share a table overwrite each other's rows.
 
 - **Bound history with a variable.** A `$start_date` in the fact table's `WHERE`, with a
   default in `[vars]`, turns a backfill into one `--vars` flag
-  ([variables](../README.md#variables)).
+  ([variables](models.md#variables)).
 - **Run a large backfill by hand, between scheduled runs**, so it can't overlap one.
 - **Variables are written to `.pqflow-state.toml` and printed in errors.** Never pass a
   secret through `--vars`.
@@ -286,7 +286,7 @@ that share a table overwrite each other's rows.
   that outgrows it spills sorts and aggregates to disk, or fails with
   `model '<name>' exceeded its memory_limit` and keeps its previous output, instead of the
   whole job being killed. Give the one heavy model its own limit in `[models.<name>]`
-  ([memory limits](../README.md#memory-limits)).
+  ([memory limits](running.md#memory-limits)).
 - **`-j N` caps how many models run at once.** Lower it if parallel models compete for
   memory.
 - **Find the slow model** with `pqflow run --analyze`, which prints each model's executed
@@ -295,11 +295,11 @@ that share a table overwrite each other's rows.
   memory during the compare.
 - **Let the files tell you what to tune.** `pqflow inspect <model>` shows a built output's
   size per column, sort order and how much a filter can skip, and suggests settings
-  ([inspect](../README.md#inspect-an-output)).
+  ([inspect](outputs.md#inspect-an-output)).
 - **Make lookups cheaper in this order**: `sort_by` the column people filter on, then a lower
   `max_page_rows`. Give ordered ID and timestamp columns
   `encodings = { … = "delta_binary_packed" }` to shrink them. Set `writer_version = "2.0"`
-  only when every reader supports it ([which options help](../README.md#which-write-options-help)).
+  only when every reader supports it ([which options help](outputs.md#which-write-options-help)).
 - **Watch the file count.** `pqflow compact` merges small files; `target_rows_per_file` caps
   file size on every write.
 - **Snapshots use disk.** `keep_snapshots = 2` keeps two extra copies of every table that is
@@ -309,7 +309,7 @@ that share a table overwrite each other's rows.
 
 First try a larger machine, `memory_limit` (sorts and aggregates spill to disk), `incremental`
 models and `partition_by`: they are simpler than a cluster and cover most projects. A
-[Ballista cluster](../README.md#large-models-on-a-cluster) is worth running when a model
+[Ballista cluster](running.md#large-models-on-a-cluster) is worth running when a model
 reads tens of gigabytes or more from S3 every time, returns far fewer rows than it reads, and
 takes too long on the largest machine you want to pay for. pqflow receives every result row, so
 a model that copies most of its input gains nothing.
@@ -341,7 +341,7 @@ a model that copies most of its input gains nothing.
   from a secret store; pqflow warns about a password written in `pqflow.toml` and never prints
   one. Give pqflow its own login that may only `SELECT` the tables or views it reads. TLS with
   certificate checking is the default; add `sslrootcert` for a private authority rather than
-  turning the check off ([databases](../README.md#databases)).
+  turning the check off ([databases](sources.md#databases)).
 - **The login that publishes is a different one.** It needs `CREATE` and `USAGE` on one schema and
   nothing else: no superuser, and no rights on tables pqflow didn't create.
 - **Least privilege:** read-only on the source prefixes, read-write only on the `output_dir`
@@ -387,7 +387,7 @@ open partition buffers a row group, and the files get only slightly larger.
 **An incremental append failed a schema check.** The SELECT's columns no longer match the
 existing output. Nothing was written. Either run `pqflow run --select <model> --full-refresh`
 to rebuild it, or, if the change only adds columns, set
-`on_schema_change = "append_new_columns"` ([adding columns](../README.md#adding-columns-on_schema_change)).
+`on_schema_change = "append_new_columns"` ([adding columns](models.md#adding-columns-on_schema_change)).
 
 **The state file is unreadable.** `pqflow run` stops before building anything. Run
 `pqflow run --full`, which rebuilds every model and writes a new state file.
@@ -400,7 +400,7 @@ to rebuild it, or, if the change only adds columns, set
 3. Run `pqflow compact` once after upgrading from a version that wrote text as a view type or
    timestamps in seconds: it makes old incremental files readable by other tools, and an
    incremental model with a timestamp in seconds can't append until it's done
-   ([column types](../README.md#column-types-other-tools-can-read)).
+   ([column types](outputs.md#column-types-other-tools-can-read)).
 4. Let CI run the unit tests, then run the new image against staging and its data tests
    before prod.
 

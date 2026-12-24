@@ -1,0 +1,32 @@
+# Commands
+
+Every command and flag. The [README](../README.md) has the short list.
+
+| Command | What it does |
+|---------|--------------|
+| `pqflow gen-data` | Writes sample `orders` and `customers` Parquet files to `data/` |
+| `pqflow run` | Builds every model in dependency order |
+| `pqflow run -s <selector>` | Builds part of the graph ([selectors](running.md#run-part-of-the-graph)) |
+| `pqflow run -j <N>` | Builds at most N models at once (default: one per CPU) |
+| `pqflow run --watch` | Rebuilds what changes until you press Ctrl-C |
+| `pqflow run --full` | Rebuilds every selected model, even one that is up to date |
+| `pqflow run --full-refresh` | Rebuilds incremental models from scratch (`refresh` models: refreshes every partition that is not frozen) |
+| `pqflow run --include-frozen` | Also rebuilds the frozen partitions of `refresh` models ([tiered refresh](models.md#tiered-refresh-refresh)) |
+| `pqflow run --vars key=value` | Sets a model variable `$key`; repeatable. Also on `compile`, `query` and `test` ([variables](models.md#variables)) |
+| `pqflow run --explain` | Prints each model's physical plan before running it |
+| `pqflow run --analyze` | Prints each built model's executed plan with per-operator metrics after it writes |
+| `pqflow run --results <file>` | Also writes a JSON account of every model's outcome to a local file ([results file](running.md#results-file)) |
+| `pqflow inspect <model> [--json]` | Shows how a built output is laid out and which settings its numbers point to ([inspect](outputs.md#inspect-an-output)) |
+| `pqflow compact [model]` | Rewrites directory outputs into fewer files ([compaction](outputs.md#compaction)) |
+| `pqflow test [--unit] [--vars key=value]` | Runs the model unit tests, column checks and source freshness limits from `pqflow.toml`; `--unit` runs only the unit tests ([data tests](testing.md#data-tests), [unit tests](testing.md#unit-tests)) |
+| `pqflow test --results <file>` | Also writes a JSON account of every test's outcome to a local file; works with `--unit` ([results file](running.md#results-file)) |
+| `pqflow query [--vars key=value] "<sql>"` | Runs any SQL against sources and built models |
+| `pqflow query --as-of <run-id> "<sql>"` | Same, with models read from their snapshot of that run ([snapshots](outputs.md#snapshots-and-rollback)) |
+| `pqflow rollback <model>` | Restores a model's newest snapshot as its output ([snapshots](outputs.md#snapshots-and-rollback)) |
+| `pqflow metric <name> [--by <dimension>]...` | Runs a named aggregate from `pqflow.toml`, optionally grouped ([metrics](metrics-and-catalog.md#metrics)) |
+| `pqflow dag` | Shows the run order and what each model reads |
+| `pqflow catalog` | Prints JSON describing every source, model and metric ([catalog](metrics-and-catalog.md#catalog)) |
+| `pqflow compile [--substrait] [--vars key=value]` | Prints each model's reads and optimised plan; `--substrait` also writes Substrait plans ([compile](metrics-and-catalog.md#compile)) |
+
+To work on a project outside the current directory, put `-p <dir>` before the command:
+`pqflow -p ../my-project run`.

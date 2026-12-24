@@ -1,0 +1,109 @@
+# Configuration
+
+A project is a folder with a `pqflow.toml` and a `models/` directory:
+
+```toml
+# Where model outputs go: a local folder or s3://, gs://, az://
+output_dir = "target/pqflow"   # or "${PQFLOW_OUTPUT_DIR:-target/pqflow}" (see "Environment variables")
+
+# Optional: cap the memory `pqflow run` uses, in MB or GB (see "Memory limits")
+memory_limit = "2GB"
+
+# Optional: compute large models on a Ballista cluster (see "Large models on a cluster")
+# [cluster]
+# scheduler = "${PQFLOW_SCHEDULER}"
+# min_input = "10GB"
+
+# Optional: keep the last N replaced outputs of every model (see "Snapshots and rollback")
+keep_snapshots = 3
+
+# Optional: defaults for `$key` in model SQL (see "Variables")
+# [vars]
+# country = "US"
+
+# Optional: Parquet write defaults for every model (see "Parquet write options")
+compression = "zstd(3)"
+max_row_group_size = 100000
+bloom_filter_columns = ["customer_id"]
+statistics = "page"
+max_page_rows = 20000
+writer_version = "1.0"
+
+# Each source becomes a table models can select from
+[sources]
+orders    = "data/orders.parquet"
+customers = "data/customers.parquet"
+# or a table with a freshness limit for `pqflow test`
+events    = { path = "data/events.parquet", freshness = "24h" }
+# CSV, JSON, Arrow and Excel files work too (see "Sources and formats")
+refunds   = { path = "data/refunds.csv", delimiter = ";", has_header = true }
+# one tab of a Google Sheet (see "Google Sheets"; needs the google-sheets feature)
+budget    = { type = "google_sheet", url = "https://docs.google.com/spreadsheets/d/<id>/edit#gid=0" }
+# one database table (see "Databases"; needs the postgres, mysql or sqlite feature)
+sales     = { type = "postgres", connection = "${SALES_DB_URL}", table = "public.sales" }
+
+# Optional per-model settings (or put them in a `-- pqflow:` header in the model)
+[models.customer_revenue]
+partition_by = ["country"]
+
+# Optional column checks for `pqflow test`
+[tests.customer_revenue]
+customer_id = ["not_null", "unique"]
+
+# Optional model unit tests for `pqflow test` (see Unit tests)
+[unit_tests.stg_orders_drops_cancelled]
+model = "stg_orders"
+```
+
+A source is a path string or a table with `path` and the optional keys `freshness`, `format`,
+`has_header` and `delimiter`; no other key is allowed. A table with `type = "google_sheet"` is
+a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url` and `sheet`; one with `type =
+"postgres"`, `"mysql"` or `"sqlite"` is a [database table](sources.md#databases) and takes only `type`,
+`connection` and `table`. `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
+`1 day` for one). A bad value fails every command that loads the project.
+
+| Model setting | Values | Default |
+|---------------|--------|---------|
+| `partition_by` | column names | none: one `.parquet` file |
+| `materialized` | `table`, `incremental` or `view` | `table` |
+| `updated_at` | the timestamp column incremental runs filter on | required when incremental |
+| `lookback` | `"N days"`: rebuild the newest N days of a date partition | none: plain append |
+| `refresh` | `[{ within = "N days", every = "run" or "N days" }, ...]`: age tiers for a date partition ([tiered refresh](models.md#tiered-refresh-refresh)) | none; not with `lookback` |
+| `target_rows_per_file` | most rows in one file (directory outputs only) | none: DataFusion decides |
+| `on_schema_change` | `fail` or `append_new_columns`: whether an incremental append may add columns | `fail` |
+| `memory_limit` | a quoted size in MB or GB, such as `"512MB"`: this model's own memory pool ([memory limits](running.md#memory-limits)) | none: the run-wide limit, if any; not with `view` |
+| `keep_snapshots` | whole number: replaced outputs to keep ([snapshots](outputs.md#snapshots-and-rollback)) | the top-level `keep_snapshots`, else 0; not with `view` |
+| `compression` | a Parquet codec: `uncompressed`, `snappy`, `gzip(n)`, `brotli(n)`, `lz4`, `zstd(n)`, `lz4_raw` ([Parquet write options](outputs.md#parquet-write-options)) | the top-level value, else DataFusion's (`zstd(3)`); not with `view` |
+| `max_row_group_size` | positive whole number: most rows in a row group | the top-level value, else DataFusion's (1,048,576); not with `view` |
+| `bloom_filter_columns` | non-empty list of output columns that get a bloom filter | the top-level value, else none; not with `view` |
+| `statistics` | `none`, `chunk` or `page` | the top-level value, else DataFusion's (`page`); not with `view` |
+| `max_page_rows` | most rows in one data page, a positive whole number ([when it helps](outputs.md#which-write-options-help)) | the top-level value, else DataFusion's (20,000); not with `view` |
+| `writer_version` | `"1.0"` or `"2.0"`, the Parquet format version | the top-level value, else `"1.0"`; not with `view` |
+| `encodings` | column to encoding, e.g. `{ order_id = "delta_binary_packed" }`; per model only | DataFusion's (dictionary first); not with `view` |
+| `sort_by` | non-empty list of output columns, each with an optional direction: `["col", "col DESC"]` ([sorted outputs](outputs.md#sorted-outputs-sort_by)) | none; not with `view` |
+| `unique_key` | non-empty list of output columns that identify a row ([merging changed rows](models.md#merging-changed-rows-unique_key)) | none: plain append; incremental only, not with `lookback` or `refresh` |
+| `cluster` | `always` or `never`: whether a Ballista cluster computes the model, whatever its input size ([large models](running.md#large-models-on-a-cluster)) | the size decides, when there is a `[cluster]`; not with `view` |
+| `publish` | `{ type = "postgres", connection, table }` ([publishing](outputs.md#publishing-to-postgres)); not in a model header | none |
+
+## Environment variables
+`output_dir`, each source `path` (short or table form) and `connection`, the top-level
+`memory_limit` and each `[models.<name>]` `memory_limit` and `publish` connection, and the `[cluster]` `scheduler` expand environment variables, so one `pqflow.toml` can serve
+every environment:
+
+```toml
+output_dir = "${PQFLOW_OUTPUT_DIR:-target/pqflow}"
+
+[sources]
+orders = "${PQFLOW_SOURCE_ROOT}/orders/"
+```
+
+- `${NAME}` is the variable's value. If it is unset, loading fails naming the key and the variable.
+- `${NAME:-default}` uses `default` when the variable is unset or empty. The default is literal
+  text up to the first `}`.
+- `$$` is a literal `$`; a `$` followed by anything else stays as written.
+- A value is inserted as text and never expanded again, and it can't change other keys.
+- An `output_dir` or source path that ends up empty fails loading.
+- Nothing else expands: model SQL, `[vars]` (use `--vars`), tests, unit tests, metrics and
+  `-- pqflow:` headers keep `$` and `${` as written.
+- Variables are read when the process starts, so `run --watch` does not pick up a changed one.
+- Credentials still come only from the `AWS_*`, `GOOGLE_*` and `AZURE_*` variables.

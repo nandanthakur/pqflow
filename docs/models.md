@@ -1,0 +1,305 @@
+# Models
+
+How a model is built: whole, partitioned, incrementally or as a view.
+
+- [Partitioned output](#partitioned-output)
+- [Incremental models](#incremental-models)
+  - [Adding columns: `on_schema_change`](#adding-columns-on_schema_change)
+  - [Merging changed rows: `unique_key`](#merging-changed-rows-unique_key)
+- [Late-arriving data: `lookback`](#late-arriving-data-lookback)
+- [Tiered refresh: `refresh`](#tiered-refresh-refresh)
+- [Views](#views)
+- [Variables](#variables)
+
+## Partitioned output
+Set `partition_by` to write a model as Hive-style directories
+(`<output_dir>/<name>/country=SE/…parquet`) instead of one file. Put it in a header
+comment at the top of the model:
+
+```sql
+-- pqflow: partition_by=country
+SELECT ...
+```
+
+or in `pqflow.toml`:
+
+```toml
+[models.top_customers]
+partition_by = ["country"]
+```
+
+Use one place or the other, not both. `partition_by=country,region` and
+`partition_by = ["country", "region"]` both work for several columns. Each run replaces
+the previous output, so stale partitions don't linger. Partition columns appear last and
+keep the type the model gave them: dates, whole numbers and booleans, else text. The
+directory names hold only text, so each Parquet file records the types in its metadata.
+
+Older versions of pqflow read every partition column back as text. After upgrading:
+
+- A partitioned table is rebuilt once. An incremental model's output reads as text until a
+  run writes a new file to it, or `--full-refresh` rebuilds it.
+- `day = '2026-01-01'` and `CAST(day AS DATE)` still work. SQL that needs text, such as
+  `LIKE`, needs `CAST(day AS VARCHAR)`.
+- An incremental model that stored such a column as text fails with `changed type`: run it
+  with `--full-refresh`, or cast the column to `VARCHAR` in its SQL.
+
+## Incremental models
+An incremental model appends new rows instead of rebuilding everything:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=ts
+SELECT id, ts, country FROM events
+```
+
+(or `materialized = "incremental"` and `updated_at = "ts"` under `[models.<name>]`).
+
+The first run builds the whole model into `<output_dir>/<name>/`. Each later run finds
+the newest `ts` already written and appends only rows with a strictly greater `ts`, as a
+new file in that directory. It works together with `partition_by`.
+
+By default this is append-only, like dbt's basic incremental mode:
+- a changed row with a newer `updated_at` is appended again, not updated in place;
+- rows whose `updated_at` equals the current maximum, or is NULL, aren't picked up;
+- existing files are only rewritten by [`pqflow compact`](outputs.md#compaction) (same rows, fewer
+  files), so after changing a model's SQL or columns run
+  `pqflow run --full-refresh`. An append checks that the new rows have the same column
+  names and types as the existing output (order and nullability don't matter) and
+  fails before writing anything, naming the column, if they don't. To let a model grow
+  new columns instead, see `on_schema_change` below.
+
+A model can't be both a view and incremental.
+
+### Adding columns: `on_schema_change`
+With the default `on_schema_change = "fail"`, an append whose SELECT adds a column fails.
+Set `on_schema_change = "append_new_columns"` (header, or `[models.<name>]`; not both) and
+the append writes the added columns instead:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=ts
+-- pqflow: on_schema_change=append_new_columns
+SELECT id, ts, country, channel FROM events
+```
+
+Limits:
+- Only added columns are allowed. A column missing from the new rows, or one that changed
+  type, still fails with the `--full-refresh` hint, and the output is left untouched.
+- Rows in older files read the added column as NULL, even if the SELECT declares it
+  `NOT NULL`. Queries, later models, `pqflow catalog`, `lookback` runs and
+  `pqflow compact` all see the merged columns.
+- With `partition_by`, newly written partitions carry the column and older ones read NULL.
+  With `lookback`, the rewritten window carries it and partitions outside the window
+  read NULL until they are rewritten.
+- On a model that is not incremental the setting has no effect, and `--full-refresh`
+  rebuilds with the new columns under either value.
+
+### Merging changed rows: `unique_key`
+Set `unique_key` (header, or `[models.<name>]`; not both) to the columns that identify a
+row, and an incremental run merges instead of appending, like dbt's `merge` strategy:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=ts
+-- pqflow: unique_key=order_id
+SELECT order_id, ts, status FROM orders
+```
+
+A run reads the SELECT's rows with `updated_at` at or after the output's newest
+`updated_at` (so a row *at* the watermark is read again), removes the existing rows that
+share a key with them, and writes the remaining rows plus the new ones as the whole new
+output, swapped in like a table (so `keep_snapshots` and `pqflow rollback` work).
+A composite key (`unique_key=["a", "b"]`) matches only when every column does.
+
+- Among rows with the same key, the newest `updated_at` wins; rows identical in every
+  column count once. Two different rows with the same key and the same newest
+  `updated_at` fail the model, naming the key columns, because pqflow can't tell which
+  wins. A NULL in a key column of a row the run reads fails it too. Both checks also
+  apply to the first run and to `--full-refresh`, which build the whole output from the
+  SELECT. A failed model keeps its previous output.
+- A changed `[vars]` value rebuilds the whole output, as for other incremental models.
+- With `partition_by`, the whole output is rewritten, so a key that moves to another
+  partition ends up once, in the new one. `sort_by`, the Parquet write options and
+  `target_rows_per_file` apply as for a table. `on_schema_change` works as for appends.
+- `unique_key` is part of the run state and shows in `pqflow catalog` as
+  `settings.unique_key`. It can't be combined with `lookback` or `refresh`, and needs
+  `materialized = "incremental"`.
+
+Limits:
+- Rows deleted from the source stay in the output until `pqflow run --full-refresh`.
+- Each merge rewrites the whole output, so it costs more as the output grows.
+- A run that reads no new rows still rewrites the whole output, so with `keep_snapshots`
+  it takes a snapshot and can rotate an old one out.
+- Adding `unique_key` to a model that already appended doesn't rebuild it: duplicate keys
+  already in the output stay for keys that are not read again, until
+  `pqflow run --full-refresh`.
+- A correction whose `updated_at` is older than the watermark is missed: only rows at or
+  after the newest `updated_at` already in the output are read. Use `lookback` or
+  `refresh` for late corrections, or `--full-refresh`.
+
+## Late-arriving data: `lookback`
+Add `lookback` to an incremental model partitioned by one date column and each run
+rebuilds the newest days instead of appending:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=ts
+-- pqflow: partition_by=day
+-- pqflow: lookback="3 days"
+SELECT id, day, amount, ts FROM events
+```
+
+(or `lookback = "3 days"` under `[models.<name>]`; `"1 day"` also works). `day` must be a
+`DATE` column. After the first run, pqflow takes the newest partition date in the output,
+subtracts the lookback, and re-runs the SELECT for every partition from that date on.
+One query compares the rows of all those partitions with what is on disk, in any row order;
+a partition that differs is replaced whole, one the SELECT no longer produces is removed, and
+an identical one is left alone. Late rows and rows that share
+the newest `updated_at` therefore land exactly once. The run line reports it as
+`rewrote 2 of 7 partitions`: partitions written or removed, out of all partitions in the
+output. The first run and `--full-refresh` build everything as usual.
+
+A partition is replaced by staging the new files, moving them in and then deleting the old
+ones, so a failed write keeps the old partition (the run fails and names it; partitions
+already replaced stay replaced). If the SELECT itself fails, nothing is written. `updated_at` is
+still required but a lookback run does not filter on it.
+
+Limitations of `lookback`:
+- rows dated before the window (and changes to them) are not picked up until a
+  `--full-refresh`;
+- the window is relative to the newest partition in the output, not to today's date;
+- it needs exactly one `DATE` partition column; a NULL date is an error;
+- the SELECT runs once and the rows inside the window are held in memory, or in temporary
+  files with a [`memory_limit`](running.md#memory-limits), so keep the window small;
+- if moving a partition's new files in fails halfway, that partition briefly holds old and
+  new rows; the next run sees the difference and rewrites it.
+- if the SELECT returns nothing for a window that covers the whole output, every partition
+  is removed (`rewrote 7 of 0 partitions`) and the next run with rows rebuilds the output.
+
+## Tiered refresh: `refresh`
+`lookback` rebuilds one fixed window every run. `refresh` gives a date-partitioned
+incremental model age tiers instead: recent partitions are checked on every run, older
+ones less often, and the oldest are frozen. A model sets `lookback` or `refresh`, not both.
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=ts
+-- pqflow: partition_by=day
+-- pqflow: refresh=[{ within = "3 days", every = "run" }, { within = "30 days", every = "7 days" }]
+SELECT id, day, amount, ts FROM events
+```
+
+or, under `[models.<name>]` (the same tiers):
+
+```toml
+[models.events_clean]
+materialized = "incremental"
+updated_at = "ts"
+partition_by = ["day"]
+refresh = [{ within = "3 days", every = "run" }, { within = "30 days", every = "7 days" }]
+```
+
+In the header it is a TOML inline array on one line. `within` and `every = "N days"` are
+whole days (`"1 day"` works); `every` can also be `"run"`. The `within` values must go up
+(`3 days`, then `30 days`). `day` must be a `DATE` column, and the model needs
+`materialized = "incremental"` and exactly one `partition_by` column.
+
+- **Age.** After the first run, a partition's age is the newest partition date in the
+  output (before the run) minus its own date, in days, not wall-clock time. It belongs to
+  the first tier whose `within` is at least its age. Older than the last tier means
+  **frozen**. A date newer than the newest partition is new, and always written.
+- **Due.** A partition that is not frozen is due when its tier says `every = "run"`, when
+  its last-refreshed time is unknown, or when that time is at least `N * 86400` seconds
+  ago. Due partitions go through the `lookback` compare-and-replace: the SELECT's rows
+  and the partitions' files are compared row by row in one query, a changed one is
+  replaced whole, a due partition the SELECT no longer produces is removed, and an
+  identical one keeps its files. A partition that is not due is not read, and the
+  SELECT's rows for it are ignored. A date in the SELECT but not in the output is written
+  unless it is frozen.
+- **Times.** `.pqflow-state.toml` keeps each partition's last-refreshed time. Every due
+  partition that still exists gets the run's time, whether or not it was rewritten. If
+  the model's definition changed, the model failed last time, or you ran `--full`, the
+  times are unknown and every partition that is not frozen is due. A remote `output_dir`
+  keeps the times in its state object, so they work the same.
+- **`--full-refresh`** refreshes every partition that is not frozen, due or not, and
+  never rebuilds the whole output or removes frozen partitions (the first run is the only
+  full build). **`--include-frozen`** makes frozen partitions due too, so one that
+  changed is rewritten and one that did not keeps its files; it can be combined with
+  `--full-refresh`, and has no effect on models without `refresh`.
+
+The run line reports `checked 9, rewrote 2, 7 unchanged`: due partitions (including new
+and removed ones), those written or removed, and the rest. The first run reports every
+partition as checked and rewritten.
+
+Limitations of `refresh`:
+- changes to frozen partitions are not picked up without `--include-frozen`;
+- ages are relative to the newest partition, not today's date, and `every` counts 86400
+  seconds per day, ignoring time zones;
+- like `lookback`, the SELECT runs once for the due partitions and their rows are held in
+  memory, and a NULL date is an error;
+- an interrupted run leaves some partitions rewritten and no new times; they come due
+  again next run.
+
+## Views
+`materialized=view` (or `materialized = "view"` under `[models.<name>]`) registers the
+model's SQL as a DataFusion view instead of writing Parquet:
+
+```sql
+-- pqflow: materialized=view
+SELECT id, country FROM events WHERE country = 'SE'
+```
+
+A view writes no output, so `run` prints it as `view` with no rows, size or path, and
+switching a model to a view deletes its old output. It is recomputed on every read:
+other models, `pqflow query` and `pqflow test` always see the current rows of its inputs.
+A view can read other views. It can't set `partition_by` or `updated_at`.
+
+## Variables
+A model can use `$key` for a value you set from the outside:
+
+```toml
+[vars]
+country = "US"
+min_amount = 100
+```
+
+```sql
+SELECT * FROM customers WHERE country = $country
+```
+
+`pqflow run --vars country=DE` overrides the default for one command. `--vars` is
+repeatable and also works on `compile`, `query` and `test`; `catalog`, `metric` and the
+other commands use the `[vars]` defaults only.
+
+- **Names.** A key is `[A-Za-z_][A-Za-z0-9_]*`. A `[vars]` value is a string, integer,
+  float or boolean. A TOML date is an error: put it in quotes.
+- **Types.** A `--vars` value takes the type of the key's default: an integer default
+  parses an integer, a float a float, a boolean `true` or `false`; a value that does not
+  parse fails naming the key. A string default, or a key with no default, stays a string.
+  `k=a=b` is the value `a=b`; `k=` is the empty string.
+- **Binding.** Values are bound as DataFusion parameters, never pasted into the SQL, so
+  a quote or `;` in a value is just data. A `$` inside a string or a comment is not a
+  variable. A text value compared with a date or timestamp column is converted by
+  DataFusion (`WHERE ts >= $start` with `start = "2026-01-01"` works).
+- **Limits.** Variables work only in model SQL and in `pqflow query`. Table and column
+  names, `partition_by`, `sort_by`, `lookback`, `refresh`, `[models.<name>]` settings and
+  metric definitions can't use them (a metric containing `$` is rejected). `LIMIT $n`
+  works with an integer value; a text value fails naming the model. `$1` (positional) is
+  rejected.
+- **Missing values.** A model that uses `$key` with no default and no `--vars` value
+  fails naming the model and the variable. `run` checks every selected model first, so
+  nothing is written or removed. A view counts: so does a view a model reads.
+- **Unused keys.** A `--vars` key no model uses prints a warning and the command goes on.
+- **State.** The values a model uses (its own, and those of the views it reads) are part
+  of its fingerprint, so changing one rebuilds that model and everything downstream; a
+  model that doesn't use it stays skipped. An *incremental* model whose values changed
+  is rebuilt whole, as `--full-refresh` would, so `--vars start=2026-01-01` backfills
+  instead of appending after the old watermark; the same goes for an incremental model
+  that reads a table rebuilt for that reason. Values are written to `.pqflow-state.toml` and shown in errors, so
+  don't pass secrets through `--vars`. A `refresh` model is never rebuilt whole:
+  a changed value reaches the partitions its tiers rebuild, and older frozen partitions
+  keep the old value until `--include-frozen` rebuilds them.
+- **Watch.** `run --watch --vars k=v` keeps `k=v` over any default changed in
+  `pqflow.toml`.
+- **Compile.** `compile` prints each plan with the values bound; `--substrait` writes
+  the bound plan.
