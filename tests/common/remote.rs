@@ -24,6 +24,22 @@ pub struct Remote {
     store: Arc<dyn ObjectStore>,
 }
 
+/// A key prefix no other test uses. Every test that writes to a shared bucket gets
+/// it here: the clock ticks in microseconds, so tests that start together are only
+/// kept apart by the counter, and a second counter would give the same numbers.
+pub fn unique_prefix() -> String {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    format!(
+        "run-{}-{nanos}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 impl Remote {
     /// `bucket_var` names the environment variable holding the test bucket.
     pub fn new(
@@ -31,23 +47,13 @@ impl Remote {
         bucket_var: &str,
         store: impl Fn(&str) -> Arc<dyn ObjectStore>,
     ) -> Self {
-        static COUNTER: AtomicU32 = AtomicU32::new(0);
         let bucket = std::env::var(bucket_var)
             .unwrap_or_else(|_| panic!("set {bucket_var} (the scripts/*-test.sh script does)"));
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let prefix = format!(
-            "run-{}-{nanos}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
         let store = store(&bucket);
         Self {
             scheme,
             bucket,
-            prefix,
+            prefix: unique_prefix(),
             store,
         }
     }

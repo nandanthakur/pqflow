@@ -17,11 +17,13 @@ use crate::settings::{Materialization, ParquetWrite};
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::prelude::SessionContext;
 use object_store::path::Path as ObjectPath;
-use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutResult, UpdateVersion};
+use object_store::{
+    ObjectMeta, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutResult, UpdateVersion,
+};
 use serde::{Deserialize, Serialize};
-use std::collections::hash_map::DefaultHasher;
+use std::collections::hash_map::{DefaultHasher, RandomState};
 use std::collections::{BTreeMap, BTreeSet};
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -366,6 +368,9 @@ pub struct StateFile {
     location: Location,
     /// Remote only: `None` while the object is absent.
     version: Option<UpdateVersion>,
+    /// A random name for this run, in the first line of a remote state. Without it
+    /// runs that start together would save the same text, which has one ETag.
+    writer: String,
     /// The store has no conditional put, so saves are plain puts.
     plain_puts: bool,
     /// The no-conditional-put warning was printed (once per run).
@@ -381,6 +386,7 @@ impl StateFile {
         let mut file = Self {
             location,
             version: None,
+            writer: format!("{:016x}", RandomState::new().build_hasher().finish()),
             plain_puts: false,
             warned: false,
         };
@@ -422,14 +428,16 @@ impl StateFile {
     /// Write `state`. Locally: a temporary file renamed over the old one.
     /// Remotely: a put that only succeeds if the object is still the version
     /// this run read or wrote (or still absent), else the run fails and the
-    /// other run's state stays. A store without conditional puts gets a plain
+    /// other run's state stays. A put refused because of this run's own write is
+    /// no failure (`own_write`). A store without conditional puts gets a plain
     /// put, and a warning the first time.
     pub async fn save(&mut self, ctx: &SessionContext, state: &State) -> Result<()> {
         if let Some(path) = self.location.local_path() {
             return state.save(path);
         }
         let (store, key) = self.location.store(ctx)?;
-        let text = toml::to_string(state).context("serializing the run state")?;
+        let state = toml::to_string(state).context("serializing the run state")?;
+        let text = format!("# Saved by run {}\n{state}", self.writer);
         if !self.plain_puts {
             let mode = match &self.version {
                 Some(version) => PutMode::Update(version.clone()),
@@ -449,7 +457,11 @@ impl StateFile {
                 Err(
                     object_store::Error::AlreadyExists { .. }
                     | object_store::Error::Precondition { .. },
-                ) => return Err(self.changed()),
+                ) => {
+                    let meta = self.own_write(&store, &key, &text).await?;
+                    self.remember(meta.e_tag, meta.version);
+                    return Ok(());
+                }
                 Err(object_store::Error::NotImplemented { .. }) => self.plain_puts = true,
                 Err(e) => return Err(e).with_context(|| format!("writing {}", self.location)),
             }
@@ -514,6 +526,28 @@ impl StateFile {
             return Err(self.changed());
         }
         Ok((put.e_tag, meta.version))
+    }
+
+    /// The object as this run just wrote it, though the put of `text` was refused;
+    /// an error if another run wrote it. The client sends a put again when its
+    /// answer is lost, and the store refuses the second because of the first.
+    async fn own_write(
+        &self,
+        store: &Arc<dyn ObjectStore>,
+        key: &ObjectPath,
+        text: &str,
+    ) -> Result<ObjectMeta> {
+        let read_error = || format!("reading {} after a refused save", self.location);
+        let got = match store.get(key).await {
+            Ok(got) => got,
+            Err(object_store::Error::NotFound { .. }) => return Err(self.changed()),
+            Err(e) => return Err(e).with_context(read_error),
+        };
+        let meta = got.meta.clone();
+        if got.bytes().await.with_context(read_error)? != text.as_bytes() {
+            return Err(self.changed());
+        }
+        Ok(meta)
     }
 
     /// The object is not the version this run read or wrote.
@@ -1040,12 +1074,12 @@ mod tests {
         (ctx, root, store)
     }
 
-    async fn stored(store: &InMemory) -> String {
+    async fn stored(store: &InMemory) -> State {
         let got = store
             .get(&ObjectPath::from(format!("out/{STATE_FILE}")))
             .await
             .unwrap();
-        String::from_utf8(got.bytes().await.unwrap().to_vec()).unwrap()
+        State::parse(std::str::from_utf8(&got.bytes().await.unwrap()).unwrap()).unwrap()
     }
 
     fn state_with(name: &str) -> State {
@@ -1067,10 +1101,7 @@ mod tests {
         file.save(&ctx, &state_with("b")).await.unwrap();
         let (_, loaded) = StateFile::open(&ctx, &root, true).await.unwrap();
         assert_eq!(loaded, state_with("b"));
-        assert_eq!(
-            stored(&store).await,
-            toml::to_string(&state_with("b")).unwrap()
-        );
+        assert_eq!(stored(&store).await, state_with("b"));
         assert!(!file.warned());
     }
 
@@ -1086,10 +1117,7 @@ mod tests {
         let message = format!("{err:#}");
         assert!(message.contains("two runs overlapped"), "{message}");
         assert!(message.contains(STATE_FILE), "{message}");
-        assert_eq!(
-            stored(&store).await,
-            toml::to_string(&state_with("first")).unwrap()
-        );
+        assert_eq!(stored(&store).await, state_with("first"));
 
         // Both read the object now; the one that saves second is stale.
         let (mut a, _) = StateFile::open(&ctx, &root, true).await.unwrap();
@@ -1097,10 +1125,7 @@ mod tests {
         a.save(&ctx, &state_with("a")).await.unwrap();
         let err = b.save(&ctx, &state_with("b")).await.unwrap_err();
         assert!(format!("{err:#}").contains("two runs overlapped"));
-        assert_eq!(
-            stored(&store).await,
-            toml::to_string(&state_with("a")).unwrap()
-        );
+        assert_eq!(stored(&store).await, state_with("a"));
     }
 
     #[tokio::test]
@@ -1123,10 +1148,7 @@ mod tests {
         reset.save(&ctx, &state_with("new")).await.unwrap();
         let err = other.save(&ctx, &state_with("late")).await.unwrap_err();
         assert!(format!("{err:#}").contains("two runs overlapped"));
-        assert_eq!(
-            stored(&store).await,
-            toml::to_string(&state_with("new")).unwrap()
-        );
+        assert_eq!(stored(&store).await, state_with("new"));
     }
 
     #[tokio::test]
@@ -1140,10 +1162,7 @@ mod tests {
         file.save(&ctx, &state_with("b")).await.unwrap();
         file.save(&ctx, &state_with("c")).await.unwrap();
         assert!(file.warned());
-        assert_eq!(
-            stored(&store).await,
-            toml::to_string(&state_with("c")).unwrap()
-        );
+        assert_eq!(stored(&store).await, state_with("c"));
 
         // An existing object read without a generation is not conditional either.
         let (reopened, loaded) = StateFile::open(&ctx, &root, true).await.unwrap();

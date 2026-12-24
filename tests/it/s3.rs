@@ -8,9 +8,9 @@ use object_store::{ObjectStore, ObjectStoreExt};
 use pqflow::location::{Location, Scheme};
 use pqflow::runner::{self, RunOptions};
 use pqflow::{checks, dag::Selector, gen, inspect, load_project};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::HashSet;
+use std::sync::{Arc, Barrier};
+use std::time::SystemTime;
 
 /// A unique key prefix in the test bucket, plus a client for checking it.
 struct Bucket {
@@ -21,25 +21,15 @@ struct Bucket {
 
 impl Bucket {
     fn new() -> Self {
-        static COUNTER: AtomicU32 = AtomicU32::new(0);
         let name = std::env::var("PQFLOW_S3_TEST_BUCKET")
             .expect("set PQFLOW_S3_TEST_BUCKET (scripts/s3-test.sh does)");
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let prefix = format!(
-            "run-{}-{nanos}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
         let store = AmazonS3Builder::from_env()
             .with_bucket_name(&name)
             .build()
             .unwrap();
         Self {
             name,
-            prefix,
+            prefix: remote::unique_prefix(),
             store,
         }
     }
@@ -430,6 +420,31 @@ async fn reads_csv_columns_by_name_on_s3() {
         })
         .collect();
     assert_eq!(rows, ["1,10,1", "2,20,5"]);
+}
+
+/// Two tests with one prefix are two runs on one output_dir, which overlap.
+#[test]
+fn tests_that_start_together_get_their_own_prefix() {
+    const THREADS: usize = 8;
+    const EACH: usize = 1_000;
+    let start = Barrier::new(THREADS);
+    let prefixes: HashSet<String> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..THREADS)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    (0..EACH)
+                        .map(|_| remote::unique_prefix())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .flat_map(|t| t.join().unwrap())
+            .collect()
+    });
+    assert_eq!(prefixes.len(), THREADS * EACH);
 }
 
 fn s3_remote() -> remote::Remote {
