@@ -150,7 +150,10 @@ mod read {
             };
             let collection = database.collection(name);
             let columns = match declared {
-                [] => sampled(&collection, found.get_str("type") == Ok("collection")).await?,
+                [] => {
+                    let has_id_index = found.get_str("type").is_ok_and(|t| t == "collection");
+                    sampled(&collection, has_id_index).await?
+                }
                 declared => declared.to_vec(),
             };
             Ok((collection, columns))
@@ -459,7 +462,7 @@ mod read {
             let mut values = vec![None; columns.len()];
             for field in document {
                 let (name, value) = field?;
-                if let Some(&at) = index.get(name) {
+                if let Some(&at) = index.get(name.as_str()) {
                     values[at] = Some(value);
                 }
             }
