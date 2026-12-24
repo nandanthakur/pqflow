@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the run it replaces; runs on main all finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   checks:
     runs-on: ubuntu-latest
@@ -17,50 +22,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
-      - run: cargo clippy --all-targets --locked --features google-sheets -- -D warnings
-      - run: cargo test --locked --features google-sheets
-
-  # Apart from `checks`, so the two run at the same time.
-  cluster-feature:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets --locked --features cluster -- -D warnings
-      - run: cargo test --locked --features cluster
-
-  databases:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y sqlite3
-      # Each feature alone, then all three.
-      - run: |
-          for features in sqlite postgres mysql postgres,mysql,sqlite; do
-            cargo clippy --all-targets --features "$features" --locked -- -D warnings
-          done
-      - run: cargo test --features postgres,mysql,sqlite --locked
-      - run: docker compose up -d --wait postgres mysql
-      - run: scripts/db-test.sh
-
-  # Apart from `databases`: it compiles DuckDB from C++.
-  duckdb:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets --features duckdb --locked -- -D warnings
-      - run: "cargo test --features duckdb --locked --test it -- duckdb_sources:: db_source_load::"

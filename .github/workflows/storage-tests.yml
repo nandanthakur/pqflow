@@ -1,0 +1,112 @@
+name: storage-tests
+
+# The object storage tests against real servers: tests/it/s3.rs on MinIO, tests/it/gcs.rs on
+# fake-gcs-server and tests/it/azure.rs on Azurite. One job, because all three are in one test
+# program. Keep the image tags in step with docker-compose.yml. MinIO no longer publishes
+# public container images, so this builds the release docker-compose.yml pins from its
+# open-source code.
+#
+# On main it runs when the dependencies change, and weekly: see database-tests.yml.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths: [Cargo.toml, Cargo.lock, .github/workflows/storage-tests.yml]
+  schedule:
+    - cron: "0 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  MINIO_RELEASE: RELEASE.2024-01-16T16-07-38Z
+
+jobs:
+  storage:
+    runs-on: ubuntu-latest
+    services:
+      azurite:
+        image: mcr.microsoft.com/azure-storage/azurite:3.34.0
+        ports:
+          - 10000:10000
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore MinIO build
+        id: minio-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/minio-bin
+          key: minio-${{ env.MINIO_RELEASE }}
+
+      - uses: actions/setup-go@v5
+        if: steps.minio-cache.outputs.cache-hit != 'true'
+        with:
+          go-version: "1.21"
+
+      - name: Build MinIO from source
+        if: steps.minio-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone -q --depth 1 --branch "$MINIO_RELEASE" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"
+          cd "$RUNNER_TEMP/minio-src"
+          mkdir -p ~/minio-bin
+          CGO_ENABLED=0 go build -trimpath -o ~/minio-bin/minio .
+
+      - name: Start MinIO and create the test bucket
+        env:
+          MINIO_ROOT_USER: minioadmin
+          MINIO_ROOT_PASSWORD: minioadmin
+        run: |
+          mkdir -p "$RUNNER_TEMP/minio-data"
+          ~/minio-bin/minio server "$RUNNER_TEMP/minio-data" --address :9000 > "$RUNNER_TEMP/minio.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            curl -sf http://localhost:9000/minio/health/live && break
+            sleep 1
+          done
+          curl -sf -X PUT --user minioadmin:minioadmin \
+            --aws-sigv4 "aws:amz:us-east-1:s3" http://localhost:9000/pqflow-test
+
+      # A step, not a service: fake-gcs-server needs command-line flags. The
+      # image is the fork object_store's own CI uses (fsouza/fake-gcs-server#1164):
+      # upstream rejects the XML API PUT object_store sends (no uploadType), and
+      # serves the `/<bucket>/<object>` paths only when -public-host matches the
+      # request's Host header.
+      - name: Start fake-gcs-server and create the test bucket
+        run: |
+          docker run -d --name fake-gcs -p 4443:4443 tustvold/fake-gcs-server -scheme http -port 4443 -backend memory -public-host localhost:4443
+          for _ in $(seq 1 30); do
+            curl -sf -o /dev/null "http://localhost:4443/storage/v1/b?project=test" && break
+            sleep 1
+          done
+          curl -sf -X POST -H "Content-Type: application/json" -d '{"name": "pqflow-test"}' \
+            "http://localhost:4443/storage/v1/b?project=test"
+          curl -sf -o /dev/null "http://localhost:4443/storage/v1/b/pqflow-test"
+
+      - name: Create the Azure test container
+        run: scripts/create-azurite-container.sh localhost:10000 pqflow-test
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run S3 tests
+        run: scripts/s3-test.sh
+
+      # One storage's failure doesn't hide another's.
+      - name: Run GCS tests
+        if: ${{ !cancelled() }}
+        run: scripts/gcs-test.sh
+
+      - name: Run Azure tests
+        if: ${{ !cancelled() }}
+        run: scripts/azure-test.sh
+
+      - name: MinIO log
+        if: failure()
+        run: cat "$RUNNER_TEMP/minio.log"

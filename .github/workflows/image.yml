@@ -23,10 +23,21 @@ name: image
 #     GAR_REPOSITORY  e.g. europe-north1-docker.pkg.dev/<project>/<repository>
 # A registry whose variables are incomplete is skipped with a notice. No cloud
 # keys are stored: every login is OIDC, so the job gets short-lived credentials.
-# Pull requests build and test only: they never log in or push.
+# Pull requests build and test only: they never log in or push. Only those that change what
+# the image is made of, apart from src/, build it at all: a release build takes minutes, and
+# main tests every image before it pushes it.
 
 on:
   pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - Cargo.toml
+      - Cargo.lock
+      - pqflow.toml
+      - models/**
+      - data_tests/**
+      - .github/workflows/image.yml
   push:
     branches: [main]
     tags: ["v*"]
@@ -37,6 +48,11 @@ permissions:
   contents: read
   packages: write
   id-token: write
+
+# A new push to a pull request cancels the run it replaces; runs on main all finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   LOCAL_TAG: pqflow:ci
