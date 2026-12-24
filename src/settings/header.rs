@@ -1,0 +1,235 @@
+//! The `-- pqflow: key=value` header of a model file. The setting's type decides
+//! how its text is read, so a new setting of a type listed here needs nothing
+//! but its field in `ModelSettings`.
+
+use crate::config::{
+    ClusterRule, Materialized, ModelSettings, OnSchemaChange, RawLimit, RawRows, RawText,
+    RefreshTier,
+};
+use crate::publish::Publish;
+use anyhow::{bail, Context, Result};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+const PREFIX: &str = "pqflow:";
+
+/// The one setting a header can't hold: its connection belongs in `pqflow.toml`.
+const CONFIG_ONLY: &str = "publish";
+
+/// Every key the header accepts.
+pub fn header_keys() -> Vec<&'static str> {
+    ModelSettings::NAMES
+        .iter()
+        .copied()
+        .filter(|name| *name != CONFIG_ONLY)
+        .collect()
+}
+
+/// `a, b, c or d`
+fn one_of(names: &[&str]) -> String {
+    match names.split_last() {
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// The `key` and `value` of each `-- pqflow:` line in the comment block at the
+/// top of a SQL file, which ends at the first line that is not blank or a `--`
+/// comment.
+pub(crate) fn header_lines(sql: &str) -> impl Iterator<Item = Result<(&str, &str)>> {
+    sql.lines()
+        .map(str::trim)
+        .take_while(|line| line.is_empty() || line.starts_with("--"))
+        .filter_map(|line| {
+            let setting = line.strip_prefix("--")?.trim().strip_prefix(PREFIX)?;
+            Some(
+                setting
+                    .split_once('=')
+                    .map(|(key, value)| (key.trim(), value.trim()))
+                    .with_context(|| format!("header line '{line}' is not key=value")),
+            )
+        })
+}
+
+/// Read a model's `-- pqflow:` header.
+pub fn parse_header(sql: &str) -> Result<ModelSettings> {
+    let mut settings = ModelSettings::default();
+    for line in header_lines(sql) {
+        let (key, text) = line?;
+        if !settings.set_from_header(key, text)? {
+            bail!(
+                "unknown setting '{key}' in header (expected {})",
+                one_of(&header_keys())
+            );
+        }
+    }
+    Ok(settings)
+}
+
+/// A setting that can be read from the text after `key=`.
+pub(crate) trait HeaderValue: Sized {
+    fn read(key: &str, text: &str) -> Result<Self>;
+}
+
+/// `name` or `"name"`.
+impl HeaderValue for String {
+    fn read(_: &str, text: &str) -> Result<Self> {
+        let value = if text.starts_with('"') {
+            toml_value(text).with_context(|| format!("'{text}' is not a TOML string"))?
+        } else {
+            text.to_string()
+        };
+        if value.is_empty() {
+            bail!("empty value");
+        }
+        Ok(value)
+    }
+}
+
+impl HeaderValue for RawText {
+    fn read(key: &str, text: &str) -> Result<Self> {
+        Ok(Self::Text(String::read(key, text)?))
+    }
+}
+
+impl HeaderValue for RawLimit {
+    fn read(key: &str, text: &str) -> Result<Self> {
+        Ok(Self::Text(String::read(key, text)?))
+    }
+}
+
+/// `country`, `country,region`, `"country"` or `["country", "region"]`.
+impl HeaderValue for Vec<String> {
+    fn read(key: &str, text: &str) -> Result<Self> {
+        let items = if text.starts_with('[') || text.starts_with('"') {
+            let value = toml_value(text)
+                .with_context(|| format!("'{text}' is not a TOML string or array"))?;
+            match value {
+                toml::Value::Array(items) => items,
+                single => vec![single],
+            }
+            .into_iter()
+            .map(|item| match item {
+                toml::Value::String(s) => Ok(s),
+                other => bail!("{key} entries must be strings, got {other}"),
+            })
+            .collect::<Result<Self>>()?
+        } else {
+            text.split(',').map(|s| s.trim().to_string()).collect()
+        };
+        if items.is_empty() || items.iter().any(String::is_empty) {
+            bail!("{key} '{text}' has an empty column name");
+        }
+        Ok(items)
+    }
+}
+
+impl HeaderValue for usize {
+    fn read(key: &str, text: &str) -> Result<Self> {
+        text.parse::<i64>()
+            .ok()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .with_context(|| format!("{key} must be a positive whole number, got '{text}'"))
+    }
+}
+
+impl HeaderValue for u32 {
+    fn read(key: &str, text: &str) -> Result<Self> {
+        text.parse()
+            .ok()
+            .with_context(|| format!("{key} must be a whole number of 0 or more, got '{text}'"))
+    }
+}
+
+impl HeaderValue for RawRows {
+    fn read(_: &str, text: &str) -> Result<Self> {
+        Ok(text
+            .parse()
+            .map_or_else(|_| Self::Other(text.to_string()), Self::Whole))
+    }
+}
+
+/// `[{ within = "3 days", every = "run" }, ...]`, as in `pqflow.toml`.
+impl HeaderValue for Vec<RefreshTier> {
+    fn read(_: &str, text: &str) -> Result<Self> {
+        toml_value(text).with_context(|| {
+            format!("'{text}' is not a TOML array of {{ within = \"N days\", every = ... }} tables")
+        })
+    }
+}
+
+/// `{ order_id = "delta_binary_packed" }`, as in `pqflow.toml`.
+impl HeaderValue for BTreeMap<String, RawText> {
+    fn read(_: &str, text: &str) -> Result<Self> {
+        toml_value(text)
+            .with_context(|| format!("'{text}' is not a TOML table of column = \"encoding\""))
+    }
+}
+
+impl HeaderValue for Materialized {
+    fn read(key: &str, text: &str) -> Result<Self> {
+        choice(
+            key,
+            text,
+            &[
+                ("table", Self::Table),
+                ("incremental", Self::Incremental),
+                ("view", Self::View),
+            ],
+        )
+    }
+}
+
+impl HeaderValue for OnSchemaChange {
+    fn read(key: &str, text: &str) -> Result<Self> {
+        choice(
+            key,
+            text,
+            &[
+                ("fail", Self::Fail),
+                ("append_new_columns", Self::AppendNewColumns),
+            ],
+        )
+    }
+}
+
+impl HeaderValue for ClusterRule {
+    fn read(key: &str, text: &str) -> Result<Self> {
+        choice(
+            key,
+            text,
+            &[("always", Self::Always), ("never", Self::Never)],
+        )
+    }
+}
+
+impl HeaderValue for Result<Publish, String> {
+    fn read(key: &str, _: &str) -> Result<Self> {
+        bail!("{key} can be set only in pqflow.toml, under [models.<name>]")
+    }
+}
+
+/// One of a few names, each with its value.
+fn choice<T: Copy>(key: &str, text: &str, choices: &[(&str, T)]) -> Result<T> {
+    let given = String::read(key, text)?;
+    choices
+        .iter()
+        .find(|(name, _)| *name == given)
+        .map(|(_, value)| *value)
+        .with_context(|| {
+            let names: Vec<&str> = choices.iter().map(|(name, _)| *name).collect();
+            format!("{key} must be {}, got '{given}'", one_of(&names))
+        })
+}
+
+/// Text written as a TOML value.
+fn toml_value<T: DeserializeOwned>(text: &str) -> Result<T> {
+    #[derive(Deserialize)]
+    struct Wrapper<T> {
+        v: T,
+    }
+    let wrapper: Wrapper<T> = toml::from_str(&format!("v = {text}"))?;
+    Ok(wrapper.v)
+}

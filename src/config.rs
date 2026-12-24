@@ -1,6 +1,7 @@
 use crate::database::{has_written_password, Connection};
 use crate::expand::expand;
 use crate::publish::Publish;
+use crate::settings::header::HeaderValue;
 use anyhow::{bail, Context, Result};
 use datafusion::datasource::file_format::file_compression_type::FileCompressionType;
 use serde::de::Error as _;
@@ -1140,76 +1141,124 @@ pub struct Models {
     pub settings: BTreeMap<String, ModelSettings>,
 }
 
-/// Settings for one model, from `[models.<name>]` or the model's
-/// `-- pqflow:` header.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ModelSettings {
-    /// Write Hive-style `<col>=<value>/` directories instead of one file.
-    #[serde(default)]
-    pub partition_by: Option<Vec<String>>,
-    /// `table` (default) rebuilds every run; `incremental` appends new rows;
-    /// `view` writes nothing and is computed on read.
-    #[serde(default)]
-    pub materialized: Option<Materialized>,
-    /// Watermark column for incremental models.
-    #[serde(default)]
-    pub updated_at: Option<String>,
-    /// `"N days"`: rebuild the newest N days of date partitions on every run.
-    #[serde(default)]
-    pub lookback: Option<String>,
-    /// Age tiers for the date partitions of an incremental model: how often
-    /// each is rebuilt, and when it freezes.
-    #[serde(default)]
-    pub refresh: Option<Vec<RefreshTier>>,
-    /// Most rows in one Parquet file of a directory output.
-    #[serde(default, deserialize_with = "positive_rows")]
-    pub target_rows_per_file: Option<usize>,
-    /// What an incremental append does when its SELECT adds columns.
-    #[serde(default)]
-    pub on_schema_change: Option<OnSchemaChange>,
-    /// Memory limit for this model's own pool; validated in `settings`.
-    #[serde(default)]
-    pub memory_limit: Option<RawLimit>,
-    /// Always or never use the cluster, whatever the model reads.
-    #[serde(default)]
-    pub cluster: Option<ClusterRule>,
-    /// Replaced outputs to keep under `.snapshots/`; 0 keeps none.
-    #[serde(default, deserialize_with = "snapshot_count")]
-    pub keep_snapshots: Option<u32>,
-    /// Parquet codec such as `zstd(6)`; validated in `settings`.
-    #[serde(default)]
-    pub compression: Option<String>,
-    /// Most rows in one Parquet row group; validated in `settings`.
-    #[serde(default)]
-    pub max_row_group_size: Option<RawRows>,
-    /// Columns that get a bloom filter; validated in `settings`.
-    #[serde(default)]
-    pub bloom_filter_columns: Option<Vec<String>>,
-    /// `none`, `chunk` or `page`; validated in `settings`.
-    #[serde(default)]
-    pub statistics: Option<String>,
-    /// Most rows in one Parquet data page; validated in `settings`.
-    #[serde(default)]
-    pub max_page_rows: Option<RawRows>,
-    /// `"1.0"` or `"2.0"`; validated in `settings`.
-    #[serde(default)]
-    pub writer_version: Option<RawText>,
-    /// Column to Parquet encoding; validated in `settings`.
-    #[serde(default)]
-    pub encodings: Option<BTreeMap<String, RawText>>,
-    /// Columns to sort every write by, each with an optional `ASC` / `DESC`;
-    /// validated in `settings`.
-    #[serde(default)]
-    pub sort_by: Option<Vec<String>>,
-    /// Columns that identify a row of an incremental model, so a run merges
-    /// changed rows into the output; validated in `settings`.
-    #[serde(default)]
-    pub unique_key: Option<Vec<String>>,
-    /// The database table a run copies the output into, or what is wrong with
-    /// the setting; `settings` adds the model's name.
-    #[serde(default, deserialize_with = "publish")]
-    pub publish: Option<Result<Publish, String>>,
+/// Declares the struct of model settings and what must cover each of them, so a
+/// new setting is one field: its name, reading it from a header, and merging it.
+macro_rules! model_settings {
+    (
+        $(#[$meta:meta])*
+        pub struct $name:ident {
+            $($(#[$attr:meta])* pub $field:ident: Option<$type:ty>,)*
+        }
+    ) => {
+        $(#[$meta])*
+        pub struct $name {
+            $($(#[$attr])* pub $field: Option<$type>,)*
+        }
+
+        impl $name {
+            /// The name of every setting.
+            pub const NAMES: &'static [&'static str] = &[$(stringify!($field)),*];
+
+            /// Set `key` from the text a header gives it; `false` if there is
+            /// no such setting.
+            pub(crate) fn set_from_header(&mut self, key: &str, text: &str) -> Result<bool> {
+                match key {
+                    $(stringify!($field) => {
+                        if self.$field.is_some() {
+                            bail!("{key} is set twice in the header");
+                        }
+                        self.$field = Some(HeaderValue::read(key, text)?);
+                    })*
+                    _ => return Ok(false),
+                }
+                Ok(true)
+            }
+
+            /// The settings of both, or the name of one that both set.
+            pub(crate) fn merge(&self, other: &Self) -> Result<Self, &'static str> {
+                Ok(Self {
+                    $($field: match (&self.$field, &other.$field) {
+                        (Some(_), Some(_)) => return Err(stringify!($field)),
+                        (own, others) => own.as_ref().or(others.as_ref()).cloned(),
+                    },)*
+                })
+            }
+        }
+    };
+}
+
+model_settings! {
+    /// Settings for one model, from `[models.<name>]` or the model's
+    /// `-- pqflow:` header.
+    #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct ModelSettings {
+        /// Write Hive-style `<col>=<value>/` directories instead of one file.
+        #[serde(default)]
+        pub partition_by: Option<Vec<String>>,
+        /// `table` (default) rebuilds every run; `incremental` appends new rows;
+        /// `view` writes nothing and is computed on read.
+        #[serde(default)]
+        pub materialized: Option<Materialized>,
+        /// Watermark column for incremental models.
+        #[serde(default)]
+        pub updated_at: Option<String>,
+        /// `"N days"`: rebuild the newest N days of date partitions on every run.
+        #[serde(default)]
+        pub lookback: Option<String>,
+        /// Age tiers for the date partitions of an incremental model: how often
+        /// each is rebuilt, and when it freezes.
+        #[serde(default)]
+        pub refresh: Option<Vec<RefreshTier>>,
+        /// Most rows in one Parquet file of a directory output.
+        #[serde(default, deserialize_with = "positive_rows")]
+        pub target_rows_per_file: Option<usize>,
+        /// What an incremental append does when its SELECT adds columns.
+        #[serde(default)]
+        pub on_schema_change: Option<OnSchemaChange>,
+        /// Memory limit for this model's own pool; validated in `settings`.
+        #[serde(default)]
+        pub memory_limit: Option<RawLimit>,
+        /// Replaced outputs to keep under `.snapshots/`; 0 keeps none.
+        #[serde(default, deserialize_with = "snapshot_count")]
+        pub keep_snapshots: Option<u32>,
+        /// Parquet codec such as `zstd(6)`; validated in `settings`.
+        #[serde(default)]
+        pub compression: Option<String>,
+        /// Most rows in one Parquet row group; validated in `settings`.
+        #[serde(default)]
+        pub max_row_group_size: Option<RawRows>,
+        /// Columns that get a bloom filter; validated in `settings`.
+        #[serde(default)]
+        pub bloom_filter_columns: Option<Vec<String>>,
+        /// `none`, `chunk` or `page`; validated in `settings`.
+        #[serde(default)]
+        pub statistics: Option<String>,
+        /// Columns to sort every write by, each with an optional `ASC` / `DESC`;
+        /// validated in `settings`.
+        #[serde(default)]
+        pub sort_by: Option<Vec<String>>,
+        /// Columns that identify a row of an incremental model, so a run merges
+        /// changed rows into the output; validated in `settings`.
+        #[serde(default)]
+        pub unique_key: Option<Vec<String>>,
+        /// Most rows in one Parquet data page; validated in `settings`.
+        #[serde(default)]
+        pub max_page_rows: Option<RawRows>,
+        /// `"1.0"` or `"2.0"`; validated in `settings`.
+        #[serde(default)]
+        pub writer_version: Option<RawText>,
+        /// Column to Parquet encoding; validated in `settings`.
+        #[serde(default)]
+        pub encodings: Option<BTreeMap<String, RawText>>,
+        /// Always or never use the cluster, whatever the model reads.
+        #[serde(default)]
+        pub cluster: Option<ClusterRule>,
+        /// The database table a run copies the output into, or what is wrong with
+        /// the setting; `settings` adds the model's name.
+        #[serde(default, deserialize_with = "publish")]
+        pub publish: Option<Result<Publish, String>>,
+    }
 }
 
 fn publish<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Result<Publish, String>>, D::Error> {
