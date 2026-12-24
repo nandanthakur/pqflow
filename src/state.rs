@@ -6,7 +6,7 @@
 use crate::config::{Compression, Config, Source, SourceFormat};
 use crate::dag::{Dag, Model};
 use crate::location::{Location, Scheme};
-use crate::runner::model_output;
+use crate::output_paths::model_output;
 use crate::settings::{Materialization, ParquetWrite};
 use crate::watch::{record, Snapshot};
 use anyhow::{anyhow, bail, Context, Result};
@@ -715,6 +715,95 @@ mod tests {
             fingerprint(&model("m", "SELECT 1 FROM orders")),
             "17ab1b1ccb4d8310"
         );
+    }
+
+    /// The fingerprint hashes `Debug` text, so renaming a type, variant or
+    /// field it covers would rebuild every user's models. A failure here means
+    /// that, not that the expected values need updating.
+    #[test]
+    fn models_with_settings_keep_their_fingerprints() {
+        for (settings, expected) in [
+            (vec!["partition_by=country"], "fba5d234259cbb1f"),
+            (
+                vec!["sort_by=[\"id\", \"country DESC\"]"],
+                "28d82f8501350d23",
+            ),
+            (vec!["materialized=view"], "7b04fa129ec4df66"),
+            (
+                vec!["materialized=incremental", "updated_at=ts"],
+                "da1c24273a9a855a",
+            ),
+            (
+                vec![
+                    "materialized=incremental",
+                    "updated_at=ts",
+                    "target_rows_per_file=1000",
+                ],
+                "3e778ac200cf4446",
+            ),
+            (
+                vec!["materialized=incremental", "updated_at=ts", "unique_key=id"],
+                "4af6bcc8f375e0d9",
+            ),
+            (
+                vec![
+                    "materialized=incremental",
+                    "updated_at=ts",
+                    "partition_by=day",
+                    "lookback=3 days",
+                ],
+                "50cf85544db86934",
+            ),
+            (
+                vec![
+                    "materialized=incremental",
+                    "updated_at=ts",
+                    "partition_by=day",
+                    "refresh=[{ within = \"3 days\", every = \"run\" }, \
+                     { within = \"30 days\", every = \"7 days\" }]",
+                ],
+                "de7ee47987c30115",
+            ),
+            (
+                vec![
+                    "compression=zstd(6)",
+                    "max_row_group_size=1000",
+                    "bloom_filter_columns=id",
+                    "statistics=page",
+                ],
+                "6685adf8cbafa774",
+            ),
+            (
+                vec![
+                    "max_page_rows=100",
+                    "writer_version=2.0",
+                    "encodings={ id = \"delta_binary_packed\" }",
+                ],
+                "11ce66f6ce087b02",
+            ),
+        ] {
+            let header: String = settings
+                .iter()
+                .map(|s| format!("-- pqflow: {s}\n"))
+                .collect();
+            let model = model("m", &format!("{header}SELECT id FROM orders"));
+            assert_eq!(fingerprint(&model), expected, "{settings:?}");
+        }
+    }
+
+    #[test]
+    fn a_model_with_variables_keeps_its_fingerprint() {
+        let vars = toml::from_str("country = \"DE\"\nyear = 2026\nrate = 0.5\nall = true").unwrap();
+        let dag = Dag::from_sql(
+            Map::from([(
+                "m".to_string(),
+                "SELECT $country, $year, $rate, $all FROM orders".to_string(),
+            )]),
+            &BTreeSet::from(["orders".to_string()]),
+        )
+        .unwrap()
+        .with_vars(&crate::vars::from_config(&vars).unwrap());
+        assert_eq!(fingerprint(dag.get("m").unwrap()), "5889dc4b3b7c1f90");
     }
 
     /// Models that set M25 options keep their fingerprint when later options

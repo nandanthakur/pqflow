@@ -3,9 +3,10 @@
 use super::QueryFailed;
 use crate::config::Config;
 use crate::dag::{Dag, Model};
+use crate::output_paths::model_output;
 use crate::output_types::portable_type;
+use crate::outputs::register_view;
 use crate::remote_output::objects;
-use crate::runner::{model_output, register_view};
 use crate::state::{reads, State};
 use crate::vars;
 use anyhow::{Context, Result};

@@ -5,8 +5,8 @@
 use crate::config::{is_table_name, Config, Database, DatabaseKind};
 use crate::dag::{Dag, Model};
 use crate::database::{self, Connection};
+use crate::outputs::newer_than;
 use crate::report::{duration, thousands};
-use crate::runner::newer_than;
 use crate::settings::Materialization;
 use crate::state::Published;
 use crate::vars;

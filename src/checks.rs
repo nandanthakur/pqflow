@@ -5,7 +5,9 @@
 use crate::config::{Check, Config, Freshness, Severity};
 use crate::dag::{Dag, Model};
 use crate::location::Location;
-use crate::runner::{base_context, context_with_models_for, model_output};
+use crate::output_paths::model_output;
+use crate::query::context_with_models_for;
+use crate::sources::base_context;
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::SessionContext;
 use std::path::Path;

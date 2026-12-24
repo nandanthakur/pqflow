@@ -4,7 +4,7 @@
 //! they go to DataFusion's temporary files, because a memory pool doesn't
 //! count a table held in memory.
 
-use crate::runner::Plans;
+use crate::parquet_write::Plans;
 use anyhow::Result;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::arrow::record_batch::RecordBatch;

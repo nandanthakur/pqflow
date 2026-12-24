@@ -3,7 +3,7 @@
 use crate::checks::quote_ident;
 use crate::config::{Config, Metric};
 use crate::dag::Dag;
-use crate::runner;
+use crate::query;
 use anyhow::{bail, Result};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -104,5 +104,5 @@ pub async fn run(project: &Path, cfg: &Config, dag: &Dag, name: &str, by: &[Stri
     {
         crate::vars::check(dag, model)?;
     }
-    runner::query(project, cfg, dag, &query).await
+    query::query(project, cfg, dag, &query).await
 }

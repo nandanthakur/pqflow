@@ -4,7 +4,9 @@
 //! `<output_dir>/substrait/<model>.substrait`. Writes nothing otherwise.
 
 use crate::dag::Model;
-use crate::runner::{context, name_width, output_root, reads_line};
+use crate::dag::{name_width, reads_line};
+use crate::output_paths::output_root;
+use crate::sources::context;
 use crate::{load_project_with, sheet_source, vars};
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::SessionContext;

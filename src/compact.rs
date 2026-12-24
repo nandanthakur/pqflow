@@ -4,13 +4,13 @@ use crate::config::Config;
 use crate::dag::{Dag, Model};
 use crate::location::Location;
 use crate::lock;
+use crate::output_paths::{model_output, output_root, staging_output};
+use crate::outputs::{count_rows, read_model, swap_in};
+use crate::parquet_write::{one_writer, write_staged, Plans};
 use crate::remote_output::{Commits, Write};
 use crate::report::thousands;
-use crate::runner::{
-    base_context, count_rows, model_output, one_writer, output_root, read_model, staging_output,
-    swap_in, write_staged, Plans,
-};
 use crate::snapshot::new_run_id;
+use crate::sources::base_context;
 use crate::state::StateFile;
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::*;
