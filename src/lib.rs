@@ -25,6 +25,7 @@ pub mod publish;
 pub mod remote_output;
 pub mod report;
 pub mod results;
+mod row_cache;
 pub mod runner;
 pub mod settings;
 pub mod sheet_source;

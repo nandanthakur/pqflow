@@ -231,9 +231,12 @@ number above zero and `MB` or `GB` (1024-based), such as `"512MB"` or `"2 GB"`.
 - A model that fails on its limit stops the run with
   `model '<name>' exceeded its memory_limit of <limit>` (or `the memory_limit of` for the
   run-wide limit) and keeps its previous output.
+- The rows that `lookback`, `refresh`, `target_rows_per_file` and `unique_key` models hold
+  between steps go to the OS temp directory too. Without a limit they stay in memory.
 - The limit covers the memory DataFusion's operators and the Parquet writer track. It
-  doesn't cover remote uploads or the process as a whole, and a limit of a few MB is too
-  small for the Parquet writer.
+  doesn't cover remote uploads or the process as a whole, which can use two to four times a
+  small limit while operators spill, so check a job's real peak before sizing its container.
+  A limit of a few MB is too small for the Parquet writer.
 - Models without their own limit run in parallel (`--jobs`) and share the run-wide limit.
 - A model with its own limit gets a separate pool, so the total can exceed the run-wide
   limit while it runs next to other models.
@@ -458,8 +461,8 @@ Limitations of `lookback`:
   `--full-refresh`;
 - the window is relative to the newest partition in the output, not to today's date;
 - it needs exactly one `DATE` partition column; a NULL date is an error;
-- the SELECT runs once and the rows inside the window are held in memory, so keep the
-  window small.
+- the SELECT runs once and the rows inside the window are held in memory, or in temporary
+  files with a [`memory_limit`](#memory-limits), so keep the window small;
 - if moving a partition's new files in fails halfway, that partition briefly holds old and
   new rows; the next run sees the difference and rewrites it.
 - if the SELECT returns nothing for a window that covers the whole output, every partition
@@ -651,8 +654,8 @@ that output: ordinary runs, lookback rewrites and compaction. Every file holds a
 Without it, compaction writes one file per partition (one file in total for an
 unpartitioned output). Setting it on a single-file table is an error. DataFusion has no
 per-file row cap for partitioned writes, so pqflow numbers the rows and writes them in
-passes; the model's result is held in memory once per run, and each pass scans it, so
-a very small target on a large partition makes the write slower.
+passes; the model's result is held in memory once per run (in temporary files with a
+[`memory_limit`](#memory-limits)), and each pass scans it, so a very small target on a large partition makes the write slower.
 
 Compaction is not automatic, and it must not run at the same time as `pqflow run` for the
 same project. With `sort_by`, each file is sorted within itself after compaction (not across files). If the model's `partition_by` no longer
