@@ -3,7 +3,7 @@
 //! and the scenarios each cloud runs. The emulator setup creates the bucket;
 //! the tests only write under their own prefix.
 
-use crate::common::TempProject;
+use crate::common::{arrow_file, ids, TempProject};
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, UpdateVersion};
 use pqflow::checks::FreshnessStatus;
@@ -328,6 +328,46 @@ pub async fn reads_csv_columns_by_name(remote: &Remote) {
         })
         .collect();
     assert_eq!(rows, ["1,10,1", "2,20,5"]);
+}
+
+/// Arrow files padded the way arrow-rs writes them: a small one, one big enough
+/// for DataFusion to split (over 10 MB), and a folder.
+pub async fn reads_arrow_sources(remote: &Remote) {
+    for (key, rows) in [
+        ("data/small.arrow", 1..4),
+        ("data/big.arrow", 0..400_000),
+        ("data/folder/a.arrow", 1..3),
+        ("data/folder/b.arrow", 3..5),
+    ] {
+        let body = arrow_file(64, rows);
+        remote
+            .store
+            .put(&remote.key(key), body.into())
+            .await
+            .unwrap();
+    }
+    let project = TempProject::new();
+    project.write(
+        "pqflow.toml",
+        &format!(
+            "output_dir = \"out\"\n[sources]\nsmall = \"{}\"\nbig = \"{}\"\n\
+             folder = {{ path = \"{}\", format = \"arrow\" }}\n",
+            remote.url("data/small.arrow"),
+            remote.url("data/big.arrow"),
+            remote.url("data/folder"),
+        ),
+    );
+    for name in ["small", "big", "folder"] {
+        project.write(
+            &format!("models/m_{name}.sql"),
+            &format!("SELECT * FROM {name}"),
+        );
+    }
+    try_run(&project, None).await.unwrap();
+    for (name, expected) in [("small", 1..4), ("big", 0..400_000), ("folder", 1..5)] {
+        let out = project.path().join(format!("out/m_{name}.parquet"));
+        assert_eq!(ids(&out).await, expected.collect::<Vec<_>>(), "{name}");
+    }
 }
 
 /// The models a skipping run built, in run order; the rest were skipped.

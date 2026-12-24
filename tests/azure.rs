@@ -75,3 +75,9 @@ async fn detects_overlapping_runs_on_azure() {
 async fn replaces_a_directory_output_all_at_once_on_azure() {
     remote::replaces_a_directory_output_all_at_once(&azure()).await;
 }
+
+#[tokio::test]
+#[ignore = "needs Azurite: docker compose up -d, then scripts/azure-test.sh"]
+async fn reads_arrow_sources_on_azure() {
+    remote::reads_arrow_sources(&azure()).await;
+}

@@ -2,9 +2,15 @@
 
 pub mod workbook;
 
+use datafusion::arrow::array::{ArrayRef, DictionaryArray, Int64Array, RecordBatch, StringArray};
+use datafusion::arrow::datatypes::Int32Type;
+use datafusion::arrow::ipc::writer::{FileWriter, IpcWriteOptions, StreamWriter};
+use datafusion::arrow::ipc::MetadataVersion;
 use datafusion::prelude::*;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A throwaway project directory, removed on drop. Avoids a `tempfile` dependency.
@@ -88,4 +94,48 @@ pub async fn ids(path: &Path) -> Vec<i64> {
                 .to_vec()
         })
         .collect()
+}
+
+/// The columns `id`, `label` and the dictionary-encoded `kind`, in batches of
+/// 50,000 rows, about 30 bytes each.
+fn arrow_batches(ids: Range<i64>) -> Vec<RecordBatch> {
+    let ids: Vec<i64> = ids.collect();
+    ids.chunks(50_000)
+        .map(|ids| {
+            let labels =
+                StringArray::from_iter_values(ids.iter().map(|i| format!("label {i:010}")));
+            let kinds: DictionaryArray<Int32Type> = ids.iter().map(|_| "same").collect();
+            RecordBatch::try_from_iter([
+                ("id", Arc::new(Int64Array::from(ids.to_vec())) as ArrayRef),
+                ("label", Arc::new(labels)),
+                ("kind", Arc::new(kinds)),
+            ])
+            .unwrap()
+        })
+        .collect()
+}
+
+/// An Arrow IPC file whose header and buffers are padded to `alignment` bytes;
+/// arrow-rs and DataFusion write 64, other writers 8.
+pub fn arrow_file(alignment: usize, ids: Range<i64>) -> Vec<u8> {
+    let batches = arrow_batches(ids);
+    let options = IpcWriteOptions::try_new(alignment, false, MetadataVersion::V5).unwrap();
+    let schema = batches[0].schema();
+    let mut writer = FileWriter::try_new_with_options(Vec::new(), &schema, options).unwrap();
+    for batch in &batches {
+        writer.write(batch).unwrap();
+    }
+    writer.finish().unwrap();
+    writer.into_inner().unwrap()
+}
+
+/// The same rows in the Arrow IPC stream format, which has no footer.
+pub fn arrow_stream(ids: Range<i64>) -> Vec<u8> {
+    let batches = arrow_batches(ids);
+    let mut writer = StreamWriter::try_new(Vec::new(), &batches[0].schema()).unwrap();
+    for batch in &batches {
+        writer.write(batch).unwrap();
+    }
+    writer.finish().unwrap();
+    writer.into_inner().unwrap()
 }
