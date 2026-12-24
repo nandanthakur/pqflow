@@ -4,13 +4,15 @@ use crate::dag::Model;
 use crate::location::Location;
 use crate::output_paths::output_url;
 use crate::output_types::{read_output, register_output};
+use crate::parquet_footer::read_footer;
 use crate::parquet_write::sort_exprs;
 use crate::partition_types;
 use crate::remote_output::{self, listed_objects};
 use crate::vars;
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use datafusion::common::ScalarValue;
 use datafusion::functions_aggregate::expr_fn::max;
+use datafusion::parquet::file::metadata::PageIndexPolicy;
 use datafusion::prelude::*;
 
 /// A finished rebuild replaces the previous output, so stale partitions are
@@ -45,12 +47,11 @@ pub(crate) async fn swap_layout(
     staging: &Location,
     out: &Location,
 ) -> Result<()> {
-    // Nothing is staged when the query returned no rows in a directory layout.
-    if staging.exists(ctx).await? {
-        staging.rename_to(ctx, out).await?;
-    } else {
-        out.remove(ctx).await?;
+    // `rename_to` clears `out` first, so without this nothing would be left.
+    if !staging.exists(ctx).await? {
+        bail!("nothing was written to {staging}");
     }
+    staging.rename_to(ctx, out).await?;
     if directory {
         root.join(&format!("{name}.parquet")).remove(ctx).await
     } else {
@@ -153,6 +154,47 @@ pub(crate) async fn has_data(
     match listed {
         Some(list) => Ok(!listed_objects(ctx, out, list).await?.is_empty()),
         None => Ok(!out.files(ctx).await?.is_empty()),
+    }
+}
+
+/// `has_data`, but false for an output whose run returned no rows. It is one
+/// file without any (`write_empty`), which the next run replaces as if there
+/// were no output, so what it holds then is what a first run would write.
+pub(crate) async fn has_rows(
+    ctx: &SessionContext,
+    out: &Location,
+    listed: Option<&[String]>,
+) -> Result<bool> {
+    let files: Vec<(Location, u64)> = match listed {
+        Some(list) => listed_objects(ctx, out, list)
+            .await?
+            .into_iter()
+            .map(|(path, meta)| (out.join(&path), meta.size))
+            .collect(),
+        None if out.local_path().is_none() => out
+            .object_metas(ctx)
+            .await?
+            .into_iter()
+            .map(|(object, meta)| (object, meta.size))
+            .collect(),
+        None => {
+            let mut files = Vec::new();
+            for file in out.files(ctx).await? {
+                let size = file.size(ctx).await?;
+                files.push((file, size));
+            }
+            files
+        }
+    };
+    match files.as_slice() {
+        [] => Ok(false),
+        [(file, size)] => {
+            let footer = read_footer(ctx, file, *size, PageIndexPolicy::Skip)
+                .await
+                .with_context(|| format!("counting the rows in {file}"))?;
+            Ok(footer.file_metadata().num_rows() > 0)
+        }
+        _ => Ok(true),
     }
 }
 
