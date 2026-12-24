@@ -187,8 +187,8 @@ each model once, because its stored fingerprint no longer matches.
 
 `pqflow run --full` ignores the state: every selected model is rebuilt and the file is
 replaced with this run's entries. If the state file can't be parsed (or comes from another
-version), `pqflow run` stops before building anything; `--full` or deleting the file
-rebuilds everything and fixes it.
+version), `pqflow run` stops before building anything; `--full` rebuilds everything and fixes
+it. So does deleting the file of a local `output_dir`.
 
 Good to know:
 
@@ -842,9 +842,31 @@ plan back and checks it returns the same rows as the model's SQL.
 A model is written to `<output_dir>/.<name>.staging` first and moved into place only
 after the write succeeds, so a model that fails (a bad cast, say) keeps its previous
 output, and a failed append adds no files. Leftover staging from an interrupted run is
-removed the next time that model runs. On `s3://`, `gs://` and `az://` the move is copy-then-delete: a single
-file is replaced in one put, but a directory output (partitioned or incremental) is not
-swapped atomically, so a crash in the middle can leave a mix of old and new files.
+removed the next time that model runs.
+
+On `s3://`, `gs://` and `az://` a single file is replaced in one copy. A directory output
+(partitioned or incremental) can't be renamed there, so the run state, `.pqflow-state.toml`,
+lists the objects each one consists of, and pqflow reads only those:
+
+1. A run uploads the new objects under names no other run uses (`pqflow-<run id>-<n>.parquet`).
+2. It saves the state with the new list. The output changes at this moment, all at once,
+   including every partition a `lookback` or `refresh` run replaces.
+3. It deletes the objects the list no longer names.
+
+A run that dies before step 2 leaves the old rows, and one that dies after it the new ones;
+the model's next run deletes what was left behind. Files you put in the folder yourself are
+neither read nor deleted. The first run on an output that an older pqflow wrote lists every
+`.parquet` file in it.
+
+- **Another tool that lists the folder** (Spark, DuckDB, a warehouse) doesn't see the list, so
+  during a run, or after one that died, it can see old and new files together. Let it read
+  between runs.
+- **Don't delete the state object** of a remote `output_dir`; use `pqflow run --full`, which
+  keeps the lists. Without them pqflow reads every file in the folder again, and takes files a
+  dead run left behind for output.
+- An incremental model adds a few objects per run, and reading it costs one listing per run
+  recorded. `pqflow compact` brings that back to one.
+
 `pqflow compact` writes to the same staging directory and replaces the old files only
 after the new ones are written, so a failed compaction leaves the output as it was.
 
@@ -1260,9 +1282,9 @@ Everything works the same on all three, and a project can mix them. Each bucket 
 container gets one store, built only from its own cloud's environment variables;
 `pqflow.toml` has no place for secrets. `abfss://` and other Azure forms are not
 supported. A remote `output_dir` keeps its run state in `.pqflow-state.toml` at its root
-(see [skipping up-to-date models](#skipping-up-to-date-models)) but no snapshots; directory
-outputs are replaced by copy-then-delete, so a reader outside pqflow can see old and new files
-mixed (see [output safety](#output-safety)).
+(see [skipping up-to-date models](#skipping-up-to-date-models)) but no snapshots. A crash never
+leaves pqflow a mix of old and new rows, but another tool reading the folder during a run can
+see one (see [output safety](#output-safety)).
 
 ## Configuration
 A project is a folder with a `pqflow.toml` and a `models/` directory:
@@ -1532,8 +1554,8 @@ Plan for these:
   is no lock; overlapping runs are only detected on the state file.
 - **S3 does conditional writes only when asked**: set `AWS_CONDITIONAL_PUT=etag`, or a run
   warns and saves its state with a plain put.
-- **Directory outputs on remote storage aren't swapped atomically** (see [output safety](#output-safety)).
-  Running `pqflow test` after each run catches a half-written output.
+- **Tools that read a remote directory output directly should read between runs**: during one
+  they can see old and new files together ([output safety](#output-safety)). pqflow itself doesn't.
 - **Set `memory_limit` below the container's memory** (`"3GB"` in a 4 GB task) so a large
   model spills or fails with a clear message instead of being killed.
 
@@ -1611,7 +1633,7 @@ would land on (or inside) a source, so pqflow refused to start and wrote nothing
 `output_dir` somewhere else, or move the source.
 
 **`.pqflow-state.toml cannot be used`.** The run state is damaged or from another pqflow
-version. Run `pqflow run --full` once, or delete the file.
+version. Run `pqflow run --full` once.
 
 **A model says `up to date` but you expected a rebuild.** Only file times and sizes are
 compared. Run `pqflow run --full`, or `--select` the model with `--full`.

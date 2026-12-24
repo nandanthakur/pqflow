@@ -386,7 +386,7 @@ async fn context_as_of_for(
         }
         let out = model_output(project, cfg, model)?;
         if out.exists(&ctx).await? {
-            register_model(&ctx, model, &out, false).await?;
+            register_model(&ctx, model, &out, false, None).await?;
         }
     }
     if !found {
@@ -409,7 +409,7 @@ async fn register_stored(
     stored: &Location,
 ) -> Result<()> {
     if (entry == model.name) == model.writes_directory() {
-        return register_model(ctx, model, stored, false).await;
+        return register_model(ctx, model, stored, false, None).await;
     }
     let url = if entry == model.name {
         format!("{}/", stored.url())

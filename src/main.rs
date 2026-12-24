@@ -233,6 +233,7 @@ async fn main() -> Result<()> {
                     include_frozen,
                     now: None,
                     analyze,
+                    stop: None,
                 };
                 runner::run_recorded(project, &cfg, &dag, &options, &mut records).await?;
                 Ok(())

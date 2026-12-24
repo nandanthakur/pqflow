@@ -8,8 +8,10 @@ mod suggest;
 use crate::config::Config;
 use crate::dag::{Dag, Model, SortKey};
 use crate::location::Location;
+use crate::remote_output::listed_objects;
 use crate::report::{human_bytes, thousands};
-use crate::runner::{base_context, model_output};
+use crate::runner::{base_context, model_output, output_root};
+use crate::state::read_saved;
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::SessionContext;
 use facts::{file_facts, overlap_percent, ColumnFacts, FileFacts, Range};
@@ -97,7 +99,10 @@ pub async fn inspect(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Res
     }
     let out = model_output(project, cfg, model)?;
     let ctx = base_context(project, cfg)?;
-    let files = output_files(&ctx, model, &out)
+    let root = output_root(project, cfg)?;
+    let state = read_saved(&ctx, &root).await?;
+    let listed = state.output_list(name);
+    let files = output_files(&ctx, model, &out, listed)
         .await
         .with_context(|| format!("model '{name}'"))?;
     if files.is_empty() {
@@ -128,8 +133,16 @@ async fn output_files(
     ctx: &SessionContext,
     model: &Model,
     out: &Location,
+    listed: Option<&[String]>,
 ) -> Result<Vec<(Location, u64)>> {
     let mut files = match out {
+        Location::Remote { .. } if model.writes_directory() && listed.is_some() => {
+            listed_objects(ctx, out, listed.unwrap_or_default())
+                .await?
+                .into_iter()
+                .map(|(path, meta)| (out.join(&path), meta.size))
+                .collect()
+        }
         Location::Remote { .. } => out
             .object_metas(ctx)
             .await?

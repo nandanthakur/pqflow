@@ -8,6 +8,7 @@ use crate::lock;
 use crate::output_types::{
     comparable, portable_type, portable_types, read_output, register_output,
 };
+use crate::remote_output::{self, listed_objects, Commits, Stop, Write};
 use crate::report::{skipped_line, summary, ModelStats};
 use crate::results::{ModelResult, ModelStatus};
 use crate::settings::{Encoding, Every, Materialization, Tier};
@@ -691,29 +692,58 @@ impl RefreshRun {
 
 const SECONDS_PER_DAY: i64 = 86_400;
 
-/// How a model's replaced output is kept this run.
-#[derive(Debug, Clone)]
-struct SnapshotRun {
-    /// The id of this run, shared by every snapshot it makes.
+/// Where a model's rows go. `write` is set for a directory output in remote
+/// storage, which is read and replaced by its object list.
+struct Target<'a> {
+    out: &'a Location,
+    staging: &'a Location,
+    write: Option<Write<'a>>,
+}
+
+impl Target<'_> {
+    /// The output's recorded objects before the write.
+    fn listed(&self) -> Option<&[String]> {
+        self.write.as_ref().map(Write::list)
+    }
+}
+
+/// How a model's output is replaced this run: the snapshots it keeps and, for
+/// a directory in remote storage, the run state that records its objects.
+#[derive(Clone)]
+struct ReplaceRun {
+    root: Location,
     run_id: String,
-    /// Snapshots the model keeps; 0 keeps none.
     keep: u32,
+    commits: Commits,
+    /// A test's crash (`RunOptions::stop`).
+    stop: Option<Stop>,
 }
 
 async fn write_model(
     ctx: &SessionContext,
-    root: &Location,
     model: &Model,
     out: &Location,
     full_refresh: bool,
     refresh: &RefreshRun,
-    snapshots: &SnapshotRun,
+    replace: &ReplaceRun,
 ) -> Result<Written> {
     let plans = &refresh.plans;
-    let name = &model.name;
+    let (name, root) = (&model.name, &replace.root);
     let staging = staging_output(root, name);
     // Left behind by a run that was interrupted.
     staging.remove(ctx).await?;
+    let write = if out.scheme().is_some() && model.writes_directory() {
+        let (run_id, commits) = (&replace.run_id, &replace.commits);
+        Some(Write::begin(ctx, model, out, &staging, run_id, commits, replace.stop).await?)
+    } else {
+        None
+    };
+    let target = Target {
+        out,
+        staging: &staging,
+        write,
+    };
+    let listed = target.listed();
     let df = vars::bind(
         ctx.sql(&model.sql)
             .await
@@ -725,26 +755,26 @@ async fn write_model(
     check_parquet_columns(model, &df)?;
 
     let incremental = matches!(model.materialization, Materialization::Incremental { .. });
-    let has_output = incremental && has_data(ctx, out).await?;
+    let has_output = incremental && has_data(ctx, out, listed).await?;
     // A refresh model is never rebuilt as a whole once it has an output.
     if let (true, Some(tiers)) = (has_output, &model.refresh) {
-        check_append_schema(ctx, model, out, &df).await?;
-        return refresh_partitions(ctx, model, df, out, &staging, tiers, refresh).await;
+        check_append_schema(ctx, model, out, &df, listed).await?;
+        return refresh_partitions(ctx, model, df, &target, tiers, refresh).await;
     }
     let existing = has_output && !full_refresh;
     // A merge rewrites the whole output, so it is not an append.
     let append = existing && model.unique_key.is_empty();
     if let (true, Some(days)) = (append, model.lookback_days) {
-        check_append_schema(ctx, model, out, &df).await?;
-        return rewrite_window(ctx, model, df, out, &staging, days, plans).await;
+        check_append_schema(ctx, model, out, &df, listed).await?;
+        return rewrite_window(ctx, model, df, &target, days, plans).await;
     }
     let df = match &model.materialization {
         Materialization::Incremental { updated_at } if !model.unique_key.is_empty() => {
-            merged_rows(ctx, model, df, out, updated_at, existing, plans).await?
+            merged_rows(ctx, model, df, &target, updated_at, existing, plans).await?
         }
         Materialization::Incremental { updated_at } if append => {
-            let watermark = max_value(ctx, model, out, updated_at).await?;
-            check_append_schema(ctx, model, out, &df).await?;
+            let watermark = max_value(ctx, model, out, updated_at, listed).await?;
+            check_append_schema(ctx, model, out, &df, listed).await?;
             df.filter(newer_than(updated_at, watermark, false))?
         }
         _ => {
@@ -765,18 +795,28 @@ async fn write_model(
             });
         }
     };
-    if append {
+    if let (true, Some(write)) = (append, &target.write) {
+        write.commit(|_| false).await?;
+    } else if append {
         staging.move_into(ctx, out).await?;
-    } else if let Err(e) = snapshot::replace(
-        ctx,
-        root,
-        name,
-        model.writes_directory(),
-        &staging,
-        (&snapshots.run_id, snapshots.keep),
-    )
-    .await
-    {
+    } else if let Err(e) = match &target.write {
+        Some(write) => write.replace(root).await,
+        None => {
+            snapshot::replace(
+                ctx,
+                root,
+                name,
+                model.writes_directory(),
+                &staging,
+                (&replace.run_id, replace.keep),
+            )
+            .await
+        }
+    } {
+        // A stop is a test's crash: nothing is cleaned up after it.
+        if remote_output::is_stop(&e) {
+            return Err(e);
+        }
         let e = e.context(format!("replacing the output of model '{name}'"));
         return Err(match staging.remove(ctx).await {
             Ok(()) => e,
@@ -785,8 +825,10 @@ async fn write_model(
     }
     if model.refresh.is_some() {
         // The first run: every partition written is new, so checked and rewritten.
-        let days = match has_data(ctx, out).await? {
-            true => existing_days(ctx, model, out).await?,
+        let listed = replace.commits.list(name).await;
+        let listed = listed.as_deref();
+        let days = match has_data(ctx, out, listed).await? {
+            true => existing_days(ctx, model, out, listed).await?,
             false => BTreeSet::new(),
         };
         let partitions = days.len() as u64;
@@ -831,18 +873,19 @@ async fn merged_rows(
     ctx: &SessionContext,
     model: &Model,
     df: DataFrame,
-    out: &Location,
+    target: &Target<'_>,
     updated_at: &str,
     existing: bool,
     plans: &Plans,
 ) -> Result<DataFrame> {
     let name = &model.name;
+    let (out, listed) = (target.out, target.listed());
     if df.schema().has_column_with_unqualified_name(RANK_COLUMN) {
         bail!("model '{name}' has a column named '{RANK_COLUMN}', which unique_key uses");
     }
     let df = if existing {
-        let watermark = max_value(ctx, model, out, updated_at).await?;
-        check_append_schema(ctx, model, out, &df).await?;
+        let watermark = max_value(ctx, model, out, updated_at, listed).await?;
+        check_append_schema(ctx, model, out, &df, listed).await?;
         df.filter(newer_than(updated_at, watermark, true))?
     } else {
         df
@@ -852,7 +895,7 @@ async fn merged_rows(
         .with_context(|| format!("running model '{name}'"))?;
     let latest = latest_per_key(model, rows, updated_at).await?;
     let merged = if existing {
-        let kept = existing_rows_without(ctx, model, out, &latest).await?;
+        let kept = existing_rows_without(ctx, model, out, &latest, listed).await?;
         kept.union(latest)?
     } else {
         latest
@@ -919,8 +962,9 @@ async fn existing_rows_without(
     model: &Model,
     out: &Location,
     latest: &DataFrame,
+    listed: Option<&[String]>,
 ) -> Result<DataFrame> {
-    let old = read_output(ctx, &output_url(model, out), read_options(model))
+    let old = read_model(ctx, model, out, listed)
         .await
         .with_context(|| format!("reading the output of model '{}'", model.name))?;
     let aligned = latest
@@ -1330,8 +1374,9 @@ async fn max_value(
     model: &Model,
     out: &Location,
     column: &str,
+    listed: Option<&[String]>,
 ) -> Result<ScalarValue> {
-    let batches = read_output(ctx, &output_url(model, out), read_options(model))
+    let batches = read_model(ctx, model, out, listed)
         .await?
         .aggregate(vec![], vec![max(ident(column))])?
         .collect()
@@ -1365,6 +1410,9 @@ struct Window<'a> {
     existing: BTreeSet<Day>,
     produced: BTreeSet<Day>,
     plans: &'a Plans,
+    /// In remote storage: the write that replaces every changed partition at
+    /// once at the end, and the output before it.
+    remote: Option<(&'a Write<'a>, DataFrame)>,
 }
 
 /// A lookback run: run the SELECT once, then for every date partition from
@@ -1374,14 +1422,14 @@ async fn rewrite_window(
     ctx: &SessionContext,
     model: &Model,
     df: DataFrame,
-    out: &Location,
-    staging: &Location,
+    target: &Target<'_>,
     days: u32,
     plans: &Plans,
 ) -> Result<Written> {
     let name = &model.name;
     let column = &model.partition_by[0];
-    let existing = existing_days(ctx, model, out).await?;
+    let (out, listed) = (target.out, target.listed());
+    let existing = existing_days(ctx, model, out, listed).await?;
     let start = existing
         .last()
         .map_or(Day::MIN, |newest| newest.saturating_sub(days as Day));
@@ -1402,11 +1450,15 @@ async fn rewrite_window(
         ctx,
         model,
         out,
-        staging,
+        staging: target.staging,
         rows,
         existing,
         produced,
         plans,
+        remote: match &target.write {
+            Some(write) => Some((write, read_model(ctx, model, out, listed).await?)),
+            None => None,
+        },
     };
     let (rows, rewrote, existing) = window.rewrite_days(window_days).await?;
     Ok(Written::Rewrote {
@@ -1425,15 +1477,15 @@ async fn refresh_partitions(
     ctx: &SessionContext,
     model: &Model,
     df: DataFrame,
-    out: &Location,
-    staging: &Location,
+    target: &Target<'_>,
     tiers: &[Tier],
     refresh: &RefreshRun,
 ) -> Result<Written> {
     let plans = &refresh.plans;
     let name = &model.name;
     let column = &model.partition_by[0];
-    let existing = existing_days(ctx, model, out).await?;
+    let (out, listed) = (target.out, target.listed());
+    let existing = existing_days(ctx, model, out, listed).await?;
     let (due_existing, not_due): (BTreeSet<Day>, Vec<Day>) = match existing.last() {
         Some(newest) => {
             let due = |day: &Day| refresh.is_due(tiers, *newest, *day);
@@ -1469,11 +1521,15 @@ async fn refresh_partitions(
         ctx,
         model,
         out,
-        staging,
+        staging: target.staging,
         rows,
         existing,
         produced,
         plans,
+        remote: match &target.write {
+            Some(write) => Some((write, read_model(ctx, model, out, listed).await?)),
+            None => None,
+        },
     };
     let (rows, rewrote, existing) = window.rewrite_days(due.clone()).await?;
     // Every due partition that is still there was just checked; the others
@@ -1500,11 +1556,12 @@ async fn existing_days(
     ctx: &SessionContext,
     model: &Model,
     out: &Location,
+    listed: Option<&[String]>,
 ) -> Result<BTreeSet<Day>> {
     let column = &model.partition_by[0];
     // The partition column reads back as text; cast it to compare dates.
     distinct_days(
-        read_output(ctx, &output_url(model, out), read_options(model))
+        read_model(ctx, model, out, listed)
             .await?
             .select(vec![cast(ident(column), DataType::Date32)])?,
     )
@@ -1519,6 +1576,7 @@ impl Window<'_> {
         let (name, column) = (&self.model.name, &self.model.partition_by[0]);
         let mut existing = self.existing.clone();
         let (mut rows_written, mut rewrote) = (0, 0);
+        let mut changed = Vec::new();
         for day in days {
             let partition = self.rewrite_partition(day).await.with_context(|| {
                 format!(
@@ -1530,27 +1588,36 @@ impl Window<'_> {
                 Partition::Kept => {}
                 Partition::Removed => {
                     existing.remove(&day);
+                    changed.push(format!("{column}={}/", day_text(day)));
                     rewrote += 1;
                 }
                 Partition::Replaced(written) => {
                     existing.insert(day);
+                    changed.push(format!("{column}={}/", day_text(day)));
                     rows_written += written;
                     rewrote += 1;
                 }
             }
+        }
+        if let Some((write, _)) = &self.remote {
+            let replaced = |path: &str| changed.iter().any(|dir| path.starts_with(dir));
+            write.commit(replaced).await?;
         }
         Ok((rows_written, rewrote, existing))
     }
 
     /// Replace one partition with the SELECT's rows for that day. The new
     /// files are staged and moved in before the old ones are deleted, so a
-    /// failed write leaves the old partition as it was.
+    /// failed write leaves the old partition as it was. In remote storage they
+    /// are only staged.
     async fn rewrite_partition(&self, day: Day) -> Result<Partition> {
         let (ctx, model, out) = (self.ctx, self.model, self.out);
         let column = &model.partition_by[0];
         let dir = out.join(&format!("{column}={}", day_text(day)));
         if !self.produced.contains(&day) {
-            dir.remove(ctx).await?;
+            if self.remote.is_none() {
+                dir.remove(ctx).await?;
+            }
             return Ok(Partition::Removed);
         }
         let rows = self
@@ -1560,22 +1627,31 @@ impl Window<'_> {
         if self.existing.contains(&day) {
             let new = portable_types(rows.clone().drop_columns(&[column])?)?;
             let new = fingerprint(new).await?;
-            let old = read_output(
-                ctx,
-                &format!("{}/", dir.url()),
-                ParquetReadOptions::default(),
-            )
-            .await?;
+            let old = match &self.remote {
+                Some((_, output)) => output
+                    .clone()
+                    .filter(ident(column).eq(lit(day_text(day))))?
+                    .drop_columns(&[column])?,
+                None => {
+                    let url = format!("{}/", dir.url());
+                    read_output(ctx, &url, ParquetReadOptions::default()).await?
+                }
+            };
             if new == fingerprint(old).await? {
                 return Ok(Partition::Kept);
             }
         }
 
-        let old_files = dir.files(ctx).await?;
+        let old_files = match self.remote {
+            Some(_) => Vec::new(),
+            None => dir.files(ctx).await?,
+        };
         let staged = async {
             let label = format!("partition {column}={}", day_text(day));
             let written = write_staged(rows, model, self.staging, self.plans, &label).await?;
-            self.staging.move_into(ctx, out).await?;
+            if self.remote.is_none() {
+                self.staging.move_into(ctx, out).await?;
+            }
             Ok::<_, anyhow::Error>(written)
         }
         .await;
@@ -1677,8 +1753,9 @@ async fn check_append_schema(
     model: &Model,
     out: &Location,
     new: &DataFrame,
+    listed: Option<&[String]>,
 ) -> Result<()> {
-    let existing = read_output(ctx, &output_url(model, out), read_options(model))
+    let existing = read_model(ctx, model, out, listed)
         .await
         .with_context(|| format!("reading the schema of model '{}'", model.name))?;
     let is_partition = |c: &str| model.partition_by.iter().any(|p| p == c);
@@ -1767,23 +1844,33 @@ pub(crate) fn read_options(model: &Model) -> ParquetReadOptions<'static> {
 /// Only then does a single-file table declare that order, so DataFusion can
 /// skip a sort; a stale output would otherwise be returned unsorted. A
 /// directory's files are sorted one by one, not across files, so it declares none.
+///
+/// An output with a `listed` list (a directory in remote storage) is read from
+/// exactly the objects on it, not from everything under its path.
 pub(crate) async fn register_model(
     ctx: &SessionContext,
     model: &Model,
     out: &Location,
     sorted: bool,
+    listed: Option<&[String]>,
 ) -> Result<()> {
+    let listed = listed.filter(|_| model.writes_directory());
     let options = if sorted && !model.writes_directory() && !model.sort_by.is_empty() {
         read_options(model).file_sort_order(vec![sort_exprs(model)])
     } else {
         read_options(model)
     };
-    if model.writes_directory() && !has_data(ctx, out).await? {
+    if model.writes_directory() && !has_data(ctx, out, listed).await? {
         return Ok(());
     }
-    register_output(ctx, &model.name, &output_url(model, out), options)
-        .await
-        .with_context(|| format!("registering model '{}'", model.name))
+    let registered = match listed {
+        Some(list) => {
+            let table = remote_output::listed_table(ctx, model, out, list).await?;
+            ctx.register_table(model.name.as_str(), table).map(drop)
+        }
+        None => register_output(ctx, &model.name, &output_url(model, out), options).await,
+    };
+    registered.with_context(|| format!("registering model '{}'", model.name))
 }
 
 /// Run the models in `selected` (all of them when `None`) in DAG order.
@@ -1809,6 +1896,11 @@ pub struct RunOptions<'a> {
     pub now: Option<i64>,
     /// Print each built model's executed plan with its metrics after it writes.
     pub analyze: bool,
+    /// Fail a write to a remote directory output at this point, for tests that
+    /// look at the store as a crash there would leave it. Not reachable from
+    /// the config, the command line or the environment.
+    #[doc(hidden)]
+    pub stop: Option<Stop>,
 }
 
 impl RunOptions<'_> {
@@ -1978,10 +2070,6 @@ async fn run_stages(
             .filter(|m| is_selected(&m.name) || !m.has_output()),
     );
     sheet_source::register_needed(&ctx, cfg, dag, &reads).await?;
-    check_upstream_built(&ctx, project, cfg, dag, &is_selected).await?;
-    if let Some(dir) = output_root(project, cfg)?.local_path() {
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    }
     let name_width = dag
         .models()
         .iter()
@@ -1993,7 +2081,14 @@ async fn run_stages(
     let root = output_root(project, cfg)?;
     // A reset starts empty, but a remote state's version is still read, so the
     // first save replaces that object only if no other run changed it.
-    let (mut state_file, mut state) = StateFile::open(&ctx, &root, !options.reset_state).await?;
+    let (state_file, mut state) = StateFile::open(&ctx, &root, !options.reset_state).await?;
+    check_upstream_built(&ctx, project, cfg, dag, &state, &is_selected).await?;
+    if let Some(dir) = root.local_path() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    // The models of a stage that write a remote directory output save the
+    // state themselves, through this.
+    let commits = Commits::new(state_file, state.clone());
     // What the file holds, once known; a reset has to write it at least once.
     let mut saved = (!options.reset_state).then(|| state.clone());
     state.retain_models(dag);
@@ -2066,7 +2161,8 @@ async fn run_stages(
                     && out.exists(&ctx).await?
                 {
                     println!("{}", skipped_line(&model.name, name_width));
-                    register_model(&ctx, model, &out, true).await?;
+                    let listed = state.output_list(&model.name);
+                    register_model(&ctx, model, &out, true, listed).await?;
                     skipped += 1;
                     if let Some(r) = records.iter_mut().find(|r| r.name == model.name) {
                         r.status = ModelStatus::Skipped;
@@ -2087,14 +2183,19 @@ async fn run_stages(
                     plans: Plans::new(options.analyze),
                     restart: restart_models,
                 };
-                let snapshots = SnapshotRun {
+                let replace = ReplaceRun {
+                    root: root.clone(),
                     run_id: run_id.clone(),
                     keep: snapshot::keep(cfg, model),
+                    commits: commits.clone(),
+                    stop: options.stop,
                 };
-                to_build.push((model.clone(), out, refresh, snapshots));
+                to_build.push((model.clone(), out, refresh, replace));
             } else if out.exists(&ctx).await? {
                 // Unselected: read its existing output.
-                register_model(&ctx, model, &out, state.built_as_defined(model)).await?;
+                let sorted = state.built_as_defined(model);
+                let listed = state.output_list(&model.name);
+                register_model(&ctx, model, &out, sorted, listed).await?;
             }
         }
         *current = None;
@@ -2107,12 +2208,13 @@ async fn run_stages(
             }
             // Saved even when nothing changed: a run that overlaps this one
             // fails here, before building, rather than after.
-            state_file.save(&ctx, &state).await?;
+            commits.save(&ctx, &state).await?;
             saved = Some(state.clone());
         }
+        commits.begin_stage(&state).await;
         let (built, mut refreshed, unchanged, failure) = build_stage(
             &ctx,
-            &root,
+            &commits,
             to_build,
             options,
             name_width,
@@ -2120,6 +2222,7 @@ async fn run_stages(
             records,
         )
         .await;
+        commits.end_stage(&mut state).await;
         // A model that did not finish loses its entry, so it is rebuilt next time.
         for model in names.iter().filter_map(|n| dag.get(n)) {
             match (
@@ -2142,7 +2245,7 @@ async fn run_stages(
         );
         stats.extend(built);
         let result = if saved.as_ref() != Some(&state) {
-            state_file
+            commits
                 .save(&ctx, &state)
                 .await
                 .map(|()| saved = Some(state.clone()))
@@ -2208,8 +2311,8 @@ async fn build_view(ctx: &SessionContext, root: &Location, model: &Model) -> Res
 /// `refresh` models among them.
 async fn build_stage(
     ctx: &SessionContext,
-    root: &Location,
-    models: Vec<(Model, Location, RefreshRun, SnapshotRun)>,
+    commits: &Commits,
+    models: Vec<(Model, Location, RefreshRun, ReplaceRun)>,
     options: &RunOptions<'_>,
     name_width: usize,
     run_limit: Option<&MemoryLimit>,
@@ -2230,10 +2333,10 @@ async fn build_stage(
     let mut failure: Option<anyhow::Error> = None;
     loop {
         while failure.is_none() && running.len() < options.max_jobs() {
-            let Some((model, out, refresh, snapshots)) = pending.next() else {
+            let Some((model, out, refresh, replace)) = pending.next() else {
                 break;
             };
-            let (ctx, root) = (ctx.clone(), root.clone());
+            let ctx = ctx.clone();
             let full_refresh = options.full_refresh || refresh.restart;
             let run_limit = run_limit.cloned();
             let name = model.name.clone();
@@ -2242,12 +2345,11 @@ async fn build_stage(
                     Ok(model_ctx) => {
                         build_model(
                             &model_ctx,
-                            &root,
                             model.clone(),
                             out,
                             full_refresh,
                             &refresh,
-                            &snapshots,
+                            &replace,
                         )
                         .await
                     }
@@ -2283,7 +2385,10 @@ async fn build_stage(
                     unchanged.insert(model.name.clone());
                 }
                 record_built(records, &model_stats);
-                let registered = register_model(ctx, &model, &model_stats.location, true).await;
+                let listed = commits.list(&model.name).await;
+                let registered =
+                    register_model(ctx, &model, &model_stats.location, true, listed.as_deref())
+                        .await;
                 stats.push(model_stats);
                 registered
             }
@@ -2345,29 +2450,33 @@ fn name_limit(e: anyhow::Error, model: &Model, run_limit: Option<&MemoryLimit>) 
 /// Write one model and measure it.
 async fn build_model(
     ctx: &SessionContext,
-    root: &Location,
     model: Model,
     out: Location,
     full_refresh: bool,
     refresh: &RefreshRun,
-    snapshots: &SnapshotRun,
+    replace: &ReplaceRun,
 ) -> Result<(Model, ModelStats, BTreeMap<String, i64>, bool, Blocks)> {
     let t = Instant::now();
-    let written = write_model(ctx, root, &model, &out, full_refresh, refresh, snapshots).await?;
+    let written = write_model(ctx, &model, &out, full_refresh, refresh, replace).await?;
+    let listed = replace.commits.list(&model.name).await;
+    let listed = listed.as_deref().filter(|_| model.writes_directory());
     let mut partitions_rewritten = None;
     let mut refresh_counts = None;
     let mut refreshed = BTreeMap::new();
     let mut unchanged = false;
     let (rows_written, total_rows) = match written {
         Written::Rebuilt(rows) => (rows, None),
-        Written::Appended(rows) => (rows, Some(count_rows(ctx, &model, &out).await?)),
+        Written::Appended(rows) => (rows, Some(count_rows(ctx, &model, &out, listed).await?)),
         Written::Rewrote {
             rows,
             rewrote,
             partitions,
         } => {
             partitions_rewritten = Some((rewrote, partitions));
-            (rows, Some(total_rows(ctx, &model, &out, partitions).await?))
+            (
+                rows,
+                Some(total_rows(ctx, &model, &out, listed, partitions).await?),
+            )
         }
         Written::Refreshed {
             rows,
@@ -2380,10 +2489,23 @@ async fn build_model(
             unchanged = had_output && rewrote == 0;
             refresh_counts = Some((checked, rewrote));
             refreshed = times;
-            (rows, Some(total_rows(ctx, &model, &out, partitions).await?))
+            (
+                rows,
+                Some(total_rows(ctx, &model, &out, listed, partitions).await?),
+            )
         }
     };
-    if !out.exists(ctx).await? {
+    let (exists, bytes) = match listed {
+        // A lookback run may have removed every partition, which leaves a
+        // local directory but no object.
+        Some(list) => {
+            let objects = listed_objects(ctx, &out, list).await?;
+            let bytes = objects.iter().map(|(_, meta)| meta.size).sum();
+            (!objects.is_empty() || total_rows.is_some(), bytes)
+        }
+        None => (out.exists(ctx).await?, out.size(ctx).await?),
+    };
+    if !exists {
         bail!("model '{}' produced no output", model.name);
     }
     let model_stats = ModelStats {
@@ -2391,7 +2513,7 @@ async fn build_model(
         location: out.clone(),
         rows_written,
         total_rows,
-        bytes: out.size(ctx).await?,
+        bytes,
         elapsed: t.elapsed(),
         view: false,
         partitions: partitions_rewritten,
@@ -2407,9 +2529,33 @@ async fn build_model(
 }
 
 /// True if the output directory holds at least one file; an empty one (left
-/// by a lookback run that removed every partition) counts as no output.
-pub(crate) async fn has_data(ctx: &SessionContext, out: &Location) -> Result<bool> {
-    Ok(!out.files(ctx).await?.is_empty())
+/// by a lookback run that removed every partition) counts as no output. An
+/// output with a `listed` list has data when an object on it is there.
+pub(crate) async fn has_data(
+    ctx: &SessionContext,
+    out: &Location,
+    listed: Option<&[String]>,
+) -> Result<bool> {
+    match listed {
+        Some(list) => Ok(!listed_objects(ctx, out, list).await?.is_empty()),
+        None => Ok(!out.files(ctx).await?.is_empty()),
+    }
+}
+
+/// A model's output as a DataFrame: the objects on `listed` when the output
+/// has a list, else everything under its path.
+pub(crate) async fn read_model(
+    ctx: &SessionContext,
+    model: &Model,
+    out: &Location,
+    listed: Option<&[String]>,
+) -> Result<DataFrame> {
+    match listed {
+        Some(list) => {
+            Ok(ctx.read_table(remote_output::listed_table(ctx, model, out, list).await?)?)
+        }
+        None => Ok(read_output(ctx, &output_url(model, out), read_options(model)).await?),
+    }
 }
 
 /// Rows in an output of `partitions` partitions; reading one with no files is an error.
@@ -2417,16 +2563,22 @@ async fn total_rows(
     ctx: &SessionContext,
     model: &Model,
     out: &Location,
+    listed: Option<&[String]>,
     partitions: u64,
 ) -> Result<u64> {
     match partitions {
         0 => Ok(0),
-        _ => count_rows(ctx, model, out).await,
+        _ => count_rows(ctx, model, out, listed).await,
     }
 }
 
-pub(crate) async fn count_rows(ctx: &SessionContext, model: &Model, out: &Location) -> Result<u64> {
-    let rows = read_output(ctx, &output_url(model, out), read_options(model))
+pub(crate) async fn count_rows(
+    ctx: &SessionContext,
+    model: &Model,
+    out: &Location,
+    listed: Option<&[String]>,
+) -> Result<u64> {
+    let rows = read_model(ctx, model, out, listed)
         .await?
         .count()
         .await
@@ -2466,6 +2618,7 @@ async fn check_upstream_built(
     project: &Path,
     cfg: &Config,
     dag: &Dag,
+    state: &State,
     is_selected: &impl Fn(&str) -> bool,
 ) -> Result<()> {
     for model in dag.models().iter().filter(|m| is_selected(&m.name)) {
@@ -2475,7 +2628,7 @@ async fn check_upstream_built(
             for table in tables_behind(dag, dep).filter(|t| !is_selected(&t.name)) {
                 let out = model_output(project, cfg, table)?;
                 built &= if table.writes_directory() {
-                    has_data(ctx, &out).await?
+                    has_data(ctx, &out, state.output_list(&table.name)).await?
                 } else {
                     out.exists(ctx).await?
                 };
@@ -2512,16 +2665,6 @@ fn tables_behind<'a>(dag: &'a Dag, name: &str) -> impl Iterator<Item = &'a Model
     found.into_iter()
 }
 
-/// The saved run state, for read-only commands that only use it to decide
-/// whether an output may claim its sort order. A state that is missing,
-/// remote or unreadable is empty, which makes no claim: the command still
-/// answers, and `run`, which writes the state, reports the error.
-pub(crate) fn read_state(root: &Location) -> State {
-    State::path(root)
-        .and_then(|path| State::load(&path).ok())
-        .unwrap_or_default()
-}
-
 /// A context with every source and every model output built so far. Sheets
 /// are fetched only if a model reads them.
 pub async fn context_with_models(
@@ -2541,11 +2684,12 @@ pub async fn context_with_models_for(
 ) -> Result<SessionContext> {
     let ctx = context(project, cfg).await?;
     sheet_source::register_needed(&ctx, cfg, dag, tables).await?;
-    let state = read_state(&output_root(project, cfg)?);
+    let state = state::read_saved(&ctx, &output_root(project, cfg)?).await?;
     for model in dag.models().iter().filter(|m| m.has_output()) {
         let out = model_output(project, cfg, model)?;
         if out.exists(&ctx).await? {
-            register_model(&ctx, model, &out, state.built_as_defined(model)).await?;
+            let sorted = state.built_as_defined(model);
+            register_model(&ctx, model, &out, sorted, state.output_list(&model.name)).await?;
         }
     }
     // A view that does not plan (an input is not built) stays unregistered, so

@@ -88,6 +88,13 @@ pub struct State {
     version: i64,
     #[serde(default)]
     models: BTreeMap<String, Entry>,
+    /// The objects of each directory output in remote storage, as sorted
+    /// paths relative to the output. Apart from `models` because a list says
+    /// what the output is, not whether it is up to date: `forget`, `--full`
+    /// and removing the model from the project all keep it. An output with no
+    /// list here is read by prefix.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    outputs: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for State {
@@ -95,6 +102,7 @@ impl Default for State {
         Self {
             version: VERSION,
             models: BTreeMap::new(),
+            outputs: BTreeMap::new(),
         }
     }
 }
@@ -119,9 +127,7 @@ impl State {
     /// `parse`, with an error that names the file `shown` and how to recover.
     fn parse_file(text: &str, shown: &str) -> Result<Self> {
         Self::parse(text).with_context(|| {
-            format!(
-                "{shown} cannot be used; run `pqflow run --full` once, or delete the file, to rebuild everything"
-            )
+            format!("{shown} cannot be used; run `pqflow run --full` once to rebuild everything")
         })
     }
 
@@ -205,6 +211,29 @@ impl State {
     /// Drop the entries of models that no longer exist.
     pub fn retain_models(&mut self, dag: &Dag) {
         self.models.retain(|name, _| dag.get(name).is_some());
+    }
+
+    /// The recorded objects of `name`'s directory output, if it has a list.
+    pub fn output_list(&self, name: &str) -> Option<&[String]> {
+        self.outputs.get(name).map(Vec::as_slice)
+    }
+
+    pub(crate) fn set_output_list(&mut self, name: &str, list: Vec<String>) {
+        self.outputs.insert(name.to_string(), list);
+    }
+
+    /// Take over the object lists of `from`, which a stage's models saved.
+    pub(crate) fn adopt_output_lists(&mut self, from: &Self) {
+        self.outputs.clone_from(&from.outputs);
+    }
+
+    /// This state without its entries, so every model is built, but with the
+    /// object lists.
+    fn lists_only(self) -> Self {
+        Self {
+            models: BTreeMap::new(),
+            ..self
+        }
     }
 }
 
@@ -311,8 +340,8 @@ pub struct StateFile {
 
 impl StateFile {
     /// Open the state file in `root`. With `read` its contents are loaded;
-    /// without it (`--full`) a remote object's contents are never parsed, only
-    /// its version is noted, so the first save replaces it.
+    /// without it (`--full`) only a remote state's object lists are, and one
+    /// that can't be parsed is taken as empty, so the first save replaces it.
     pub async fn open(ctx: &SessionContext, root: &Location, read: bool) -> Result<(Self, State)> {
         let location = root.join(STATE_FILE);
         let mut file = Self {
@@ -332,30 +361,26 @@ impl StateFile {
         let (store, key) = file.location.store(ctx)?;
         let shown = file.location.to_string();
         let read_error = || format!("reading {shown}");
-        let (meta, text) = if read {
-            match store.get(&key).await {
-                Ok(got) => {
-                    let meta = got.meta.clone();
-                    let bytes = got.bytes().await.with_context(read_error)?;
-                    let text = String::from_utf8(bytes.to_vec());
-                    (Some(meta), Some(text.with_context(read_error)?))
-                }
-                Err(object_store::Error::NotFound { .. }) => (None, None),
-                Err(e) => return Err(e).with_context(read_error),
+        let (meta, text) = match store.get(&key).await {
+            Ok(got) => {
+                let meta = got.meta.clone();
+                let bytes = got.bytes().await.with_context(read_error)?;
+                (Some(meta), Some(String::from_utf8(bytes.to_vec())))
             }
-        } else {
-            match store.head(&key).await {
-                Ok(meta) => (Some(meta), None),
-                Err(object_store::Error::NotFound { .. }) => (None, None),
-                Err(e) => return Err(e).with_context(read_error),
-            }
+            Err(object_store::Error::NotFound { .. }) => (None, None),
+            Err(e) => return Err(e).with_context(read_error),
         };
         if let Some(meta) = meta {
             file.remember(meta.e_tag, meta.version);
         }
         let state = match text {
-            Some(text) => State::parse_file(&text, &shown)?,
             None => State::default(),
+            Some(text) if read => State::parse_file(&text.with_context(read_error)?, &shown)?,
+            Some(text) => text
+                .ok()
+                .and_then(|text| State::parse(&text).ok())
+                .map(State::lists_only)
+                .unwrap_or_default(),
         };
         Ok((file, state))
     }
@@ -476,6 +501,18 @@ impl StateFile {
             self.location
         )
     }
+}
+
+/// The saved state, for commands that only read outputs. Locally one that is
+/// missing or unreadable is empty: it only decides whether an output may claim
+/// its sort order. A remote one also says which objects an output consists
+/// of, so failing to read it is an error; without one, outputs are read by
+/// prefix.
+pub async fn read_saved(ctx: &SessionContext, root: &Location) -> Result<State> {
+    if let Some(path) = State::path(root) {
+        return Ok(State::load(&path).unwrap_or_default());
+    }
+    Ok(StateFile::open(ctx, root, true).await?.1)
 }
 
 /// Measure what `model` reads right now. An input in remote storage is
