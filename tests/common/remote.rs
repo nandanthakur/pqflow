@@ -1,5 +1,5 @@
-//! Shared body of the emulator-backed object storage tests (`tests/gcs.rs`,
-//! `tests/azure.rs`): a unique prefix in a pre-created bucket or container,
+//! Shared body of the emulator-backed object storage tests (`tests/it/gcs.rs`,
+//! `tests/it/azure.rs`): a unique prefix in a pre-created bucket or container,
 //! and the scenarios each cloud runs. The emulator setup creates the bucket;
 //! the tests only write under their own prefix.
 

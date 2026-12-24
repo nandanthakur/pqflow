@@ -13,9 +13,13 @@ and `GOOGLE_APPLICATION_CREDENTIALS`, then run
 `cargo test --features google-sheets -- --ignored reads_a_real_sheet`. The third line needs the
 `sqlite3` command and, on Linux, OpenSSL's headers (`libssl-dev`).
 
-Tests live in `tests/`. Each one builds a throwaway project from small generated Parquet
-files, so there are no binary fixtures. The object storage tests run against local emulators and are
-skipped by a plain `cargo test`:
+Tests live in `tests/it/`, one program with a module per feature, because every test program
+links all of DataFusion. `cargo test --test it lookback::` runs one module. A test that changes
+something process-wide, such as an environment variable, needs a file of its own in `tests/`.
+
+Each test builds a throwaway project from small generated Parquet files, so there are no binary
+fixtures. The object storage tests run against local emulators and are skipped by a plain
+`cargo test`:
 
 ```bash
 docker compose up -d     # MinIO :9000, fake-gcs-server :4443, Azurite :10000, each with a pqflow-test bucket or container
@@ -41,7 +45,7 @@ source instead. fake-gcs-server runs from the `tustvold/fake-gcs-server` fork, t
 The three object storages share one test body, `tests/common/remote.rs`, and
 `scripts/create-azurite-container.sh` makes Azurite's container. Substrait is the one optional
 feature CI doesn't build: run `cargo test --features substrait` after changing `src/compile.rs`.
-[`examples/production/`](../examples/production/) is run by `tests/examples.rs`, so a change that
+[`examples/production/`](../examples/production/) is run by `tests/it/examples.rs`, so a change that
 breaks it fails `cargo test`.
 
 `CLAUDE.md` maps the code and holds the conventions; how a module works is in the comment at its

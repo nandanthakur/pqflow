@@ -1,7 +1,7 @@
 name: remote-tests
 
 # The Google Cloud Storage and Azure Blob Storage integration tests
-# (tests/gcs.rs, tests/azure.rs) against fake-gcs-server and Azurite.
+# (tests/it/gcs.rs, tests/it/azure.rs) against fake-gcs-server and Azurite.
 # Keep the image tags in step with docker-compose.yml.
 
 on:

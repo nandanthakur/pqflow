@@ -6,7 +6,7 @@
 //! fails with "Unable to read IPC message schema". Given a schema, DataFusion
 //! reads the rows of these files correctly, except as `read_files_whole` says.
 //!
-//! Tests: `tests/remote_arrow.rs`.
+//! Tests: `tests/it/remote_arrow.rs`.
 
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::arrow::ipc::convert::try_fb_to_schema;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the Ballista tests (tests/cluster.rs) against an S3 server on
+# Run the Ballista tests (tests/it/cluster.rs) against an S3 server on
 # localhost:9000 (`docker compose up -d`). They start their own schedulers and
 # workers from BALLISTA_SCHEDULER and BALLISTA_EXECUTOR, by default the ones
 # installed by:
@@ -26,5 +26,7 @@ if [[ -z "$BALLISTA_SCHEDULER" || -z "$BALLISTA_EXECUTOR" ]]; then
 fi
 export BALLISTA_SCHEDULER BALLISTA_EXECUTOR
 
+# Arguments replace this filter: `$0 cluster::<test>` runs one test.
+[[ $# -gt 0 ]] || set -- cluster::
 # One at a time: each test starts its own cluster.
-cargo test --features cluster --test cluster -- --ignored --test-threads=1 "$@"
+cargo test --features cluster --test it -- --ignored --test-threads=1 "$@"

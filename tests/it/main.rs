@@ -1,0 +1,78 @@
+//! The integration tests, one module per feature. They are one program because
+//! each test program links all of DataFusion, about 440 MB and several seconds.
+//!
+//! The tests share one process, so a test must not change the environment, the
+//! working directory or anything else process-wide, and a store it registers with
+//! `use_store` needs a bucket name no other module uses. A test that can't
+//! do that is a file of its own in `tests/`: `cached_rows.rs` counts
+//! allocations and `google_sheets.rs` sets environment variables.
+
+#[path = "../common/mod.rs"]
+mod common;
+
+mod analyze;
+mod azure;
+mod catalog;
+mod checks;
+mod cluster;
+mod cluster_rules;
+mod compact;
+mod compile;
+mod compressed_sources;
+mod config_env;
+mod config_env_run;
+mod dag;
+mod data_tests;
+mod db_source_load;
+mod decimal;
+mod docs;
+mod empty_outputs;
+mod examples;
+mod excel;
+mod expand;
+mod formats;
+mod freshness;
+mod gcs;
+mod guard;
+mod header_keys;
+mod https;
+mod incremental;
+mod inspect;
+mod lineage;
+mod location;
+mod lock;
+mod lookback;
+mod memory_limit;
+mod merge;
+mod metrics;
+mod model_settings;
+mod observability;
+mod parallel;
+mod parquet_options;
+mod partition;
+mod partition_types;
+mod portable_types;
+mod publish;
+mod refresh;
+mod remote_arrow;
+mod remote_outputs;
+mod remote_state;
+mod results;
+mod run;
+mod s3;
+mod safe_outputs;
+mod schema_change;
+mod server_sources;
+mod severity;
+mod sheet_config;
+mod skip;
+mod snapshots;
+mod sort_by;
+mod source_columns;
+mod source_config;
+mod sqlite_sources;
+mod substrait;
+mod unit_tests;
+mod vars;
+mod views;
+mod watch;

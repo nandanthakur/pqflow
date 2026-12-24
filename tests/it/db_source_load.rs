@@ -1,0 +1,288 @@
+use crate::common::TempProject;
+use pqflow::config::Config;
+use pqflow::{load_project, unit_tests};
+use std::process::{Command, Output};
+
+const SQLITE: &str = "{ type = \"sqlite\", connection = \"data/shop.db\", table = \"orders\" }";
+
+fn project(source: &str) -> TempProject {
+    let project = TempProject::new();
+    project.write(
+        "pqflow.toml",
+        &format!("output_dir = \"out\"\n[sources]\nshop = {source}\n"),
+    );
+    project.write("models/m.sql", "SELECT id FROM shop");
+    project
+}
+
+fn load_error(source: &str) -> String {
+    let p = project(source);
+    format!("{:#}", Config::load(p.path()).expect_err("should fail"))
+}
+
+fn cli(project: &TempProject, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_pqflow"))
+        .arg("-p")
+        .arg(project.path())
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+#[test]
+fn loads_a_sqlite_source_without_a_path() {
+    let p = project(SQLITE);
+    let cfg = Config::load(p.path()).unwrap();
+    let source = &cfg.sources["shop"];
+    assert_eq!(source.path(), Some("data/shop.db"));
+    assert_eq!(source.database().unwrap().table, "orders");
+}
+
+#[test]
+fn accepts_a_schema_prefixed_table() {
+    let p = project("{ type = \"sqlite\", connection = \"a.db\", table = \"main.orders\" }");
+    assert!(Config::load(p.path()).is_ok());
+}
+
+#[test]
+fn type_with_path_or_neither_fails_naming_the_source() {
+    let both =
+        load_error("{ type = \"sqlite\", path = \"x\", connection = \"a.db\", table = \"t\" }");
+    assert!(
+        both.contains("source 'shop'") && both.contains("path"),
+        "{both}"
+    );
+    let neither = load_error("{ freshness = \"24h\" }");
+    assert!(neither.contains("source 'shop'"), "{neither}");
+    let lone = load_error("{ connection = \"a.db\", table = \"t\" }");
+    assert!(lone.contains("source 'shop'"), "{lone}");
+}
+
+#[test]
+fn other_types_fail_naming_the_source_and_the_types() {
+    let e = load_error("{ type = \"nope\", connection = \"a.db\", table = \"t\" }");
+    assert!(e.contains("source 'shop'"), "{e}");
+    for kind in ["postgres", "mysql", "sqlite"] {
+        assert!(e.contains(kind), "{e}");
+    }
+}
+
+const SERVERS: [(&str, &str); 2] = [
+    (
+        "postgres",
+        "postgres://bob:${db_load_pw:-hunter2}@db.invalid/shop",
+    ),
+    (
+        "mysql",
+        "mysql://bob:${db_load_pw:-hunter2}@db.invalid/shop",
+    ),
+];
+
+fn server(kind: &str, connection: &str) -> String {
+    format!("{{ type = \"{kind}\", connection = \"{connection}\", table = \"public.orders\" }}")
+}
+
+#[test]
+fn loads_server_sources_without_showing_the_connection() {
+    for (kind, connection) in SERVERS {
+        let p = project(&server(kind, connection));
+        let cfg = Config::load(p.path()).unwrap();
+        let source = &cfg.sources["shop"];
+        assert!(source.database().is_some() && source.path().is_none());
+        assert!(!format!("{source:?}").contains("hunter2"));
+        let o = cli(&p, &["dag"]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert!(!text(&o).contains("hunter2"), "{}", text(&o));
+    }
+}
+
+#[test]
+fn a_bad_server_connection_fails_without_showing_it() {
+    for (kind, connection) in [
+        ("postgres", "mysql://bob:hunter2@h/d"),
+        ("postgres", "hunter2"),
+        ("mysql", "mysql://bob:hunter2@h"),
+        ("mysql", "mysql://bob:hunter2${oops@h/d"),
+        ("mysql", "mysql://bob:hunter2${o-o}@h/d"),
+    ] {
+        let e = load_error(&server(kind, connection));
+        assert!(e.contains("source 'shop'"), "{connection}: {e}");
+        assert!(!e.contains("hunter2"), "{connection}: {e}");
+    }
+    let e = load_error("\"postgres://bob:hunter2@h/d\"");
+    assert!(e.contains("source 'shop'") && e.contains("type ="), "{e}");
+    assert!(!e.contains("hunter2"), "{e}");
+}
+
+#[test]
+fn a_toml_error_on_a_connection_line_does_not_quote_it() {
+    let e = load_error("{ type = \"mysql\", connection = \"mysql://bob:hunter2@h/d\" table }");
+    assert!(e.contains("line 3") && !e.contains("hunter2"), "{e}");
+}
+
+#[test]
+fn a_password_in_the_file_gives_a_warning() {
+    let p = project(&server("mysql", "mysql://bob:hunter2@h/d"));
+    let out = text(&cli(&p, &["dag"]));
+    assert!(
+        out.contains("warning: source 'shop'") && !out.contains("hunter2"),
+        "{out}"
+    );
+    let p = project(&server("mysql", "mysql://bob:${db_load_pw:-}@h/d"));
+    let out = text(&cli(&p, &["dag"]));
+    assert!(!out.contains("warning"), "{out}");
+}
+
+#[cfg(not(any(feature = "postgres", feature = "mysql")))]
+#[test]
+fn a_server_source_without_the_feature_names_it() {
+    for (kind, connection) in SERVERS {
+        let p = project(&server(kind, connection));
+        for (command, succeeds) in [("run", false), ("catalog", true)] {
+            let o = cli(&p, &[command]);
+            assert_eq!(o.status.success(), succeeds, "{}", text(&o));
+            let out = text(&o);
+            assert!(out.contains("source 'shop'"), "{out}");
+            assert!(
+                out.contains(&format!("cargo build --features {kind}")),
+                "{out}"
+            );
+            assert!(!out.contains("hunter2"), "{out}");
+        }
+    }
+}
+
+#[test]
+fn file_keys_on_a_sqlite_source_fail_naming_the_source() {
+    for extra in [
+        "freshness = \"24h\"",
+        "format = \"csv\"",
+        "compression = \"gzip\"",
+        "has_header = false",
+        "delimiter = \";\"",
+    ] {
+        let e = load_error(&format!(
+            "{{ type = \"sqlite\", connection = \"a.db\", table = \"t\", {extra} }}"
+        ));
+        assert!(e.contains("source 'shop'"), "{extra}: {e}");
+    }
+}
+
+#[test]
+fn missing_or_bad_connection_and_table_fail_naming_the_source() {
+    for source in [
+        "{ type = \"sqlite\", table = \"t\" }",
+        "{ type = \"sqlite\", connection = \"a.db\" }",
+        "{ type = \"sqlite\", connection = 3, table = \"t\" }",
+        "{ type = \"sqlite\", connection = \"a.db\", table = 3 }",
+        "{ type = \"sqlite\", connection = \"s3://b/a.db\", table = \"t\" }",
+        "{ type = \"sqlite\", connection = \"a.db\", table = \"t; DROP TABLE x\" }",
+        "{ type = \"sqlite\", connection = \"a.db\", table = \"1t\" }",
+        "{ type = \"sqlite\", connection = \"a.db\", table = \"a.b.c\" }",
+        "{ type = \"sqlite\", connection = \"a.db\", table = \"\" }",
+    ] {
+        let e = load_error(source);
+        assert!(e.contains("source 'shop'"), "{source}: {e}");
+    }
+}
+
+#[test]
+fn unset_variable_in_connection_fails_naming_the_source() {
+    let p = project("{ type = \"sqlite\", connection = \"${db_load_unset_var}\", table = \"t\" }");
+    let e = format!("{:#}", Config::load(p.path()).unwrap_err());
+    assert!(
+        e.contains("source 'shop'") && e.contains("db_load_unset_var"),
+        "{e}"
+    );
+}
+
+#[test]
+fn connection_expands_variables_with_defaults() {
+    let p = project(
+        "{ type = \"sqlite\", connection = \"${db_load_unset_var:-fallback.db}\", table = \"t\" }",
+    );
+    assert_eq!(
+        Config::load(p.path()).unwrap().sources["shop"].path(),
+        Some("fallback.db")
+    );
+}
+
+#[test]
+fn dag_works_with_a_sqlite_source() {
+    let p = project(SQLITE);
+    let o = cli(&p, &["dag"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("shop (source)"), "{}", text(&o));
+}
+
+#[tokio::test]
+async fn unit_test_with_given_rows_never_opens_the_database() {
+    let p = project(SQLITE);
+    p.write(
+        "pqflow.toml",
+        &format!(
+            "output_dir = \"out\"\n[sources]\nshop = {SQLITE}\n\
+             [unit_tests.t]\nmodel = \"m\"\ngiven.shop = [{{ id = 1 }}, {{ id = 2 }}]\n\
+             expect = [{{ id = 1 }}, {{ id = 2 }}]\n"
+        ),
+    );
+    let (cfg, dag) = load_project(p.path()).unwrap();
+    let outcomes = unit_tests::run(p.path(), &cfg, &dag).await.unwrap();
+    assert!(outcomes.iter().all(|o| o.passed()), "{outcomes:?}");
+    let o = cli(&p, &["test", "--unit"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!p.path().join("data").exists());
+}
+
+#[cfg(not(feature = "sqlite"))]
+#[test]
+fn run_without_the_feature_names_the_source_and_how_to_enable_it() {
+    let p = project(SQLITE);
+    let o = cli(&p, &["run"]);
+    assert!(!o.status.success());
+    let out = text(&o);
+    assert!(
+        out.contains("source 'shop'") && out.contains("sqlite"),
+        "{out}"
+    );
+    assert!(out.contains("cargo build --features sqlite"), "{out}");
+}
+
+#[cfg(not(feature = "sqlite"))]
+#[test]
+fn catalog_without_the_feature_gives_a_reason() {
+    let p = project(SQLITE);
+    let o = cli(&p, &["catalog"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(out.contains("\"type\": \"sqlite\""), "{out}");
+    assert!(out.contains("cargo build --features sqlite"), "{out}");
+}
+
+#[test]
+fn watch_does_not_watch_a_database_source() {
+    use pqflow::watch::{changes, snapshot, Changes};
+    let p = project(SQLITE);
+    std::fs::create_dir_all(p.path().join("data")).unwrap();
+    std::fs::write(p.path().join("data/shop.db"), "one").unwrap();
+    let (cfg, dag) = load_project(p.path()).unwrap();
+    let before = snapshot(p.path(), Some(&cfg));
+    assert!(
+        before.keys().all(|path| !path.ends_with("shop.db")),
+        "{before:?}"
+    );
+    std::fs::write(p.path().join("data/shop.db"), "changed, and longer").unwrap();
+    let after = snapshot(p.path(), Some(&cfg));
+    assert_eq!(
+        changes(p.path(), &cfg, &dag, &before, &after),
+        Changes::Nothing
+    );
+}
