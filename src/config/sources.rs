@@ -8,7 +8,7 @@ mod parse;
 pub(crate) use parse::is_table_name;
 pub(super) use parse::sources;
 
-use crate::config::Connection;
+use crate::database::Database;
 use datafusion::datasource::file_format::file_compression_type::FileCompressionType;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -73,91 +73,6 @@ pub struct FileSource {
     /// CSV and JSON only: as written in `compression`. Unset, a single file's
     /// compression is guessed from its name (`FileSource::configured`).
     pub compression: Option<Compression>,
-}
-
-/// One table of a database.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Database {
-    pub kind: DatabaseKind,
-    /// An identifier, optionally prefixed with `schema.`.
-    pub table: String,
-    pub at: DatabaseAt,
-}
-
-/// Where a database is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DatabaseAt {
-    /// A local file, as written.
-    File(String),
-    Server(Connection),
-}
-
-impl Database {
-    /// The database's file; a server has none.
-    pub fn path(&self) -> Option<&str> {
-        match &self.at {
-            DatabaseAt::File(path) => Some(path),
-            DatabaseAt::Server(_) => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DatabaseKind {
-    Postgres,
-    Mysql,
-    Sqlite,
-}
-
-impl DatabaseKind {
-    pub fn parse(text: &str) -> Option<Self> {
-        Some(match text {
-            "postgres" => Self::Postgres,
-            "mysql" => Self::Mysql,
-            "sqlite" => Self::Sqlite,
-            _ => return None,
-        })
-    }
-
-    /// The `type` value, which is also the Cargo feature.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Postgres => "postgres",
-            Self::Mysql => "mysql",
-            Self::Sqlite => "sqlite",
-        }
-    }
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Postgres => "Postgres",
-            Self::Mysql => "MySQL",
-            Self::Sqlite => "SQLite",
-        }
-    }
-
-    pub fn schemes(self) -> &'static [&'static str] {
-        match self {
-            Self::Postgres => &["postgres", "postgresql"],
-            Self::Mysql => &["mysql"],
-            Self::Sqlite => &[],
-        }
-    }
-
-    pub fn default_port(self) -> u16 {
-        match self {
-            Self::Mysql => 3306,
-            _ => 5432,
-        }
-    }
-
-    pub fn ssl_modes(self) -> &'static [&'static str] {
-        match self {
-            Self::Postgres => &["disable", "prefer", "require", "verify-ca", "verify-full"],
-            Self::Mysql => &["disabled", "preferred", "required"],
-            Self::Sqlite => &[],
-        }
-    }
 }
 
 impl FileSource {

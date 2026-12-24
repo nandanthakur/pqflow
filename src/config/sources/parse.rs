@@ -1,13 +1,29 @@
 //! Reads a `[sources]` entry, with one parser per kind of source.
 
 use super::{
-    Compression, Database, DatabaseAt, DatabaseKind, FileSource, Freshness, SheetCache,
-    SheetSource, Source, SourceFormat, Sources,
+    Compression, FileSource, Freshness, SheetCache, SheetSource, Source, SourceFormat, Sources,
 };
-use crate::config::Connection;
+use crate::database::{Database, DatabaseType, TYPES};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
+
+const SHEET_TYPE: &str = "google_sheet";
+
+/// Every `type` a source takes.
+fn type_names() -> impl Iterator<Item = &'static str> {
+    TYPES.iter().map(|t| t.name).chain([SHEET_TYPE])
+}
+
+/// `"a", "b" <word> "c"`.
+fn quoted_list(names: impl Iterator<Item = &'static str>, word: &str) -> String {
+    let mut names: Vec<String> = names.map(|name| format!("\"{name}\"")).collect();
+    let last = names.pop().unwrap_or_default();
+    match names.is_empty() {
+        true => last,
+        false => format!("{} {word} {last}", names.join(", ")),
+    }
+}
 
 /// One `[sources]` entry. Errors name the source.
 fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
@@ -30,17 +46,17 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
 /// A source table with a `type` key: a database table or a Google Sheet.
 fn parse_typed(kind: &toml::Value, table: &toml::Table) -> Result<Source, String> {
     match kind {
-        toml::Value::String(t) if t == "google_sheet" => parse_sheet(table).map(Source::Sheet),
-        toml::Value::String(t) => match DatabaseKind::parse(t) {
+        toml::Value::String(t) if t == SHEET_TYPE => parse_sheet(table).map(Source::Sheet),
+        toml::Value::String(t) => match DatabaseType::find(t) {
             Some(kind) => parse_database(kind, table).map(Source::Database),
             None => Err(format!(
-                "type \"{t}\" is not supported; the supported types are \
-                 \"postgres\", \"mysql\", \"sqlite\" and \"google_sheet\""
+                "type \"{t}\" is not supported; the supported types are {}",
+                quoted_list(type_names(), "and")
             )),
         },
         other => Err(format!(
-            "type must be a string (\"postgres\", \"mysql\", \"sqlite\" or \
-             \"google_sheet\"), got {}",
+            "type must be a string ({}), got {}",
+            quoted_list(type_names(), "or"),
             other.type_str()
         )),
     }
@@ -85,8 +101,8 @@ fn parse_sheet(table: &toml::Table) -> Result<SheetSource, String> {
 }
 
 /// A table of a database: `{ type = "postgres", connection, table }`.
-fn parse_database(kind: DatabaseKind, table: &toml::Table) -> Result<Database, String> {
-    let kind_name = kind.name();
+fn parse_database(kind: &'static DatabaseType, table: &toml::Table) -> Result<Database, String> {
+    let kind_name = kind.name;
     for key in [
         "path",
         "format",
@@ -115,15 +131,7 @@ fn parse_database(kind: DatabaseKind, table: &toml::Table) -> Result<Database, S
              with a digit), optionally prefixed with one schema name and a dot"
         ));
     }
-    let at = match kind {
-        DatabaseKind::Sqlite if connection.contains("://") => {
-            return Err("connection must be a local file path, not a URL".into());
-        }
-        DatabaseKind::Sqlite => DatabaseAt::File(connection),
-        DatabaseKind::Postgres | DatabaseKind::Mysql => {
-            DatabaseAt::Server(Connection::parse(kind, &connection)?)
-        }
-    };
+    let at = kind.locate(&connection)?;
     Ok(Database { kind, table, at })
 }
 
@@ -180,11 +188,10 @@ fn file_path(table: &toml::Table) -> Result<String, String> {
         ));
     }
     if table.contains_key("connection") || table.contains_key("table") {
-        return Err(
-            "connection and table need a type (\"postgres\", \"mysql\" or \"sqlite\"); a file \
-             source needs a path"
-                .into(),
-        );
+        return Err(format!(
+            "connection and table need a type ({}); a file source needs a path",
+            quoted_list(TYPES.iter().map(|t| t.name), "or")
+        ));
     }
     let path = match table.get("path") {
         Some(toml::Value::String(path)) => path.clone(),
@@ -192,15 +199,14 @@ fn file_path(table: &toml::Table) -> Result<String, String> {
         None => return Err("a source table needs a path".into()),
     };
     // Not quoted: a database URL usually holds a password.
-    if ["postgres://", "postgresql://", "mysql://"]
-        .iter()
-        .any(|s| path.starts_with(s))
-    {
-        return Err(
-            "a database URL is not a path; use { type = \"postgres\" or \"mysql\", \
-             connection = \"...\", table = \"...\" }"
-                .into(),
-        );
+    let scheme = path.split_once("://").map(|(scheme, _)| scheme);
+    if scheme.is_some_and(|s| TYPES.iter().any(|t| t.schemes().contains(&s))) {
+        let servers = TYPES.iter().filter(|t| !t.schemes().is_empty());
+        return Err(format!(
+            "a database URL is not a path; use {{ type = {}, connection = \"...\", \
+             table = \"...\" }}",
+            quoted_list(servers.map(|t| t.name), "or")
+        ));
     }
     if crate::web::is_web(&path) {
         crate::web::validate(&path).map_err(|e| format!("the source {e}"))?;

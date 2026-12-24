@@ -1,10 +1,10 @@
 //! `pqflow.toml`: the file, and how it is loaded. Each table of it has a module.
 //!
-//! Nothing under `config` imports `dag`, `settings`, `vars`, `publish` or `database`:
-//! they all read it, so an import the other way is a loop.
+//! Nothing under `config` imports `dag`, `settings`, `vars` or `publish`: they all read
+//! it, so an import the other way is a loop. `database` is the other way round: it says
+//! what each type of database needs, and `config` reads that.
 
 mod cluster;
-mod connection;
 mod expansion;
 mod header;
 mod models;
@@ -15,7 +15,6 @@ mod values;
 pub(crate) mod vars;
 
 pub use cluster::{Cluster, ClusterRule};
-pub use connection::Connection;
 pub(crate) use header::header_lines;
 pub use header::{header_keys, parse_header};
 pub use models::{Materialized, ModelSettings, Models, OnSchemaChange, RefreshTier};
@@ -25,14 +24,13 @@ pub use publish::Publish;
 pub(crate) use publish::MAX_NAME;
 pub(crate) use sources::is_table_name;
 pub use sources::{
-    Compression, Database, DatabaseAt, DatabaseKind, FileSource, Freshness, SheetCache,
-    SheetSource, Source, SourceFormat, Sources,
+    Compression, FileSource, Freshness, SheetCache, SheetSource, Source, SourceFormat, Sources,
 };
 pub use tests::{Check, Metric, Severity, TestCheck, Tests, UnitTest};
 pub use values::{bad_memory_limit, MemoryLimit, RawLimit, RawRows, RawText};
 
+use crate::database::has_written_password;
 use anyhow::{Context, Result};
-use connection::has_written_password;
 use expansion::expand_table;
 use models::default_keep_snapshots;
 use serde::Deserialize;

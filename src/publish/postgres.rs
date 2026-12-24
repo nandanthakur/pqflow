@@ -4,10 +4,11 @@
 //!
 //! Postgres casts every value from text: a column travels as one `text[]` parameter.
 
-use super::server::{explain, postgres, LibraryError};
 use super::Written;
 use crate::config::{Publish, MAX_NAME};
 use crate::dag::Model;
+use crate::database::postgres;
+use crate::database::server::{explain, LibraryError};
 use datafusion::arrow::array::{Array, ArrayRef, RecordBatch};
 use datafusion::arrow::compute::cast;
 use datafusion::arrow::datatypes::{DataType, SchemaRef, TimeUnit};
@@ -34,7 +35,7 @@ impl Column {
     }
 }
 
-pub(crate) async fn publish(
+pub(super) async fn write_rows(
     model: &Model,
     publish: &Publish,
     all: DataFrame,

@@ -1,8 +1,15 @@
-//! The connection of a Postgres or MySQL source: a URL, parsed by hand so that
+//! The connection of a database server: a URL, parsed by hand so that
 //! no error or debug output can show it.
 
-use super::DatabaseKind;
 use std::fmt;
+
+/// What a type of server takes as its connection.
+pub(crate) struct ServerUrl {
+    /// The first is the one messages show.
+    pub(super) schemes: &'static [&'static str],
+    pub(super) default_port: u16,
+    pub(super) ssl_modes: &'static [&'static str],
+}
 
 /// Never printed: `Debug` hides every field.
 #[derive(Clone, PartialEq, Eq)]
@@ -25,16 +32,15 @@ impl fmt::Debug for Connection {
 impl Connection {
     /// Parses `<scheme>://user[:password]@host[:port]/database[?sslmode=..&sslrootcert=..]`.
     /// The error never quotes the URL.
-    pub fn parse(kind: DatabaseKind, url: &str) -> Result<Self, String> {
+    pub(crate) fn parse(form: &ServerUrl, url: &str) -> Result<Self, String> {
         let shape = || {
             format!(
                 "connection must look like {}://user:password@host:{}/database",
-                kind.name(),
-                kind.default_port()
+                form.schemes[0], form.default_port
             )
         };
         let (scheme, rest) = url.split_once("://").ok_or_else(shape)?;
-        if !kind.schemes().contains(&scheme) {
+        if !form.schemes.contains(&scheme) {
             return Err(shape());
         }
         let (rest, query) = match rest.split_once('?') {
@@ -59,7 +65,7 @@ impl Connection {
         };
         let (host, port) = split_address(address).ok_or_else(hint)?;
         let port = match port {
-            None => kind.default_port(),
+            None => form.default_port,
             Some(port) => port
                 .parse()
                 .map_err(|_| "connection has a port that is not a number".to_string())?,
@@ -89,7 +95,7 @@ impl Connection {
             let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
             match key {
                 "sslmode" => {
-                    let modes = kind.ssl_modes();
+                    let modes = form.ssl_modes;
                     if !modes.contains(&value) {
                         return Err(format!(
                             "connection has an unsupported sslmode; use {}",
@@ -114,7 +120,7 @@ impl Connection {
 
     /// `text` with nothing of the login in it. Masking a password would show where
     /// it matched, so a text that contains it is dropped whole.
-    #[cfg_attr(not(any(feature = "postgres", feature = "mysql")), allow(dead_code))]
+    #[cfg_attr(not(feature = "database-server"), allow(dead_code))]
     pub fn clean(&self, text: &str) -> String {
         if self.password.as_ref().is_some_and(|p| text.contains(p)) {
             return "the database reported an error; it is not shown because its text contains \
@@ -184,7 +190,7 @@ mod tests {
     use super::*;
 
     fn postgres(url: &str) -> Result<Connection, String> {
-        Connection::parse(DatabaseKind::Postgres, url)
+        Connection::parse(&crate::database::postgres::URL, url)
     }
 
     #[test]
@@ -205,7 +211,7 @@ mod tests {
     fn fills_in_the_default_port_and_accepts_ipv6_and_no_password() {
         assert_eq!(postgres("postgres://u@h/d").unwrap().port, 5432);
         assert_eq!(
-            Connection::parse(DatabaseKind::Mysql, "mysql://u@h/d")
+            Connection::parse(&crate::database::mysql::URL, "mysql://u@h/d")
                 .unwrap()
                 .port,
             3306

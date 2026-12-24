@@ -2,13 +2,17 @@
 //! into a Postgres table. The Parquet output stays the real one, so a failed
 //! publish loses nothing and is retried from it.
 //!
-//! `database::publish` does the writing. The run state records which output went to
+//! `postgres` does the writing. The run state records which output went to
 //! which table, so a rollback, a crash or a new target shows as not published. The
 //! update by key is used only when the table holds the output a merge started from.
 
-use crate::config::{schema_and_table, Config, Connection, DatabaseAt, DatabaseKind, Publish};
+#[cfg(feature = "postgres")]
+mod postgres;
+
+use crate::config::{schema_and_table, Config, Publish};
 use crate::dag::{Dag, Model};
-use crate::database;
+use crate::database::postgres::TYPE as POSTGRES;
+use crate::database::{Connection, DatabaseAt};
 use crate::report::{duration, thousands};
 use crate::settings::Materialization;
 use crate::sql::newer_than;
@@ -16,6 +20,8 @@ use crate::vars;
 use anyhow::{bail, Context, Result};
 use datafusion::common::ScalarValue;
 use datafusion::prelude::{cast, ident, DataFrame, Expr, SessionContext};
+#[cfg(feature = "postgres")]
+use postgres::write_rows;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
@@ -95,12 +101,10 @@ pub(crate) fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
             );
         }
         for (name, database) in cfg.sources.databases() {
-            let (DatabaseKind::Postgres, DatabaseAt::Server(connection)) =
-                (database.kind, &database.at)
-            else {
+            let DatabaseAt::Server(connection) = &database.at else {
                 continue;
             };
-            if Target::of(connection, &database.table) == target {
+            if *database.kind == POSTGRES && Target::of(connection, &database.table) == target {
                 bail!(
                     "model '{}' publishes to the table {}, which is source '{name}'",
                     model.name,
@@ -127,6 +131,24 @@ pub(crate) fn check_supported<'a>(mut models: impl Iterator<Item = &'a Model>) -
     }
 }
 
+/// What a publish wrote.
+struct Written {
+    rows: u64,
+    /// The whole table was replaced, not only the changed rows updated.
+    replaced: bool,
+}
+
+/// `check_supported` stops the run before this.
+#[cfg(not(feature = "postgres"))]
+async fn write_rows(
+    _model: &Model,
+    _publish: &Publish,
+    _all: DataFrame,
+    _changed: Option<DataFrame>,
+) -> Result<Written> {
+    bail!("this build has no Postgres support")
+}
+
 /// Copies the model's output, as registered in `ctx`, into its table and
 /// returns the line to print. With `since`, the watermark of the output the
 /// table holds, only the rows a merge added or replaced are written.
@@ -149,7 +171,7 @@ pub(crate) async fn publish(
         ),
         _ => None,
     };
-    let written = database::publish(model, publish, all, changed)
+    let written = write_rows(model, publish, all, changed)
         .await
         .with_context(failed)?;
     let rows = thousands(written.rows);

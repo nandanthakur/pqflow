@@ -17,14 +17,14 @@ Project files:
 
 Command line and project (`src/`):
 - `main.rs` — the clap CLI; `lib.rs` — `load_project`: config, DAG, settings and every check at load
-- `config.rs` + `config/` — `pqflow.toml`, one module per table: `sources` (`sources/parse`), `models` (the one list of model settings), `header` (`-- pqflow:` lines), `tests`, `cluster`, `publish`, `connection`, `vars`, `values`, `expansion`
+- `config.rs` + `config/` — `pqflow.toml`, one module per table: `sources` (`sources/parse`), `models` (the one list of model settings), `header` (`-- pqflow:` lines), `tests`, `cluster`, `publish`, `vars`, `values`, `expansion`
 - `expand.rs` — `${NAME}` in config values; `settings.rs` — what a model's settings mean and the rules between them
 - `dag.rs` — models, their order, stages and `--select`; `vars.rs` — `$key` variables in SQL
 
 Sources:
 - `sources.rs` — opens the sources a command reads; `source_columns.rs` — folders whose files differ; `arrow_source.rs` — remote Arrow files
 - `excel.rs`, `web.rs` (`https://`), `sheet_source.rs` + `google_sheets.rs` (feature `google-sheets`)
-- `database.rs` + `database/` — `server` (`postgres`, `mysql`), `sqlite`, and `publish`, which writes to Postgres (a feature each)
+- `database.rs` + `database/` — what a database type is and the list of them; one file per type (`postgres`, `mysql`, `sqlite`, a feature each), `server` (what the servers share), `connection` (their URLs)
 
 Running models:
 - `runner.rs` + `runner/` — `stages` (the loop, in crash-safe order), `build`, `write` (picks how), `merge` (`unique_key`), `partitions` (`lookback`, `refresh`), `publishing`
@@ -38,7 +38,7 @@ Outputs:
 - `outputs.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `output_paths.rs` — where they are; `location.rs` — local and remote paths
 - `output_types.rs`, `partition_types.rs` — the types files are written and read with; `parquet_footer.rs` — reading a footer
 - `remote_output.rs` — directory outputs in remote storage; `snapshot.rs` — snapshots, rollback, `--as-of`
-- `compact.rs`, `publish.rs` (copies an output to Postgres), `inspect.rs` + `inspect/` (`facts`, `suggest`)
+- `compact.rs`, `publish.rs` + `publish/postgres` (copies an output to Postgres), `inspect.rs` + `inspect/` (`facts`, `suggest`)
 
 Reading and testing:
 - `query.rs` (and `Reader`, the context other commands read in), `metrics.rs`, `compile.rs` (plans; Substrait with feature `substrait`), `catalog.rs`, `lineage.rs` — what those commands print
@@ -78,7 +78,7 @@ Outside `src/`:
 - Prefer DataFusion SQL and DataFrame APIs over hand-rolled Arrow code.
 - Add new dependencies only when there is a clear reason, and say why in the commit message.
 - Tests go in `tests/` and use a temp dir with small generated Parquet files. Don't commit binary fixtures.
-- Imports go one way: nothing under `config` imports a module that reads it, and `sql` and `files` import no other module.
+- Imports go one way: nothing under `config` imports a module that reads it, nothing under `database` imports `config`, and `sql` and `files` import no other module.
 
 ## Roadmap
 No milestone is open; the finished ones (M1–M46) are in `docs/roadmap.md`. Write a new one here as
