@@ -193,6 +193,47 @@ async fn spills_under_a_run_wide_limit() {
     );
 }
 
+/// 511 MB gives an operator one partition and 512 MB two (on two CPUs or
+/// more). The rows take about 800 MB, so both have to spill.
+#[tokio::test(flavor = "multi_thread")]
+async fn spills_on_both_sides_of_the_second_partition() {
+    let p = project("", "");
+    let path = p.path().join("data/events.parquet");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let sql = format!(
+        "COPY (SELECT value AS id, repeat(md5(CAST(value AS VARCHAR)), 60) AS payload FROM generate_series(1, 400000)) \
+         TO '{}' STORED AS PARQUET",
+        path.display()
+    );
+    let ctx = SessionContext::new();
+    ctx.sql(&sql).await.unwrap().collect().await.unwrap();
+    p.write("models/m.sql", "SELECT * FROM events ORDER BY id DESC");
+    for limit in ["511MB", "512MB"] {
+        p.write(
+            "pqflow.toml",
+            &format!("memory_limit = \"{limit}\"\n[sources]\nevents = \"data/events.parquet\"\n"),
+        );
+        let run = std::process::Command::new(env!("CARGO_BIN_EXE_pqflow"))
+            .args(["--project", p.path().to_str().unwrap()])
+            .args(["run", "--full", "--analyze"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success(),
+            "{limit}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let sort = text.lines().find(|l| l.contains("SortExec")).unwrap();
+        assert!(
+            sort.contains("spill_count=") && !sort.contains("spill_count=0,"),
+            "{limit}: {sort}"
+        );
+        let (rows, _) = summary(&p.path().join("target/pqflow/m.parquet")).await;
+        assert_eq!(rows, 400_000, "{limit}");
+    }
+}
+
 const JOIN: &str = "SELECT a.id FROM events a JOIN events b ON a.payload = b.payload";
 
 #[tokio::test]
