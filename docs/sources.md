@@ -133,6 +133,7 @@ stock = { type = "mysql", connection = "${STOCK_DB_URL}", table = "stock" }
 stores = { type = "sqlite", connection = "data/stores.db", table = "stores" }
 events = { type = "duckdb", connection = "data/events.duckdb", table = "main.events" }
 clicks = { type = "clickhouse", connection = "${CLICKHOUSE_URL}", table = "analytics.clicks" }
+sales = { type = "mssql", connection = "${SALES_DB_URL}", table = "dbo.sales" }
 ```
 
 | `type` | Reads | In the release image |
@@ -142,6 +143,7 @@ clicks = { type = "clickhouse", connection = "${CLICKHOUSE_URL}", table = "analy
 | [`sqlite`](#sqlite) | a local file | yes |
 | [`duckdb`](#duckdb) | a local file | no |
 | [`clickhouse`](#clickhouse) | a server | yes |
+| [`mssql`](#sql-server) | SQL Server or Azure SQL | yes |
 
 Each type is a Cargo feature of the same name, off by default:
 `cargo build --features postgres,mysql`. Without it, `run`, `query`, `compile` and `metric`
@@ -263,6 +265,35 @@ For a private certificate authority add `&sslrootcert=/path/to/ca.pem`.
   Any other type, such as `AggregateFunction` or `Variant`, fails the source, naming the column.
 - **Filters** run in ClickHouse as they do in [Postgres and MySQL](#postgres-and-mysql), for
   dates and times from 1970 to 2199. Those on nanosecond timestamps run in pqflow.
+
+#### SQL Server
+- `connection` is `mssql://user:password@host:1433/database`, for SQL Server and Azure SQL; the
+  port is optional. The login is a SQL Server one: Windows and Microsoft Entra logins aren't
+  supported. The advice on [passwords and logins](#postgres-and-mysql) holds here too; the role
+  `db_datareader` is enough.
+- **TLS is on, and the server's certificate is checked** against the system's certificate
+  authorities, or also `?sslrootcert=/path/to/ca.pem`. A server without a certificate of its own
+  makes one that no authority signed: `?sslmode=require` encrypts without checking it, so anyone
+  between pqflow and the server could read the password. `?sslmode=disable` turns TLS off.
+- `table` without a schema is in the login's default schema, usually `dbo`.
+- **Types.**
+
+  | SQL Server | Read as |
+  |---|---|
+  | `bit`, `tinyint` to `bigint`, `real`, `float`, `date` | the same type; `tinyint` has no sign |
+  | `decimal(p, s)`, `numeric(p, s)` | `DECIMAL(p, s)` |
+  | `money`, `smallmoney` | `DECIMAL(19, 4)`, `DECIMAL(10, 4)` |
+  | `datetime2`, `datetimeoffset` | `TIMESTAMP` in microseconds: the seventh digit is cut off. An offset is turned into UTC |
+  | `datetime`, `smalldatetime` | `TIMESTAMP`; a `datetime` ends in .000, .003 or .007 seconds, as SQL Server prints it |
+  | `varchar`, `nvarchar`, `text`, `ntext`, `xml` | text |
+  | `char`, `nchar` | text without the spaces that pad it |
+  | `uniqueidentifier`, `time` | text |
+  | `binary`, `varbinary`, `image`, `rowversion` | binary |
+
+  Any other type (`sql_variant`, `geography`, `geometry`, `hierarchyid`) fails the source, naming
+  the column. An alias type reads as the type it stands for.
+- **Filters** run in SQL Server as they do in [Postgres and MySQL](#postgres-and-mysql); the
+  collation, often one that ignores case, doesn't change a result.
 
 ### Compressed CSV and JSON
 CSV and JSON sources can be gzip, bzip2, xz or zstd files, local or remote. A single file's

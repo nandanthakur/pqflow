@@ -35,19 +35,19 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ path = "a.parquet", table = "t" }"#,
-            r#"source 's': connection and table need a type ("postgres", "mysql", "sqlite", "duckdb" or "clickhouse"); a file source needs a path"#,
+            r#"source 's': connection and table need a type ("postgres", "mysql", "sqlite", "duckdb", "clickhouse" or "mssql"); a file source needs a path"#,
         ),
         (
             r#"{ path = "a.parquet", connection = "a.db" }"#,
-            r#"source 's': connection and table need a type ("postgres", "mysql", "sqlite", "duckdb" or "clickhouse"); a file source needs a path"#,
+            r#"source 's': connection and table need a type ("postgres", "mysql", "sqlite", "duckdb", "clickhouse" or "mssql"); a file source needs a path"#,
         ),
         (
             r#""postgres://bob:pw@h/d""#,
-            r#"source 's': a database URL is not a path; use { type = "postgres", "mysql" or "clickhouse", connection = "...", table = "..." }"#,
+            r#"source 's': a database URL is not a path; use { type = "postgres", "mysql", "clickhouse" or "mssql", connection = "...", table = "..." }"#,
         ),
         (
             r#"{ path = "mysql://bob:pw@h/d" }"#,
-            r#"source 's': a database URL is not a path; use { type = "postgres", "mysql" or "clickhouse", connection = "...", table = "..." }"#,
+            r#"source 's': a database URL is not a path; use { type = "postgres", "mysql", "clickhouse" or "mssql", connection = "...", table = "..." }"#,
         ),
         (
             r#""https://bob:pw@h.example/a.csv""#,
@@ -147,11 +147,11 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ type = 5 }"#,
-            r#"source 's': type must be a string ("postgres", "mysql", "sqlite", "duckdb", "clickhouse" or "google_sheet"), got integer"#,
+            r#"source 's': type must be a string ("postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql" or "google_sheet"), got integer"#,
         ),
         (
             r#"{ type = "db2", connection = "x", table = "t" }"#,
-            r#"source 's': type "db2" is not supported; the supported types are "postgres", "mysql", "sqlite", "duckdb", "clickhouse" and "google_sheet""#,
+            r#"source 's': type "db2" is not supported; the supported types are "postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql" and "google_sheet""#,
         ),
         (
             r#"{ type = "sqlite", table = "t" }"#,

@@ -65,10 +65,20 @@ pub(super) trait Pool: Send + Sync {
     fn query<'a>(&'a self, sql: &'a str) -> Rows<'a>;
 }
 
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "duckdb"))]
+#[cfg(any(
+    feature = "postgres",
+    feature = "mysql",
+    feature = "duckdb",
+    feature = "mssql"
+))]
 pub(super) use library::pool;
 
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "duckdb"))]
+#[cfg(any(
+    feature = "postgres",
+    feature = "mysql",
+    feature = "duckdb",
+    feature = "mssql"
+))]
 mod library {
     use super::{Pool, Rows};
     use datafusion_table_providers::sql::db_connection_pool::DbConnectionPool;
@@ -113,6 +123,9 @@ pub(super) struct Comparable {
     /// Text: only `=` and `IN` are pushed, since a collation orders text and may
     /// call different texts equal. Extra rows are filtered out again here.
     pub(super) text: bool,
+    /// How far a timestamp may be, in microseconds, from the one that is read, when the
+    /// database holds more digits. Its filters let that much more through.
+    pub(super) slack: i64,
 }
 
 type Literal = dyn Fn(&ScalarValue, String) -> Option<String> + Send + Sync;
@@ -211,7 +224,10 @@ fn failure(label: &str, cleaned: &str) -> DataFusionError {
 }
 
 /// The error without the login, and with advice when it is about certificates.
-#[cfg_attr(not(any(feature = "postgres", feature = "mysql")), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "postgres", feature = "mysql", feature = "mssql")),
+    allow(dead_code)
+)]
 pub(crate) fn explain(connection: &Connection, error: &str) -> String {
     let mut text = connection.clean(error);
     if ["TLS", "certificate", "SSL"]
@@ -344,8 +360,32 @@ impl Table {
         if op != Operator::Eq && (filter.text || !ordered) {
             return None;
         }
-        let literal = (self.literal)(value, literal(value, &column.data_type)?)?;
-        Some(format!("{} {op} {literal}", filter.sql))
+        let compare = |op: Operator, value: &ScalarValue| {
+            let literal = (self.literal)(value, literal(value, &column.data_type)?)?;
+            Some(format!("{} {op} {literal}", filter.sql))
+        };
+        if filter.slack == 0 {
+            return compare(op, value);
+        }
+        let from = || compare(Operator::GtEq, &moved(value, -filter.slack)?);
+        let to = || compare(Operator::LtEq, &moved(value, filter.slack)?);
+        match op {
+            Operator::Eq => Some(format!("({} AND {})", from()?, to()?)),
+            Operator::Gt | Operator::GtEq => from(),
+            Operator::Lt | Operator::LtEq => to(),
+            _ => None,
+        }
+    }
+}
+
+/// A timestamp moved by some microseconds.
+fn moved(value: &ScalarValue, by: i64) -> Option<ScalarValue> {
+    let unit = DataType::Timestamp(TimeUnit::Microsecond, None);
+    match value.cast_to(&unit).ok()? {
+        ScalarValue::TimestampMicrosecond(Some(at), None) => Some(
+            ScalarValue::TimestampMicrosecond(Some(at.checked_add(by)?), None),
+        ),
+        _ => None,
     }
 }
 
@@ -494,6 +534,10 @@ impl PartitionStream for Scan {
 /// Casts the decoded columns to the table's types. A value that does not fit is
 /// an error, never a NULL.
 fn typed(batch: &RecordBatch, schema: &SchemaRef) -> Result<RecordBatch> {
+    // Some libraries know no columns when there is no row.
+    if batch.num_rows() == 0 {
+        return Ok(RecordBatch::new_empty(Arc::clone(schema)));
+    }
     let strict = CastOptions {
         safe: false,
         ..Default::default()

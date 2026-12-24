@@ -148,6 +148,7 @@ mod read {
             filter: filter.then(|| Comparable {
                 text: data_type == DataType::Utf8,
                 sql: quoted,
+                slack: 0,
             }),
             data_type,
             name,

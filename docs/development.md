@@ -5,7 +5,7 @@ cargo fmt && cargo clippy -- -D warnings && cargo test
 cargo clippy --all-targets --features google-sheets -- -D warnings && cargo test --features google-sheets
 cargo clippy --all-targets --features postgres,mysql,sqlite -- -D warnings && cargo test --features postgres,mysql,sqlite
 cargo clippy --all-targets --features duckdb -- -D warnings && cargo test --features duckdb --test it duckdb_sources::
-cargo clippy --all-targets --features clickhouse -- -D warnings   # its tests need the server, below
+cargo clippy --all-targets --features clickhouse,mssql -- -D warnings   # their tests need the servers, below
 cargo clippy --all-targets --features cluster -- -D warnings && cargo test --features cluster
 ```
 
@@ -29,7 +29,7 @@ docker compose up -d     # MinIO :9000, fake-gcs-server :4443, Azurite :10000, e
 scripts/s3-test.sh       # MinIO (S3)
 scripts/gcs-test.sh      # fake-gcs-server (Google Cloud Storage)
 scripts/azure-test.sh    # Azurite (Azure Blob Storage)
-scripts/db-test.sh       # database servers: Postgres :5433, MySQL :3307, ClickHouse :8124
+scripts/db-test.sh       # database servers: Postgres :5433, MySQL :3307, ClickHouse :8124, SQL Server :1434
 scripts/cluster-test.sh  # Ballista schedulers and workers it starts itself, over MinIO
 ```
 

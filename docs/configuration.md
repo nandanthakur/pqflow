@@ -58,7 +58,7 @@ model = "stg_orders"
 A source is a path string or a table with `path` and the optional keys `freshness`, `format`,
 `has_header` and `delimiter`; no other key is allowed. A table with `type = "google_sheet"` is
 a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url` and `sheet`; one with `type =
-"postgres"`, `"mysql"`, `"sqlite"`, `"duckdb"` or `"clickhouse"` is a [database table](sources.md#databases) and takes only `type`,
+"postgres"`, `"mysql"`, `"sqlite"`, `"duckdb"`, `"clickhouse"` or `"mssql"` is a [database table](sources.md#databases) and takes only `type`,
 `connection` and `table`. `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
 `1 day` for one). A bad value fails every command that loads the project.
 

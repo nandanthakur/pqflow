@@ -20,6 +20,7 @@
 mod clickhouse;
 mod connection;
 mod duckdb;
+mod mssql;
 mod mysql;
 pub(crate) mod postgres;
 #[cfg(feature = "database-server")]
@@ -40,12 +41,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 /// Every type, in the order messages list them.
-pub(crate) static TYPES: [&DatabaseType; 5] = [
+pub(crate) static TYPES: [&DatabaseType; 6] = [
     &postgres::TYPE,
     &mysql::TYPE,
     &sqlite::TYPE,
     &duckdb::TYPE,
     &clickhouse::TYPE,
+    &mssql::TYPE,
 ];
 
 pub struct DatabaseType {

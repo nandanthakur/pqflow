@@ -16,7 +16,7 @@ docker build --build-arg FEATURES= -t pqflow .            # without sheets and d
 docker build --build-arg FEATURES=postgres,cluster -t pqflow .          # large models on a cluster
 ```
 
-The image is built with the `google-sheets`, `postgres`, `mysql`, `sqlite` and `clickhouse` features by default,
+The image is built with the `google-sheets`, `postgres`, `mysql`, `sqlite`, `clickhouse` and `mssql` features by default,
 so it reads [Google Sheets](sources.md#google-sheets) and [database](sources.md#databases) sources. For a sheet, mount
 the service account key file as a secret and set `GOOGLE_APPLICATION_CREDENTIALS` to its path; for a
 database, pass its URL in an environment variable.
