@@ -1,5 +1,7 @@
 //! The settings an output's own numbers point to. A reason states only what
 //! was measured, never a saving.
+//!
+//! Each suggestion is a function, with its thresholds as constants above it.
 
 use super::facts::{ColumnFacts, FileFacts};
 use super::{Column, SortEntry, Suggestion, Totals};

@@ -1,6 +1,10 @@
 //! Google Sheet sources as DataFusion tables. A sheet is fetched at most once
 //! per command: the result, or its error message, is kept in `Sources::fetched`.
 //! The reader itself, `google_sheets`, is compiled only with the `google-sheets` feature.
+//!
+//! A sheet is registered only when what the command plans reads it, so the others are
+//! never fetched; `catalog` describes them all. A sheet has no file to measure or
+//! watch, so a model that reads one is never skipped.
 
 use crate::config::Config;
 use crate::dag::{Dag, Model};

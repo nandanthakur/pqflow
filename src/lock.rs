@@ -1,5 +1,10 @@
 //! M35: one exclusive OS lock per local `output_dir`, so two pqflow commands
 //! that write there never overlap. Remote outputs are not locked.
+//!
+//! Taken by `run` (once it knows that no output overlaps a source), `compact` and
+//! `rollback`; commands that only read never take it. A held lock is an error, not a
+//! wait. `run --watch` locks for each rebuild and recognises `LockHeld`, so changes
+//! it could not build yet are tried again at the next poll.
 
 use crate::location::Location;
 use anyhow::{Context, Result};

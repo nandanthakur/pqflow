@@ -2,6 +2,10 @@
 //! outputs, and print its reads and optimised plan. With `--substrait` (needs
 //! the `substrait` feature) each plan is also written to
 //! `<output_dir>/substrait/<model>.substrait`. Writes nothing otherwise.
+//!
+//! All models share one context: each is planned, printed and registered as a view
+//! for the ones after it, and one that doesn't plan prints its error in its place. A
+//! model whose Substrait plan can't be written keeps the file it had.
 
 use crate::dag::Model;
 use crate::dag::{name_width, reads_line};

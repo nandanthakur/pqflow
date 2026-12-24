@@ -1,6 +1,10 @@
 //! The column types of model outputs: what pqflow writes, so other tools can
 //! read the files, and how it reads outputs whose files disagree because an
 //! older version wrote some of them.
+//!
+//! `read_output` and `register_output` are the only way to read an output. When
+//! DataFusion refuses a directory because old files hold view text and new ones plain
+//! text, they try again with a schema merged file by file.
 
 use crate::source_columns::parquet_file_schemas;
 use anyhow::Result;

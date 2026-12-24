@@ -1,4 +1,7 @@
 //! `unique_key` models: merging changed rows by key into the existing output.
+//!
+//! The merged rows are the whole new output, written like a table's, so snapshots,
+//! `sort_by` and the Parquet settings apply to it.
 
 use crate::dag::Model;
 use crate::location::Location;

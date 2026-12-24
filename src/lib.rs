@@ -1,4 +1,6 @@
 //! pqflow — Parquet -> SQL -> Parquet, dbt-style, on Apache DataFusion.
+//!
+//! The modules are public for the command line in `main.rs` and for `tests/`.
 
 mod arrow_source;
 pub mod catalog;

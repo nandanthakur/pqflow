@@ -1,6 +1,10 @@
 //! `pqflow catalog`: a JSON description of every source, model and metric, read-only.
 //! Columns come from built outputs, or from planning the model's SQL when it
 //! isn't built. A source or model that fails is listed with a `reason`.
+//!
+//! `settings` holds the values in effect, with the top-level Parquet defaults
+//! applied, and a metric's `sql` is the query without `--by`. A source folder whose
+//! files are compressed in different ways has no `compression`, only a `reason`.
 
 use crate::checks::cases;
 use crate::config::{

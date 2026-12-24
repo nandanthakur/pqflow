@@ -38,5 +38,12 @@ source instead. fake-gcs-server runs from the `tustvold/fake-gcs-server` fork, t
 `object_store` sends. It and Azurite are public images, run by
 `.github/workflows/remote-tests.yml`.
 
-`CLAUDE.md` describes the code layout, conventions and roadmap. The diagram in the
-README is `docs/workflow.svg`, and the logo is `docs/logo.svg` (mark only: `docs/logo-mark.svg`); edit them as text.
+The three object storages share one test body, `tests/common/remote.rs`, and
+`scripts/create-azurite-container.sh` makes Azurite's container. Substrait is the one optional
+feature CI doesn't build: run `cargo test --features substrait` after changing `src/compile.rs`.
+[`examples/production/`](../examples/production/) is run by `tests/examples.rs`, so a change that
+breaks it fails `cargo test`.
+
+`CLAUDE.md` maps the code and holds the conventions; how a module works is in the comment at its
+top (`cargo doc --no-deps --document-private-items --open` shows them all). Finished milestones are in the
+[roadmap](roadmap.md). The diagram in the README is `docs/workflow.svg`, and the logo is `docs/logo.svg` (mark only: `docs/logo-mark.svg`); edit them as text.

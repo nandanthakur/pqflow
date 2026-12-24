@@ -2,6 +2,10 @@
 //! definition and inputs have not changed. The state is a TOML file in a local
 //! `output_dir`, or an object at the root of a remote one; modification time
 //! and size (and the ETag, for an object) are the change signals.
+//!
+//! A model's fingerprint covers its SQL and the settings that decide its output. A
+//! setting added later is hashed only when it is set, so an upgrade doesn't rebuild
+//! the models that don't use it. The hashes are pinned in this module's tests.
 
 use crate::config::{Compression, Config, FileSource, Source, SourceFormat};
 use crate::dag::{Dag, Model};

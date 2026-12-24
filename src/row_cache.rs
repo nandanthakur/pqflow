@@ -3,6 +3,10 @@
 //! query the result. Without a memory limit they are kept in memory. With one
 //! they go to DataFusion's temporary files, because a memory pool doesn't
 //! count a table held in memory.
+//!
+//! A table in temporary files doesn't know its row count, so DataFusion can't pick
+//! the smaller side of a join with it: the query has to put that side on the left.
+//! `tests/cached_rows.rs` measures the peak memory with a counting allocator.
 
 use crate::parquet_write::Plans;
 use anyhow::Result;

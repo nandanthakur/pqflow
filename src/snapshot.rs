@@ -3,6 +3,8 @@
 //! `pqflow rollback` restores the newest, and `pqflow query --as-of <run-id>`
 //! reads them. Each snapshot directory holds the old output as it was, a
 //! `<model>.parquet` file or a `<model>/` directory.
+//!
+//! The old output moves only once the new one is staged.
 
 use crate::config::Config;
 use crate::dag::{Dag, Model};

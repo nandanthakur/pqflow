@@ -1,6 +1,11 @@
 //! Running models: the options, what is checked before anything is written, and the
 //! record of each model's outcome. `stages` is the stage loop; building, writing and
 //! publishing are in the other submodules.
+//!
+//! `run_stages` has the order of the checks: each fails before any output is touched.
+//!
+//! `query` and `render_dag` are re-exported for `tests/`; code in `src/` imports them
+//! from their own modules.
 
 mod build;
 mod merge;

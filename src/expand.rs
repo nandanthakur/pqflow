@@ -1,4 +1,6 @@
 //! `${NAME}`, `${NAME:-default}` and `$$` in `pqflow.toml` values.
+//!
+//! The lookup is passed in, so tests don't touch the process environment.
 
 use anyhow::{bail, Result};
 use std::env::VarError;

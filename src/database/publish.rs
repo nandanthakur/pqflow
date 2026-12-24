@@ -1,6 +1,8 @@
 //! Writes a model's rows into a Postgres table pqflow created. Everything,
 //! the check that the table is pqflow's included, happens in one transaction:
 //! readers see the old rows until it commits, and a failure leaves them.
+//!
+//! Postgres casts every value from text: a column travels as one `text[]` parameter.
 
 use super::server::{explain, postgres, LibraryError};
 use super::Written;

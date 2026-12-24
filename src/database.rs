@@ -1,5 +1,13 @@
 //! Database sources: one table each, only ever read. Each kind needs the Cargo
 //! feature of its name; a build without it still loads the project.
+//!
+//! A table on a server has no path, so it is in none of the lists of source
+//! locations. Changes in a database can't be seen from outside, so a model that reads
+//! one is never skipped, and `--watch` doesn't watch it.
+//!
+//! Tests: `tests/db_source_load.rs` needs no feature, `tests/sqlite_sources.rs` needs
+//! `sqlite`, and `tests/server_sources.rs` needs the servers `scripts/db-test.sh`
+//! uses.
 
 #[cfg(feature = "postgres")]
 mod publish;

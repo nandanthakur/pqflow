@@ -1,6 +1,9 @@
 //! dbt-style column checks from `[tests.<table>]` in pqflow.toml. Each check
 //! compiles to a SQL query that returns the offending rows; it passes when
 //! that query returns none.
+//!
+//! Source freshness (`run_freshness`) is here too: the age of a source's newest file
+//! against its limit.
 
 use crate::config::{Check, Config, Freshness, Severity};
 use crate::dag::{Dag, Model};

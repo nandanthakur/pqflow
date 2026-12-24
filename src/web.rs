@@ -1,6 +1,11 @@
 //! What a web address (`https://`, or `http://` for this machine only) may be
 //! as a source. The one place that decides it; messages never print the URL
 //! when it carries credentials.
+//!
+//! Everywhere else a web address is a remote `Location` that can only be asked for
+//! its one file, with an HTTP store per host. The server may change the file without
+//! a trace, so a model that reads one is never skipped, and unit tests never fetch
+//! one.
 
 /// True for text that starts with `http://` or `https://`, in any case.
 pub fn is_web(text: &str) -> bool {

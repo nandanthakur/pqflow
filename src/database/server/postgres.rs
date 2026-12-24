@@ -1,3 +1,5 @@
+//! Postgres: the connection, and how each column type is selected and compared.
+
 use super::{Column, Comparable, LibraryError};
 use crate::database::Connection;
 use datafusion::arrow::datatypes::{DataType, TimeUnit};

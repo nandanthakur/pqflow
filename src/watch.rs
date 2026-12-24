@@ -1,4 +1,7 @@
 //! `pqflow run --watch`: poll the project's files and rerun what changed.
+//!
+//! It compares modification times and sizes, which needs no file-watching crate.
+//! `step` is one look at the files, so tests need no timing.
 
 use crate::config::Config;
 use crate::dag::{Dag, Selector};

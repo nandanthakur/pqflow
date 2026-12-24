@@ -2,6 +2,10 @@
 //! tables such a SELECT reads. Workers only compute. pqflow itself sorts,
 //! writes and swaps the output (`runner`, `parquet_write`), because workers
 //! that write files leave duplicates behind when one of them dies.
+//!
+//! Everything but the client is compiled without the `cluster` feature, so a project
+//! with `[cluster]` still loads. The rules are tested in `tests/cluster_rules.rs`,
+//! runs on a real cluster in `tests/cluster.rs` (`scripts/cluster-test.sh`).
 
 #[cfg(feature = "cluster")]
 mod remote;
