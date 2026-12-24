@@ -104,7 +104,7 @@ async fn write_substrait(ctx: &SessionContext, model: &Model, dir: &Path) -> Res
     let name = &model.name;
     // `plan` registered the model as a view over its bound plan; `serialize_bytes`
     // takes SQL, so read that view rather than the model's unbound SQL.
-    let sql = format!("SELECT * FROM {}", crate::checks::quote_ident(name));
+    let sql = format!("SELECT * FROM {}", crate::sql::quote_ident(name));
     let bytes = datafusion_substrait::serializer::serialize_bytes(&sql, ctx)
         .await
         .with_context(|| format!("converting model '{name}' to Substrait"))?;

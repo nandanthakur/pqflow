@@ -1,9 +1,9 @@
 //! `[metrics.<name>]`: a named aggregate over a source or model, run by `pqflow metric`.
 
-use crate::checks::quote_ident;
 use crate::config::{Config, Metric};
 use crate::dag::Dag;
 use crate::query;
+use crate::sql::quote_ident;
 use anyhow::{bail, Result};
 use std::collections::BTreeSet;
 use std::path::Path;

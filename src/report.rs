@@ -1,8 +1,7 @@
 //! Per-model run statistics and how `pqflow run` prints them.
 
+pub use crate::files::disk_size;
 use crate::location::Location;
-use anyhow::{Context, Result};
-use std::path::Path;
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,18 +124,6 @@ pub fn duration(d: Duration) -> String {
     } else {
         format!("{:.2}s", d.as_secs_f64())
     }
-}
-
-/// Size of a file, or of every file under a directory.
-pub fn disk_size(path: &Path) -> Result<u64> {
-    let meta = std::fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;
-    if !meta.is_dir() {
-        return Ok(meta.len());
-    }
-    std::fs::read_dir(path)
-        .with_context(|| format!("reading {}", path.display()))?
-        .map(|entry| disk_size(&entry?.path()))
-        .sum()
 }
 
 #[cfg(test)]

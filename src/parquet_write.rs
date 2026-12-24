@@ -1,12 +1,12 @@
 //! Every Parquet write of a model's rows, and the executed plans `--analyze` prints.
 
-use crate::checks::quote_ident;
 use crate::dag::{Model, SortKey};
 use crate::location::Location;
 use crate::output_paths::output_url;
 use crate::output_types::portable_types;
 use crate::partition_types;
 use crate::row_cache::cache_rows;
+use crate::sql::quote_ident;
 use crate::write_checks::check_bloom_columns;
 use anyhow::{bail, Result};
 use datafusion::arrow::array::{AsArray, RecordBatch};

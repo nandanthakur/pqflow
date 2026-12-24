@@ -8,6 +8,7 @@ use crate::location::Location;
 use crate::output_paths::model_output;
 use crate::query::context_with_models_for;
 use crate::sources::base_context;
+use crate::sql::{quote_ident, quote_literal};
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::SessionContext;
 use std::path::Path;
@@ -307,12 +308,4 @@ pub fn full_report(freshness: &[FreshnessOutcome], outcomes: &[Outcome]) -> Stri
     }
     out.push_str(&report(outcomes));
     out
-}
-
-pub(crate) fn quote_ident(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
-
-fn quote_literal(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
 }

@@ -1,13 +1,13 @@
 //! Model dependency graph: every `models/*.sql` is a model, its dependencies
 //! are the other models its SQL reads, and models run in topological order.
 
-use crate::checks::quote_ident;
 use crate::config::{ClusterRule, MemoryLimit, ModelSettings, OnSchemaChange};
 use crate::publish::Publish;
 use crate::settings::{
     cluster, keep_snapshots, lookback_days, materialization, memory_limit, merge, parse_header,
     publish, refresh_tiers, sort_by, unique_key, Materialization, ParquetWrite, Tier,
 };
+use crate::sql::quote_ident;
 use crate::vars::{placeholders, Values};
 use anyhow::{bail, Context, Result};
 use datafusion::logical_expr::SortExpr;

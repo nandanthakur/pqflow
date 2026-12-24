@@ -5,7 +5,7 @@ use crate::cluster::Job;
 use crate::dag::Model;
 use crate::location::Location;
 use crate::output_paths::staging_output;
-use crate::outputs::{has_data, max_value, newer_than};
+use crate::outputs::{has_data, max_value};
 use crate::parquet_write::write_staged;
 use crate::remote_output::{self, Commits, Stop, Write};
 use crate::runner::merge::merged_rows;
@@ -14,6 +14,7 @@ use crate::runner::partitions::{
 };
 use crate::settings::Materialization;
 use crate::snapshot;
+use crate::sql::newer_than;
 use crate::vars;
 use crate::write_checks::{
     check_append_schema, check_bloom_columns, check_columns, check_parquet_columns, date_setting,
