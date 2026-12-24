@@ -1,3 +1,6 @@
+//! The command line. Each command loads the project, calls the module that does the
+//! work and prints what it returns; `finish` writes the `--results` file.
+
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use pqflow::{

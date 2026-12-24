@@ -11,6 +11,11 @@
 
 //! Reads one sheet of an Excel or OpenDocument workbook. A workbook can't be
 //! read in part, so it is loaded whole when its source is registered.
+//!
+//! The files are read through the object store, so a workbook may be remote, and
+//! parsed on a blocking thread. `source_columns::combine` gives the workbooks of a
+//! folder one schema for the in-memory table. Errors name the sheet and cell. The
+//! tests make their workbooks with `tests/common/workbook.rs`.
 
 use crate::config::FileSource;
 use crate::location::list_meta;

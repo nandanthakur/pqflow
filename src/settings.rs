@@ -1,5 +1,12 @@
 //! What a model's settings mean: the rules between them, and the values the rest
 //! of the code uses.
+//!
+//! Everything is checked when the project is loaded, and every error names the model,
+//! or `pqflow.toml`. The rules that involve several settings: a view can't set what
+//! only matters for a written output; `lookback`, `refresh` and `unique_key` need an
+//! incremental model and exclude each other; `refresh` needs one partition column and
+//! tiers of rising age. Parquet settings start from the session's options and change
+//! only what is set.
 
 pub(crate) use crate::config::header_lines;
 pub use crate::config::{header_keys, parse_header};

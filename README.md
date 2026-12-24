@@ -100,6 +100,7 @@ run order to maintain by hand.
 | [Running in production](docs/production.md) | a guide by workflow, with [an example project](examples/production/) |
 | [Troubleshooting](docs/troubleshooting.md) | error messages and what to do about them |
 | [Development](docs/development.md) | building, testing and changing pqflow itself |
+| [Roadmap](docs/roadmap.md) | the milestones pqflow was built in |
 
 ## License
 

@@ -1,4 +1,10 @@
 //! The JSON document `--results <file>` writes for `pqflow run` and `pqflow test`.
+//!
+//! `runner::run_recorded` fills in the models: each selected one starts as `not_run`
+//! and is updated as it is skipped, built or fails, so the document also lists every
+//! model that failed in a stage, while the command reports the first error. `main`
+//! writes the file when the command is over, whether it succeeded or not. A project
+//! that doesn't load writes no file.
 
 use anyhow::{Context, Result};
 use serde::Serialize;

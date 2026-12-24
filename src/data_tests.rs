@@ -1,5 +1,8 @@
 //! SQL data tests: each `data_tests/<name>.sql` holds one SELECT over sources
 //! and models that returns the offending rows; it passes when there are none.
+//!
+//! A file that can't be used is kept with its error and reported as a failed test, so
+//! the others still run.
 
 use crate::checks::ensure_readable;
 use crate::config::{Config, Severity};

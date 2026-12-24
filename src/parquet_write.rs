@@ -1,4 +1,7 @@
 //! Every Parquet write of a model's rows, and the executed plans `--analyze` prints.
+//!
+//! `write_staged` is the only writer, so every way of building an output gets the
+//! model's Parquet settings, sort order and portable types.
 
 use crate::dag::{Model, SortKey};
 use crate::location::Location;

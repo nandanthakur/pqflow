@@ -1,4 +1,8 @@
 //! `pqflow compact`: rewrite a directory output into fewer files.
+//!
+//! The new files are staged and swapped in like a run's, so a failure keeps the old
+//! ones: one file per partition, or as many as `target_rows_per_file` asks for, each
+//! sorted by `sort_by`.
 
 use crate::config::Config;
 use crate::dag::{Dag, Model};

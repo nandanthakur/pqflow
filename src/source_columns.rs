@@ -1,5 +1,10 @@
 //! The columns of a source folder whose files disagree: matched by name, with
 //! whole numbers widened and any other type difference an error.
+//!
+//! DataFusion's Parquet and JSON readers match columns by name, so `folder_schema`
+//! gives them one schema, and filters still reach the files. Its CSV and Arrow
+//! readers take columns by position, so `register_by_name` reads each file on its own
+//! and registers a view over them all.
 
 use crate::arrow_source;
 use crate::config::{Compression, FileSource, SourceFormat};

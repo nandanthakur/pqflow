@@ -1,6 +1,9 @@
 //! The `-- pqflow: key=value` header of a model file. The setting's type decides
 //! how its text is read, so a new setting of a type listed here needs nothing
 //! but its field in `ModelSettings`.
+//!
+//! What a header and `[models.<name>]` accept, and every message, is pinned in
+//! `tests/model_settings.rs`.
 
 use super::{
     ClusterRule, Materialized, ModelSettings, OnSchemaChange, Publish, RawLimit, RawRows, RawText,

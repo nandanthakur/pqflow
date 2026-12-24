@@ -1,6 +1,11 @@
 //! Column lineage (M31): which source or model columns each output column of a
 //! model's logical plan reads, one hop. A source or model is a boundary: the walk
 //! names it and does not go past it.
+//!
+//! The plan is the one before optimisation. A boundary is a `TableScan`, or the
+//! `SubqueryAlias` of a view the planner inlined, recognised by its name and schema.
+//! What the walk can't follow (a subquery in an expression, `DISTINCT ON`, grouping
+//! sets, an unknown node) gives a reason instead of columns.
 
 use datafusion::arrow::datatypes::DataType;
 use datafusion::common::tree_node::TreeNode;

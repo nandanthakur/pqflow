@@ -1,5 +1,8 @@
 //! Writing one model: picks the append, merge, partition or whole rewrite, stages
 //! the rows, then puts them in place.
+//!
+//! Rows always go to the staging path first, so a model that fails keeps its previous
+//! output. An append checks its columns against the output before it writes.
 
 use crate::location::Location;
 use crate::output_paths::staging_output;

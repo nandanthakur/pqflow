@@ -1,4 +1,7 @@
 //! `[sources]`: files, database tables and Google Sheets. `parse` reads them.
+//!
+//! The messages for a bad entry are pinned in `tests/source_config.rs`, with the text
+//! the run state saves for each file format.
 
 mod parse;
 

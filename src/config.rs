@@ -1,4 +1,7 @@
 //! `pqflow.toml`: the file, and how it is loaded. Each table of it has a module.
+//!
+//! Nothing under `config` imports `dag`, `settings`, `vars`, `publish` or `database`:
+//! they all read it, so an import the other way is a loop.
 
 mod cluster;
 mod connection;

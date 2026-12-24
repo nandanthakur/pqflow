@@ -1,4 +1,9 @@
 //! `[models]`: `ModelSettings` is the one list of what a model can set.
+//!
+//! The macro around it reads each field from `[models.<name>]` and from a header, and
+//! merges the two. A new setting is a field here, then its rules in `settings`, its
+//! place in the fingerprint (`state`) and its entry in the catalog. The order of the
+//! fields is the order of the names in the `unknown setting` error.
 
 use super::cluster::ClusterRule;
 use super::header::HeaderValue;

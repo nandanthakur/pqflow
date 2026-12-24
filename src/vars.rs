@@ -1,6 +1,13 @@
 //! Model variables: `[vars]` defaults in pqflow.toml, `--vars key=value`, and
 //! `$key` placeholders in model SQL. Values are bound as DataFusion named
 //! parameters, never spliced into SQL text.
+//!
+//! Where a value goes: `load_project_with` resolves the defaults and `--vars` into
+//! `Config::resolved_vars`, and `Dag::with_vars` gives each model its own values and
+//! those of the views it reads (`needed_vars`). These are part of the model's
+//! fingerprint, only when there are any, so models without variables keep theirs, and
+//! the run state records them: an incremental model starts again when one changes. A
+//! run calls `check` before it writes anything.
 
 pub use crate::config::vars::{from_config, resolve, Value, Values};
 pub use crate::sql::placeholders;

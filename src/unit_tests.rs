@@ -1,6 +1,11 @@
 //! `[unit_tests.<name>]`: run one model's SQL against hand-written rows held in
 //! memory, and compare the output with the expected rows. No data files and
 //! nothing under `output_dir` are read.
+//!
+//! Each case has a session of its own. The given rows are cast from text to the
+//! column types of the real table, or to types taken from the TOML values when those
+//! aren't known, and only the tested model's SQL runs: the models it reads are given
+//! as rows too. Rows are compared as text, in any order unless `ordered` is set.
 
 use crate::compile;
 use crate::config::{Config, Source, UnitTest};

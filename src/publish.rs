@@ -1,6 +1,10 @@
 //! `[models.<name>] publish`: after a run builds a model, its output is copied
 //! into a Postgres table. The Parquet output stays the real one, so a failed
 //! publish loses nothing and is retried from it.
+//!
+//! `database::publish` does the writing. The run state records which output went to
+//! which table, so a rollback, a crash or a new target shows as not published. The
+//! update by key is used only when the table holds the output a merge started from.
 
 use crate::config::{schema_and_table, Config, Connection, DatabaseAt, DatabaseKind, Publish};
 use crate::dag::{Dag, Model};

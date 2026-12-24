@@ -1,4 +1,6 @@
 //! A model's `publish` setting: the database table its output is copied into.
+//!
+//! A bad one is kept as its error, because only `settings` knows the model's name.
 
 use super::connection::Connection;
 use super::{is_table_name, DatabaseKind};

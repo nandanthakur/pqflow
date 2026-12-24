@@ -1,4 +1,6 @@
 //! Building the models of one stage: concurrently, each measured as it finishes.
+//!
+//! The models of a stage are tokio tasks on one `SessionContext`.
 
 use crate::cluster::{query_failure, Job};
 use crate::config::MemoryLimit;

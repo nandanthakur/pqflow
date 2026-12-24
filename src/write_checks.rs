@@ -1,5 +1,9 @@
 //! Checks on a model's columns before its rows are written, so a bad setting or a
 //! changed schema fails while the old output is still in place.
+//!
+//! `on_schema_change = "append_new_columns"` lets an append add columns, and needs
+//! nothing else: DataFusion merges the schemas of a directory's files, so the older
+//! files read as NULL there.
 
 use crate::config::OnSchemaChange;
 use crate::dag::Model;
