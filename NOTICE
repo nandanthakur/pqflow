@@ -9,3 +9,9 @@ Google Sheets source (src/google_sheets.rs) is adapted from ROAPI
 commit 181e9a4f6b4c9932808318431b82a8ded0f47273),
 Copyright (2021) QP Hou, licensed under the Apache License, Version 2.0.
 The adapted file was modified.
+
+Excel source (src/excel.rs) is adapted from ROAPI
+(https://github.com/roapi/roapi, columnq/src/table/excel.rs at commit
+181e9a4f6b4c9932808318431b82a8ded0f47273),
+Copyright (2021) QP Hou, licensed under the Apache License, Version 2.0.
+The adapted file was modified.

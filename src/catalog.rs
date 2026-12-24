@@ -106,6 +106,9 @@ enum Origin {
     File {
         format: &'static str,
         compression: Option<&'static str>,
+        /// Excel only, as configured.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sheet: Option<String>,
         location: Option<String>,
         exists: Option<bool>,
     },
@@ -296,6 +299,7 @@ async fn source_entry(
             None => Origin::File {
                 format: source.format.name(),
                 compression: Some(source.configured(true).name()),
+                sheet: source.sheet.clone(),
                 location: None,
                 exists: None,
             },
@@ -363,6 +367,7 @@ async fn sheet_entry(ctx: &SessionContext, cfg: &Config, name: &str) -> SourceEn
         origin: Origin::File {
             format: "google_sheet",
             compression: None,
+            sheet: None,
             location: Some(cfg.sources.sheets[name].url.clone()),
             exists: None,
         },

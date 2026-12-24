@@ -1,5 +1,6 @@
 mod common;
 
+use common::workbook::{xlsx, Cell};
 use common::TempProject;
 use datafusion::prelude::SessionContext;
 use pqflow::checks::{self, FreshnessStatus};
@@ -498,4 +499,18 @@ fn unit_tests_never_contact_a_web_source() {
     );
     let test = pqflow(&project, &["test", "--unit"]);
     assert!(test.status.success(), "{}{}", stdout(&test), stderr(&test));
+}
+
+#[test]
+fn reads_a_workbook() {
+    let server = Server::start();
+    let rows = vec![
+        vec![Cell::Text("id"), Cell::Text("amount")],
+        vec![Cell::Number("1"), Cell::Number("20.5")],
+    ];
+    server.put("b.xlsx", &xlsx(&[("S", rows)]), Some(HOUR));
+    let project = project(&format!("orders = \"{}\"", server.url("b.xlsx")));
+    let query = pqflow(&project, &["query", "SELECT amount FROM orders"]);
+    assert!(query.status.success(), "{}", stderr(&query));
+    assert!(stdout(&query).contains("20.5"), "{}", stdout(&query));
 }

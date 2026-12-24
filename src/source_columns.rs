@@ -4,6 +4,8 @@
 use crate::config::{Compression, Source, SourceFormat};
 use crate::location::list_meta;
 use crate::output_types::comparable;
+use datafusion::arrow::array::{new_null_array, RecordBatch};
+use datafusion::arrow::compute::cast as arrow_cast;
 use datafusion::arrow::datatypes::{
     DataType, Field, Schema, SchemaRef, DECIMAL128_MAX_PRECISION, DECIMAL256_MAX_PRECISION,
 };
@@ -18,6 +20,7 @@ use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::logical_expr::Expr;
 use datafusion::prelude::*;
+use std::sync::Arc;
 
 /// One file of a folder: where to read it and the schema it has on its own.
 pub(crate) struct FileSchema {
@@ -130,6 +133,53 @@ pub(crate) async fn folder_schema(
     Ok(Some(Schema::new(union_columns(name, &files)?)))
 }
 
+/// The rows of a folder's files, read already, as batches of one schema.
+/// `by_name` is false for files without a header, which are matched by position.
+pub(crate) fn combine(
+    name: &str,
+    files: Vec<(String, RecordBatch)>,
+    by_name: bool,
+) -> Result<(SchemaRef, Vec<RecordBatch>)> {
+    let (files, batches): (Vec<FileSchema>, Vec<RecordBatch>) = files
+        .into_iter()
+        .map(|(path, batch)| {
+            let file = FileSchema {
+                url: path.clone(),
+                path,
+                schema: batch.schema(),
+            };
+            (file, batch)
+        })
+        .unzip();
+    if !by_name {
+        check_same_count(name, &files)?;
+    }
+    let fields: Vec<Field> = union_columns(name, &files)?
+        .into_iter()
+        .map(|field| match field.data_type() {
+            // No file has a value to take a type from, and Parquet needs one.
+            DataType::Null => field.with_data_type(DataType::Utf8),
+            _ => field,
+        })
+        .collect();
+    let schema = Arc::new(Schema::new(fields));
+    let batches = batches
+        .iter()
+        .map(|batch| {
+            let columns = schema
+                .fields()
+                .iter()
+                .map(|field| match batch.column_by_name(field.name()) {
+                    Some(column) => arrow_cast(column, field.data_type()),
+                    None => Ok(new_null_array(field.data_type(), batch.num_rows())),
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(RecordBatch::try_new(Arc::clone(&schema), columns)?)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((schema, batches))
+}
+
 /// The files of a source folder: those with its format's extension (and its
 /// compression's).
 async fn source_files(
@@ -154,6 +204,8 @@ async fn source_files(
         }
         SourceFormat::Arrow => file_schemas(ctx, url, ".arrow", &ArrowFormat::default()).await,
         SourceFormat::Parquet => parquet_file_schemas(ctx, url).await,
+        // `excel::register` reads the files itself and calls `combine`.
+        SourceFormat::Excel => Ok(Vec::new()),
     }
 }
 

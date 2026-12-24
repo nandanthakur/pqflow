@@ -54,6 +54,13 @@ struct SourceInput {
     /// The configured compression, absent for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     compression: Option<Compression>,
+    /// How the files are read, each absent when it is the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sheet: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    has_header: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delimiter: Option<u8>,
     files: Files,
 }
 
@@ -588,6 +595,9 @@ pub async fn measure(
                     path: text.clone(),
                     format: source.format,
                     compression: Some(compression).filter(|c| *c != Compression::None),
+                    sheet: source.sheet.clone(),
+                    has_header: (!source.has_header).then_some(false),
+                    delimiter: Some(source.delimiter).filter(|d| *d != b','),
                     files,
                 };
                 inputs.sources.insert(name.to_string(), input);
@@ -758,6 +768,9 @@ mod tests {
                     path: path.to_string(),
                     format: SourceFormat::Parquet,
                     compression: None,
+                    sheet: None,
+                    has_header: None,
+                    delimiter: None,
                     files: Map::from([("data/orders.parquet".to_string(), stamp)]),
                 },
             )]),
