@@ -18,9 +18,10 @@
 //! Tests: `tests/it/db_source_load.rs` needs no feature, `tests/it/sqlite_sources.rs` needs
 //! `sqlite`, `tests/it/duckdb_sources.rs` needs `duckdb`, `tests/it/flight_sources.rs` needs
 //! `flight_sql`, `tests/it/odbc_sources.rs` needs `odbc` and a driver, and
-//! `tests/it/server_sources.rs` and `tests/it/mongodb_sources.rs` need the server
-//! `scripts/db-test.sh` is given.
+//! `tests/it/server_sources.rs`, `tests/it/mongodb_sources.rs` and
+//! `tests/it/cassandra_sources.rs` need the server `scripts/db-test.sh` is given.
 
+mod cassandra;
 mod clickhouse;
 mod connection;
 mod duckdb;
@@ -31,7 +32,12 @@ mod mysql;
 mod odbc;
 mod oracle;
 pub(crate) mod postgres;
+// Cassandra uses only how it names a source in errors.
 #[cfg(feature = "database-scan")]
+#[cfg_attr(
+    not(any(feature = "database-table", feature = "mongodb")),
+    allow(dead_code)
+)]
 mod scan;
 #[cfg(feature = "database-server")]
 mod server;
@@ -54,7 +60,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 /// Every type, in the order messages list them.
-pub(crate) static TYPES: [&DatabaseType; 10] = [
+pub(crate) static TYPES: [&DatabaseType; 11] = [
     &postgres::TYPE,
     &mysql::TYPE,
     &sqlite::TYPE,
@@ -65,6 +71,7 @@ pub(crate) static TYPES: [&DatabaseType; 10] = [
     &flight_sql::TYPE,
     &odbc::TYPE,
     &mongodb::TYPE,
+    &cassandra::TYPE,
 ];
 
 pub struct DatabaseType {

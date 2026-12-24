@@ -23,7 +23,7 @@ calamine = { version = "0.40", features = ["dates"] }
 # Optional: Google Sheets sources (cargo build --features google-sheets).
 yup-oauth2 = { version = "12", default-features = false, features = ["service-account", "hyper-rustls", "aws-lc-rs"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"], optional = true }
-# Optional: database sources (cargo build --features postgres,mysql,sqlite,duckdb,clickhouse,mssql,oracle,flight_sql,odbc,mongodb).
+# Optional: database sources (cargo build --features postgres,mysql,sqlite,duckdb,clickhouse,mssql,oracle,flight_sql,odbc,mongodb,cassandra).
 datafusion-table-providers = { version = "0.16", default-features = false, optional = true }
 # The version datafusion-table-providers uses, for its `AccessMode`: it opens files read-write by default.
 duckdb = { version = "1.20001", default-features = false, optional = true }
@@ -43,6 +43,10 @@ oracle = { version = "0.6", default-features = false, optional = true }
 mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls", "dns-resolver"], optional = true }
 # The client's values as JSON. Version 2 would turn on serde_json's `preserve_order`, which reorders the columns of JSON sources.
 bson = { version = "3", default-features = false, features = ["serde_json-1"], optional = true }
+# Cassandra sources: the driver datafusion-table-providers uses, whose own sessions have no TLS, and what TLS needs.
+scylla = { version = "1.10", default-features = false, features = ["rustls-023"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"], optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
 # Optional: run large models on a Ballista cluster (cargo build --features cluster).
 ballista = { version = "56", default-features = false, optional = true }
 
@@ -61,6 +65,7 @@ flight_sql = ["database-table", "dep:arrow-flight", "dep:tonic", "dep:base64", "
 odbc = ["database-table", "dep:arrow-odbc"]
 oracle = ["database-table", "dep:oracle"]
 mongodb = ["database-scan", "dep:mongodb", "dep:bson"]
+cassandra = ["database-scan", "datafusion-table-providers/cassandra", "dep:scylla", "dep:rustls", "dep:rustls-native-certs", "dep:futures"]
 # What those that take SQL share (src/database/server.rs), all that pqflow writes a SELECT for
 # (src/database/table.rs), and all that pqflow writes a query for (src/database/scan.rs); on their
 # own they add no source type.
