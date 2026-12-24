@@ -3,11 +3,14 @@
 //!
 //! Rows always go to the staging path first, so a model that fails keeps its previous
 //! output. An append checks its columns against the output before it writes.
+//!
+//! A SELECT without rows leaves an empty table, not a missing one: a directory output
+//! gets one file with the columns and no rows, and the next run starts it again.
 
 use crate::location::Location;
 use crate::output_paths::staging_output;
-use crate::outputs::{has_data, max_value};
-use crate::parquet_write::write_staged;
+use crate::outputs::{has_data, has_rows, max_value};
+use crate::parquet_write::{write_empty, write_staged};
 use crate::remote_output::{self, Commits, Stop, Write};
 use crate::runner::build::Build;
 use crate::runner::merge::merged_rows;
@@ -115,7 +118,7 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
     check_parquet_columns(model, &df)?;
 
     let incremental = matches!(model.materialization, Materialization::Incremental { .. });
-    let has_output = incremental && has_data(ctx, out, listed).await?;
+    let has_output = incremental && has_rows(ctx, out, listed).await?;
     // A refresh model is never rebuilt as a whole once it has an output.
     if let (true, Some(tiers)) = (has_output, &model.refresh) {
         check_append_schema(ctx, model, out, &df, listed).await?;
@@ -145,7 +148,14 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
         }
     };
 
-    let rows = match write_staged(df, model, &staging, plans, "write").await {
+    let staged = async {
+        let rows = write_staged(df.clone(), model, &staging, plans, "write").await?;
+        if rows == 0 && !append && model.writes_directory() {
+            write_empty(df, model, &staging).await?;
+        }
+        Ok::<_, anyhow::Error>(rows)
+    };
+    let rows = match staged.await {
         Ok(rows) => rows,
         Err(e) => {
             let e = e.context(format!("writing model '{name}'"));

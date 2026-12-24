@@ -2,7 +2,7 @@
 
 use crate::dag::Model;
 use crate::location::Location;
-use crate::outputs::{has_data, max_value};
+use crate::outputs::{has_rows, max_value};
 use crate::publish;
 use crate::results::{ModelResult, ModelStatus};
 use crate::settings::Materialization;
@@ -34,7 +34,7 @@ pub(super) async fn published_watermark(
         return Ok(None);
     };
     let listed = state.output_list(&model.name);
-    if model.unique_key.is_empty() || !has_data(ctx, out, listed).await? {
+    if model.unique_key.is_empty() || !has_rows(ctx, out, listed).await? {
         return Ok(None);
     }
     let current = state::output_id(ctx, out).await;

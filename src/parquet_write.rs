@@ -14,7 +14,7 @@ use crate::write_checks::check_bloom_columns;
 use anyhow::{bail, Result};
 use datafusion::arrow::array::{AsArray, RecordBatch};
 use datafusion::arrow::datatypes::{Int64Type, UInt64Type};
-use datafusion::common::config::TableParquetOptions;
+use datafusion::common::config::{TableParquetOptions, HIVE_DEFAULT_PARTITION_NAME};
 use datafusion::datasource::file_format::format_as_file_type;
 use datafusion::datasource::file_format::parquet::ParquetFormatFactory;
 use datafusion::functions_aggregate::expr_fn::max;
@@ -84,6 +84,40 @@ async fn copy_parquet(
     Ok(written_rows(&batches))
 }
 
+/// The Parquet options of `df`'s files: the model's settings, and the types of
+/// its partition columns.
+fn parquet_options(df: &DataFrame, model: &Model) -> Result<TableParquetOptions> {
+    let (session, _) = df.clone().into_parts();
+    let mut parquet = model
+        .parquet
+        .options(&session.default_table_options().parquet);
+    partition_types::record(&mut parquet, model, df.schema())?;
+    Ok(parquet)
+}
+
+/// Write one file with `df`'s columns and no rows under `staging`, for a
+/// directory output that has none: DataFusion creates no file for it, and a
+/// directory without files has no columns to read. A partition value can only
+/// be a directory name, so the file goes in the NULL partition, which reads
+/// back in the types the file records.
+pub(crate) async fn write_empty(df: DataFrame, model: &Model, staging: &Location) -> Result<()> {
+    let df = portable_types(df)?;
+    let parquet = parquet_options(&df, model)?;
+    let partition_by: Vec<&str> = model.partition_by.iter().map(String::as_str).collect();
+    let file = model
+        .partition_by
+        .iter()
+        .fold(staging.clone(), |dir, column| {
+            dir.join(&format!("{column}={HIVE_DEFAULT_PARTITION_NAME}"))
+        })
+        .join("empty.parquet");
+    // The planner sees that no row is wanted and does not run the SELECT.
+    let df = df.limit(0, Some(0))?.drop_columns(&partition_by)?;
+    let (url, plans) = (file.url(), Plans::default());
+    copy_parquet(df, &url, Some(true), Vec::new(), parquet, &plans, "empty").await?;
+    Ok(())
+}
+
 /// Name of the column that numbers the files of a chunked write; it is never
 /// written.
 const CHUNK_COLUMN: &str = "__pqflow_chunk";
@@ -92,8 +126,9 @@ const CHUNK_COLUMN: &str = "__pqflow_chunk";
 /// or the model's `partition_by` layout. With `target_rows_per_file`, the
 /// rows are numbered within each partition and written one chunk of that many
 /// rows per pass, because DataFusion has no per-file row cap for partitioned
-/// writes. Each pass adds its own files to `staging`. The executed plans go
-/// to `plans`, an unchunked write under `label`.
+/// writes. Each pass adds its own files to `staging`. A directory write of no
+/// rows stages nothing (see `write_empty`). The executed plans go to `plans`,
+/// an unchunked write under `label`.
 pub(crate) async fn write_staged(
     df: DataFrame,
     model: &Model,
@@ -104,7 +139,6 @@ pub(crate) async fn write_staged(
     check_bloom_columns(model, &df)?;
     let df = portable_types(df)?;
     let url = output_url(model, staging);
-    let session = df.clone().into_parts().0;
     let sort = sort_exprs(model);
     let df = sorted(df, &sort)?;
     // DataFusion spreads an unpartitioned write over several files; one writer
@@ -114,10 +148,7 @@ pub(crate) async fn write_staged(
     } else {
         one_writer(df)?
     };
-    let mut parquet = model
-        .parquet
-        .options(&session.default_table_options().parquet);
-    partition_types::record(&mut parquet, model, df.schema())?;
+    let parquet = parquet_options(&df, model)?;
     let layout = || {
         if model.partition_by.is_empty() {
             (Some(!model.writes_directory()), Vec::new())
@@ -164,13 +195,6 @@ pub(crate) async fn write_staged(
         .max();
     let mut rows = 0;
     let Some(last) = last else {
-        // An empty unpartitioned output still gets one (empty) file, so
-        // models that read it can run. A directory write of no rows creates
-        // no file, so the file is written by name.
-        if model.partition_by.is_empty() {
-            let file = format!("{url}empty.parquet");
-            return copy_parquet(df, &file, Some(true), Vec::new(), parquet, plans, label).await;
-        }
         return Ok(0);
     };
     let passes = last + 1;

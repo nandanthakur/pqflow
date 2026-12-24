@@ -19,6 +19,12 @@ after the write succeeds, so a model that fails (a bad cast, say) keeps its prev
 output, and a failed append adds no files. Leftover staging from an interrupted run is
 removed the next time that model runs.
 
+A SELECT that returns no rows leaves an empty table with the model's columns, so models,
+tests and queries that read it still work. For a directory output that is one Parquet file
+without rows, under `<column>=__HIVE_DEFAULT_PARTITION__/` when it is partitioned. The next run of
+an incremental model on it builds the output as a first run does. An append that finds
+nothing new adds no file.
+
 On `s3://`, `gs://` and `az://` a single file is replaced in one copy. A directory output
 (partitioned or incremental) can't be renamed there, so the run state, `.pqflow-state.toml`,
 lists the objects each one consists of, and pqflow reads only those:

@@ -437,3 +437,50 @@ async fn a_built_remote_table_claims_its_sort_order() {
         .to_string();
     assert!(!plan.contains("SortExec"), "{plan}");
 }
+
+#[tokio::test]
+async fn an_output_without_rows_is_an_empty_table() {
+    for model in [WHOLE, APPEND, LOOKBACK, MERGE] {
+        let remote = Remote::new(&format!("{model} WHERE id > 0"));
+        remote.events(&[(0, 1, "SE")]).await;
+        remote.run().await;
+        remote.assert_settled(&[]).await;
+        assert_eq!(remote.objects().await.len(), 1);
+        remote.run().await;
+        remote.assert_settled(&[]).await;
+
+        remote.events(OLD).await;
+        remote.run().await;
+        remote.assert_settled(&[1, 2, 3]).await;
+        let left = remote.objects().await;
+        assert!(!left.iter().any(|path| path.contains("__HIVE_DEFAULT")));
+    }
+}
+
+#[tokio::test]
+async fn a_remote_table_that_loses_its_rows_is_emptied_at_once() {
+    for stop in STOPS {
+        let remote = Remote::new(&format!("{WHOLE} WHERE id > 0"));
+        remote.events(OLD).await;
+        remote.run().await;
+        remote.events(&[(0, 1, "SE")]).await;
+        remote.crash(stop).await;
+        let saved = stop != Stop::AfterUpload;
+        assert_eq!(remote.ids().await.is_empty(), saved, "{stop:?}");
+        remote.run().await;
+        remote.assert_settled(&[]).await;
+    }
+}
+
+#[tokio::test]
+async fn an_append_finds_the_rows_in_a_single_escaped_partition() {
+    let header = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n\
+                  -- pqflow: partition_by=country\n";
+    let remote = Remote::new(&format!("{header}SELECT id, country, ts FROM events"));
+    remote.events(&OLD[2..]).await;
+    remote.run().await;
+    assert_eq!(remote.objects().await.len(), 1);
+    remote.events(&[(4, 4, "SE")]).await;
+    remote.run().await;
+    remote.assert_settled(&[3, 4]).await;
+}
