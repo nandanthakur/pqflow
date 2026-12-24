@@ -4342,7 +4342,9 @@ name = "pqflow"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arrow-flight",
  "ballista",
+ "base64 0.22.1",
  "calamine",
  "clap",
  "clickhouse",
@@ -4350,12 +4352,15 @@ dependencies = [
  "datafusion-substrait",
  "datafusion-table-providers",
  "duckdb",
+ "futures",
  "object_store",
+ "prost",
  "reqwest",
  "serde",
  "serde_json",
  "tokio",
  "toml",
+ "tonic",
  "yup-oauth2",
 ]
 
@@ -5934,9 +5939,11 @@ dependencies = [
  "hyper-util",
  "percent-encoding",
  "pin-project",
+ "rustls-native-certs",
  "socket2",
  "sync_wrapper",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tokio-util",
  "tower",

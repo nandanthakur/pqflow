@@ -77,12 +77,13 @@ fn other_types_fail_naming_the_source_and_the_types() {
         "duckdb",
         "clickhouse",
         "mssql",
+        "flight_sql",
     ] {
         assert!(e.contains(kind), "{e}");
     }
 }
 
-const SERVERS: [(&str, &str); 4] = [
+const SERVERS: [(&str, &str); 5] = [
     (
         "postgres",
         "postgres://bob:${db_load_pw:-hunter2}@db.invalid/shop",
@@ -98,6 +99,10 @@ const SERVERS: [(&str, &str); 4] = [
     (
         "mssql",
         "mssql://bob:${db_load_pw:-hunter2}@db.invalid/shop",
+    ),
+    (
+        "flight_sql",
+        "https://bob:${db_load_pw:-hunter2}@db.invalid",
     ),
 ];
 
@@ -137,6 +142,10 @@ fn a_bad_server_connection_fails_without_showing_it() {
         ("mssql", "Server=h;User Id=bob;Password=hunter2"),
         ("mssql", "mssql://bob:hunter2@h/d?sslmode=true"),
         ("mssql", "mssql://bob:hunter2@h/d?encrypt=false"),
+        ("flight_sql", "http://bob:hunter2@db.example:32010"),
+        ("flight_sql", "https://bob:hunter2@h/d"),
+        ("flight_sql", "https://bob:hunter2@h?token=x"),
+        ("flight_sql", "grpc://bob:hunter2@h"),
     ] {
         let e = load_error(&server(kind, connection));
         assert!(e.contains("source 'shop'"), "{connection}: {e}");
@@ -177,6 +186,8 @@ fn a_server_source_without_the_feature_names_it() {
         "clickhouse",
         #[cfg(feature = "mssql")]
         "mssql",
+        #[cfg(feature = "flight_sql")]
+        "flight_sql",
         "",
     ];
     for (kind, connection) in SERVERS {

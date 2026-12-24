@@ -26,6 +26,7 @@ pub(crate) const URL: ServerUrl = ServerUrl {
     default_port: 5432,
     ssl_modes: &["disable", "prefer", "require", "verify-ca", "verify-full"],
     root_cert: true,
+    web: false,
 };
 
 #[cfg(feature = "postgres")]
@@ -33,9 +34,8 @@ pub(crate) use read::{columns_sql, connect};
 
 #[cfg(feature = "postgres")]
 mod read {
-    use crate::database::server::{
-        self, decimal, explain, Column, Comparable, LibraryError, Pool, Server,
-    };
+    use crate::database::server::{self, decimal, Server};
+    use crate::database::table::{Column, Comparable, LibraryError, Pool};
     use crate::database::Connection;
     use datafusion::arrow::datatypes::{DataType, TimeUnit};
     use datafusion_table_providers::sql::db_connection_pool::postgrespool::PostgresConnectionPool;
@@ -55,7 +55,7 @@ mod read {
         }
 
         fn clean(&self, error: &str) -> String {
-            explain(&self.0, error)
+            self.0.explain(error)
         }
 
         fn quoted(&self, schema: Option<&str>, table: &str) -> String {

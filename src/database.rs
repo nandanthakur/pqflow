@@ -5,7 +5,8 @@
 //! how to open a table in a build with the feature. A new type is that file, its `mod`
 //! line, its line in `TYPES` and its feature in `Cargo.toml`; a server that takes SQL
 //! implements `server::Server`, and its feature turns on `database-server`. So does DuckDB,
-//! a file.
+//! a file. One that lists its columns another way calls `table::provider`, and its feature
+//! turns on `database-table`.
 //!
 //! `config` reads this module, so nothing here imports `config`.
 //!
@@ -14,18 +15,21 @@
 //! one is never skipped, and `--watch` doesn't watch it.
 //!
 //! Tests: `tests/it/db_source_load.rs` needs no feature, `tests/it/sqlite_sources.rs` needs
-//! `sqlite`, `tests/it/duckdb_sources.rs` needs `duckdb`, and `tests/it/server_sources.rs`
-//! needs the server `scripts/db-test.sh` is given.
+//! `sqlite`, `tests/it/duckdb_sources.rs` needs `duckdb`, `tests/it/flight_sources.rs` needs
+//! `flight_sql`, and `tests/it/server_sources.rs` needs the server `scripts/db-test.sh` is given.
 
 mod clickhouse;
 mod connection;
 mod duckdb;
+mod flight_sql;
 mod mssql;
 mod mysql;
 pub(crate) mod postgres;
 #[cfg(feature = "database-server")]
-pub(crate) mod server;
+mod server;
 mod sqlite;
+#[cfg(feature = "database-table")]
+pub(crate) mod table;
 
 pub(crate) use connection::has_written_password;
 pub use connection::Connection;
@@ -41,13 +45,14 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 /// Every type, in the order messages list them.
-pub(crate) static TYPES: [&DatabaseType; 6] = [
+pub(crate) static TYPES: [&DatabaseType; 7] = [
     &postgres::TYPE,
     &mysql::TYPE,
     &sqlite::TYPE,
     &duckdb::TYPE,
     &clickhouse::TYPE,
     &mssql::TYPE,
+    &flight_sql::TYPE,
 ];
 
 pub struct DatabaseType {
@@ -81,10 +86,11 @@ impl DatabaseType {
         TYPES.into_iter().find(|t| t.name == name)
     }
 
-    /// The schemes of its URLs; none for a file.
+    /// The URL schemes that are this type's alone; none for a file.
     pub(crate) fn schemes(&self) -> &'static [&'static str] {
         match &self.form {
             Form::File { .. } => &[],
+            Form::Server { url, .. } if url.web => &[],
             Form::Server { url, .. } => url.schemes,
         }
     }

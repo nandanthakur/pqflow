@@ -134,6 +134,7 @@ stores = { type = "sqlite", connection = "data/stores.db", table = "stores" }
 events = { type = "duckdb", connection = "data/events.duckdb", table = "main.events" }
 clicks = { type = "clickhouse", connection = "${CLICKHOUSE_URL}", table = "analytics.clicks" }
 sales = { type = "mssql", connection = "${SALES_DB_URL}", table = "dbo.sales" }
+trips = { type = "flight_sql", connection = "${FLIGHT_SQL_URL}", table = "public.trips" }
 ```
 
 | `type` | Reads | In the release image |
@@ -144,6 +145,7 @@ sales = { type = "mssql", connection = "${SALES_DB_URL}", table = "dbo.sales" }
 | [`duckdb`](#duckdb) | a local file | no |
 | [`clickhouse`](#clickhouse) | a server | yes |
 | [`mssql`](#sql-server) | SQL Server or Azure SQL | yes |
+| [`flight_sql`](#flight-sql) | any server that speaks Arrow Flight SQL | no |
 
 Each type is a Cargo feature of the same name, off by default:
 `cargo build --features postgres,mysql`. Without it, `run`, `query`, `compile` and `metric`
@@ -294,6 +296,23 @@ For a private certificate authority add `&sslrootcert=/path/to/ca.pem`.
   the column. An alias type reads as the type it stands for.
 - **Filters** run in SQL Server as they do in [Postgres and MySQL](#postgres-and-mysql); the
   collation, often one that ignores case, doesn't change a result.
+
+#### Flight SQL
+- `connection` is `https://user:password@host:443`, without a database; the port is optional, and
+  so is the login (`https://host`). The advice on [passwords and logins](#postgres-and-mysql)
+  holds here too. Logins with a token or an API key aren't supported yet.
+- **TLS is on, and the server's certificate is checked** against the system's certificate
+  authorities, or also `?sslrootcert=/path/to/ca.pem`. Plain `http://` works only for `localhost`
+  and `127.0.0.1`.
+- The server must take names in double quotes, `"public"."trips"`, which most engines do. They
+  are matched as the server matches quoted names, often exactly.
+- **Types** are the Arrow types the server sends, so nothing is converted. A type that Parquet
+  can't store fails the model; cast it in the model or in a view.
+- **Filters** run in pqflow, because the engines behind this protocol don't share a way to write
+  or compare values: only the columns a model uses are selected, but every row of the table is
+  read. A view on the server that filters avoids that.
+- A result in several parts is read one part after the other, always from the address in
+  `connection`. A server that keeps the parts on other machines fails.
 
 ### Compressed CSV and JSON
 CSV and JSON sources can be gzip, bzip2, xz or zstd files, local or remote. A single file's

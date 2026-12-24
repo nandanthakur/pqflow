@@ -29,11 +29,13 @@ pub(super) const URL: ServerUrl = ServerUrl {
     ssl_modes: &["disable", "verify-full"],
     // The client has the system's roots only.
     root_cert: false,
+    web: false,
 };
 
 #[cfg(feature = "clickhouse")]
 mod read {
-    use crate::database::server::{decimal, Column, Comparable, LibraryError, Pool, Rows, Server};
+    use crate::database::server::{decimal, Server};
+    use crate::database::table::{Column, Comparable, LibraryError, Pool, Rows};
     use crate::database::Connection;
     use clickhouse::query::BytesCursor;
     use clickhouse::Client;
@@ -55,12 +57,8 @@ mod read {
                 Some("disable") => "http",
                 _ => "https",
             };
-            let host = match connection.host.contains(':') {
-                true => format!("[{}]", connection.host),
-                false => connection.host.clone(),
-            };
             let client = Client::default()
-                .with_url(format!("{scheme}://{host}:{}", connection.port))
+                .with_url(format!("{scheme}://{}", connection.address()))
                 .with_database(&connection.database)
                 .with_user(&connection.user)
                 .with_password(connection.password.as_deref().unwrap_or_default());

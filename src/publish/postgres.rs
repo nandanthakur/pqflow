@@ -8,7 +8,7 @@ use super::Written;
 use crate::config::{Publish, MAX_NAME};
 use crate::dag::Model;
 use crate::database::postgres;
-use crate::database::server::{explain, LibraryError};
+use crate::database::table::LibraryError;
 use datafusion::arrow::array::{Array, ArrayRef, RecordBatch};
 use datafusion::arrow::compute::cast;
 use datafusion::arrow::datatypes::{DataType, SchemaRef, TimeUnit};
@@ -43,7 +43,7 @@ pub(super) async fn write_rows(
 ) -> anyhow::Result<Written> {
     write(model, publish, all, changed)
         .await
-        .map_err(|e| anyhow::anyhow!(explain(&publish.connection, &message(e.as_ref()))))
+        .map_err(|e| anyhow::anyhow!(publish.connection.explain(&message(e.as_ref()))))
 }
 
 /// The error with its causes: the library's own text is often only `db error`.
