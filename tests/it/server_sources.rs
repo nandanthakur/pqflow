@@ -1,7 +1,7 @@
-//! Postgres and MySQL sources. Tests that need a server are ignored by default:
-//! `docker compose up -d --wait postgres mysql`, then `scripts/db-test.sh`. The
-//! tables are in `tests/fixtures/postgres.sql` and `mysql.sql`.
-#![cfg(all(feature = "postgres", feature = "mysql"))]
+//! Sources on database servers, each tested in a build with its feature. Tests that need a
+//! server are ignored by default: `docker compose up -d --wait <server>`, then
+//! `scripts/db-test.sh <server>`. The tables are in `tests/fixtures/<server>.sql`.
+#![cfg(any(feature = "postgres", feature = "mysql", feature = "clickhouse"))]
 
 use crate::common::TempProject;
 use datafusion::arrow::util::display::array_value_to_string;
@@ -11,17 +11,31 @@ use std::process::{Command, Output};
 
 const NEEDS: &str = "set by scripts/db-test.sh";
 
-fn postgres() -> String {
-    std::env::var("PQFLOW_POSTGRES_TEST_URL").expect(NEEDS)
-}
+/// The servers this build reads, which are those a test runs against.
+const KINDS: &[&str] = &[
+    #[cfg(feature = "postgres")]
+    "postgres",
+    #[cfg(feature = "mysql")]
+    "mysql",
+    #[cfg(feature = "clickhouse")]
+    "clickhouse",
+];
 
-fn mysql() -> String {
-    std::env::var("PQFLOW_MYSQL_TEST_URL").expect(NEEDS)
+fn connection(kind: &str) -> String {
+    std::env::var(format!("PQFLOW_{}_TEST_URL", kind.to_uppercase())).expect(NEEDS)
 }
 
 /// Every server a test runs against: its `type` and connection.
-fn servers() -> [(&'static str, String); 2] {
-    [("postgres", postgres()), ("mysql", mysql())]
+fn servers() -> impl Iterator<Item = (&'static str, String)> {
+    KINDS.iter().map(|kind| (*kind, connection(kind)))
+}
+
+/// The year of the last day every date type of the server holds.
+fn last_year(kind: &str) -> &'static str {
+    match kind {
+        "clickhouse" => "2299",
+        _ => "9999",
+    }
 }
 
 /// A project whose source `t` is `table`, and whose model `m` runs `sql`.
@@ -86,10 +100,19 @@ async fn rows(p: &TempProject, sql: &str) -> Vec<String> {
     rows
 }
 
+/// The rows of `orders` with a `day` before 9999.
+fn before_9999(kind: &str) -> Vec<&'static str> {
+    match last_year(kind) {
+        "9999" => vec!["1", "2"],
+        _ => vec!["1", "2", "4"],
+    }
+}
+
 #[tokio::test]
-#[ignore = "needs Postgres and MySQL: docker compose up -d --wait postgres mysql, then scripts/db-test.sh"]
+#[ignore = "needs the servers: scripts/db-test.sh"]
 async fn builds_a_model_with_every_common_type() {
     for (kind, connection) in servers() {
+        let last = last_year(kind);
         let (p, _) = build(kind, &connection, "orders", "SELECT * FROM t").await;
         let got = rows(
             &p,
@@ -103,7 +126,7 @@ async fn builds_a_model_with_every_common_type() {
                 "2|3.25|2026-01-06T11:30:00|2026-01-06|de",
                 "3|7.00|||",
                 // Outside the nanosecond range, which the library turns into 1970.
-                "4|12345678.90|9999-12-31T23:59:59|9999-12-31|FR",
+                &format!("4|12345678.90|{last}-12-31T23:59:59|{last}-12-31|FR"),
             ],
             "{kind}"
         );
@@ -122,10 +145,17 @@ async fn builds_a_model_with_every_common_type() {
     }
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
-#[ignore = "needs Postgres and MySQL: docker compose up -d --wait postgres mysql, then scripts/db-test.sh"]
-async fn reads_types_arrow_does_not_have() {
-    let (p, _) = build("postgres", &postgres(), "kinds", "SELECT * FROM t").await;
+#[ignore = "needs the servers: scripts/db-test.sh"]
+async fn reads_postgres_types_arrow_does_not_have() {
+    let (p, _) = build(
+        "postgres",
+        &connection("postgres"),
+        "kinds",
+        "SELECT * FROM t",
+    )
+    .await;
     let sql = "SELECT small, big, bare, wide, id, doc, tags, m, t, fixed, \"Odd \"\"name\" FROM m";
     assert_eq!(
         rows(&p, sql).await,
@@ -133,7 +163,13 @@ async fn reads_types_arrow_does_not_have() {
           123456789012345678901234567890123456789012.25|\
           00000000-0000-0000-0000-000000000001|{\"a\": 1}|{x,y}|bad|08:30:00|ab|q"]
     );
-    let (p, _) = build("mysql", &mysql(), "kinds", "SELECT * FROM t").await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+#[ignore = "needs the servers: scripts/db-test.sh"]
+async fn reads_mysql_types_arrow_does_not_have() {
+    let (p, _) = build("mysql", &connection("mysql"), "kinds", "SELECT * FROM t").await;
     let sql = "SELECT small, big, huge, wide, doc, m, t, fixed, flags, y, zero, latin, \"odd `name\" FROM m";
     assert_eq!(
         rows(&p, sql).await,
@@ -143,10 +179,69 @@ async fn reads_types_arrow_does_not_have() {
     );
 }
 
+/// The lowest and the highest values, and NULLs.
+#[cfg(feature = "clickhouse")]
+#[tokio::test]
+#[ignore = "needs the servers: scripts/db-test.sh"]
+async fn reads_every_clickhouse_type() {
+    let connection = connection("clickhouse");
+    let (p, _) = build("clickhouse", &connection, "kinds", "SELECT * FROM t").await;
+    let got = rows(&p, "SELECT * FROM m ORDER BY n").await;
+    assert_eq!(
+        got,
+        [
+            "1|-128|-32768|-2147483648|-9223372036854775808|\
+             -170141183460469231731687303715884105728|\
+             -57896044618658097711785492504343953926634992332820282019728792003956564819968|\
+             0|0|0|0|0|0|-1.5|0.1|1.5|-9999999.99|\
+             -9999999999999999999999999999999999999999999999999999999999999999999999999.999|\
+             1970-01-01|1900-01-01|1970-01-01T00:00:00|1900-01-01T03:00:00.001|\
+             1970-01-01T00:00:00.000000100|1970-01-01T00:00:00.000000001|\
+             DE|x|bad|00000000-0000-0000-0000-000000000001|10.0.0.1|::1|\
+             ['a',NULL]|{'k':1}|(1,'x')|7|q|2",
+            "2|127|32767|2147483647|9223372036854775807|\
+             170141183460469231731687303715884105727|\
+             57896044618658097711785492504343953926634992332820282019728792003956564819967|\
+             255|65535|4294967295|18446744073709551615|\
+             340282366920938463463374607431768211455|\
+             115792089237316195423570985008687907853269984665640564039457584007913129639935|\
+             1.5|1e300|-2.0|9999999.99|\
+             9999999999999999999999999999999999999999999999999999999999999999999999999.999|\
+             2149-06-06|2299-12-31|2106-02-07T06:28:15|2299-12-31T14:59:59.999|\
+             2262-01-01T00:00:00.123456700|2262-04-11T23:47:16.854775807|\
+             café|y|ok|ffffffff-ffff-ffff-ffff-ffffffffffff|255.255.255.255|\
+             ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff|[]|{}|(255,'')|4294967295||4",
+            "3||||||||||||||||||||||||||||||[]|{}|(0,'')|||6",
+        ]
+    );
+    assert_eq!(
+        rows(
+            &p,
+            "SELECT DISTINCT arrow_typeof(u64), arrow_typeof(i128), arrow_typeof(d76), \
+             arrow_typeof(dt3), arrow_typeof(dt9) FROM m"
+        )
+        .await,
+        ["UInt64|Decimal256(39, 0)|Decimal256(76, 3)|Timestamp(µs)|Timestamp(ns)"]
+    );
+}
+
+/// The library's own reader loses all but one of the batches in each piece of the answer.
+#[cfg(feature = "clickhouse")]
+#[tokio::test]
+#[ignore = "needs the servers: scripts/db-test.sh"]
+async fn reads_every_row_of_many_small_clickhouse_batches() {
+    let connection = connection("clickhouse");
+    let (p, _) = build("clickhouse", &connection, "drops", "SELECT * FROM t").await;
+    assert_eq!(
+        rows(&p, "SELECT count(*), sum(id), count(DISTINCT note) FROM m").await,
+        ["200000|19999900000|200000"]
+    );
+}
+
 /// `guarded` fails when it computes the row with id 1, so these only pass when
 /// the filter runs in the database.
 #[tokio::test]
-#[ignore = "needs Postgres and MySQL: docker compose up -d --wait postgres mysql, then scripts/db-test.sh"]
+#[ignore = "needs the servers: scripts/db-test.sh"]
 async fn sends_filters_to_the_database() {
     for (kind, connection) in servers() {
         for filter in [
@@ -172,9 +267,10 @@ async fn sends_filters_to_the_database() {
 
 /// MySQL compares text without case; a model must not notice.
 #[tokio::test]
-#[ignore = "needs Postgres and MySQL: docker compose up -d --wait postgres mysql, then scripts/db-test.sh"]
+#[ignore = "needs the servers: scripts/db-test.sh"]
 async fn filters_return_the_rows_datafusion_would() {
     for (kind, connection) in servers() {
+        let last_day = format!("day = '{}-12-31'", last_year(kind));
         for (filter, expected) in [
             ("country = 'de'", vec!["2"]),
             ("country <> 'de'", vec!["1", "4"]),
@@ -185,7 +281,10 @@ async fn filters_return_the_rows_datafusion_would() {
             ("country IS NULL", vec!["3"]),
             ("country = 'it''s'", vec![]),
             ("amount > 5", vec!["3", "4"]),
-            ("day = '9999-12-31'", vec!["4"]),
+            (last_day.as_str(), vec!["4"]),
+            ("day < '9999-12-31'", before_9999(kind)),
+            ("placed > '1700-01-01T00:00:00'", vec!["1", "2", "4"]),
+            ("placed = '2026-01-05T10:00:00.123456'", vec!["1"]),
         ] {
             let sql = format!("SELECT id FROM t WHERE {filter}");
             let (p, _) = build(kind, &connection, "orders", &sql).await;
@@ -199,7 +298,7 @@ async fn filters_return_the_rows_datafusion_would() {
 }
 
 #[tokio::test]
-#[ignore = "needs Postgres and MySQL: docker compose up -d --wait postgres mysql, then scripts/db-test.sh"]
+#[ignore = "needs the servers: scripts/db-test.sh"]
 async fn empty_tables_other_schemas_and_joins_work() {
     for (kind, connection) in servers() {
         let (p, _) = build(kind, &connection, "empty_table", "SELECT id, note FROM t").await;
@@ -208,12 +307,24 @@ async fn empty_tables_other_schemas_and_joins_work() {
         let (p, _) = build(kind, &connection, "shop.items", sql).await;
         assert_eq!(rows(&p, "SELECT n FROM m").await, ["2"], "{kind}");
     }
-    let (p, _) = build("postgres", &postgres(), "Mixed", "SELECT id FROM t").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[ignore = "needs the servers: scripts/db-test.sh"]
+async fn a_table_name_keeps_its_case() {
+    let (p, _) = build(
+        "postgres",
+        &connection("postgres"),
+        "Mixed",
+        "SELECT id FROM t",
+    )
+    .await;
     assert_eq!(rows(&p, "SELECT id FROM m").await, ["42"]);
 }
 
 #[tokio::test]
-#[ignore = "needs Postgres and MySQL: docker compose up -d --wait postgres mysql, then scripts/db-test.sh"]
+#[ignore = "needs the servers: scripts/db-test.sh"]
 async fn is_never_skipped_and_the_connection_shows_nowhere() {
     for (kind, connection) in servers() {
         let (p, _) = build(kind, &connection, "orders", "SELECT id FROM t WHERE id > 1").await;
@@ -249,7 +360,7 @@ async fn is_never_skipped_and_the_connection_shows_nowhere() {
 }
 
 #[test]
-#[ignore = "needs Postgres and MySQL: docker compose up -d --wait postgres mysql, then scripts/db-test.sh"]
+#[ignore = "needs the servers: scripts/db-test.sh"]
 fn missing_tables_and_unreadable_columns_are_named() {
     for (kind, connection) in servers() {
         let p = project(kind, "nope", "SELECT 1 AS x FROM t");
@@ -259,16 +370,52 @@ fn missing_tables_and_unreadable_columns_are_named() {
         assert!(e.contains("source 't'") && e.contains("'nope'"), "{e}");
         assert!(e.contains("table not found"), "{e}");
     }
-    let p = project("mysql", "places", "SELECT id FROM t");
-    let e = text(&cli(&p, &mysql(), &["run"]));
-    assert!(e.contains("column 'spot'") && e.contains("point"), "{e}");
-    let p = project("postgres", "endless", "SELECT d FROM t");
-    let e = text(&cli(&p, &postgres(), &["run"]));
-    assert!(e.contains("infinite"), "{e}");
+    // Tables per server that can't be read, and why.
+    for (kind, table, sql, wants) in [
+        (
+            "mysql",
+            "places",
+            "SELECT id FROM t",
+            ["column 'spot'", "point"],
+        ),
+        (
+            "postgres",
+            "endless",
+            "SELECT d FROM t",
+            ["source 't'", "infinite"],
+        ),
+        (
+            "clickhouse",
+            "places",
+            "SELECT id FROM t",
+            ["column 'spot'", "AggregateFunction"],
+        ),
+        (
+            "clickhouse",
+            "far",
+            "SELECT d FROM t",
+            ["column 'd'", "2299"],
+        ),
+        (
+            "clickhouse",
+            "raw",
+            "SELECT s FROM t",
+            ["source 't'", "UTF"],
+        ),
+    ] {
+        if !KINDS.contains(&kind) {
+            continue;
+        }
+        let p = project(kind, table, sql);
+        let o = cli(&p, &connection(kind), &["run"]);
+        assert!(!o.status.success(), "{kind} {table}");
+        let e = text(&o);
+        assert!(wants.iter().all(|w| e.contains(w)), "{kind} {table}: {e}");
+    }
 }
 
 #[test]
-#[ignore = "needs Postgres and MySQL: docker compose up -d --wait postgres mysql, then scripts/db-test.sh"]
+#[ignore = "needs the servers: scripts/db-test.sh"]
 fn a_wrong_password_is_not_shown() {
     for (kind, connection) in servers() {
         let wrong = connection.replace("pq%2Fflow%40reader", "wrong-pw-81x");
@@ -290,7 +437,7 @@ fn an_unreachable_server_fails_without_the_password() {
         .local_addr()
         .unwrap()
         .port();
-    for kind in ["postgres", "mysql"] {
+    for kind in KINDS {
         let p = project(kind, "orders", "SELECT id FROM t");
         let connection = format!("{kind}://someone:hunter2-pw@127.0.0.1:{port}/shop");
         let o = cli(&p, &connection, &["run"]);

@@ -70,12 +70,12 @@ fn type_with_path_or_neither_fails_naming_the_source() {
 fn other_types_fail_naming_the_source_and_the_types() {
     let e = load_error("{ type = \"nope\", connection = \"a.db\", table = \"t\" }");
     assert!(e.contains("source 'shop'"), "{e}");
-    for kind in ["postgres", "mysql", "sqlite", "duckdb"] {
+    for kind in ["postgres", "mysql", "sqlite", "duckdb", "clickhouse"] {
         assert!(e.contains(kind), "{e}");
     }
 }
 
-const SERVERS: [(&str, &str); 2] = [
+const SERVERS: [(&str, &str); 3] = [
     (
         "postgres",
         "postgres://bob:${db_load_pw:-hunter2}@db.invalid/shop",
@@ -83,6 +83,10 @@ const SERVERS: [(&str, &str); 2] = [
     (
         "mysql",
         "mysql://bob:${db_load_pw:-hunter2}@db.invalid/shop",
+    ),
+    (
+        "clickhouse",
+        "clickhouse://bob:${db_load_pw:-hunter2}@db.invalid/shop",
     ),
 ];
 
@@ -112,6 +116,13 @@ fn a_bad_server_connection_fails_without_showing_it() {
         ("mysql", "mysql://bob:hunter2@h"),
         ("mysql", "mysql://bob:hunter2${oops@h/d"),
         ("mysql", "mysql://bob:hunter2${o-o}@h/d"),
+        ("clickhouse", "https://bob:hunter2@h/d"),
+        ("clickhouse", "clickhouse://bob:hunter2@h/d?sslmode=require"),
+        (
+            "clickhouse",
+            "clickhouse://bob:hunter2@h/d?sslrootcert=ca.pem",
+        ),
+        ("clickhouse", "clickhouse://bob:hunter2@h/d?compression=lz4"),
     ] {
         let e = load_error(&server(kind, connection));
         assert!(e.contains("source 'shop'"), "{connection}: {e}");
@@ -141,10 +152,21 @@ fn a_password_in_the_file_gives_a_warning() {
     assert!(!out.contains("warning"), "{out}");
 }
 
-#[cfg(not(any(feature = "postgres", feature = "mysql")))]
 #[test]
 fn a_server_source_without_the_feature_names_it() {
+    let built = [
+        #[cfg(feature = "postgres")]
+        "postgres",
+        #[cfg(feature = "mysql")]
+        "mysql",
+        #[cfg(feature = "clickhouse")]
+        "clickhouse",
+        "",
+    ];
     for (kind, connection) in SERVERS {
+        if built.contains(&kind) {
+            continue;
+        }
         let p = project(&server(kind, connection));
         for (command, succeeds) in [("run", false), ("catalog", true)] {
             let o = cli(&p, &[command]);

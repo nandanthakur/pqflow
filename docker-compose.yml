@@ -81,8 +81,8 @@ services:
         apk add --no-cache bash curl openssl > /dev/null
         /scripts/create-azurite-container.sh azurite:10000 pqflow-test
 
-  # Databases for the source tests on localhost:5433 and localhost:3307 (not the
-  # usual ports, which a local server may use); run the tests with `scripts/db-test.sh`.
+  # Databases for the source tests, not on their usual ports, which a local server
+  # may use; run the tests with `scripts/db-test.sh`.
   postgres:
     image: postgres:17
     environment:
@@ -110,6 +110,23 @@ services:
       - ./tests/fixtures/mysql.sql:/docker-entrypoint-initdb.d/fixtures.sql:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 2s
+      retries: 60
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.12
+    environment:
+      CLICKHOUSE_DB: pqflow_test
+      CLICKHOUSE_USER: admin
+      CLICKHOUSE_PASSWORD: clickhouse
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "8124:8123"
+    volumes:
+      - ./tests/fixtures/clickhouse.sql:/docker-entrypoint-initdb.d/fixtures.sql:ro
+    healthcheck:
+      # Not on localhost: the server that loads the fixtures listens there only.
+      test: ["CMD", "clickhouse", "client", "--host", "clickhouse", "--user", "admin", "--password", "clickhouse", "--query", "SELECT 1"]
       interval: 2s
       retries: 60
 

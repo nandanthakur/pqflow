@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# Run the Postgres and MySQL source tests (tests/it/server_sources.rs) and the
-# publishing tests (tests/it/publish.rs) against the servers from docker-compose.yml (`docker compose up -d --wait postgres mysql`).
+# Run the tests that need a database server from docker-compose.yml: the sources
+# (tests/it/server_sources.rs) and, with postgres, publishing (tests/it/publish.rs).
+#
+#   docker compose up -d --wait postgres mysql && scripts/db-test.sh postgres mysql
+#
+# Without a server's name it tests all of them. After `--` come filters for `cargo test`:
+# `scripts/db-test.sh mysql -- server_sources::a_wrong`.
 # Any variable already set wins over the local defaults below.
 set -euo pipefail
 
@@ -8,8 +13,20 @@ export PQFLOW_POSTGRES_TEST_URL="${PQFLOW_POSTGRES_TEST_URL:-postgres://pqflow_r
 export PQFLOW_POSTGRES_PUBLISH_URL="${PQFLOW_POSTGRES_PUBLISH_URL:-postgres://pqflow_writer:pq%2Fflow%40writer@localhost:5433/pqflow_test?sslmode=disable}"
 # The server makes its own certificate: `preferred` encrypts without checking it.
 export PQFLOW_MYSQL_TEST_URL="${PQFLOW_MYSQL_TEST_URL:-mysql://pqflow_reader:pq%2Fflow%40reader@127.0.0.1:3307/pqflow_test?sslmode=preferred}"
+export PQFLOW_CLICKHOUSE_TEST_URL="${PQFLOW_CLICKHOUSE_TEST_URL:-clickhouse://pqflow_reader:pq%2Fflow%40reader@localhost:8124/pqflow_test?sslmode=disable}"
 
 [[ -d "$HOME/.cargo/bin" ]] && export PATH="$HOME/.cargo/bin:$PATH"
-# Arguments replace this filter: `$0 server_sources::<test>` runs one test.
-[[ $# -gt 0 ]] || set -- server_sources:: publish::
-cargo test --features postgres,mysql,sqlite --test it -- --include-ignored "$@"
+
+servers=()
+while [[ $# -gt 0 && "$1" != "--" ]]; do
+  servers+=("$1")
+  shift
+done
+[[ $# -eq 0 ]] || shift
+[[ ${#servers[@]} -gt 0 ]] || servers=(postgres mysql clickhouse)
+if [[ $# -eq 0 ]]; then
+  set -- server_sources::
+  [[ " ${servers[*]} " != *" postgres "* ]] || set -- "$@" publish::
+fi
+features="$(IFS=,; echo "${servers[*]}")"
+cargo test --locked --features "$features" --test it -- --include-ignored "$@"
