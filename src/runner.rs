@@ -2327,24 +2327,35 @@ fn model_context(ctx: &SessionContext, model: &Model) -> Result<SessionContext> 
     Ok(SessionContext::new_with_state(state))
 }
 
-/// Say which model and limit a `ResourcesExhausted` failure hit.
+/// Say which model and limit a `ResourcesExhausted` failure hit, and what to
+/// set when it was the open files of a partitioned write.
 fn name_limit(e: anyhow::Error, model: &Model, run_limit: Option<&MemoryLimit>) -> anyhow::Error {
-    let exhausted = e.chain().any(|cause| {
-        cause
-            .downcast_ref::<DataFusionError>()
-            .is_some_and(|d| matches!(d.find_root(), DataFusionError::ResourcesExhausted(_)))
-    });
-    if !exhausted {
+    let exhausted =
+        e.chain().find_map(
+            |cause| match cause.downcast_ref::<DataFusionError>()?.find_root() {
+                DataFusionError::ResourcesExhausted(message) => Some(message),
+                _ => None,
+            },
+        );
+    let Some(message) = exhausted else {
         return e;
-    }
+    };
+    // The pool names the operator it refused. Row groups are buffered per open
+    // file and can't spill, so many partitions need many of them at once.
+    let hint = if !model.partition_by.is_empty() && message.contains("for ParquetSink(") {
+        "; every open partition buffers a row group: set a smaller max_row_group_size, such as \
+         10000 (the files get slightly larger), or raise the limit"
+    } else {
+        ""
+    };
     match (&model.memory_limit, run_limit) {
         (Some(limit), _) => anyhow::anyhow!(
-            "model '{}' exceeded its memory_limit of {}: {e:#}",
+            "model '{}' exceeded its memory_limit of {}: {e:#}{hint}",
             model.name,
             limit.text
         ),
         (None, Some(limit)) => anyhow::anyhow!(
-            "model '{}' exceeded the memory_limit of {}: {e:#}",
+            "model '{}' exceeded the memory_limit of {}: {e:#}{hint}",
             model.name,
             limit.text
         ),

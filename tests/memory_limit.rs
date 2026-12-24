@@ -216,6 +216,49 @@ async fn a_join_over_the_limit_fails_naming_the_model() {
     );
 }
 
+/// Each open partition file buffers a row group per column, which can't spill.
+#[tokio::test]
+async fn a_partitioned_write_over_the_limit_suggests_smaller_row_groups() {
+    let config = "[models.m]\nmemory_limit = \"32MB\"\npartition_by = [\"p\"]\n";
+    let p = project("", config);
+    write_big_events(&p, 1_000_000).await;
+    p.write(
+        "models/m.sql",
+        "SELECT id, payload, id % 60 AS p FROM events",
+    );
+    let err = format!("{:#}", run(&p).await.unwrap_err());
+    assert!(
+        err.contains("model 'm' exceeded its memory_limit of 32MB")
+            && err.contains("set a smaller max_row_group_size"),
+        "{err}"
+    );
+
+    p.write(
+        "pqflow.toml",
+        &format!(
+            "[sources]\nevents = \"data/events.parquet\"\n{config}max_row_group_size = 1000\n"
+        ),
+    );
+    run(&p).await.unwrap();
+}
+
+/// The join fails, not the write, so smaller row groups would not help.
+#[tokio::test]
+async fn a_partitioned_model_whose_query_hits_the_limit_gets_no_row_group_hint() {
+    let p = project(
+        "",
+        "[models.m]\nmemory_limit = \"1MB\"\npartition_by = [\"p\"]\n",
+    );
+    write_big_events(&p, 200_000).await;
+    p.write(
+        "models/m.sql",
+        "SELECT a.id, a.id % 2 AS p FROM events a JOIN events b ON a.payload = b.payload",
+    );
+    let err = format!("{:#}", run(&p).await.unwrap_err());
+    assert!(err.contains("exceeded its memory_limit of 1MB"), "{err}");
+    assert!(!err.contains("max_row_group_size"), "{err}");
+}
+
 #[tokio::test]
 async fn a_model_limit_applies_to_that_model_only() {
     let p = project("", "[models.tight]\nmemory_limit = \"1MB\"\n");
