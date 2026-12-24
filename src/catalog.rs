@@ -4,7 +4,8 @@
 
 use crate::checks::cases;
 use crate::config::{
-    Check, ClusterRule, Config, Database, DatabaseKind, FileSource, Severity, SheetSource, Source,
+    Check, ClusterRule, Config, Database, DatabaseKind, FileSource, Metric, Severity, SheetSource,
+    Source,
 };
 use crate::dag::{Dag, Model};
 use crate::data_tests;
@@ -545,6 +546,113 @@ fn model_columns(cols: Vec<ColumnEntry>, lineage: &ModelLineage) -> Vec<ModelCol
         .collect()
 }
 
+fn settings_entry(model: &Model) -> Settings {
+    let (materialized, updated_at) = match &model.materialization {
+        Materialization::Table => ("table", None),
+        Materialization::Incremental { updated_at } => ("incremental", Some(updated_at.clone())),
+        Materialization::View => ("view", None),
+    };
+    Settings {
+        materialized,
+        partition_by: (!model.partition_by.is_empty()).then(|| model.partition_by.clone()),
+        updated_at,
+        lookback: model.lookback_days,
+        refresh: model.refresh.as_ref().map(|tiers| {
+            tiers
+                .iter()
+                .map(|t| TierEntry {
+                    within_days: t.within_days,
+                    every_days: match t.every {
+                        Every::Run => None,
+                        Every::Days(days) => Some(days),
+                    },
+                })
+                .collect()
+        }),
+        target_rows_per_file: model.target_rows_per_file,
+        compression: model.parquet.compression.map(|c| c.to_string()),
+        max_row_group_size: model.parquet.max_row_group_size,
+        bloom_filter_columns: model.parquet.bloom_filter_columns.clone(),
+        statistics: model.parquet.statistics.map(|s| s.to_string()),
+        max_page_rows: model.parquet.max_page_rows,
+        writer_version: model.parquet.writer_version.map(|v| v.to_string()),
+        encodings: model.parquet.encodings.as_ref().map(|columns| {
+            columns
+                .iter()
+                .map(|(column, encoding)| (column.clone(), encoding.name()))
+                .collect()
+        }),
+        sort_by: (!model.sort_by.is_empty()).then(|| {
+            model
+                .sort_by
+                .iter()
+                .map(|k| SortEntry {
+                    column: k.column.clone(),
+                    direction: k.direction(),
+                })
+                .collect()
+        }),
+        unique_key: (!model.unique_key.is_empty()).then(|| model.unique_key.clone()),
+        cluster: model.cluster.map(ClusterRule::name),
+        publish: model.publish.as_ref().map(|p| PublishEntry {
+            kind: DatabaseKind::Postgres.name(),
+            table: p.table.clone(),
+        }),
+    }
+}
+
+async fn model_entry(
+    ctx: &SessionContext,
+    project: &Path,
+    cfg: &Config,
+    model: &Model,
+    lineage: &ModelLineage,
+    state: &State,
+) -> Result<ModelEntry> {
+    let out = if model.has_output() {
+        Some(model_output(project, cfg, model)?)
+    } else {
+        None
+    };
+    let (built, result) = register(ctx, model, out.as_ref(), state).await;
+    let (columns, reason) = match result {
+        Ok(cols) => (Some(model_columns(cols, lineage)), None),
+        Err(e) => (None, Some(reason(&e))),
+    };
+    Ok(ModelEntry {
+        name: model.name.clone(),
+        sql: model.sql.clone(),
+        variables: model.variables.clone(),
+        reads: Reads {
+            models: model.deps.clone(),
+            sources: model.sources.clone(),
+        },
+        settings: settings_entry(model),
+        output: out.as_ref().map(|o| o.url()),
+        built,
+        columns,
+        tests: tests_for(cfg, &model.name),
+        reason,
+    })
+}
+
+fn metric_entry(name: &str, metric: &Metric) -> Result<MetricEntry> {
+    Ok(MetricEntry {
+        name: name.to_string(),
+        table: metric.table.clone().unwrap_or_default(),
+        expression: metric.expression.clone().unwrap_or_default(),
+        dimensions: metric.dimensions.clone(),
+        sql: crate::metrics::sql(name, metric, &[])?,
+    })
+}
+
+fn var_entry(name: &str, value: &vars::Value) -> VarEntry {
+    VarEntry {
+        name: name.to_string(),
+        default: Some(value.json()),
+    }
+}
+
 pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog> {
     let root = output_root(project, cfg)?;
     // Everything that is read. A file source that has no valid place is reported
@@ -567,112 +675,23 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
     let lineage = plan_lineage(project, cfg, dag, &locations).await?;
     let mut models = Vec::new();
     for model in dag.models() {
-        let out = if model.has_output() {
-            Some(model_output(project, cfg, model)?)
-        } else {
-            None
-        };
-        let (built, result) = register(&ctx, model, out.as_ref(), &state).await;
-        let (columns, failure) = match result {
-            Ok(cols) => (Some(model_columns(cols, &lineage[&model.name])), None),
-            Err(e) => (None, Some(reason(&e))),
-        };
-        let (materialized, updated_at) = match &model.materialization {
-            Materialization::Table => ("table", None),
-            Materialization::Incremental { updated_at } => {
-                ("incremental", Some(updated_at.clone()))
-            }
-            Materialization::View => ("view", None),
-        };
-        models.push(ModelEntry {
-            name: model.name.clone(),
-            sql: model.sql.clone(),
-            variables: model.variables.clone(),
-            reads: Reads {
-                models: model.deps.clone(),
-                sources: model.sources.clone(),
-            },
-            settings: Settings {
-                materialized,
-                partition_by: (!model.partition_by.is_empty()).then(|| model.partition_by.clone()),
-                updated_at,
-                lookback: model.lookback_days,
-                refresh: model.refresh.as_ref().map(|tiers| {
-                    tiers
-                        .iter()
-                        .map(|t| TierEntry {
-                            within_days: t.within_days,
-                            every_days: match t.every {
-                                Every::Run => None,
-                                Every::Days(days) => Some(days),
-                            },
-                        })
-                        .collect()
-                }),
-                target_rows_per_file: model.target_rows_per_file,
-                compression: model.parquet.compression.map(|c| c.to_string()),
-                max_row_group_size: model.parquet.max_row_group_size,
-                bloom_filter_columns: model.parquet.bloom_filter_columns.clone(),
-                statistics: model.parquet.statistics.map(|s| s.to_string()),
-                max_page_rows: model.parquet.max_page_rows,
-                writer_version: model.parquet.writer_version.map(|v| v.to_string()),
-                encodings: model.parquet.encodings.as_ref().map(|columns| {
-                    columns
-                        .iter()
-                        .map(|(column, encoding)| (column.clone(), encoding.name()))
-                        .collect()
-                }),
-                sort_by: (!model.sort_by.is_empty()).then(|| {
-                    model
-                        .sort_by
-                        .iter()
-                        .map(|k| SortEntry {
-                            column: k.column.clone(),
-                            direction: k.direction(),
-                        })
-                        .collect()
-                }),
-                unique_key: (!model.unique_key.is_empty()).then(|| model.unique_key.clone()),
-                cluster: model.cluster.map(ClusterRule::name),
-                publish: model.publish.as_ref().map(|p| PublishEntry {
-                    kind: DatabaseKind::Postgres.name(),
-                    table: p.table.clone(),
-                }),
-            },
-            output: out.as_ref().map(|o| o.url()),
-            built,
-            columns,
-            tests: tests_for(cfg, &model.name),
-            reason: failure,
-        });
+        let lineage = &lineage[&model.name];
+        models.push(model_entry(&ctx, project, cfg, model, lineage, &state).await?);
     }
     models.sort_by(|a, b| a.name.cmp(&b.name));
-    let metrics = cfg
-        .metrics
-        .iter()
-        .map(|(name, metric)| {
-            Ok(MetricEntry {
-                name: name.clone(),
-                table: metric.table.clone().unwrap_or_default(),
-                expression: metric.expression.clone().unwrap_or_default(),
-                dimensions: metric.dimensions.clone(),
-                sql: crate::metrics::sql(name, metric, &[])?,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let vars = cfg
-        .resolved_vars
-        .iter()
-        .map(|(name, value)| VarEntry {
-            name: name.clone(),
-            default: Some(value.json()),
-        })
-        .collect();
     Ok(Catalog {
-        vars,
+        vars: cfg
+            .resolved_vars
+            .iter()
+            .map(|(name, value)| var_entry(name, value))
+            .collect(),
         sources,
         models,
-        metrics,
+        metrics: cfg
+            .metrics
+            .iter()
+            .map(|(name, metric)| metric_entry(name, metric))
+            .collect::<Result<_>>()?,
         data_tests: data_tests::load(project)?
             .into_iter()
             .map(data_test_entry)
