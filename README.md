@@ -1,11 +1,11 @@
 # <img src="docs/logo.svg" alt="pqflow" width="320">
 
-**Turn Parquet files into clean, tested Parquet tables with nothing but SQL.**
+**Turn files, spreadsheets and database tables into clean, tested Parquet tables with SQL.**
 
-pqflow is a small, dbt-style transformation runner written in Rust on
+pqflow is a dbt-style transformation runner written in Rust on
 [Apache DataFusion](https://datafusion.apache.org/). You write one `SELECT` per model,
-and pqflow works out the order, runs the models and writes each result as Parquet. It
-needs no database, warehouse, JVM or Python: one binary and your files.
+and pqflow works out the order, runs the models and writes the results as Parquet. It
+runs as a single binary: no database server, warehouse, JVM or Python needed.
 
 ![How pqflow works: you write sources, SQL models and pqflow.toml; pqflow plans the run order, runs the models stage by stage and writes Parquet tables, which its other commands test, query and maintain](docs/workflow.svg)
 
