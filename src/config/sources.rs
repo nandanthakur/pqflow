@@ -5,7 +5,7 @@ mod parse;
 pub(crate) use parse::is_table_name;
 pub(super) use parse::sources;
 
-use crate::database::Connection;
+use crate::config::Connection;
 use datafusion::datasource::file_format::file_compression_type::FileCompressionType;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

@@ -4,7 +4,7 @@ use super::{
     Compression, Database, DatabaseAt, DatabaseKind, FileSource, Freshness, SheetCache,
     SheetSource, Source, SourceFormat, Sources,
 };
-use crate::database::Connection;
+use crate::config::Connection;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;

@@ -1,9 +1,9 @@
 //! `[models]`: `ModelSettings` is the one list of what a model can set.
 
 use super::cluster::ClusterRule;
+use super::header::HeaderValue;
+use super::publish::Publish;
 use super::values::{RawLimit, RawRows, RawText};
-use crate::publish::Publish;
-use crate::settings::header::HeaderValue;
 use anyhow::{bail, Result};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};

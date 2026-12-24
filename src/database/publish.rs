@@ -3,8 +3,9 @@
 //! readers see the old rows until it commits, and a failure leaves them.
 
 use super::server::{explain, postgres, LibraryError};
+use super::Written;
+use crate::config::{Publish, MAX_NAME};
 use crate::dag::Model;
-use crate::publish::{Publish, Written, MAX_NAME};
 use datafusion::arrow::array::{Array, ArrayRef, RecordBatch};
 use datafusion::arrow::compute::cast;
 use datafusion::arrow::datatypes::{DataType, SchemaRef, TimeUnit};

@@ -1,14 +1,25 @@
 //! `pqflow.toml`: the file, and how it is loaded. Each table of it has a module.
 
 mod cluster;
+mod connection;
 mod expansion;
+mod header;
 mod models;
+mod publish;
 mod sources;
 mod tests;
 mod values;
+pub(crate) mod vars;
 
 pub use cluster::{Cluster, ClusterRule};
+pub use connection::Connection;
+pub(crate) use header::header_lines;
+pub use header::{header_keys, parse_header};
 pub use models::{Materialized, ModelSettings, Models, OnSchemaChange, RefreshTier};
+pub(crate) use publish::schema_and_table;
+pub use publish::Publish;
+#[cfg(feature = "postgres")]
+pub(crate) use publish::MAX_NAME;
 pub(crate) use sources::is_table_name;
 pub use sources::{
     Compression, Database, DatabaseAt, DatabaseKind, FileSource, Freshness, SheetCache,
@@ -17,8 +28,8 @@ pub use sources::{
 pub use tests::{Check, Metric, Severity, TestCheck, Tests, UnitTest};
 pub use values::{bad_memory_limit, MemoryLimit, RawLimit, RawRows, RawText};
 
-use crate::database::has_written_password;
 use anyhow::{Context, Result};
+use connection::has_written_password;
 use expansion::expand_table;
 use models::default_keep_snapshots;
 use serde::Deserialize;
@@ -80,7 +91,7 @@ pub struct Config {
     pub vars: BTreeMap<String, toml::Value>,
     /// The defaults with `--vars` on top; set by `load_project_with`.
     #[serde(skip)]
-    pub resolved_vars: crate::vars::Values,
+    pub resolved_vars: vars::Values,
 }
 
 fn default_output_dir() -> String {

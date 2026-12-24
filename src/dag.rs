@@ -1,17 +1,16 @@
 //! Model dependency graph: every `models/*.sql` is a model, its dependencies
 //! are the other models its SQL reads, and models run in topological order.
 
-use crate::config::{ClusterRule, MemoryLimit, ModelSettings, OnSchemaChange};
-use crate::publish::Publish;
+pub use crate::settings::SortKey;
+
+use crate::config::vars::Values;
+use crate::config::{ClusterRule, MemoryLimit, ModelSettings, OnSchemaChange, Publish};
 use crate::settings::{
     cluster, keep_snapshots, lookback_days, materialization, memory_limit, merge, parse_header,
     publish, refresh_tiers, sort_by, unique_key, Materialization, ParquetWrite, Tier,
 };
-use crate::sql::quote_ident;
-use crate::vars::{placeholders, Values};
+use crate::sql::placeholders;
 use anyhow::{bail, Context, Result};
-use datafusion::logical_expr::SortExpr;
-use datafusion::prelude::ident;
 use datafusion::sql::sqlparser::ast::{ObjectName, ObjectNamePart, Query, Visit, Visitor};
 use datafusion::sql::sqlparser::dialect::GenericDialect;
 use datafusion::sql::sqlparser::parser::Parser;
@@ -19,39 +18,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::str::FromStr;
-
-/// One `sort_by` entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SortKey {
-    pub column: String,
-    pub descending: bool,
-}
-
-impl SortKey {
-    pub fn direction(&self) -> &'static str {
-        if self.descending {
-            "DESC"
-        } else {
-            "ASC"
-        }
-    }
-
-    /// `"col" ASC NULLS LAST` or `"col" DESC NULLS FIRST`: NULLs sort as the
-    /// largest value, as in DataFusion's `ORDER BY`.
-    pub fn sql_order(&self) -> String {
-        let nulls = if self.descending { "FIRST" } else { "LAST" };
-        format!(
-            "{} {} NULLS {nulls}",
-            quote_ident(&self.column),
-            self.direction()
-        )
-    }
-
-    /// The same order as a sort expression.
-    pub fn sort_expr(&self) -> SortExpr {
-        ident(&self.column).sort(!self.descending, self.descending)
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
