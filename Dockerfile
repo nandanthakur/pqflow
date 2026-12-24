@@ -4,8 +4,8 @@
 # data_tests and pqflow.toml, run from /project. The default command is `pqflow run`; pass
 # another pqflow command to override it (`docker run IMAGE test`).
 #
-# The image is built with the `google-sheets`, `postgres`, `mysql`, `sqlite` and `clickhouse`
-# features (Google Sheets and database sources).
+# The image is built with the `google-sheets`, `postgres`, `mysql`, `sqlite`, `clickhouse` and
+# `mssql` features (Google Sheets and database sources).
 # FEATURES is a comma-separated list of Cargo features; it replaces that default.
 #
 #   docker build -t pqflow .
@@ -16,7 +16,7 @@ ARG RUST_VERSION=1
 ARG DEBIAN_RELEASE=bookworm
 
 FROM rust:${RUST_VERSION}-${DEBIAN_RELEASE} AS build
-ARG FEATURES="google-sheets,postgres,mysql,sqlite,clickhouse"
+ARG FEATURES="google-sheets,postgres,mysql,sqlite,clickhouse,mssql"
 WORKDIR /src
 
 # Dependencies first, against stub sources, so DataFusion (most of the build time)

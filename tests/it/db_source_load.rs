@@ -70,12 +70,19 @@ fn type_with_path_or_neither_fails_naming_the_source() {
 fn other_types_fail_naming_the_source_and_the_types() {
     let e = load_error("{ type = \"nope\", connection = \"a.db\", table = \"t\" }");
     assert!(e.contains("source 'shop'"), "{e}");
-    for kind in ["postgres", "mysql", "sqlite", "duckdb", "clickhouse"] {
+    for kind in [
+        "postgres",
+        "mysql",
+        "sqlite",
+        "duckdb",
+        "clickhouse",
+        "mssql",
+    ] {
         assert!(e.contains(kind), "{e}");
     }
 }
 
-const SERVERS: [(&str, &str); 3] = [
+const SERVERS: [(&str, &str); 4] = [
     (
         "postgres",
         "postgres://bob:${db_load_pw:-hunter2}@db.invalid/shop",
@@ -87,6 +94,10 @@ const SERVERS: [(&str, &str); 3] = [
     (
         "clickhouse",
         "clickhouse://bob:${db_load_pw:-hunter2}@db.invalid/shop",
+    ),
+    (
+        "mssql",
+        "mssql://bob:${db_load_pw:-hunter2}@db.invalid/shop",
     ),
 ];
 
@@ -123,6 +134,9 @@ fn a_bad_server_connection_fails_without_showing_it() {
             "clickhouse://bob:hunter2@h/d?sslrootcert=ca.pem",
         ),
         ("clickhouse", "clickhouse://bob:hunter2@h/d?compression=lz4"),
+        ("mssql", "Server=h;User Id=bob;Password=hunter2"),
+        ("mssql", "mssql://bob:hunter2@h/d?sslmode=true"),
+        ("mssql", "mssql://bob:hunter2@h/d?encrypt=false"),
     ] {
         let e = load_error(&server(kind, connection));
         assert!(e.contains("source 'shop'"), "{connection}: {e}");
@@ -161,6 +175,8 @@ fn a_server_source_without_the_feature_names_it() {
         "mysql",
         #[cfg(feature = "clickhouse")]
         "clickhouse",
+        #[cfg(feature = "mssql")]
+        "mssql",
         "",
     ];
     for (kind, connection) in SERVERS {

@@ -1,7 +1,12 @@
 //! Sources on database servers, each tested in a build with its feature. Tests that need a
 //! server are ignored by default: `docker compose up -d --wait <server>`, then
 //! `scripts/db-test.sh <server>`. The tables are in `tests/fixtures/<server>.sql`.
-#![cfg(any(feature = "postgres", feature = "mysql", feature = "clickhouse"))]
+#![cfg(any(
+    feature = "postgres",
+    feature = "mysql",
+    feature = "clickhouse",
+    feature = "mssql"
+))]
 
 use crate::common::TempProject;
 use datafusion::arrow::util::display::array_value_to_string;
@@ -19,10 +24,65 @@ const KINDS: &[&str] = &[
     "mysql",
     #[cfg(feature = "clickhouse")]
     "clickhouse",
+    #[cfg(feature = "mssql")]
+    "mssql",
 ];
 
 fn connection(kind: &str) -> String {
+    #[cfg(feature = "mssql")]
+    if kind == "mssql" {
+        mssql::load();
+    }
     std::env::var(format!("PQFLOW_{}_TEST_URL", kind.to_uppercase())).expect(NEEDS)
+}
+
+/// Loads the fixture, which no tool in the server's image can do.
+#[cfg(feature = "mssql")]
+mod mssql {
+    use datafusion_table_providers::sql::db_connection_pool::mssqlpool::MsSqlConnectionPool;
+    use datafusion_table_providers::util::secrets::to_secret_map;
+    use std::sync::Once;
+
+    pub fn load() {
+        static LOADED: Once = Once::new();
+        // A thread of its own, because some callers are inside a runtime already.
+        LOADED.call_once(|| {
+            let load = || tokio::runtime::Runtime::new().unwrap().block_on(run());
+            std::thread::spawn(load).join().unwrap();
+        });
+    }
+
+    async fn run() {
+        let fixture = include_str!("../fixtures/mssql.sql");
+        let (create, tables) = fixture.split_once("\nGO\n").unwrap();
+        let master = open("master").await.connect_direct().await.unwrap();
+        master.execute_raw(create, &[]).await.unwrap();
+        let database = open("pqflow_test").await.connect_direct().await.unwrap();
+        for batch in tables.split("\nGO\n") {
+            if let Err(e) = database.execute_raw(batch, &[]).await {
+                panic!("{e}: {batch}");
+            }
+        }
+    }
+
+    async fn open(database: &str) -> MsSqlConnectionPool {
+        let url = std::env::var("PQFLOW_MSSQL_TEST_URL").expect(super::NEEDS);
+        let address = url.split('@').nth(1).unwrap().split('/').next().unwrap();
+        let (host, port) = address.split_once(':').unwrap();
+        let password = std::env::var("PQFLOW_MSSQL_ADMIN_PASSWORD").expect(super::NEEDS);
+        let params = [
+            ("host", host),
+            ("port", port),
+            ("database", database),
+            ("user", "sa"),
+            ("password", &password),
+            ("trust_server_certificate", "true"),
+        ];
+        let params = params.map(|(key, value)| (key.to_string(), value.to_string()));
+        MsSqlConnectionPool::new(to_secret_map(params.into()))
+            .await
+            .unwrap()
+    }
 }
 
 /// Every server a test runs against: its `type` and connection.
@@ -225,6 +285,65 @@ async fn reads_every_clickhouse_type() {
     );
 }
 
+/// The lowest and the highest values, and NULLs.
+#[cfg(feature = "mssql")]
+#[tokio::test]
+#[ignore = "needs the servers: scripts/db-test.sh"]
+async fn reads_every_mssql_type() {
+    let connection = connection("mssql");
+    let (p, _) = build("mssql", &connection, "kinds", "SELECT * FROM t").await;
+    let sql = "SELECT * EXCEPT (version) FROM m ORDER BY n";
+    assert_eq!(
+        rows(&p, sql).await,
+        [
+            "1|false|0|-32768|-2147483648|-9223372036854775808|-1.5|0.1|-9999999.99|\
+             -9999999999999999999999999999.9999999999|-922337203685477.5808|-214748.3648|\
+             0001-01-01|00:00:00.0000000|1753-01-01T00:00:00|0001-01-01T00:00:00|\
+             1900-01-01T00:00:00|0001-01-01T00:00:00|ab|é|café|資料|long|длинный|<a>1</a>|\
+             00000000-0000-0000-0000-000000000001|00ff||01|555|7|2",
+            "2|true|255|32767|2147483647|9223372036854775807|1.5|1e300|9999999.99|\
+             9999999999999999999999999999.9999999999|922337203685477.5807|214748.3647|\
+             9999-12-31|23:59:59.9999999|9999-12-31T23:59:59.997|9999-12-31T23:59:59.999999|\
+             2079-06-06T23:59:00|2026-01-05T08:00:00.123456||||||||\
+             FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF|0100|00ff||||4",
+            "3|||||||||||||||||||||||||||||||6",
+        ]
+    );
+    let sql = "SELECT count(version), arrow_typeof(first_value(tiny)), \
+               arrow_typeof(first_value(coins)), arrow_typeof(first_value(dto)) FROM m";
+    assert_eq!(
+        rows(&p, sql).await,
+        ["3|UInt8|Decimal128(10, 4)|Timestamp(µs)"]
+    );
+}
+
+/// A filter compares the digits that are read, though the server holds more.
+#[cfg(feature = "mssql")]
+#[tokio::test]
+#[ignore = "needs the servers: scripts/db-test.sh"]
+async fn mssql_filters_use_the_digits_that_are_read() {
+    let connection = connection("mssql");
+    for (filter, expected) in [
+        ("dt2 = '2026-01-05T10:00:00.123456'", vec!["1", "2"]),
+        ("dt2 <= '2026-01-05T10:00:00.123456'", vec!["1", "2"]),
+        ("dt2 > '2026-01-05T10:00:00.123456'", vec!["3"]),
+        ("dt2 >= '2026-01-05T10:00:00.123457'", vec!["3"]),
+        ("dt = '2026-01-05T10:00:00.003'", vec!["1"]),
+        ("dt = '2026-01-05T10:00:00.007'", vec!["2"]),
+        ("dt >= '2026-01-05T10:00:00.007'", vec!["2", "3"]),
+        ("dt < '2026-01-05T10:00:00.007'", vec!["1"]),
+        ("dt <> '2026-01-05T10:00:00.007'", vec!["1", "3"]),
+    ] {
+        let sql = format!("SELECT id FROM t WHERE {filter}");
+        let (p, _) = build("mssql", &connection, "digits", &sql).await;
+        let got = rows(&p, "SELECT id FROM m ORDER BY id").await;
+        assert_eq!(got, expected, "{filter}");
+    }
+    let sql = "SELECT nvc FROM t WHERE vc = 'café' AND nc = 'é'";
+    let (p, _) = build("mssql", &connection, "kinds", sql).await;
+    assert_eq!(rows(&p, "SELECT nvc FROM m").await, ["資料"]);
+}
+
 /// The library's own reader loses all but one of the batches in each piece of the answer.
 #[cfg(feature = "clickhouse")]
 #[tokio::test]
@@ -391,6 +510,18 @@ fn missing_tables_and_unreadable_columns_are_named() {
             ["column 'spot'", "AggregateFunction"],
         ),
         (
+            "mssql",
+            "places",
+            "SELECT id FROM t",
+            ["column 'spot'", "geography"],
+        ),
+        (
+            "mssql",
+            "anything",
+            "SELECT id FROM t",
+            ["column 'v'", "sql_variant"],
+        ),
+        (
             "clickhouse",
             "far",
             "SELECT d FROM t",
@@ -444,13 +575,17 @@ fn an_unreachable_server_fails_without_the_password() {
         assert!(!o.status.success());
         let e = text(&o);
         assert!(
-            e.contains("source 't'") && e.contains("Cannot connect"),
+            e.contains("source 't'") && e.to_lowercase().contains("connect to"),
             "{e}"
         );
         assert!(!e.contains("hunter2-pw") && !e.contains("someone"), "{e}");
         let o = cli(&p, &connection, &["catalog"]);
         assert!(o.status.success(), "{}", text(&o));
-        assert!(text(&o).contains("Cannot connect"), "{}", text(&o));
+        assert!(
+            text(&o).to_lowercase().contains("connect to"),
+            "{}",
+            text(&o)
+        );
         assert!(!text(&o).contains("hunter2-pw"), "{}", text(&o));
     }
 }
