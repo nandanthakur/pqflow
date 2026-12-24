@@ -194,6 +194,11 @@ async fn the_sample_misses_what_only_the_middle_has() {
     assert!(!text(&o).contains("note"), "{}", text(&o));
 }
 
+fn keys(ids: std::ops::Range<i64>) -> String {
+    let ids: Vec<String> = ids.map(|id| id.to_string()).collect();
+    ids.join(", ")
+}
+
 /// `guarded` fails when it computes the order with id 1, so these only pass when the filter
 /// runs in the database. Its columns are declared, because a sample would fail too.
 #[test]
@@ -210,6 +215,7 @@ fn sends_filters_to_the_database() {
         "placed > '2026-01-05T11:00:00'",
         "country = 'FR'",
         "country = 'FR' OR id = 2",
+        &format!("id IN ({})", keys(2..10_000)),
     ] {
         build(guarded, &format!("SELECT id, q FROM t WHERE {filter}"));
     }
@@ -228,6 +234,8 @@ fn sends_filters_to_the_database() {
 #[tokio::test]
 #[ignore = "needs the server: scripts/db-test.sh mongodb"]
 async fn filters_return_the_rows_datafusion_would() {
+    let texts: Vec<String> = (0..5000).map(|i| format!("'x{i:060}'")).collect();
+    let texts = texts.join(", ");
     for (filter, expected) in [
         ("country = 'de'", vec!["2"]),
         ("country <> 'de'", vec!["1", "4"]),
@@ -246,6 +254,8 @@ async fn filters_return_the_rows_datafusion_would() {
         ("placed >= '2026-01-05T10:00:00.1231'", vec!["2", "4"]),
         ("placed < '2026-01-05T10:00:00.1231'", vec!["1"]),
         ("placed = '2026-01-05T10:00:00.1231'", vec![]),
+        // Longer than a filter that is sent.
+        (&format!("country IN ('de', {texts})"), vec!["2"]),
     ] {
         let p = build("orders", &format!("SELECT id FROM t WHERE {filter}"));
         let got = rows(&p, "SELECT id FROM m ORDER BY id").await;

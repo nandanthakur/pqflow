@@ -208,7 +208,8 @@ For a private certificate authority add `&sslrootcert=/path/to/ca.pem`.
   a column and a constant run in the database for whole numbers, dates, booleans and timestamps
   without a time zone, and `=` and `IN` for text. DataFusion checks every row again, so a
   case-insensitive MySQL collation doesn't change a result. Other filters run in pqflow, which
-  then reads the whole table; a view in the database avoids that.
+  then reads the whole table; a view in the database avoids that. So does a filter that would make
+  the query longer than 250,000 bytes: an `IN` list has room for about 30,000 whole numbers.
 
 #### SQLite
 - `connection` is a local path (`${NAME}` and `${NAME:-default}` expand; a relative path is
