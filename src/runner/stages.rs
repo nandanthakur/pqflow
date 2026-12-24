@@ -17,9 +17,8 @@ use crate::runner::publishing::{publish_stage, published_watermark, ToPublish};
 use crate::runner::write::ReplaceRun;
 use crate::runner::{check_upstream_built, record_built, record_failure, RunOptions};
 use crate::settings::Materialization;
-use crate::sheet_source;
 use crate::snapshot;
-use crate::sources::limited_context;
+use crate::sources::{self, output_context, reads_of};
 use crate::state::{self, Inputs, State, StateFile};
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::*;
@@ -72,7 +71,8 @@ struct Stage<'a> {
 }
 
 impl<'a> Run<'a> {
-    /// Open the sources and the run state. Nothing is written but the output directory.
+    /// Open the sources the selected models read, and the run state. Nothing is
+    /// written but the output directory.
     pub(super) async fn start(
         project: &'a Path,
         cfg: &'a Config,
@@ -84,11 +84,11 @@ impl<'a> Run<'a> {
         println!("run id: {run_id}");
         let started = Instant::now();
         let now = options.now.unwrap_or_else(unix_now);
-        let ctx = limited_context(project, cfg, cfg.memory_limit.as_ref()).await?;
-        // Views are planned whether or not they are selected.
-        let planned = |m: &&Model| options.selects(&m.name) || !m.has_output();
-        let reads = sheet_source::reads_of(dag.models().iter().filter(planned));
-        sheet_source::register_needed(&ctx, cfg, dag, &reads).await?;
+        let ctx = output_context(project, cfg, cfg.memory_limit.as_ref())?;
+        // A view that is neither selected nor read by a selected model may not plan
+        // without its sources; it is then one of `broken_views`.
+        let selected = dag.models().iter().filter(|m| options.selects(&m.name));
+        sources::open(&ctx, project, cfg, dag, &reads_of(selected)).await?;
 
         let root = output_root(project, cfg)?;
         // A reset starts empty, but a remote state's version is still read, so the

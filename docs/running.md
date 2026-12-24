@@ -23,6 +23,8 @@ What `pqflow run` builds, in what order, with how much memory, and what it repor
 
 Models outside the selection aren't rebuilt; their last outputs are read instead. If one
 of them hasn't been built yet, pqflow stops before running anything and suggests `+model`.
+Only the [sources the selected models read](sources.md#which-sources-a-command-opens) are
+opened, so a missing source stops a run only when one of those models reads it.
 
 ## Skipping up-to-date models
 After a run, pqflow writes `.pqflow-state.toml` into `output_dir`. The next `pqflow run`
@@ -230,6 +232,6 @@ A `tests` entry has `kind` (`unit`, `freshness`, `column` or `sql`), `name`, `st
 `<table>.<column> <check>` for a column check, or the file name without `.sql` for a SQL test.
 `failing_rows` is set for column checks and SQL tests that ran; `error` holds a failed unit
 test's detail, a failed freshness check's detail (`missing at <path>`) or why a SQL test
-couldn't run. When the source of a freshness check is missing, the column checks
+couldn't run. When a source that a column check reads is missing, the column checks
 can't run, so the file ends after the freshness entries and `error` says why. A warn-severity
 check that finds rows is recorded as `failed`; it doesn't make the command fail.

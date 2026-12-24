@@ -7,7 +7,7 @@
 use crate::checks::ensure_readable;
 use crate::config::{Config, Severity};
 use crate::dag::{table_refs, Dag};
-use crate::query::context_with_models_for;
+use crate::query::Reader;
 use crate::settings::header_lines;
 use crate::vars;
 use anyhow::{bail, Context, Result};
@@ -141,18 +141,24 @@ impl Outcome {
     }
 }
 
-/// Run every test. One that fails to plan or run doesn't stop the others.
+/// `run_with` in a context of its own.
 pub async fn run(
     project: &Path,
     cfg: &Config,
     dag: &Dag,
     tests: Vec<SqlTest>,
 ) -> Result<Vec<Outcome>> {
+    run_with(&mut Reader::new(project, cfg, dag), tests).await
+}
+
+/// Run every test. One that fails to plan or run doesn't stop the others.
+pub async fn run_with(reader: &mut Reader<'_>, tests: Vec<SqlTest>) -> Result<Vec<Outcome>> {
+    let (cfg, dag) = (reader.cfg, reader.dag);
     if tests.is_empty() {
         return Ok(Vec::new());
     }
     let needed: BTreeSet<String> = tests.iter().flat_map(|t| t.reads.clone()).collect();
-    let ctx = context_with_models_for(project, cfg, dag, &needed).await?;
+    let ctx = reader.context(&needed).await?;
     let mut outcomes = Vec::with_capacity(tests.len());
     for test in tests {
         let result = failing_rows(&ctx, cfg, dag, &test)

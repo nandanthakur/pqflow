@@ -38,6 +38,19 @@ fn ignores_cte_names_and_normalizes_case() {
 }
 
 #[test]
+fn a_cte_hides_a_table_only_where_it_is_in_scope() {
+    for sql in [
+        "WITH orders AS (SELECT * FROM orders) SELECT * FROM orders",
+        "WITH a AS (SELECT * FROM orders), orders AS (SELECT * FROM a) SELECT * FROM orders",
+        "SELECT * FROM (WITH orders AS (SELECT 1) SELECT * FROM orders) t UNION SELECT * FROM orders",
+    ] {
+        assert_eq!(table_refs(sql).unwrap(), sources(&["orders"]), "{sql}");
+    }
+    let recursive = "WITH RECURSIVE n AS (SELECT 1 AS i UNION ALL SELECT i + 1 FROM n WHERE i < 3) SELECT * FROM n";
+    assert!(table_refs(recursive).unwrap().is_empty());
+}
+
+#[test]
 fn keeps_only_last_part_of_qualified_names() {
     let refs = table_refs("SELECT * FROM datafusion.public.orders").unwrap();
     assert_eq!(refs, sources(&["orders"]));

@@ -5,7 +5,7 @@ use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use pqflow::{
     catalog, checks, compact, compile, dag::Selector, data_tests, gen, inspect, load_project,
-    load_project_with, metrics, results, runner, snapshot, unit_tests, vars,
+    load_project_with, metrics, query::Reader, results, runner, snapshot, unit_tests, vars,
 };
 use results::{Results, TestResult, TestStatus};
 use std::path::{Path, PathBuf};
@@ -353,10 +353,12 @@ async fn run_tests(
     if !unit {
         let fresh = checks::run_freshness(project, cfg, SystemTime::now()).await?;
         tests.extend(fresh.iter().map(freshness_result));
-        let outcomes = checks::run(project, cfg, dag).await?;
+        // Shared, so that no source is opened twice.
+        let mut reader = Reader::new(project, cfg, dag);
+        let outcomes = checks::run_with(&mut reader).await?;
         tests.extend(outcomes.iter().map(column_result));
         print!("{}", checks::full_report(&fresh, &outcomes));
-        let sql = data_tests::run(project, cfg, dag, sql_tests).await?;
+        let sql = data_tests::run_with(&mut reader, sql_tests).await?;
         tests.extend(sql.iter().map(sql_result));
         print!("{}", data_tests::report(&sql));
         total += fresh.len() + outcomes.len() + sql.len();

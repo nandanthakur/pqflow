@@ -8,7 +8,7 @@
 use crate::config::{Check, Config, Freshness, Severity};
 use crate::dag::{Dag, Model};
 use crate::location::Location;
-use crate::query::context_with_models_for;
+use crate::query::Reader;
 use crate::sources::base_context;
 use crate::sql::{quote_ident, quote_literal};
 use anyhow::{bail, Context, Result};
@@ -118,9 +118,15 @@ pub fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
     Ok(())
 }
 
+/// `run_with` in a context of its own.
+pub async fn run(project: &Path, cfg: &Config, dag: &Dag) -> Result<Vec<Outcome>> {
+    run_with(&mut Reader::new(project, cfg, dag)).await
+}
+
 /// Run every check. Fails early if a table is unknown or a model is unbuilt;
 /// failing checks are reported in the outcomes, not as an error.
-pub async fn run(project: &Path, cfg: &Config, dag: &Dag) -> Result<Vec<Outcome>> {
+pub async fn run_with(reader: &mut Reader<'_>) -> Result<Vec<Outcome>> {
+    let (cfg, dag) = (reader.cfg, reader.dag);
     let cases = cases(cfg);
     if cases.is_empty() {
         return Ok(Vec::new());
@@ -139,7 +145,7 @@ pub async fn run(project: &Path, cfg: &Config, dag: &Dag) -> Result<Vec<Outcome>
     });
     let needed: std::collections::BTreeSet<String> =
         cfg.tests.keys().chain(targets).cloned().collect();
-    let ctx = context_with_models_for(project, cfg, dag, &needed).await?;
+    let ctx = reader.context(&needed).await?;
     for model in needed.iter().filter_map(|t| dag.get(t)) {
         ensure_readable(&ctx, dag, model).await?;
     }
@@ -159,7 +165,7 @@ pub async fn run(project: &Path, cfg: &Config, dag: &Dag) -> Result<Vec<Outcome>
 }
 
 /// Fail unless a test can read `model`: a table must be built, so registered on
-/// `ctx` (`context_with_models`), and a view must plan.
+/// `ctx` (`Reader::context`), and a view must plan.
 pub(crate) async fn ensure_readable(ctx: &SessionContext, dag: &Dag, model: &Model) -> Result<()> {
     if !model.has_output() {
         crate::vars::check(dag, model)?;
