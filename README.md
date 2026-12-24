@@ -336,8 +336,18 @@ partition_by = ["country"]
 
 Use one place or the other, not both. `partition_by=country,region` and
 `partition_by = ["country", "region"]` both work for several columns. Each run replaces
-the previous output, so stale partitions don't linger. Partition columns are read back
-from the directory names, so they come back as text and appear last.
+the previous output, so stale partitions don't linger. Partition columns appear last and
+keep the type the model gave them: dates, whole numbers and booleans, else text. The
+directory names hold only text, so each Parquet file records the types in its metadata.
+
+Older versions of pqflow read every partition column back as text. After upgrading:
+
+- A partitioned table is rebuilt once. An incremental model's output reads as text until a
+  run writes a new file to it, or `--full-refresh` rebuilds it.
+- `day = '2026-01-01'` and `CAST(day AS DATE)` still work. SQL that needs text, such as
+  `LIKE`, needs `CAST(day AS VARCHAR)`.
+- An incremental model that stored such a column as text fails with `changed type`: run it
+  with `--full-refresh`, or cast the column to `VARCHAR` in its SQL.
 
 ### Incremental models
 An incremental model appends new rows instead of rebuilding everything:
@@ -882,7 +892,7 @@ pqflow catalog
   `reads` and `variables`; `reason` says why a file can't run, else null.
 - `metrics` lists each `[metrics.<name>]` sorted by name. `sql` is the ungrouped SQL that
   `pqflow metric <name>` runs without `--by`.
-- `columns` come from the built output (partition columns last, as text). A model that
+- `columns` come from the built output (partition columns last). A model that
   isn't built is planned instead, in run order, so models reading other unbuilt models
   still get columns. A view is always planned.
 - Each model column has `lineage`: the `{ "table", "column" }` entries it reads, sorted,

@@ -10,6 +10,7 @@ use crate::lock;
 use crate::output_types::{
     comparable, portable_type, portable_types, read_output, register_output,
 };
+use crate::partition_types;
 use crate::publish;
 use crate::remote_output::{self, listed_objects, Commits, Stop, Write};
 use crate::report::{skipped_line, summary, ModelStats};
@@ -743,8 +744,9 @@ async fn latest_per_key(model: &Model, rows: DataFrame, updated_at: &str) -> Res
 }
 
 /// The rows of the existing output whose key is not in `latest`, in `latest`'s
-/// columns and types: a partition column reads back as text, a column added by
-/// `append_new_columns` is missing (NULL), and text reads back as a view type.
+/// columns and types: a column added by `append_new_columns` is missing (NULL),
+/// text reads back as a view type, and a partition column written before
+/// `partition_types` reads back as text.
 async fn existing_rows_without(
     ctx: &SessionContext,
     model: &Model,
@@ -870,9 +872,10 @@ pub(crate) async fn write_staged(
     } else {
         one_writer(df)?
     };
-    let parquet = model
+    let mut parquet = model
         .parquet
         .options(&session.default_table_options().parquet);
+    partition_types::record(&mut parquet, model, df.schema())?;
     let layout = || {
         if model.partition_by.is_empty() {
             (Some(!model.writes_directory()), Vec::new())
@@ -1332,7 +1335,7 @@ async fn existing_days(
     listed: Option<&[String]>,
 ) -> Result<BTreeSet<Day>> {
     let column = &model.partition_by[0];
-    // The partition column reads back as text; cast it to compare dates.
+    // An output from before `partition_types` has its dates as text.
     distinct_days(
         read_model(ctx, model, out, listed)
             .await?
@@ -1421,16 +1424,20 @@ impl Window<'_> {
         new_columns.push(lit(1i64).alias("n"));
         old_columns.push(lit(-1i64).alias("n"));
         let dates = both.iter().map(|d| lit(ScalarValue::Date32(Some(*d))));
-        // The partition column reads back as text; comparing it as text lets
-        // the scan skip the other partitions.
-        let texts = both.iter().map(|d| lit(day_text(*d)));
+        // Compared in the type the partition column reads back as, so the scan
+        // skips the other partitions.
+        let stored = old.field_with_unqualified_name(column)?.data_type();
+        let stored_days = both.iter().map(|d| match stored {
+            DataType::Date32 => lit(ScalarValue::Date32(Some(*d))),
+            _ => lit(day_text(*d)),
+        });
         let new = new
             .filter(ident(column).in_list(dates.collect(), false))?
             .select(new_columns)?;
         let old = self
             .output
             .clone()
-            .filter(ident(column).in_list(texts.collect(), false))?
+            .filter(ident(column).in_list(stored_days.collect(), false))?
             .select(old_columns)?;
         let changed = new
             .union(old)?
@@ -1525,8 +1532,9 @@ fn day_text(day: Day) -> String {
 }
 
 /// An append must not change the output's columns: names and types must match
-/// (order and nullability do not matter). Partition columns are compared by
-/// name only, because the existing output reads them back as text.
+/// (order and nullability do not matter). A partition column stored as text,
+/// as outputs from before `partition_types` have it, may take another type when
+/// every partition reads as a value of it.
 async fn check_append_schema(
     ctx: &SessionContext,
     model: &Model,
@@ -1537,7 +1545,6 @@ async fn check_append_schema(
     let existing = read_model(ctx, model, out, listed)
         .await
         .with_context(|| format!("reading the schema of model '{}'", model.name))?;
-    let is_partition = |c: &str| model.partition_by.iter().any(|p| p == c);
     let mut problems = Vec::new();
     for field in new.schema().fields() {
         match existing.schema().field_with_name(None, field.name()) {
@@ -1547,9 +1554,10 @@ async fn check_append_schema(
                 field.name()
             )),
             Ok(old)
-                if !is_partition(field.name())
-                    && comparable(old.data_type())
-                        != comparable(&portable_type(field.data_type())) =>
+                if comparable(old.data_type()) != comparable(&portable_type(field.data_type()))
+                    && !(model.partition_by.contains(field.name())
+                        && old.data_type() == &DataType::Utf8
+                        && all_read_as(&existing, field.name(), field.data_type()).await?) =>
             {
                 problems.push(format!(
                     "column '{}' changed type from {} to {}",
@@ -1584,6 +1592,15 @@ async fn check_append_schema(
     Ok(())
 }
 
+/// Whether every value of the text column `column` casts to `data_type`.
+async fn all_read_as(rows: &DataFrame, column: &str, data_type: &DataType) -> Result<bool> {
+    let unreadable = ident(column)
+        .is_not_null()
+        .and(try_cast(ident(column), data_type.clone()).is_null());
+    let found = rows.clone().filter(unreadable)?.limit(0, Some(1))?;
+    Ok(found.count().await? == 0)
+}
+
 /// `write_parquet` returns one batch with a single `count` column.
 pub(crate) fn written_rows(batches: &[RecordBatch]) -> u64 {
     batches
@@ -1605,18 +1622,18 @@ pub(crate) fn output_url(model: &Model, out: &Location) -> String {
     }
 }
 
-pub(crate) fn read_options(model: &Model) -> ParquetReadOptions<'static> {
-    let partition_cols = model
-        .partition_by
-        .iter()
-        .map(|c| (c.clone(), DataType::Utf8))
-        .collect();
-    ParquetReadOptions::default().table_partition_cols(partition_cols)
+async fn read_options(
+    ctx: &SessionContext,
+    model: &Model,
+    out: &Location,
+) -> Result<ParquetReadOptions<'static>> {
+    let partition_cols = partition_types::read(ctx, model, out).await?;
+    Ok(ParquetReadOptions::default().table_partition_cols(partition_cols))
 }
 
 /// Make a model's output queryable by name. Partition columns come back from
-/// the directory names, so they are read as text. An output directory with no
-/// files (every partition removed by a lookback run) has no schema to read, so
+/// the directory names, in the types the files record (`partition_types`). An
+/// output directory with no files (every partition removed by a lookback run) has no schema to read, so
 /// it is not registered and models reading it fail as if it were unbuilt.
 ///
 /// `sorted` says the output was written with the model's current `sort_by`.
@@ -1634,11 +1651,6 @@ pub(crate) async fn register_model(
     listed: Option<&[String]>,
 ) -> Result<()> {
     let listed = listed.filter(|_| model.writes_directory());
-    let options = if sorted && !model.writes_directory() && !model.sort_by.is_empty() {
-        read_options(model).file_sort_order(vec![sort_exprs(model)])
-    } else {
-        read_options(model)
-    };
     if model.writes_directory() && !has_data(ctx, out, listed).await? {
         return Ok(());
     }
@@ -1647,7 +1659,15 @@ pub(crate) async fn register_model(
             let table = remote_output::listed_table(ctx, model, out, list).await?;
             ctx.register_table(model.name.as_str(), table).map(drop)
         }
-        None => register_output(ctx, &model.name, &output_url(model, out), options).await,
+        None => {
+            let mut options = read_options(ctx, model, out)
+                .await
+                .with_context(|| format!("registering model '{}'", model.name))?;
+            if sorted && !model.writes_directory() && !model.sort_by.is_empty() {
+                options = options.file_sort_order(vec![sort_exprs(model)]);
+            }
+            register_output(ctx, &model.name, &output_url(model, out), options).await
+        }
     };
     registered.with_context(|| format!("registering model '{}'", model.name))
 }
@@ -2503,7 +2523,10 @@ pub(crate) async fn read_model(
         Some(list) => {
             Ok(ctx.read_table(remote_output::listed_table(ctx, model, out, list).await?)?)
         }
-        None => Ok(read_output(ctx, &output_url(model, out), read_options(model)).await?),
+        None => {
+            let options = read_options(ctx, model, out).await?;
+            Ok(read_output(ctx, &output_url(model, out), options).await?)
+        }
     }
 }
 

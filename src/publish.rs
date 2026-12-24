@@ -213,7 +213,7 @@ pub(crate) async fn publish(
 }
 
 /// The output's rows in the types the model's SELECT gives them: partition
-/// columns read back as text.
+/// columns read back as text when an older version wrote them.
 async fn output_rows(ctx: &SessionContext, model: &Model) -> Result<DataFrame> {
     let name = model.name.as_str();
     let built = ctx.table_exist(name)?;

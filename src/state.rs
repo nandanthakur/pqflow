@@ -7,7 +7,7 @@ use crate::config::{Compression, Config, Source, SourceFormat};
 use crate::dag::{Dag, Model};
 use crate::location::{Location, Scheme};
 use crate::runner::model_output;
-use crate::settings::ParquetWrite;
+use crate::settings::{Materialization, ParquetWrite};
 use crate::watch::{record, Snapshot};
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::prelude::SessionContext;
@@ -320,6 +320,12 @@ fn fingerprint(model: &Model) -> String {
     );
     if later != (&None, &None, &None) {
         format!("{later:?}").hash(&mut hasher);
+    }
+    // Rebuilds once a table whose files don't record their partition types. An
+    // incremental model runs every time anyway, and a new fingerprint would
+    // make `refresh` forget its times.
+    if !model.partition_by.is_empty() && model.materialization == Materialization::Table {
+        "partition types".hash(&mut hasher);
     }
     if !model.sort_by.is_empty() {
         format!("{:?}", model.sort_by).hash(&mut hasher);

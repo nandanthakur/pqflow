@@ -9,12 +9,13 @@
 use crate::dag::Model;
 use crate::location::Location;
 use crate::output_types::mixed_text_schema;
-use crate::runner::{output_url, read_options};
+use crate::partition_types::{self, OutputFile};
+use crate::runner::output_url;
 use crate::state::{State, StateFile};
 use anyhow::{bail, Context, Result};
 use datafusion::datasource::file_format::options::ReadOptions;
 use datafusion::datasource::listing::{ListingTable, ListingTableConfig, ListingTableUrl};
-use datafusion::prelude::SessionContext;
+use datafusion::prelude::{ParquetReadOptions, SessionContext};
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt};
 use std::collections::BTreeSet;
@@ -360,7 +361,7 @@ fn escape_glob(name: &str) -> String {
 }
 
 /// A table over exactly the objects on `list` in a model's output, with the
-/// partition columns read from the paths as text, as a read by prefix does.
+/// partition columns read from the paths, as a read by prefix does.
 pub(crate) async fn listed_table(
     ctx: &SessionContext,
     model: &Model,
@@ -378,14 +379,16 @@ pub(crate) async fn listed_table(
         .iter()
         .map(|glob| ListingTableUrl::parse(&prefix)?.with_glob(glob))
         .collect::<datafusion::error::Result<Vec<_>>>()?;
-    let options =
-        read_options(model).to_listing_options(&ctx.copied_config(), ctx.copied_table_options());
     // From the listing above: DataFusion infers a schema from one URL only.
-    let metas: Vec<ObjectMeta> = there
+    let (files, metas): (Vec<OutputFile>, Vec<ObjectMeta>) = there
         .into_iter()
         .filter(|(path, meta)| list.contains(path) && meta.size > 0)
-        .map(|(_, meta)| meta)
-        .collect();
+        .map(|(path, meta)| (OutputFile::new(out.join(&path), &meta), meta))
+        .unzip();
+    let partition_cols = partition_types::of_newest(ctx, model, files).await?;
+    let options = ParquetReadOptions::default()
+        .table_partition_cols(partition_cols)
+        .to_listing_options(&ctx.copied_config(), ctx.copied_table_options());
     let (store, _) = out.store(ctx)?;
     let schema = match options
         .format
