@@ -65,7 +65,7 @@ Outside `src/`:
 - Variables: `cargo run -- run --vars country=DE` (also `compile`, `query`, `test`)
 - Unit tests: `cargo run -- test --unit` (no data files needed); `test --results FILE` writes a JSON account of every test
 - Data tests: `cargo run -- test` (column checks need `run` first; source freshness checks need no `run`)
-- Object storage tests: `docker compose up -d && scripts/s3-test.sh` (MinIO), `scripts/gcs-test.sh` (fake-gcs-server), `scripts/azure-test.sh` (Azurite)
+- Object storage tests: `scripts/storage-test.sh` starts the emulators and runs all three; with them running, `scripts/s3-test.sh` (MinIO), `scripts/gcs-test.sh` (fake-gcs-server) or `scripts/azure-test.sh` (Azurite) runs one
 - Cluster tests: `scripts/cluster-test.sh` (MinIO running, `ballista-scheduler` and `ballista-executor` 56.0.0 installed)
 - Database sources: `docker compose up -d --wait postgres mysql && scripts/db-test.sh`; SQLite: `cargo test --features sqlite`
 - Google Sheets reader: `cargo test --features google-sheets` (a local fake API; `-- --ignored` reads a real sheet from `PQFLOW_TEST_SHEET_URL`)

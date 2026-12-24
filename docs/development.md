@@ -22,6 +22,7 @@ fixtures. The object storage tests run against local emulators and are skipped b
 `cargo test`:
 
 ```bash
+scripts/storage-test.sh  # starts the three storage emulators and runs all their tests; or one at a time:
 docker compose up -d     # MinIO :9000, fake-gcs-server :4443, Azurite :10000, each with a pqflow-test bucket or container
 scripts/s3-test.sh       # MinIO (S3)
 scripts/gcs-test.sh      # fake-gcs-server (Google Cloud Storage)
