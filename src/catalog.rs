@@ -169,6 +169,9 @@ struct Settings {
     max_row_group_size: Option<usize>,
     bloom_filter_columns: Option<Vec<String>>,
     statistics: Option<String>,
+    max_page_rows: Option<usize>,
+    writer_version: Option<String>,
+    encodings: Option<BTreeMap<String, &'static str>>,
     sort_by: Option<Vec<SortEntry>>,
     unique_key: Option<Vec<String>>,
 }
@@ -583,6 +586,14 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
                 max_row_group_size: model.parquet.max_row_group_size,
                 bloom_filter_columns: model.parquet.bloom_filter_columns.clone(),
                 statistics: model.parquet.statistics.map(|s| s.to_string()),
+                max_page_rows: model.parquet.max_page_rows,
+                writer_version: model.parquet.writer_version.map(|v| v.to_string()),
+                encodings: model.parquet.encodings.as_ref().map(|columns| {
+                    columns
+                        .iter()
+                        .map(|(column, encoding)| (column.clone(), encoding.name()))
+                        .collect()
+                }),
                 sort_by: (!model.sort_by.is_empty()).then(|| {
                     model
                         .sort_by

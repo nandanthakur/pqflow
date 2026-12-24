@@ -216,6 +216,24 @@ fn canonical_vars(model: &Model) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// The text hashed for the Parquet options of M25, as `ParquetWrite`'s derived
+/// `Debug` printed it before later options existed; `None` when none is set.
+fn legacy_parquet_text(parquet: &ParquetWrite) -> Option<String> {
+    let set = (
+        &parquet.compression,
+        &parquet.max_row_group_size,
+        &parquet.bloom_filter_columns,
+        &parquet.statistics,
+    );
+    (set != (&None, &None, &None, &None)).then(|| {
+        format!(
+            "ParquetWrite {{ compression: {:?}, max_row_group_size: {:?}, \
+             bloom_filter_columns: {:?}, statistics: {:?} }}",
+            set.0, set.1, set.2, set.3
+        )
+    })
+}
+
 /// A stable text for the parts of a model's definition that decide its output.
 /// A hash that differs between Rust versions only causes one rebuild.
 fn fingerprint(model: &Model) -> String {
@@ -230,8 +248,16 @@ fn fingerprint(model: &Model) -> String {
     );
     format!("{definition:?}").hash(&mut hasher);
     // Only when set, so models without these keep their fingerprint.
-    if model.parquet != ParquetWrite::default() {
-        format!("{:?}", model.parquet).hash(&mut hasher);
+    if let Some(text) = legacy_parquet_text(&model.parquet) {
+        text.hash(&mut hasher);
+    }
+    let later = (
+        &model.parquet.max_page_rows,
+        &model.parquet.writer_version,
+        &model.parquet.encodings,
+    );
+    if later != (&None, &None, &None) {
+        format!("{later:?}").hash(&mut hasher);
     }
     if !model.sort_by.is_empty() {
         format!("{:?}", model.sort_by).hash(&mut hasher);
@@ -602,6 +628,41 @@ mod tests {
             fingerprint(&model("m", "SELECT 1 FROM orders")),
             "17ab1b1ccb4d8310"
         );
+    }
+
+    /// Models that set M25 options keep their fingerprint when later options
+    /// exist, so the text hashed for them is pinned.
+    #[test]
+    fn m25_options_keep_their_hashed_text() {
+        let mut m = model("m", "SELECT 1 FROM orders");
+        m.parquet.compression = Some("zstd(6)".parse().unwrap());
+        m.parquet.max_row_group_size = Some(1000);
+        m.parquet.bloom_filter_columns = Some(vec!["id".into()]);
+        m.parquet.statistics = Some("page".parse().unwrap());
+        assert_eq!(
+            legacy_parquet_text(&m.parquet).unwrap(),
+            "ParquetWrite { compression: Some(Zstd(6)), max_row_group_size: Some(1000), \
+             bloom_filter_columns: Some([\"id\"]), statistics: Some(Page) }"
+        );
+    }
+
+    #[test]
+    fn each_new_parquet_option_changes_the_fingerprint() {
+        let plain = model("m", "SELECT 1 FROM orders");
+        let mut pages = plain.clone();
+        pages.parquet.max_page_rows = Some(100);
+        let mut version = plain.clone();
+        version.parquet.writer_version = Some("2.0".parse().unwrap());
+        let mut encoded = plain.clone();
+        encoded.parquet.encodings = Some(BTreeMap::from([(
+            "id".to_string(),
+            crate::settings::Encoding::DeltaBinaryPacked,
+        )]));
+        let prints: BTreeSet<String> = [&plain, &pages, &version, &encoded]
+            .into_iter()
+            .map(fingerprint)
+            .collect();
+        assert_eq!(prints.len(), 4);
     }
 
     #[test]

@@ -45,6 +45,13 @@ pub struct Config {
     pub bloom_filter_columns: Option<Vec<String>>,
     #[serde(default)]
     pub statistics: Option<String>,
+    #[serde(default)]
+    pub max_page_rows: Option<RawRows>,
+    #[serde(default)]
+    pub writer_version: Option<RawText>,
+    /// Only a model sets `encodings`; kept here so `pqflow.toml` can refuse it by name.
+    #[serde(default)]
+    pub encodings: Option<BTreeMap<String, RawText>>,
     /// `[vars]` defaults for `$key` in model SQL, as written.
     #[serde(default)]
     pub vars: BTreeMap<String, toml::Value>,
@@ -402,6 +409,24 @@ pub enum RawLimit {
 }
 
 impl<'de> Deserialize<'de> for RawLimit {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match toml::Value::deserialize(d)? {
+            toml::Value::String(text) => Self::Text(text),
+            other => Self::Other(other.to_string()),
+        })
+    }
+}
+
+/// A setting that must be a string, as written, kept raw so the error for a
+/// bad one can name its owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawText {
+    Text(String),
+    /// Not a string: the value as written, for the error.
+    Other(String),
+}
+
+impl<'de> Deserialize<'de> for RawText {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Ok(match toml::Value::deserialize(d)? {
             toml::Value::String(text) => Self::Text(text),
@@ -938,6 +963,15 @@ pub struct ModelSettings {
     /// `none`, `chunk` or `page`; validated in `settings`.
     #[serde(default)]
     pub statistics: Option<String>,
+    /// Most rows in one Parquet data page; validated in `settings`.
+    #[serde(default)]
+    pub max_page_rows: Option<RawRows>,
+    /// `"1.0"` or `"2.0"`; validated in `settings`.
+    #[serde(default)]
+    pub writer_version: Option<RawText>,
+    /// Column to Parquet encoding; validated in `settings`.
+    #[serde(default)]
+    pub encodings: Option<BTreeMap<String, RawText>>,
     /// Columns to sort every write by, each with an optional `ASC` / `DESC`;
     /// validated in `settings`.
     #[serde(default)]

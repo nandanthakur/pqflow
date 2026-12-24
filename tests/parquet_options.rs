@@ -1,9 +1,13 @@
 mod common;
 
 use common::TempProject;
-use datafusion::parquet::basic::Compression;
+use datafusion::parquet::basic::{Compression, Encoding};
+use datafusion::parquet::file::metadata::{
+    PageIndexPolicy, ParquetMetaData, ParquetMetaDataReader,
+};
 use datafusion::parquet::file::reader::{FileReader, SerializedFileReader};
 use datafusion::prelude::*;
+use pqflow::catalog::{catalog, to_json};
 use pqflow::compact::compact;
 use pqflow::load_project;
 use pqflow::runner::{self, RunOptions};
@@ -554,4 +558,257 @@ async fn the_catalog_shows_effective_values() {
     assert_eq!(m["bloom_filter_columns"], serde_json::json!(["id"]));
     assert!(m["statistics"].is_null() && m["max_row_group_size"].is_null());
     assert_eq!(settings("own")["statistics"], "none");
+}
+
+/// The metadata of one file, page indexes included.
+fn metadata(path: &Path) -> ParquetMetaData {
+    ParquetMetaDataReader::new()
+        .with_page_index_policy(PageIndexPolicy::Required)
+        .parse_and_finish(&File::open(path).unwrap())
+        .unwrap()
+}
+
+/// Data pages of the column `name` in the file's first row group.
+fn pages(path: &Path, name: &str) -> usize {
+    let meta = metadata(path);
+    let columns = meta.row_group(0).columns();
+    let index = columns
+        .iter()
+        .position(|c| c.column_path().string() == name)
+        .unwrap();
+    let page_index = meta.page_index_for_row_group(0);
+    page_index.page_locations(index).unwrap().len()
+}
+
+/// Whether column `name` uses `encoding`, and whether it has a dictionary.
+fn encoded(path: &Path, name: &str, encoding: Encoding) -> (bool, bool) {
+    let meta = metadata(path);
+    let columns = meta.row_group(0).columns();
+    let column = columns
+        .iter()
+        .find(|c| c.column_path().string() == name)
+        .unwrap();
+    let used = column.encodings().any(|e| e == encoding);
+    (used, column.dictionary_page_offset().is_some())
+}
+
+const LAYOUT: &str = "-- pqflow: max_page_rows=10\n-- pqflow: writer_version=2.0\n\
+                      -- pqflow: encodings={ id = \"delta_binary_packed\" }\n";
+
+fn assert_layout(path: &Path) {
+    assert!(pages(path, "id") > 1, "{}", path.display());
+    let delta = Encoding::DELTA_BINARY_PACKED;
+    assert_eq!(encoded(path, "id", delta), (true, false));
+    assert!(encoded(path, "ts", delta).1, "ts keeps its dictionary");
+    assert_eq!(metadata(path).file_metadata().version(), 2);
+}
+
+#[tokio::test]
+async fn page_rows_encodings_and_version_apply_to_a_whole_output() {
+    let models = [("plain", SELECT), ("m", &format!("{LAYOUT}{SELECT}"))];
+    let project = project("", &models, &rows(3000)).await;
+    run(&project).await.unwrap();
+    assert_layout(&out(&project, "m.parquet"));
+
+    let plain = out(&project, "plain.parquet");
+    assert_eq!(pages(&plain, "id"), 1);
+    assert_eq!(
+        encoded(&plain, "id", Encoding::DELTA_BINARY_PACKED),
+        (false, true)
+    );
+    assert_eq!(metadata(&plain).file_metadata().version(), 1);
+}
+
+#[tokio::test]
+async fn page_rows_encodings_and_version_apply_to_partitioned_and_compacted_files() {
+    let header = "-- pqflow: partition_by=country\n-- pqflow: materialized=incremental\n\
+                  -- pqflow: updated_at=id\n";
+    let project = project(
+        "",
+        &[("m", &format!("{LAYOUT}{header}{SELECT}"))],
+        &rows(3000),
+    )
+    .await;
+    run(&project).await.unwrap();
+    write_src(&project, &rows(6000)).await;
+    run(&project).await.unwrap();
+    let dir = out(&project, "m");
+    let found = files(&dir);
+    assert_eq!(found.len(), 4);
+    found.iter().for_each(|f| assert_layout(f));
+
+    let (cfg, dag) = load_project(project.path()).unwrap();
+    compact(project.path(), &cfg, &dag, None).await.unwrap();
+    let found = files(&dir);
+    assert_eq!(found.len(), 2);
+    found.iter().for_each(|f| assert_layout(f));
+}
+
+#[tokio::test]
+async fn top_level_page_rows_and_version_apply_unless_the_model_sets_its_own() {
+    let own =
+        format!("-- pqflow: max_page_rows=100000\n-- pqflow: writer_version=\"1.0\"\n{SELECT}");
+    let top = "max_page_rows = 10\nwriter_version = \"2.0\"";
+    let project = project(top, &[("inherits", SELECT), ("own", &own)], &rows(3000)).await;
+    run(&project).await.unwrap();
+    let inherits = out(&project, "inherits.parquet");
+    assert!(pages(&inherits, "id") > 1);
+    assert_eq!(metadata(&inherits).file_metadata().version(), 2);
+    let own = out(&project, "own.parquet");
+    assert_eq!(pages(&own, "id"), 1);
+    assert_eq!(metadata(&own).file_metadata().version(), 1);
+}
+
+#[tokio::test]
+async fn a_column_can_have_a_bloom_filter_and_an_encoding() {
+    let config = "[models.m]\nbloom_filter_columns = [\"id\"]\nencodings = { id = \"plain\" }\n";
+    let project = project("", &[("m", SELECT)], &rows(10)).await;
+    let toml = std::fs::read_to_string(project.path().join("pqflow.toml")).unwrap();
+    project.write("pqflow.toml", &format!("{toml}{config}"));
+    run(&project).await.unwrap();
+    let file = out(&project, "m.parquet");
+    assert_eq!(footer(&file).bloom, [["id"]]);
+    assert_eq!(encoded(&file, "id", Encoding::PLAIN), (true, false));
+}
+
+#[tokio::test]
+async fn bad_layout_values_fail_at_load_naming_the_model() {
+    for (setting, expected) in [
+        (
+            "max_page_rows = 0",
+            "max_page_rows must be a positive whole number, got 0",
+        ),
+        ("max_page_rows = \"x\"", "got \"x\""),
+        (
+            "writer_version = \"3.0\"",
+            "must be \"1.0\" or \"2.0\", got 3.0",
+        ),
+        ("writer_version = 2", "got 2"),
+        ("encodings = {}", "sets encodings with no columns"),
+        ("encodings = { id = \"zip\" }", "unknown encoding 'zip'"),
+        ("encodings = { id = \"alp\" }", "still in preview"),
+        (
+            "encodings = { id = 1 }",
+            "encoding for 'id' must be a string",
+        ),
+    ] {
+        let project = project("", &[("m", SELECT)], &rows(1)).await;
+        let toml = std::fs::read_to_string(project.path().join("pqflow.toml")).unwrap();
+        project.write("pqflow.toml", &format!("{toml}[models.m]\n{setting}\n"));
+        let err = load_error(&project);
+        assert!(
+            err.contains("model 'm'") && err.contains(expected),
+            "{setting}: {err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn bad_top_level_layout_values_name_pqflow_toml() {
+    for top in [
+        "max_page_rows = 0",
+        "writer_version = \"3.0\"",
+        "encodings = { id = \"plain\" }",
+    ] {
+        let project = project(top, &[("m", SELECT)], &rows(1)).await;
+        let err = load_error(&project);
+        assert!(err.contains("pqflow.toml"), "{top}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn a_view_cannot_set_a_layout_option() {
+    for setting in [
+        "max_page_rows=5",
+        "writer_version=2.0",
+        "encodings={ id = \"plain\" }",
+    ] {
+        let sql = format!("-- pqflow: materialized=view\n-- pqflow: {setting}\n{SELECT}");
+        let project = project("", &[("v", &sql)], &rows(1)).await;
+        let err = load_error(&project);
+        assert!(err.contains("model 'v' is a view"), "{setting}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn an_encoding_a_column_cannot_take_fails_before_anything_is_written() {
+    let select = "SELECT id, country, id > 1 AS big, make_array(id) AS ids, ts FROM src";
+    for (encodings, partition, expected) in [
+        ("nope = \"plain\"", "", "which is not one of its columns"),
+        (
+            "country = \"plain\"",
+            "country",
+            "which is a partition_by column",
+        ),
+        ("ids = \"plain\"", "", "which is a nested column"),
+        (
+            "country = \"delta_binary_packed\"",
+            "",
+            "a BYTE_ARRAY column",
+        ),
+        ("big = \"byte_stream_split\"", "", "a BOOLEAN column"),
+        ("big = \"dictionary\"", "", "a BOOLEAN column"),
+        ("id = \"delta_byte_array\"", "", "a INT64 column"),
+    ] {
+        let mut sql = format!("-- pqflow: encodings={{ {encodings} }}\n{select}");
+        if !partition.is_empty() {
+            sql = format!("-- pqflow: partition_by={partition}\n{sql}");
+        }
+        let project = project("", &[("m", &sql)], &rows(3)).await;
+        let err = format!("{:#}", run(&project).await.unwrap_err());
+        assert!(
+            err.contains("model 'm'") && err.contains(expected),
+            "{encodings}: {err}"
+        );
+        for path in ["m", "m.parquet", ".m.staging"] {
+            assert!(!out(&project, path).exists(), "{encodings}: {path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_encoding_writes_a_column_it_supports() {
+    let select = "SELECT id, country, CAST(id AS DOUBLE) AS price FROM src";
+    for (column, name, encoding) in [
+        ("id", "plain", Encoding::PLAIN),
+        ("id", "dictionary", Encoding::RLE_DICTIONARY),
+        ("id", "delta_binary_packed", Encoding::DELTA_BINARY_PACKED),
+        (
+            "country",
+            "delta_length_byte_array",
+            Encoding::DELTA_LENGTH_BYTE_ARRAY,
+        ),
+        ("country", "delta_byte_array", Encoding::DELTA_BYTE_ARRAY),
+        ("price", "byte_stream_split", Encoding::BYTE_STREAM_SPLIT),
+    ] {
+        let sql = format!("-- pqflow: encodings={{ {column} = \"{name}\" }}\n{select}");
+        let project = project("", &[("m", &sql)], &rows(20)).await;
+        run(&project).await.unwrap();
+        let file = out(&project, "m.parquet");
+        assert_eq!(
+            encoded(&file, column, encoding),
+            (true, name == "dictionary"),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_catalog_shows_layout_options() {
+    let models = [("m", &*format!("{LAYOUT}{SELECT}")), ("plain", SELECT)];
+    let project = project("", &models, &rows(1)).await;
+    let (cfg, dag) = load_project(project.path()).unwrap();
+    let text = to_json(&catalog(project.path(), &cfg, &dag).await.unwrap()).unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let settings = &doc["models"][0]["settings"];
+    assert_eq!(settings["max_page_rows"], 10);
+    assert_eq!(settings["writer_version"], "2.0");
+    assert_eq!(
+        settings["encodings"],
+        serde_json::json!({"id": "delta_binary_packed"})
+    );
+    let plain = &doc["models"][1]["settings"];
+    for key in ["max_page_rows", "writer_version", "encodings"] {
+        assert!(plain[key].is_null(), "{key}");
+    }
 }

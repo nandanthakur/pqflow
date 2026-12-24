@@ -2,13 +2,16 @@
 
 use crate::config::{
     bad_memory_limit, Config, Materialized, MemoryLimit, ModelSettings, OnSchemaChange, RawLimit,
-    RawRows, RefreshTier,
+    RawRows, RawText, RefreshTier,
 };
 use crate::dag::SortKey;
 use anyhow::{bail, Context, Result};
 use datafusion::common::config::TableParquetOptions;
-use datafusion::common::parquet_config::{DFParquetCompression, DFParquetStatistics};
+use datafusion::common::parquet_config::{
+    DFParquetCompression, DFParquetStatistics, DFParquetWriterVersion,
+};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 const PREFIX: &str = "pqflow:";
 
@@ -31,6 +34,9 @@ pub const HEADER_KEYS: &[&str] = &[
     "statistics",
     "sort_by",
     "unique_key",
+    "max_page_rows",
+    "writer_version",
+    "encodings",
 ];
 
 /// `a, b, c or d`: the header keys as the `unknown setting` error lists them.
@@ -187,6 +193,28 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
                 }
                 settings.unique_key = Some(parse_list("unique_key", value)?);
             }
+            "max_page_rows" => {
+                if settings.max_page_rows.is_some() {
+                    return Err(twice());
+                }
+                settings.max_page_rows = Some(
+                    value
+                        .parse()
+                        .map_or_else(|_| RawRows::Other(value.to_string()), RawRows::Whole),
+                );
+            }
+            "writer_version" => {
+                if settings.writer_version.is_some() {
+                    return Err(twice());
+                }
+                settings.writer_version = Some(RawText::Text(parse_string(value)?));
+            }
+            "encodings" => {
+                if settings.encodings.is_some() {
+                    return Err(twice());
+                }
+                settings.encodings = Some(parse_encodings(value)?);
+            }
             other => bail!(
                 "unknown setting '{other}' in header (expected {})",
                 expected_keys()
@@ -219,6 +247,17 @@ fn parse_list(setting: &str, value: &str) -> Result<Vec<String>> {
         bail!("{setting} '{value}' has an empty column name");
     }
     Ok(items)
+}
+
+/// `{ order_id = "delta_binary_packed" }`, as in `pqflow.toml`.
+fn parse_encodings(value: &str) -> Result<BTreeMap<String, RawText>> {
+    #[derive(Deserialize)]
+    struct Encodings {
+        v: BTreeMap<String, RawText>,
+    }
+    let encodings: Encodings = toml::from_str(&format!("v = {value}"))
+        .with_context(|| format!("'{value}' is not a TOML table of column = \"encoding\""))?;
+    Ok(encodings.v)
 }
 
 /// `[{ within = "3 days", every = "run" }, ...]`, as in `pqflow.toml`.
@@ -335,6 +374,19 @@ pub fn merge(name: &str, header: &ModelSettings, config: &ModelSettings) -> Resu
         statistics: pick(name, "statistics", &header.statistics, &config.statistics)?,
         sort_by: pick(name, "sort_by", &header.sort_by, &config.sort_by)?,
         unique_key: pick(name, "unique_key", &header.unique_key, &config.unique_key)?,
+        max_page_rows: pick(
+            name,
+            "max_page_rows",
+            &header.max_page_rows,
+            &config.max_page_rows,
+        )?,
+        writer_version: pick(
+            name,
+            "writer_version",
+            &header.writer_version,
+            &config.writer_version,
+        )?,
+        encodings: pick(name, "encodings", &header.encodings, &config.encodings)?,
     })
 }
 
@@ -480,6 +532,52 @@ pub fn unique_key(name: &str, settings: &ModelSettings) -> Result<Vec<String>> {
     Ok(columns.clone())
 }
 
+/// A Parquet encoding a column can be given in `encodings`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Encoding {
+    Plain,
+    Dictionary,
+    DeltaBinaryPacked,
+    DeltaLengthByteArray,
+    DeltaByteArray,
+    ByteStreamSplit,
+}
+
+impl Encoding {
+    pub const NAMES: &'static str = "plain, dictionary, delta_binary_packed, \
+         delta_length_byte_array, delta_byte_array or byte_stream_split";
+
+    fn parse(who: &str, name: &str) -> Result<Self> {
+        Ok(match name {
+            "plain" => Self::Plain,
+            "dictionary" => Self::Dictionary,
+            "delta_binary_packed" => Self::DeltaBinaryPacked,
+            "delta_length_byte_array" => Self::DeltaLengthByteArray,
+            "delta_byte_array" => Self::DeltaByteArray,
+            "byte_stream_split" => Self::ByteStreamSplit,
+            "alp" => bail!(
+                "{who}: encoding alp is not supported: it is still in preview in the Parquet \
+                 spec and many readers can't read it"
+            ),
+            other => bail!(
+                "{who}: unknown encoding '{other}'; expected {}",
+                Self::NAMES
+            ),
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Dictionary => "dictionary",
+            Self::DeltaBinaryPacked => "delta_binary_packed",
+            Self::DeltaLengthByteArray => "delta_length_byte_array",
+            Self::DeltaByteArray => "delta_byte_array",
+            Self::ByteStreamSplit => "byte_stream_split",
+        }
+    }
+}
+
 /// Parquet write settings, as parsed from a model or from `pqflow.toml`. A
 /// `None` field leaves DataFusion's session value in place.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -490,19 +588,20 @@ pub struct ParquetWrite {
     /// Sorted, without duplicates.
     pub bloom_filter_columns: Option<Vec<String>>,
     pub statistics: Option<DFParquetStatistics>,
+    /// Most rows in one data page.
+    pub max_page_rows: Option<usize>,
+    pub writer_version: Option<DFParquetWriterVersion>,
+    /// Column to encoding; a model's own, never inherited.
+    pub encodings: Option<BTreeMap<String, Encoding>>,
 }
 
 impl ParquetWrite {
-    /// Validate the four settings as written; `who` (`model 'x'` or
-    /// `pqflow.toml`) names the owner in errors.
-    pub fn parse(
-        who: &str,
-        compression: Option<&str>,
-        max_row_group_size: Option<&RawRows>,
-        bloom_filter_columns: Option<&[String]>,
-        statistics: Option<&str>,
-    ) -> Result<Self> {
-        let bloom_filter_columns = bloom_filter_columns
+    /// Validate the settings as written; `who` (`model 'x'` or `pqflow.toml`)
+    /// names the owner in errors.
+    fn parse(who: &str, settings: &ModelSettings) -> Result<Self> {
+        let bloom_filter_columns = settings
+            .bloom_filter_columns
+            .as_deref()
             .map(|columns| {
                 if columns.is_empty() {
                     bail!("{who} sets bloom_filter_columns with no columns");
@@ -513,69 +612,107 @@ impl ParquetWrite {
                 Ok(sorted)
             })
             .transpose()?;
-        let max_row_group_size = max_row_group_size
-            .map(|raw| match raw {
+        let positive = |setting: &str, raw: Option<&RawRows>| {
+            raw.map(|raw| match raw {
                 RawRows::Whole(n) if *n > 0 => Ok(*n as usize),
                 RawRows::Whole(n) => {
-                    bail!("{who}: max_row_group_size must be a positive whole number, got {n}")
+                    bail!("{who}: {setting} must be a positive whole number, got {n}")
                 }
                 RawRows::Other(got) => {
-                    bail!("{who}: max_row_group_size must be a positive whole number, got {got}")
+                    bail!("{who}: {setting} must be a positive whole number, got {got}")
+                }
+            })
+            .transpose()
+        };
+        let writer_version = settings
+            .writer_version
+            .as_ref()
+            .map(|raw| match raw {
+                RawText::Text(text) if matches!(text.as_str(), "1.0" | "2.0") => text
+                    .parse()
+                    .map_err(|e| anyhow::anyhow!("{who}: writer_version: {e}")),
+                RawText::Text(got) | RawText::Other(got) => {
+                    bail!("{who}: writer_version must be \"1.0\" or \"2.0\", got {got}")
                 }
             })
             .transpose()?;
+        let encodings = settings
+            .encodings
+            .as_ref()
+            .map(|columns| {
+                if columns.is_empty() {
+                    bail!("{who} sets encodings with no columns");
+                }
+                columns
+                    .iter()
+                    .map(|(column, raw)| match raw {
+                        RawText::Text(name) => Ok((column.clone(), Encoding::parse(who, name)?)),
+                        RawText::Other(got) => bail!(
+                            "{who}: encoding for '{column}' must be a string such as \
+                             \"plain\", got {got}"
+                        ),
+                    })
+                    .collect::<Result<BTreeMap<_, _>>>()
+            })
+            .transpose()?;
         Ok(Self {
-            compression: compression
+            compression: settings
+                .compression
+                .as_deref()
                 .map(|c| {
                     c.parse()
                         .map_err(|e| anyhow::anyhow!("{who}: compression: {e}"))
                 })
                 .transpose()?,
-            max_row_group_size,
+            max_row_group_size: positive(
+                "max_row_group_size",
+                settings.max_row_group_size.as_ref(),
+            )?,
             bloom_filter_columns,
-            statistics: statistics
+            statistics: settings
+                .statistics
+                .as_deref()
                 .map(|s| {
                     s.parse()
                         .map_err(|e| anyhow::anyhow!("{who}: statistics: {e}"))
                 })
                 .transpose()?,
+            max_page_rows: positive("max_page_rows", settings.max_page_rows.as_ref())?,
+            writer_version,
+            encodings,
         })
     }
 
     /// The model's own settings. A view writes nothing, so it can't set any.
     pub fn of_model(name: &str, settings: &ModelSettings) -> Result<Self> {
-        let own = Self::from_raw(&format!("model '{name}'"), settings)?;
+        let own = Self::parse(&format!("model '{name}'"), settings)?;
         if own != Self::default() && settings.materialized == Some(Materialized::View) {
             bail!("model '{name}' is a view and cannot set Parquet write options");
         }
         Ok(own)
     }
 
-    /// The top-level settings of pqflow.toml.
+    /// The top-level settings of pqflow.toml. `encodings` belongs to a model.
     pub fn of_config(cfg: &Config) -> Result<Self> {
-        Self::from_raw(
+        if cfg.encodings.is_some() {
+            bail!("pqflow.toml sets encodings, which only a model can set");
+        }
+        Self::parse(
             "pqflow.toml",
             &ModelSettings {
                 compression: cfg.compression.clone(),
                 max_row_group_size: cfg.max_row_group_size.clone(),
                 bloom_filter_columns: cfg.bloom_filter_columns.clone(),
                 statistics: cfg.statistics.clone(),
+                max_page_rows: cfg.max_page_rows.clone(),
+                writer_version: cfg.writer_version.clone(),
                 ..ModelSettings::default()
             },
         )
     }
 
-    fn from_raw(who: &str, settings: &ModelSettings) -> Result<Self> {
-        Self::parse(
-            who,
-            settings.compression.as_deref(),
-            settings.max_row_group_size.as_ref(),
-            settings.bloom_filter_columns.as_deref(),
-            settings.statistics.as_deref(),
-        )
-    }
-
-    /// Fields this one leaves unset, taken from `defaults`.
+    /// Fields this one leaves unset, taken from `defaults`. `encodings` is
+    /// never inherited.
     pub fn or(&self, defaults: &Self) -> Self {
         Self {
             compression: self.compression.or(defaults.compression),
@@ -585,6 +722,9 @@ impl ParquetWrite {
                 .clone()
                 .or_else(|| defaults.bloom_filter_columns.clone()),
             statistics: self.statistics.or(defaults.statistics),
+            max_page_rows: self.max_page_rows.or(defaults.max_page_rows),
+            writer_version: self.writer_version.or(defaults.writer_version),
+            encodings: self.encodings.clone(),
         }
     }
 
@@ -601,12 +741,29 @@ impl ParquetWrite {
         if let Some(s) = self.statistics {
             options.global.statistics_enabled = Some(s);
         }
+        if let Some(n) = self.max_page_rows {
+            options.global.data_page_row_count_limit = n;
+        }
+        if let Some(v) = self.writer_version {
+            options.global.writer_version = v;
+        }
         for column in self.bloom_filter_columns.iter().flatten() {
             options
                 .column_specific_options
                 .entry(column.clone())
                 .or_default()
                 .bloom_filter_enabled = Some(true);
+        }
+        for (column, encoding) in self.encodings.iter().flatten() {
+            let entry = options
+                .column_specific_options
+                .entry(column.clone())
+                .or_default();
+            // A named encoding replaces the dictionary for the column.
+            entry.dictionary_enabled = Some(*encoding == Encoding::Dictionary);
+            if *encoding != Encoding::Dictionary {
+                entry.encoding = Some(encoding.name().to_string());
+            }
         }
         options
     }
