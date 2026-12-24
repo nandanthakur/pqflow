@@ -380,7 +380,9 @@ age. Fix the delivery upstream. Don't widen the limit to make the alert go away.
 
 **A model ran out of memory.** The error names the model and its limit. Raise that model's
 `memory_limit` (and the container's memory), lower `-j`, or reduce what the model holds: a
-smaller `lookback` window, or an aggregation pushed into an upstream model.
+smaller `lookback` window, or an aggregation pushed into an upstream model. If the error names
+`ParquetSink` on a partitioned model, set a smaller `max_row_group_size`, such as `10000`: every
+open partition buffers a row group, and the files get only slightly larger.
 
 **An incremental append failed a schema check.** The SELECT's columns no longer match the
 existing output. Nothing was written. Either run `pqflow run --select <model> --full-refresh`

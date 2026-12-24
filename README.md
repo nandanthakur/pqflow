@@ -1841,7 +1841,10 @@ or set `on_schema_change = "append_new_columns"` if the change only adds columns
 
 **`model 'x' exceeded its memory_limit of ...`.** An operator that can't spill (often a
 hash join) hit the limit. Raise `memory_limit`, or reshape the SQL to join less at once.
-The model keeps its previous output.
+If the error names `ParquetSink` and the model has `partition_by`, the write hit it: every
+open partition buffers a row group. Set a smaller
+[`max_row_group_size`](#parquet-write-options), such as `10000`; the files get slightly
+larger (about 3% in one test with 90 partitions). The model keeps its previous output.
 
 **`model 'x' has no snapshots to roll back to`.** `keep_snapshots` was 0 when the output
 was last replaced, so nothing was kept. Set it before the run you may want to undo.
