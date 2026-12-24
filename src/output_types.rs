@@ -2,11 +2,9 @@
 //! read the files, and how it reads outputs whose files disagree because an
 //! older version wrote some of them.
 
-use crate::location::list_meta;
+use crate::source_columns::parquet_file_schemas;
 use anyhow::Result;
 use datafusion::arrow::datatypes::{DataType, Field, FieldRef, Schema, TimeUnit};
-use datafusion::datasource::file_format::parquet::ParquetFormat;
-use datafusion::datasource::file_format::FileFormat;
 use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::prelude::*;
 use std::sync::Arc;
@@ -56,21 +54,11 @@ async fn mixed_text_schema(ctx: &SessionContext, url: &str) -> Option<Schema> {
     if !table_url.is_collection() {
         return None;
     }
-    let store = ctx.runtime_env().object_store(&table_url).ok()?;
-    let state = ctx.state();
-    let format =
-        ParquetFormat::default().with_options(state.default_table_options().parquet.clone());
-    let mut files = list_meta(&store, table_url.prefix()).await.ok()?;
-    files.retain(|f| f.location.as_ref().ends_with(".parquet"));
-    files.sort_by(|a, b| a.location.cmp(&b.location));
-
+    let files = parquet_file_schemas(ctx, url).await.ok()?;
     let mut schemas = Vec::with_capacity(files.len());
     for file in &files {
-        let schema = format
-            .infer_schema(&state, &store, std::slice::from_ref(file))
-            .await
-            .ok()?;
-        let fields: Vec<Field> = schema
+        let fields: Vec<Field> = file
+            .schema
             .fields()
             .iter()
             .map(|f| Field::new(f.name(), comparable(f.data_type()), f.is_nullable()))

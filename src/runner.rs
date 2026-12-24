@@ -2,7 +2,6 @@ use crate::checks::quote_ident;
 use crate::config::{
     Compression, Config, Database, MemoryLimit, OnSchemaChange, Source, SourceFormat,
 };
-use crate::csv_columns;
 use crate::dag::{Dag, Model, SortKey};
 use crate::location::{list_meta, register_object_stores, Location};
 use crate::lock;
@@ -14,6 +13,7 @@ use crate::results::{ModelResult, ModelStatus};
 use crate::settings::{Every, Materialization, Tier};
 use crate::sheet_source;
 use crate::snapshot;
+use crate::source_columns;
 use crate::state::{self, Inputs, State, StateFile};
 use crate::vars;
 use anyhow::{bail, Context, Result};
@@ -243,11 +243,25 @@ pub(crate) async fn register_source(
             } else {
                 ".parquet"
             });
-            ctx.register_parquet(name, url, options).await
+            // Files that agree keep DataFusion's own schema. It refuses a column
+            // whose type differs between files; those are widened or named.
+            let Err(error) = ctx.register_parquet(name, url, options.clone()).await else {
+                return Ok(());
+            };
+            if single_file {
+                return Err(error);
+            }
+            match source_columns::folder_schema(ctx, name, source, url, compression).await? {
+                Some(schema) => {
+                    ctx.register_parquet(name, url, options.schema(&schema))
+                        .await
+                }
+                None => Err(error),
+            }
         }
         SourceFormat::Csv => {
             if !single_file
-                && csv_columns::register_by_name(ctx, name, source, url, compression).await?
+                && source_columns::register_by_name(ctx, name, source, url, compression).await?
             {
                 return Ok(());
             }
@@ -261,12 +275,26 @@ pub(crate) async fn register_source(
         }
         SourceFormat::Json => {
             let extension = suffix_for(".json");
-            let options = JsonReadOptions::default()
+            let mut options = JsonReadOptions::default()
                 .file_compression_type(compression.to_file_compression())
                 .file_extension(&extension);
+            // Always: DataFusion infers from the first 1,000 rows of the whole
+            // folder, so it can miss a later file's types and columns.
+            let schema = match single_file {
+                true => None,
+                false => source_columns::folder_schema(ctx, name, source, url, compression).await?,
+            };
+            if let Some(schema) = &schema {
+                options = options.schema(schema);
+            }
             ctx.register_json(name, url, options).await
         }
         SourceFormat::Arrow => {
+            if !single_file
+                && source_columns::register_by_name(ctx, name, source, url, compression).await?
+            {
+                return Ok(());
+            }
             let options = ArrowReadOptions {
                 file_extension: if single_file { "" } else { ".arrow" },
                 ..Default::default()

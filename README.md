@@ -974,18 +974,26 @@ CSV takes two options: `has_header` (default `true`) and `delimiter` (default `,
 character). Setting either on a source that isn't CSV fails when the project loads. Column
 names and types are inferred from the data.
 
-A CSV folder with `has_header = true` matches columns **by header name**, so files may order
-their columns differently or differ in which columns they have. The source's columns are the
-union of the files' columns: the first file's in header order (files are taken in path order,
-whatever order the file system lists them in), then each new column as it first appears. A
-file that lacks a column reads `NULL` there. A header that repeats a column name fails, naming
-the file; so does a column with different types in two files (for example `Int64` in one and
-`Utf8` in another, which includes a column with no values), naming the source, the column and a
-file (as a full path or URL) for each type. A zero-byte file is ignored, but a file with only a
-header has no values, so its columns read as text and clash with typed columns in other files. Types are not widened. A folder whose files all agree in column names, order and types, and a single
-file, are read as one table; two files that give a same-named column `Int64` and `Float64` fail the same way. With `has_header = false` columns stay **positional**: files must
-have the same number of columns, and a file with a different count fails, naming it. Folders
-with differing headers don't get projection or filter pushdown.
+#### Files whose columns differ
+The files of one source folder may add, drop, reorder and widen columns, in every format:
+
+- **Columns are matched by name.** The source has every column of every file: the first file's
+  columns, then each new one as it first appears. Files are taken in path order, whatever order
+  the file system lists them in. A file that lacks a column reads `NULL` there.
+- **Whole numbers widen.** Two integer types become the narrowest integer that holds both, an
+  integer and a floating-point number become `DOUBLE`, and an integer and a `DECIMAL` become a
+  `DECIMAL` that holds both exactly.
+- **A column with no values** in a CSV or JSON file takes the other files' type.
+- **Any other type difference fails**, for example text in one file and a number in another. The
+  error names the source, the column, and a file (as a full path or URL) for each type.
+
+A CSV header that repeats a column name fails, naming the file, and a zero-byte file is ignored.
+CSV with `has_header = false` is **positional**: files must have the same number of columns, and
+one with a different count fails, naming it.
+
+CSV and Arrow folders whose files differ are read file by file, without projection or filter
+pushdown; Parquet and JSON keep theirs. Types come from the first 1,000 rows of each file. For a
+remote JSON folder that means every file is downloaded once to find its columns.
 
 A directory source reads only the files that end in the format's extension: `.parquet`,
 `.csv`, `.json` or `.arrow`. A single file is read whatever it is called. Local and remote
@@ -1449,9 +1457,10 @@ Timestamp(ms)`.** The output was written before pqflow stored timestamps in mill
 extension (`.parquet`, `.csv`, `.json` or `.arrow`). Rename the files, or point the source at
 one file.
 
-**`source 'x' column 'c' is Int64 in <folder>/a.csv but Utf8 in <folder>/b.csv`.** A CSV folder's files give one
-column different types. Fix the value that made the second file's column text (or an empty
-column that has no values to infer from) so every file agrees. A repeated header name, or a
+**`source 'x' column 'c' is Int64 in <folder>/a.csv but Utf8 in <folder>/b.csv`.** Files in one
+source folder give a column types that can't be combined
+([files whose columns differ](#files-whose-columns-differ)). Fix the value that made the second
+file's column text, or cast the column where that file is made. A repeated CSV header name, or a
 `has_header = false` file with a different column count, also fails naming the file.
 
 **A CSV source's columns are `column_1`, `column_2`.** The first line was read as data. Either
