@@ -272,7 +272,7 @@ fn is_never_skipped_and_the_connection_shows_nowhere() {
         "://",
         "pqflow_test",
     ] {
-        assert!(!shown.contains(secret), "shows {secret}: {shown}");
+        assert!(!shown.contains(secret), "{shown}");
     }
 }
 
@@ -305,7 +305,7 @@ fn a_wrong_connection_is_explained_without_the_login() {
             "{wants}: {e}"
         );
         for secret in ["pw-81x", "pq/flow", "pqflow_reader", "://"] {
-            assert!(!e.contains(secret), "shows {secret}: {e}");
+            assert!(!e.contains(secret), "{e}");
         }
     }
 }
