@@ -75,12 +75,43 @@ fn text(value: RawBsonRef<'_>) -> Result<Option<String>, LibraryError> {
     };
     match plain {
         Some(text) => Ok(Some(text)),
-        None => Ok(Some(
-            Bson::try_from(value.to_raw_bson())?
-                .into_relaxed_extjson()
-                .to_string(),
-        )),
+        None => {
+            let mut json = String::new();
+            write_json(value, &mut json)?;
+            Ok(Some(json))
+        }
     }
+}
+
+/// Documents keep the order of their fields, which `serde_json` would sort.
+fn write_json(value: RawBsonRef<'_>, json: &mut String) -> Result<(), LibraryError> {
+    match value {
+        RawBsonRef::Document(document) => {
+            json.push('{');
+            for (i, field) in document.iter().enumerate() {
+                let (name, value) = field?;
+                if i > 0 {
+                    json.push(',');
+                }
+                json.push_str(&serde_json::to_string(name.as_str())?);
+                json.push(':');
+                write_json(value, json)?;
+            }
+            json.push('}');
+        }
+        RawBsonRef::Array(array) => {
+            json.push('[');
+            for (i, value) in array.into_iter().enumerate() {
+                if i > 0 {
+                    json.push(',');
+                }
+                write_json(value?, json)?;
+            }
+            json.push(']');
+        }
+        scalar => json.push_str(&Bson::try_from(scalar)?.into_relaxed_extjson().to_string()),
+    }
+    Ok(())
 }
 
 /// A column being read.
@@ -341,7 +372,7 @@ mod tests {
     /// `value` read into a column of the type, as printed.
     fn read(column: &str, value: impl Into<Bson>) -> Result<String, String> {
         let document = doc! { "v": value.into() };
-        let raw = mongodb::bson::RawDocumentBuf::from_document(&document).unwrap();
+        let raw = mongodb::bson::RawDocumentBuf::try_from(&document).unwrap();
         let mut builder = Builder::new(&declared(column)).unwrap();
         let value = raw.get("v").unwrap();
         builder.append(value).map_err(|e| e.to_string())?;

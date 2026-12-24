@@ -98,8 +98,8 @@ async fn reads_every_type_at_its_limits() {
              0001-01-01T00:00:00Z||00ff|00000000-0000-0000-0000-000000000001|\
              65a1b2c3d4e5f60718293a4b|{\"b\":1,\"a\":{\"x\":[1.5,null]}}|\
              [a, , 1, 65a1b2c3d4e5f60718293a4b, {\"k\":1}, [2]]|\
-             {\"$regularExpression\":{\"pattern\":\"^a\",\"options\":\"i\"}}|\
-             {\"$timestamp\":{\"t\":5,\"i\":6}}|{\"$code\":\"f()\"}|{\"$minKey\":1}||7",
+             {\"$regularExpression\":{\"options\":\"i\",\"pattern\":\"^a\"}}|\
+             {\"$timestamp\":{\"i\":6,\"t\":5}}|{\"$code\":\"f()\"}|{\"$minKey\":1}||7",
             "ffffffffffffffffffffffff|2|2147483647|9223372036854775807|inf|\
              999999999999999999.99999999999999990000|true|9999-12-31T23:59:59.999Z|資料 café||\
              ffffffff-ffff-ffff-ffff-ffffffffffff||{}|[]||||||",
@@ -331,7 +331,7 @@ fn is_never_skipped_and_the_connection_shows_nowhere() {
         "://",
         "pqflow_test",
     ] {
-        assert!(!shown.contains(secret), "shows {secret}: {shown}");
+        assert!(!shown.contains(secret), "{shown}");
     }
 }
 
@@ -351,7 +351,7 @@ fn a_wrong_login_and_a_missing_right_are_explained_without_the_login() {
         assert!(e.contains("source 't'") && e.contains(wants), "{e}");
         for secret in ["wrong", "pw-81x", "pqflow_reader", "://"] {
             let rest = e.replace("the password is wrong", "");
-            assert!(!rest.contains(secret), "shows {secret}: {e}");
+            assert!(!rest.contains(secret), "{e}");
         }
     }
 }

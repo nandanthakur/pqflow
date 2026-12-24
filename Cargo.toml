@@ -40,7 +40,9 @@ arrow-odbc = { version = "26", optional = true }
 # Oracle sources; needs Oracle Instant Client to run. datafusion-table-providers' reader cuts decimals to their column's digits.
 oracle = { version = "0.6", default-features = false, optional = true }
 # MongoDB sources; datafusion-table-providers' reader turns values that don't fit their column into NULL.
-mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-2", "rustls-tls", "dns-resolver"], optional = true }
+mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls", "dns-resolver"], optional = true }
+# The client's values as JSON. Version 2 would turn on serde_json's `preserve_order`, which reorders the columns of JSON sources.
+bson = { version = "3", default-features = false, features = ["serde_json-1"], optional = true }
 # Optional: run large models on a Ballista cluster (cargo build --features cluster).
 ballista = { version = "56", default-features = false, optional = true }
 
@@ -58,7 +60,7 @@ mssql = ["database-server", "datafusion-table-providers/mssql"]
 flight_sql = ["database-table", "dep:arrow-flight", "dep:tonic", "dep:base64", "dep:futures", "dep:prost"]
 odbc = ["database-table", "dep:arrow-odbc"]
 oracle = ["database-table", "dep:oracle"]
-mongodb = ["database-scan", "dep:mongodb"]
+mongodb = ["database-scan", "dep:mongodb", "dep:bson"]
 # What those that take SQL share (src/database/server.rs), all that pqflow writes a SELECT for
 # (src/database/table.rs), and all that pqflow writes a query for (src/database/scan.rs); on their
 # own they add no source type.
