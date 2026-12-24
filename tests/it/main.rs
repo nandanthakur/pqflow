@@ -51,6 +51,7 @@ mod metrics;
 mod model_settings;
 mod needed_sources;
 mod observability;
+mod odbc_sources;
 mod parallel;
 mod parquet_options;
 mod partition;

@@ -36,6 +36,16 @@ impl fmt::Debug for Connection {
     }
 }
 
+/// A connection only its type can read. Never printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RawConnection(pub String);
+
+impl fmt::Debug for RawConnection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RawConnection(hidden)")
+    }
+}
+
 impl Connection {
     /// Parses `<scheme>://user[:password]@host[:port]/database[?sslmode=..&sslrootcert=..]`.
     /// The error never quotes the URL.
@@ -248,7 +258,7 @@ pub fn has_written_password(raw: &str) -> bool {
     }
     text.push_str(rest);
     let Some((_, rest)) = text.split_once("://") else {
-        return false;
+        return super::odbc::has_password(&text);
     };
     rest.rsplit_once('@')
         .and_then(|(login, _)| login.split_once(':'))
@@ -353,6 +363,8 @@ mod tests {
             "postgres://${U}:pw@h/d",
             "postgres://u:${PW:-dev}@h/d",
             "${URL:-postgres://u:pw@h/d}",
+            "Driver={X};UID=u;PWD=pw",
+            "DSN=shop;Password=${PW:-dev}",
         ] {
             assert!(has_written_password(raw), "{raw}");
         }
@@ -362,6 +374,7 @@ mod tests {
             "postgres://${U:-bob}@h/d",
             "postgres://u@h:5432/d",
             "data/shop.db",
+            "Driver={X};UID=u;PWD=${PW}",
         ] {
             assert!(!has_written_password(raw), "{raw}");
         }

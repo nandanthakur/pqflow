@@ -104,3 +104,16 @@ Plan for these:
 
 If the data fits on one machine and only pqflow reads the outputs, a VM with a local
 `output_dir` and a cron job is simpler, and keeps snapshots, the run lock and atomic swaps.
+
+## An image with an ODBC driver
+[ODBC sources](sources.md#odbc) need unixODBC to build and to run, and the database's driver. For a
+driver Debian packages, such as `odbc-postgresql`, `odbc-mariadb`, `tdsodbc` or `libsqliteodbc`:
+
+```bash
+docker build --build-arg FEATURES=postgres,odbc --build-arg BUILD_PACKAGES=unixodbc-dev \
+  --build-arg PACKAGES="unixodbc odbc-mariadb" -t pqflow .
+docker run --rm --entrypoint odbcinst pqflow -q -d   # the names a connection string can use
+```
+
+For a driver its vendor packages, build that image with `PACKAGES=unixodbc` and add the driver in
+one of your own (`FROM pqflow`, `USER root`, the vendor's steps, `USER pqflow`).

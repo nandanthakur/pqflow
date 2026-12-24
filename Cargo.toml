@@ -23,7 +23,7 @@ calamine = { version = "0.40", features = ["dates"] }
 # Optional: Google Sheets sources (cargo build --features google-sheets).
 yup-oauth2 = { version = "12", default-features = false, features = ["service-account", "hyper-rustls", "aws-lc-rs"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"], optional = true }
-# Optional: database sources (cargo build --features postgres,mysql,sqlite,duckdb,clickhouse,mssql,flight_sql).
+# Optional: database sources (cargo build --features postgres,mysql,sqlite,duckdb,clickhouse,mssql,flight_sql,odbc).
 datafusion-table-providers = { version = "0.16", default-features = false, optional = true }
 # The version datafusion-table-providers uses, for its `AccessMode`: it opens files read-write by default.
 duckdb = { version = "1.20001", default-features = false, optional = true }
@@ -35,6 +35,8 @@ tonic = { version = "0.14", optional = true }
 base64 = { version = "0.22", optional = true }
 futures = { version = "0.3", optional = true }
 prost = { version = "0.14", optional = true }
+# ODBC sources; needs unixODBC to build and run. datafusion-table-providers' reader drops errors that come after the first rows.
+arrow-odbc = { version = "26", optional = true }
 # Optional: run large models on a Ballista cluster (cargo build --features cluster).
 ballista = { version = "56", default-features = false, optional = true }
 
@@ -50,6 +52,7 @@ postgres = ["database-server", "datafusion-table-providers/postgres"]
 mysql = ["database-server", "datafusion-table-providers/mysql"]
 mssql = ["database-server", "datafusion-table-providers/mssql"]
 flight_sql = ["database-table", "dep:arrow-flight", "dep:tonic", "dep:base64", "dep:futures", "dep:prost"]
+odbc = ["database-table", "dep:arrow-odbc"]
 # What those that take SQL share (src/database/server.rs), and all that pqflow writes a SELECT for
 # (src/database/table.rs); on their own they add no source type.
 database-server = ["database-table"]

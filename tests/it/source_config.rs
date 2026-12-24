@@ -35,11 +35,11 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ path = "a.parquet", table = "t" }"#,
-            r#"source 's': connection and table need a type ("postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql" or "flight_sql"); a file source needs a path"#,
+            r#"source 's': connection and table need a type ("postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql", "flight_sql" or "odbc"); a file source needs a path"#,
         ),
         (
             r#"{ path = "a.parquet", connection = "a.db" }"#,
-            r#"source 's': connection and table need a type ("postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql" or "flight_sql"); a file source needs a path"#,
+            r#"source 's': connection and table need a type ("postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql", "flight_sql" or "odbc"); a file source needs a path"#,
         ),
         (
             r#""postgres://bob:pw@h/d""#,
@@ -147,11 +147,11 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ type = 5 }"#,
-            r#"source 's': type must be a string ("postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql", "flight_sql" or "google_sheet"), got integer"#,
+            r#"source 's': type must be a string ("postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql", "flight_sql", "odbc" or "google_sheet"), got integer"#,
         ),
         (
             r#"{ type = "db2", connection = "x", table = "t" }"#,
-            r#"source 's': type "db2" is not supported; the supported types are "postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql", "flight_sql" and "google_sheet""#,
+            r#"source 's': type "db2" is not supported; the supported types are "postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql", "flight_sql", "odbc" and "google_sheet""#,
         ),
         (
             r#"{ type = "sqlite", table = "t" }"#,

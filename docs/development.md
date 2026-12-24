@@ -32,6 +32,7 @@ scripts/s3-test.sh       # MinIO (S3)
 scripts/gcs-test.sh      # fake-gcs-server (Google Cloud Storage)
 scripts/azure-test.sh    # Azurite (Azure Blob Storage)
 scripts/db-test.sh       # database servers: Postgres :5433, MySQL :3307, ClickHouse :8124, SQL Server :1434
+scripts/odbc-test.sh     # ODBC through the SQLite driver; needs unixODBC and libsqliteodbc, no container
 scripts/cluster-test.sh  # Ballista schedulers and workers it starts itself, over MinIO
 ```
 

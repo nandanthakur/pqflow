@@ -7,6 +7,7 @@
 # The image is built with the `google-sheets`, `postgres`, `mysql`, `sqlite`, `clickhouse` and
 # `mssql` features (Google Sheets and database sources).
 # FEATURES is a comma-separated list of Cargo features; it replaces that default.
+# BUILD_PACKAGES and PACKAGES are Debian packages to add to the build and to the image.
 #
 #   docker build -t pqflow .
 #   docker build --build-arg FEATURES=google-sheets,substrait -t pqflow .   # also compile --substrait
@@ -17,6 +18,10 @@ ARG DEBIAN_RELEASE=bookworm
 
 FROM rust:${RUST_VERSION}-${DEBIAN_RELEASE} AS build
 ARG FEATURES="google-sheets,postgres,mysql,sqlite,clickhouse,mssql"
+ARG BUILD_PACKAGES=""
+RUN if [ -n "${BUILD_PACKAGES}" ]; then \
+        apt-get update && apt-get install -y --no-install-recommends ${BUILD_PACKAGES}; \
+    fi
 WORKDIR /src
 
 # Dependencies first, against stub sources, so DataFusion (most of the build time)
@@ -39,8 +44,9 @@ FROM debian:${DEBIAN_RELEASE}-slim
 # ca-certificates: S3 over TLS uses the system roots. tini: pqflow doesn't
 # handle signals as PID 1, so tini forwards SIGTERM when a scheduler stops it.
 # libssl3: TLS to Postgres and MySQL (the build image has its headers).
+ARG PACKAGES=""
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates libssl3 tini \
+    && apt-get install -y --no-install-recommends ca-certificates libssl3 tini ${PACKAGES} \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --create-home pqflow
 

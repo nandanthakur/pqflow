@@ -2,7 +2,7 @@
 //! table's columns with their declared types, and the connections of
 //! `datafusion-table-providers`, which connects and streams rows for most.
 
-use super::table::{failure, label, provider, Column, LibraryError, Pool};
+use super::table::{failure, label, provider, Column, LibraryError, Limit, Pool};
 use datafusion::arrow::datatypes::DataType;
 use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::catalog::TableProvider;
@@ -117,6 +117,7 @@ pub(super) async fn open(
         pool,
         Box::new(move |error| server.clean(error)),
         Box::new(move |value, standard| for_literals.literal(value, standard)),
+        Limit::There,
         label,
         from,
         columns,
