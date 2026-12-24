@@ -15,8 +15,9 @@
 //!
 //! Tests: `tests/it/db_source_load.rs` needs no feature, `tests/it/sqlite_sources.rs` needs
 //! `sqlite`, `tests/it/duckdb_sources.rs` needs `duckdb`, and `tests/it/server_sources.rs`
-//! needs the servers `scripts/db-test.sh` uses.
+//! needs the server `scripts/db-test.sh` is given.
 
+mod clickhouse;
 mod connection;
 mod duckdb;
 mod mysql;
@@ -39,8 +40,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 /// Every type, in the order messages list them.
-pub(crate) static TYPES: [&DatabaseType; 4] =
-    [&postgres::TYPE, &mysql::TYPE, &sqlite::TYPE, &duckdb::TYPE];
+pub(crate) static TYPES: [&DatabaseType; 5] = [
+    &postgres::TYPE,
+    &mysql::TYPE,
+    &sqlite::TYPE,
+    &duckdb::TYPE,
+    &clickhouse::TYPE,
+];
 
 pub struct DatabaseType {
     /// The `type` value, which is also the Cargo feature.

@@ -1,6 +1,6 @@
 //! What the databases that take pqflow's own SQL share, DuckDB's file among them: the
 //! `SELECT`, the filters that are safe to push down and the strict casts.
-//! `datafusion-table-providers` connects and streams rows; the `SELECT` is pqflow's
+//! `datafusion-table-providers` connects and streams rows for most; the `SELECT` is pqflow's
 //! own, because the library's reads a Postgres
 //! timestamp outside the nanosecond range (`9999-12-31`) as 1970, refuses whole
 //! tables over one column type and compares pushed-down text by the database's rules.
@@ -20,7 +20,6 @@ use datafusion::physical_plan::stream::RecordBatchReceiverStream;
 use datafusion::physical_plan::streaming::{PartitionStream, StreamingTableExec};
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::prelude::Expr;
-use datafusion_table_providers::sql::db_connection_pool::DbConnectionPool;
 use std::future::{poll_fn, Future};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -45,9 +44,15 @@ pub(super) trait Server: Send + Sync + Sized + 'static {
 
     /// `None` for a type that can't be read.
     fn column(&self, name: &str, declared: &str) -> Option<Column>;
+
+    /// The literal a filter compares with, given as standard SQL. `None` keeps the filter
+    /// here.
+    fn literal(&self, _value: &ScalarValue, standard: String) -> Option<String> {
+        Some(standard)
+    }
 }
 
-type Rows<'a> = Pin<
+pub(super) type Rows<'a> = Pin<
     Box<
         dyn Future<Output = std::result::Result<SendableRecordBatchStream, LibraryError>>
             + Send
@@ -60,26 +65,35 @@ pub(super) trait Pool: Send + Sync {
     fn query<'a>(&'a self, sql: &'a str) -> Rows<'a>;
 }
 
-struct LibraryPool<T, P>(Box<dyn DbConnectionPool<T, P> + Send + Sync>);
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "duckdb"))]
+pub(super) use library::pool;
 
-pub(super) fn pool<T: 'static, P: 'static>(
-    pool: impl DbConnectionPool<T, P> + Send + Sync + 'static,
-) -> Box<dyn Pool> {
-    Box::new(LibraryPool(Box::new(pool)))
-}
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "duckdb"))]
+mod library {
+    use super::{Pool, Rows};
+    use datafusion_table_providers::sql::db_connection_pool::DbConnectionPool;
 
-impl<T: 'static, P: 'static> Pool for LibraryPool<T, P> {
-    fn query<'a>(&'a self, sql: &'a str) -> Rows<'a> {
-        Box::pin(async move {
-            let connection = self.0.connect().await?;
-            if let Some(connection) = connection.as_async() {
-                return connection.query_arrow(sql, &[], None).await;
-            }
-            connection
-                .as_sync()
-                .ok_or("the connection can't run queries")?
-                .query_arrow(sql, &[], None)
-        })
+    struct LibraryPool<T, P>(Box<dyn DbConnectionPool<T, P> + Send + Sync>);
+
+    pub(crate) fn pool<T: 'static, P: 'static>(
+        pool: impl DbConnectionPool<T, P> + Send + Sync + 'static,
+    ) -> Box<dyn Pool> {
+        Box::new(LibraryPool(Box::new(pool)))
+    }
+
+    impl<T: 'static, P: 'static> Pool for LibraryPool<T, P> {
+        fn query<'a>(&'a self, sql: &'a str) -> Rows<'a> {
+            Box::pin(async move {
+                let connection = self.0.connect().await?;
+                if let Some(connection) = connection.as_async() {
+                    return connection.query_arrow(sql, &[], None).await;
+                }
+                connection
+                    .as_sync()
+                    .ok_or("the connection can't run queries")?
+                    .query_arrow(sql, &[], None)
+            })
+        }
     }
 }
 
@@ -101,11 +115,15 @@ pub(super) struct Comparable {
     pub(super) text: bool,
 }
 
+type Literal = dyn Fn(&ScalarValue, String) -> Option<String> + Send + Sync;
+
 /// One table of a server, registered as a source.
 struct Table {
     pool: Box<dyn Pool>,
     /// `Server::clean`.
     clean: Box<dyn Fn(&str) -> String + Send + Sync>,
+    /// `Server::literal`.
+    literal: Box<Literal>,
     /// `source 'orders' (postgres table 'public.orders')`, for errors.
     label: String,
     /// The table's quoted name.
@@ -158,9 +176,12 @@ pub(super) async fn open(
             .map(|c| Field::new(&c.name, c.data_type.clone(), true))
             .collect::<Vec<_>>(),
     ));
+    let server = Arc::new(server);
+    let for_literals = Arc::clone(&server);
     Ok(Arc::new(ServerTable(Arc::new(Table {
         pool,
         clean: Box::new(move |error| server.clean(error)),
+        literal: Box::new(move |value, standard| for_literals.literal(value, standard)),
         label,
         from,
         columns,
@@ -323,11 +344,8 @@ impl Table {
         if op != Operator::Eq && (filter.text || !ordered) {
             return None;
         }
-        Some(format!(
-            "{} {op} {}",
-            filter.sql,
-            literal(value, &column.data_type)?
-        ))
+        let literal = (self.literal)(value, literal(value, &column.data_type)?)?;
+        Some(format!("{} {op} {literal}", filter.sql))
     }
 }
 
@@ -342,7 +360,7 @@ fn literal(value: &ScalarValue, column: &DataType) -> Option<String> {
         (DataType::Boolean, DataType::Boolean) => text(),
         (DataType::Date32, DataType::Date32) => plain_date(text()?).map(|d| format!("DATE '{d}'")),
         (DataType::Timestamp(unit, None), DataType::Timestamp(_, None)) => {
-            // Postgres and MySQL have no nanoseconds.
+            // Not every server has nanoseconds.
             if unit == TimeUnit::Nanosecond {
                 return None;
             }

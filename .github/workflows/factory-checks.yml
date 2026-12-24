@@ -44,13 +44,13 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y sqlite3
-      # Each feature alone, then all three.
+      # Each feature alone, then all of them.
       - run: |
-          for features in sqlite postgres mysql postgres,mysql,sqlite; do
+          for features in sqlite postgres mysql clickhouse postgres,mysql,clickhouse,sqlite; do
             cargo clippy --all-targets --features "$features" --locked -- -D warnings
           done
-      - run: cargo test --features postgres,mysql,sqlite --locked
-      - run: docker compose up -d --wait postgres mysql
+      - run: cargo test --features postgres,mysql,clickhouse,sqlite --locked
+      - run: docker compose up -d --wait postgres mysql clickhouse
       - run: scripts/db-test.sh
 
   # Apart from `databases`: it compiles DuckDB from C++.

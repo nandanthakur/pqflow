@@ -9,6 +9,8 @@ pub(crate) struct ServerUrl {
     pub(super) schemes: &'static [&'static str],
     pub(super) default_port: u16,
     pub(super) ssl_modes: &'static [&'static str],
+    /// Whether `sslrootcert` may name a certificate authority.
+    pub(super) root_cert: bool,
 }
 
 /// Never printed: `Debug` hides every field.
@@ -104,14 +106,18 @@ impl Connection {
                     }
                     connection.sslmode = Some(value.to_string());
                 }
-                "sslrootcert" => connection.sslrootcert = Some(part(value, "sslrootcert")?),
+                "sslrootcert" if form.root_cert => {
+                    connection.sslrootcert = Some(part(value, "sslrootcert")?)
+                }
                 // Not quoted: it may be the tail of a password with a raw `?`.
                 _ => {
-                    return Err(
-                        "connection has an unsupported option after ?; only sslmode and \
-                         sslrootcert are read"
-                            .into(),
-                    )
+                    let read = match form.root_cert {
+                        true => "sslmode and sslrootcert are",
+                        false => "sslmode is",
+                    };
+                    return Err(format!(
+                        "connection has an unsupported option after ?; only {read} read"
+                    ));
                 }
             }
         }

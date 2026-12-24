@@ -25,6 +25,7 @@ pub(crate) const URL: ServerUrl = ServerUrl {
     schemes: &["postgres", "postgresql"],
     default_port: 5432,
     ssl_modes: &["disable", "prefer", "require", "verify-ca", "verify-full"],
+    root_cert: true,
 };
 
 #[cfg(feature = "postgres")]

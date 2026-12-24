@@ -132,6 +132,7 @@ orders = { type = "postgres", connection = "${ORDERS_DB_URL}", table = "public.o
 stock = { type = "mysql", connection = "${STOCK_DB_URL}", table = "stock" }
 stores = { type = "sqlite", connection = "data/stores.db", table = "stores" }
 events = { type = "duckdb", connection = "data/events.duckdb", table = "main.events" }
+clicks = { type = "clickhouse", connection = "${CLICKHOUSE_URL}", table = "analytics.clicks" }
 ```
 
 | `type` | Reads | In the release image |
@@ -140,6 +141,7 @@ events = { type = "duckdb", connection = "data/events.duckdb", table = "main.eve
 | [`mysql`](#postgres-and-mysql) | a server | yes |
 | [`sqlite`](#sqlite) | a local file | yes |
 | [`duckdb`](#duckdb) | a local file | no |
+| [`clickhouse`](#clickhouse) | a server | yes |
 
 Each type is a Cargo feature of the same name, off by default:
 `cargo build --features postgres,mysql`. Without it, `run`, `query`, `compile` and `metric`
@@ -234,6 +236,33 @@ For a private certificate authority add `&sslrootcert=/path/to/ca.pem`.
 - pqflow has DuckDB's core only and never downloads an extension. A view that needs one (`json`,
   `parquet`, `icu` for time zones) fails; store its rows in a table instead.
 - Building the feature compiles DuckDB from C++, which adds minutes to the first build.
+
+#### ClickHouse
+- `connection` is `clickhouse://user:password@host:8443/database`, the address of ClickHouse's
+  HTTP interface, not of its native protocol (9000 or 9440). The port is optional. The advice on
+  [passwords and logins](#postgres-and-mysql) holds here too; a `readonly = 1` login is enough.
+- **TLS is on, and the server's certificate is checked** against the system's certificate
+  authorities. For a private one, install it there or set `SSL_CERT_FILE` to a file with every
+  authority to trust. `?sslmode=disable` turns TLS off and needs the port of plain HTTP:
+  `clickhouse://user:password@host:8123/database?sslmode=disable`. No other option is read.
+- `table` without a schema is in the URL's database. `MATERIALIZED` and `ALIAS` columns are read
+  like any other. Parameterised views aren't supported.
+- **Types.** `Nullable`, `LowCardinality` and `SimpleAggregateFunction` read as the type inside.
+
+  | ClickHouse | Read as |
+  |---|---|
+  | `Int8` to `Int64`, `UInt8` to `UInt64`, `Bool`, `Float32`, `Float64` | the same type |
+  | `Int128`, `UInt128` | `DECIMAL(39, 0)` |
+  | `Decimal(p, s)`, up to `Decimal256` | `DECIMAL(p, s)` |
+  | `Date`, `Date32` | `DATE` |
+  | `DateTime`, `DateTime64(0)` to `(6)` | `TIMESTAMP` in microseconds, in UTC |
+  | `DateTime64(7)` to `(9)` | `TIMESTAMP` in nanoseconds, in UTC; a year after 2262 fails the model |
+  | `String`, `FixedString` | text; bytes that aren't UTF-8 fail the model, so read `hex(column)` from a view |
+  | `Enum`, `UUID`, `IPv4`, `IPv6`, `Int256`, `UInt256`, `Time`, `Array`, `Map`, `Tuple`, `JSON` | the text ClickHouse prints, such as `['a','b']` or `{'k':1}` |
+
+  Any other type, such as `AggregateFunction` or `Variant`, fails the source, naming the column.
+- **Filters** run in ClickHouse as they do in [Postgres and MySQL](#postgres-and-mysql), for
+  dates and times from 1970 to 2199. Those on nanosecond timestamps run in pqflow.
 
 ### Compressed CSV and JSON
 CSV and JSON sources can be gzip, bzip2, xz or zstd files, local or remote. A single file's
