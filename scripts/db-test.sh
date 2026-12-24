@@ -6,7 +6,8 @@
 #
 # Without a server's name it tests all of them but Oracle, which needs its own client. After `--` come filters for `cargo test`:
 # `scripts/db-test.sh mysql -- server_sources::a_wrong`.
-# Any variable already set wins over the local defaults below.
+# Any variable already set wins over the local defaults below. FEATURES replaces the features of
+# the build, which are the servers' names, to test one that has more.
 set -euo pipefail
 
 export PQFLOW_POSTGRES_TEST_URL="${PQFLOW_POSTGRES_TEST_URL:-postgres://pqflow_reader:pq%2Fflow%40reader@localhost:5433/pqflow_test?sslmode=disable}"
@@ -36,4 +37,4 @@ if [[ $# -eq 0 ]]; then
   [[ " ${servers[*]} " != *" postgres "* ]] || set -- "$@" publish::
 fi
 features="$(IFS=,; echo "${servers[*]}")"
-cargo test --locked --features "$features" --test it -- --include-ignored "$@"
+cargo test --locked --features "${FEATURES:-$features}" --test it -- --include-ignored "$@"
