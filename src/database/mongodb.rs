@@ -340,6 +340,23 @@ mod read {
             Some(self.joined(Operator::Or, any.collect()))
         }
 
+        fn one_of(&self, column: &str, values: &[&ScalarValue]) -> Option<Document> {
+            if !plain(column) {
+                return None;
+            }
+            let data_type = self.schema.field_with_name(column).ok()?.data_type();
+            let any = values
+                .iter()
+                .map(|value| Some(values::comparison(data_type, Operator::Eq, value)?.1))
+                .collect::<Option<Vec<_>>>()?;
+            Some(doc! { column: { "$in": any.concat() } })
+        }
+
+        fn length(condition: &Document) -> usize {
+            // One that can't be written wouldn't reach the server either.
+            RawDocumentBuf::try_from(condition).map_or(usize::MAX, |raw| raw.as_bytes().len())
+        }
+
         fn joined(&self, op: Operator, mut conditions: Vec<Document>) -> Document {
             if conditions.len() == 1 {
                 return conditions.remove(0);
@@ -367,8 +384,8 @@ mod read {
             filters: &[Expr],
             limit: Option<usize>,
         ) -> Arc<dyn PartitionStream> {
-            let conditions: Vec<_> = filters.iter().filter_map(|f| self.condition(f)).collect();
-            let limit = limit.filter(|_| conditions.is_empty());
+            let conditions = self.conditions(filters, scan::MAX_STATEMENT);
+            let limit = limit.filter(|_| filters.is_empty());
             Arc::new(Scan {
                 filter: match conditions.is_empty() {
                     true => doc! {},
@@ -481,6 +498,40 @@ mod read {
         let options = RecordBatchOptions::new().with_row_count(Some(rows));
         let batch = RecordBatch::try_new_with_options(Arc::clone(schema), arrays, &options)?;
         Ok(Some(batch))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use datafusion::prelude::{col, lit};
+
+        #[tokio::test]
+        async fn a_list_is_one_in() {
+            // It connects when it is first used.
+            let client = Client::with_uri_str("mongodb://localhost").await.unwrap();
+            let documents = Documents {
+                collection: client.database("d").collection("c"),
+                schema: Arc::new(Schema::new(vec![
+                    Field::new("k", DataType::Int64, true),
+                    Field::new("name", DataType::Utf8, true),
+                ])),
+                login: Login::default(),
+                label: "t".into(),
+            };
+            let list = |column, items| documents.condition(&col(column).in_list(items, false));
+            assert_eq!(
+                list("k", vec![lit(1i64), lit(2i64)]),
+                Some(doc! { "k": { "$in": [1i64, 2i64] } })
+            );
+            // An id may be stored as text and as an ObjectId.
+            let id = "65a0c0ffee65a0c0ffee65a0";
+            let object = mongodb::bson::oid::ObjectId::parse_str(id).unwrap();
+            assert_eq!(
+                list("name", vec![lit("a"), lit(id)]),
+                Some(doc! { "name": { "$in": ["a", id, object] } })
+            );
+            assert_eq!(list("name", vec![lit("a"), lit("12")]), None);
+        }
     }
 }
 

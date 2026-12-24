@@ -73,6 +73,17 @@ pub(super) enum Limit {
     Here,
 }
 
+impl Limit {
+    /// The most items one `IN` may have.
+    fn list_items(&self) -> usize {
+        match self {
+            // Oracle's limit before version 23.
+            Limit::Rownum => 1000,
+            Limit::There | Limit::Here => usize::MAX,
+        }
+    }
+}
+
 pub(super) struct Comparable {
     pub(super) sql: String,
     /// Text: only `=` and `IN` are pushed, since a collation orders text and may
@@ -150,7 +161,8 @@ impl Table {
             columns.join(", ")
         };
         let mut sql = format!("SELECT {columns} FROM {}", self.from);
-        let conditions: Vec<String> = filters.iter().filter_map(|f| self.condition(f)).collect();
+        let room = scan::MAX_STATEMENT.saturating_sub(sql.len());
+        let conditions = self.conditions(filters, room);
         if !conditions.is_empty() {
             sql.push_str(&format!(" WHERE {}", conditions.join(" AND ")));
         }
@@ -164,18 +176,55 @@ impl Table {
         }
         sql
     }
+
+    /// The column, if the database may compare it.
+    fn comparable(&self, column: &str) -> Option<(&Comparable, &DataType)> {
+        let column = self.columns.iter().find(|c| c.name == column)?;
+        Some((column.filter.as_ref()?, &column.data_type))
+    }
+
+    fn literal(&self, value: &ScalarValue, column: &DataType) -> Option<String> {
+        (self.literal)(value, literal(value, column)?)
+    }
 }
 
 impl Filters for Table {
     type Condition = String;
+
+    fn length(condition: &String) -> usize {
+        condition.len() + " AND ".len()
+    }
+
+    fn one_of(&self, column: &str, values: &[&ScalarValue]) -> Option<String> {
+        let (filter, data_type) = self.comparable(column)?;
+        if filter.slack != 0 {
+            // Each is a range.
+            let any = values
+                .iter()
+                .map(|value| self.comparison(column, Operator::Eq, value))
+                .collect::<Option<Vec<_>>>()?;
+            return Some(self.joined(Operator::Or, any));
+        }
+        let literals = values
+            .iter()
+            .map(|value| self.literal(value, data_type))
+            .collect::<Option<Vec<_>>>()?;
+        let mut lists: Vec<String> = literals
+            .chunks(self.limit.list_items())
+            .map(|items| format!("{} IN ({})", filter.sql, items.join(", ")))
+            .collect();
+        match lists.len() {
+            1 => lists.pop(),
+            _ => Some(self.joined(Operator::Or, lists)),
+        }
+    }
 
     fn joined(&self, op: Operator, conditions: Vec<String>) -> String {
         format!("({})", conditions.join(&format!(" {op} ")))
     }
 
     fn comparison(&self, column: &str, op: Operator, value: &ScalarValue) -> Option<String> {
-        let column = self.columns.iter().find(|c| c.name == column)?;
-        let filter = column.filter.as_ref()?;
+        let (filter, data_type) = self.comparable(column)?;
         let ordered = matches!(
             op,
             Operator::NotEq | Operator::Lt | Operator::LtEq | Operator::Gt | Operator::GtEq
@@ -184,7 +233,7 @@ impl Filters for Table {
             return None;
         }
         let compare = |op: Operator, value: &ScalarValue| {
-            let literal = (self.literal)(value, literal(value, &column.data_type)?)?;
+            let literal = self.literal(value, data_type)?;
             Some(format!("{} {op} {literal}", filter.sql))
         };
         if filter.slack == 0 {
@@ -336,4 +385,135 @@ fn typed(batch: &RecordBatch, schema: &SchemaRef) -> Result<RecordBatch> {
         columns,
         &options,
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datafusion::prelude::{col, lit};
+
+    struct NoServer;
+
+    impl Pool for NoServer {
+        fn query<'a>(&'a self, _sql: &'a str) -> Rows<'a> {
+            Box::pin(async { Err("no server".into()) })
+        }
+    }
+
+    /// The statement for `filter` on a table with a column of each kind.
+    fn sql(limit: Limit, filter: Expr) -> String {
+        let timestamp = DataType::Timestamp(TimeUnit::Microsecond, None);
+        let columns: Vec<Column> = [
+            ("k", DataType::Int64, 0),
+            ("name", DataType::Utf8, 0),
+            ("at", timestamp.clone(), 0),
+            ("about", timestamp, 1),
+        ]
+        .into_iter()
+        .map(|(name, data_type, slack)| Column {
+            name: name.into(),
+            select: name.into(),
+            filter: Some(Comparable {
+                sql: name.into(),
+                text: data_type == DataType::Utf8,
+                slack,
+            }),
+            data_type,
+        })
+        .collect();
+        let fields = columns
+            .iter()
+            .map(|c| Field::new(&c.name, c.data_type.clone(), true));
+        let table = Table {
+            schema: Arc::new(Schema::new(fields.collect::<Vec<_>>())),
+            pool: Box::new(NoServer),
+            clean: Box::new(str::to_string),
+            literal: Box::new(|_, standard| (standard != "'odd'").then_some(standard)),
+            limit,
+            label: "t".into(),
+            from: "t".into(),
+            columns,
+        };
+        table.select(&[0], &[filter], None)
+    }
+
+    fn keys(count: i64) -> Vec<Expr> {
+        (0..count).map(lit).collect()
+    }
+
+    fn at(micros: i64) -> Expr {
+        lit(ScalarValue::TimestampMicrosecond(Some(micros), None))
+    }
+
+    #[test]
+    fn a_list_is_one_in() {
+        for (filter, expected) in [
+            (col("k").in_list(keys(3), false), "k IN (0, 1, 2)"),
+            (col("k").in_list(keys(1), false), "k IN (0)"),
+            (
+                col("name").in_list(vec![lit("a"), lit("b")], false),
+                "name IN ('a', 'b')",
+            ),
+            (
+                col("at").in_list(vec![at(0), at(1)], false),
+                "at IN (TIMESTAMP '1970-01-01 00:00:00', TIMESTAMP '1970-01-01 00:00:00.000001')",
+            ),
+        ] {
+            let sql = sql(Limit::There, filter);
+            assert_eq!(sql, format!("SELECT k FROM t WHERE {expected}"));
+        }
+    }
+
+    #[test]
+    fn a_list_of_inexact_times_is_a_range_for_each() {
+        let sql = sql(
+            Limit::There,
+            col("about").in_list(vec![at(1), at(5)], false),
+        );
+        let time = |micros: i64| format!("TIMESTAMP '1970-01-01 00:00:00.00000{micros}'");
+        let expected = format!(
+            "SELECT k FROM t WHERE ((about >= TIMESTAMP '1970-01-01 00:00:00' AND about <= {}) \
+             OR (about >= {} AND about <= {}))",
+            time(2),
+            time(4),
+            time(6)
+        );
+        assert_eq!(sql, expected);
+    }
+
+    #[test]
+    fn a_list_with_an_item_the_database_may_misread_stays_here() {
+        for item in ["it's", "odd"] {
+            let filter = col("name").in_list(vec![lit("a"), lit(item)], false);
+            assert_eq!(sql(Limit::There, filter), "SELECT k FROM t", "{item}");
+        }
+        let null = vec![lit(1i64), lit(ScalarValue::Int64(None))];
+        for filter in [
+            col("k").in_list(null, false),
+            col("k").in_list(keys(2), true),
+            col("k").in_list(vec![lit(1i64), col("k")], false),
+        ] {
+            assert_eq!(sql(Limit::There, filter), "SELECT k FROM t");
+        }
+    }
+
+    #[test]
+    fn oracle_gets_at_most_a_thousand_items_in_a_list() {
+        let list = |count| sql(Limit::Rownum, col("k").in_list(keys(count), false));
+        assert_eq!(list(1000).matches(" IN (").count(), 1);
+        let sql = list(2001);
+        let lists: Vec<&str> = sql.split(" OR ").collect();
+        assert_eq!(lists.len(), 3, "{sql}");
+        assert!(lists[0].starts_with("SELECT k FROM t WHERE (k IN (0, 1, "));
+        assert!(lists[1].starts_with("k IN (1000, ") && lists[1].ends_with(", 1999)"));
+        assert_eq!(lists[2], "k IN (2000))");
+    }
+
+    #[test]
+    fn a_filter_too_long_for_a_statement_stays_here() {
+        let long = || col("k").in_list(keys(100_000), false);
+        assert_eq!(sql(Limit::There, long()), "SELECT k FROM t");
+        let fits = sql(Limit::There, col("k").in_list(keys(30_000), false));
+        assert!(fits.ends_with(", 29999)") && fits.len() < 250_000);
+    }
 }

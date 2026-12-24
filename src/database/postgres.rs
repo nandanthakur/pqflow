@@ -39,6 +39,7 @@ mod read {
     use crate::database::table::{Column, Comparable, LibraryError, Pool};
     use crate::database::Connection;
     use datafusion::arrow::datatypes::{DataType, TimeUnit};
+    use datafusion::common::ScalarValue;
     use datafusion_table_providers::sql::db_connection_pool::postgrespool::PostgresConnectionPool;
     use datafusion_table_providers::util::secrets::to_secret_map;
     use std::collections::HashMap;
@@ -69,6 +70,15 @@ mod read {
 
         fn column(&self, name: &str, declared: &str) -> Option<Column> {
             Some(column(name.to_string(), declared))
+        }
+
+        // A plain number is an `integer`, and Postgres can't look up a `smallint` in a list of
+        // those. In quotes it has the column's type.
+        fn literal(&self, value: &ScalarValue, standard: String) -> Option<String> {
+            Some(match value {
+                ScalarValue::Int16(_) => format!("'{standard}'"),
+                _ => standard,
+            })
         }
     }
 
@@ -167,5 +177,24 @@ mod read {
             .strip_suffix(')')?
             .split_once(',')?;
         decimal(precision, scale)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_smallint_is_compared_with_smallints() {
+            let connection = "postgres://u:p@h/d";
+            let server = Postgres(Connection::parse(&super::super::URL, connection).unwrap());
+            for (value, expected) in [
+                (ScalarValue::Int16(Some(-5)), "'-5'"),
+                (ScalarValue::Int32(Some(-5)), "-5"),
+                (ScalarValue::Int64(Some(-5)), "-5"),
+            ] {
+                let literal = server.literal(&value, "-5".into());
+                assert_eq!(literal.as_deref(), Some(expected), "{value:?}");
+            }
+        }
     }
 }

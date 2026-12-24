@@ -232,7 +232,9 @@ fn sends_filters_to_duckdb() {
         "{ORDERS} CREATE VIEW guarded AS SELECT id, day, country, \
          CASE WHEN id = 1 THEN error('row 1 was read') ELSE id END AS q FROM orders;"
     );
-    for filter in ["id > 1", "day > '2026-01-05'", "country = 'FR'"] {
+    let ids: Vec<String> = (2..10_000).map(|id| id.to_string()).collect();
+    let list = format!("id IN ({})", ids.join(", "));
+    for filter in ["id > 1", "day > '2026-01-05'", "country = 'FR'", &list] {
         let sql = format!("SELECT id, q FROM shop WHERE {filter}");
         build(&script, "guarded", &sql);
     }

@@ -14,6 +14,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+/// The longest statement a filter may make, in bytes. ClickHouse takes 256 KiB unless it is
+/// set up otherwise; the other servers take more.
+pub(super) const MAX_STATEMENT: usize = 250_000;
+
 pub(crate) type LibraryError = Box<dyn std::error::Error + Send + Sync>;
 
 /// What errors call a source.
@@ -58,6 +62,14 @@ pub(super) trait Filters {
         value: &ScalarValue,
     ) -> Option<Self::Condition>;
 
+    /// `column` equals one of `values`, of which there is at least one; `None` when `comparison`
+    /// gives none for any of them. Most servers look a value up in a list, but try the
+    /// conditions of an `OR` one by one for every row.
+    fn one_of(&self, column: &str, values: &[&ScalarValue]) -> Option<Self::Condition>;
+
+    /// How long a condition is in a statement, in bytes.
+    fn length(condition: &Self::Condition) -> usize;
+
     /// Joins conditions, never none, with `AND` or `OR`.
     fn joined(&self, op: Operator, conditions: Vec<Self::Condition>) -> Self::Condition;
 
@@ -100,18 +112,35 @@ pub(super) trait Filters {
                 let Expr::Column(c) = list.expr.as_ref() else {
                     return None;
                 };
-                let any = list
+                let values = list
                     .list
                     .iter()
                     .map(|item| match item {
-                        Expr::Literal(value, _) => self.comparison(&c.name, Operator::Eq, value),
+                        Expr::Literal(value, _) => Some(value),
                         _ => None,
                     })
                     .collect::<Option<Vec<_>>>()?;
-                Some(self.joined(Operator::Or, any))
+                self.one_of(&c.name, &values)
             }
             _ => None,
         }
+    }
+
+    /// The conditions of a statement that has `room` bytes left. One that doesn't fit is left
+    /// out, which is safe because DataFusion checks the rows again.
+    fn conditions(&self, filters: &[Expr], mut room: usize) -> Vec<Self::Condition> {
+        let conditions = filters.iter().filter_map(|filter| self.condition(filter));
+        conditions
+            .filter(
+                |condition| match room.checked_sub(Self::length(condition)) {
+                    Some(left) => {
+                        room = left;
+                        true
+                    }
+                    None => false,
+                },
+            )
+            .collect()
     }
 }
 

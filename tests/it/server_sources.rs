@@ -10,6 +10,9 @@
 ))]
 
 use crate::common::TempProject;
+use datafusion::arrow::array::Date32Array;
+use datafusion::arrow::compute::kernels::cast_utils::Parser;
+use datafusion::arrow::datatypes::Date32Type;
 use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::prelude::*;
 use std::net::TcpListener;
@@ -457,6 +460,52 @@ async fn sends_filters_to_the_database() {
         assert!(!o.status.success(), "{kind}: {}", text(&o));
         assert!(text(&o).contains("source 't'"), "{kind}: {}", text(&o));
         assert!(!p.path().join("out/m.parquet").exists());
+    }
+}
+
+/// `2, 3, …`, written by `item`.
+fn list(count: usize, item: impl Fn(usize) -> String) -> String {
+    (2..2 + count).map(item).collect::<Vec<_>>().join(", ")
+}
+
+/// As above, `guarded` shows that the list ran in the database.
+#[tokio::test]
+#[ignore = "needs the servers: scripts/db-test.sh"]
+async fn sends_lists_of_thousands_of_keys_to_the_database() {
+    let ids = list(5000, |i| i.to_string());
+    let first = Date32Type::parse("2026-01-04").unwrap();
+    // Oracle writes a date in 57 bytes, and a filter of 250,000 is not sent.
+    let days = list(3000, |i| {
+        let day = Date32Array::from(vec![first + i as i32]);
+        format!("'{}'", array_value_to_string(&day, 0).unwrap())
+    });
+    let texts = list(5000, |i| format!("'{i}'"));
+    for (kind, connection) in servers() {
+        for (filter, expected) in [
+            (format!("id IN ({ids})"), vec!["2", "3", "4"]),
+            (format!("day IN ({days})"), vec!["2"]),
+            (format!("country IN ('FR', {texts})"), vec!["4"]),
+        ] {
+            let sql = format!("SELECT id, q FROM t WHERE {filter}");
+            let (p, _) = build(kind, &connection, "guarded", &sql).await;
+            let got = rows(&p, "SELECT id FROM m ORDER BY id").await;
+            assert_eq!(got, expected, "{kind}: {}", &filter[..20]);
+        }
+    }
+}
+
+/// About the longest list that is sent, and one that is longer than ClickHouse takes.
+#[tokio::test]
+#[ignore = "needs the servers: scripts/db-test.sh"]
+async fn lists_of_any_length_return_the_right_rows() {
+    for (kind, connection) in servers() {
+        for (table, count) in [("guarded", 3800), ("orders", 4500)] {
+            let texts = list(count, |i| format!("'{i:060}'"));
+            let sql = format!("SELECT id FROM t WHERE country IN ('FR', {texts})");
+            let (p, _) = build(kind, &connection, table, &sql).await;
+            let got = rows(&p, "SELECT id FROM m").await;
+            assert_eq!(got, ["4"], "{kind}: {count}");
+        }
     }
 }
 
