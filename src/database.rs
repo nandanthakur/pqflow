@@ -1,5 +1,12 @@
-//! Database sources: one table each, only ever read. Each kind needs the Cargo
+//! Database sources: one table each, only ever read. Each type needs the Cargo
 //! feature of its name; a build without it still loads the project.
+//!
+//! A database type is one file. Its `TYPE` says what the config needs in every build, and
+//! how to open a table in a build with the feature. A new type is that file, its `mod`
+//! line, its line in `TYPES` and its feature in `Cargo.toml`; a server that takes SQL
+//! implements `server::Server`, and its feature turns on `database-server`.
+//!
+//! `config` reads this module, so nothing here imports `config`.
 //!
 //! A table on a server has no path, so it is in none of the lists of source
 //! locations. Changes in a database can't be seen from outside, so a model that reads
@@ -9,29 +16,120 @@
 //! `sqlite`, and `tests/it/server_sources.rs` needs the servers `scripts/db-test.sh`
 //! uses.
 
-#[cfg(feature = "postgres")]
-mod publish;
-#[cfg(any(feature = "postgres", feature = "mysql"))]
-mod server;
-#[cfg(feature = "sqlite")]
+mod connection;
+mod mysql;
+pub(crate) mod postgres;
+#[cfg(feature = "database-server")]
+pub(crate) mod server;
 mod sqlite;
 
-pub use crate::config::Connection;
-#[cfg(feature = "postgres")]
-pub(crate) use publish::publish;
+pub(crate) use connection::has_written_password;
+pub use connection::Connection;
 
-use crate::config::Database;
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
-use crate::config::{DatabaseAt, DatabaseKind};
+use connection::ServerUrl;
+use datafusion::catalog::TableProvider;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::prelude::SessionContext;
+use std::fmt;
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
+use std::sync::Arc;
 
-/// What a publish wrote.
-pub(crate) struct Written {
-    pub rows: u64,
-    /// The whole table was replaced, not only the changed rows updated.
-    pub replaced: bool,
+/// Every type, in the order messages list them.
+pub(crate) static TYPES: [&DatabaseType; 3] = [&postgres::TYPE, &mysql::TYPE, &sqlite::TYPE];
+
+pub struct DatabaseType {
+    /// The `type` value, which is also the Cargo feature.
+    pub name: &'static str,
+    pub title: &'static str,
+    form: Form,
+}
+
+/// Where a type's databases are, and how one of their tables is opened. `open` is
+/// `None` in a build without the feature.
+enum Form {
+    /// A local file.
+    File { open: Option<OpenFile> },
+    Server {
+        url: ServerUrl,
+        open: Option<OpenServer>,
+    },
+}
+
+/// Takes the source's name, the table, and the file's path as resolved and as written.
+type OpenFile = for<'a> fn(&'a str, &'a str, &'a str, &'a str) -> Opening<'a>;
+
+/// Takes the source's name, the table and the connection.
+type OpenServer = for<'a> fn(&'a str, &'a str, &'a Connection) -> Opening<'a>;
+
+type Opening<'a> = Pin<Box<dyn Future<Output = Result<Arc<dyn TableProvider>>> + Send + 'a>>;
+
+impl DatabaseType {
+    pub fn find(name: &str) -> Option<&'static Self> {
+        TYPES.into_iter().find(|t| t.name == name)
+    }
+
+    /// The schemes of its URLs; none for a file.
+    pub(crate) fn schemes(&self) -> &'static [&'static str] {
+        match &self.form {
+            Form::File { .. } => &[],
+            Form::Server { url, .. } => url.schemes,
+        }
+    }
+
+    /// Reads a `connection`. The error never quotes it.
+    pub fn locate(&self, connection: &str) -> std::result::Result<DatabaseAt, String> {
+        match &self.form {
+            Form::File { .. } if connection.contains("://") => {
+                Err("connection must be a local file path, not a URL".into())
+            }
+            Form::File { .. } => Ok(DatabaseAt::File(connection.to_string())),
+            Form::Server { url, .. } => Connection::parse(url, connection).map(DatabaseAt::Server),
+        }
+    }
+}
+
+impl fmt::Debug for DatabaseType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.title)
+    }
+}
+
+impl PartialEq for DatabaseType {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Eq for DatabaseType {}
+
+/// One table of a database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Database {
+    pub kind: &'static DatabaseType,
+    /// An identifier, optionally prefixed with `schema.`.
+    pub table: String,
+    /// As `kind` located it.
+    pub at: DatabaseAt,
+}
+
+/// Where a database is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DatabaseAt {
+    /// A local file, as written.
+    File(String),
+    Server(Connection),
+}
+
+impl Database {
+    /// The database's file; a server has none.
+    pub fn path(&self) -> Option<&str> {
+        match &self.at {
+            DatabaseAt::File(path) => Some(path),
+            DatabaseAt::Server(_) => None,
+        }
+    }
 }
 
 /// Registers the table of a database source under `name`.
@@ -41,41 +139,48 @@ pub(crate) async fn register(
     name: &str,
     database: &Database,
 ) -> Result<()> {
-    match (&database.kind, &database.at) {
-        #[cfg(feature = "sqlite")]
-        (DatabaseKind::Sqlite, DatabaseAt::File(written)) => {
+    let Database { kind, table, at } = database;
+    let unsupported = || {
+        DataFusionError::Plan(format!(
+            "source '{name}' is a {} source, but this build has no {} support; \
+             rebuild with `cargo build --features {}`",
+            kind.name, kind.title, kind.name
+        ))
+    };
+    let provider = match (&kind.form, at) {
+        (Form::File { open }, DatabaseAt::File(written)) => {
+            let open = open.ok_or_else(unsupported)?;
             let path = project.join(written);
-            sqlite::register(ctx, name, database, &path.to_string_lossy(), written).await
+            open(name, table, &path.to_string_lossy(), written).await?
         }
-        #[cfg(feature = "postgres")]
-        (DatabaseKind::Postgres, DatabaseAt::Server(connection)) => {
-            server::register(ctx, name, database, connection).await
+        (Form::Server { open, .. }, DatabaseAt::Server(connection)) => {
+            let open = open.ok_or_else(unsupported)?;
+            open(name, table, connection).await?
         }
-        #[cfg(feature = "mysql")]
-        (DatabaseKind::Mysql, DatabaseAt::Server(connection)) => {
-            server::register(ctx, name, database, connection).await
+        (Form::File { .. }, DatabaseAt::Server(_)) | (Form::Server { .. }, DatabaseAt::File(_)) => {
+            unreachable!("source '{name}' was located by its own type")
         }
-        #[allow(unreachable_patterns)]
-        (kind, _) => {
-            // Unused in a build with none, or only some, of the features.
-            let _ = (ctx, project);
-            Err(DataFusionError::Plan(format!(
-                "source '{name}' is a {kind} source, but this build has no {} support; \
-                 rebuild with `cargo build --features {kind}`",
-                kind.title(),
-                kind = kind.name()
-            )))
-        }
-    }
+    };
+    ctx.register_table(name, provider)?;
+    Ok(())
 }
 
-/// Without the feature `publish::check_supported` stops the run before this.
-#[cfg(not(feature = "postgres"))]
-pub(crate) async fn publish(
-    _model: &crate::dag::Model,
-    _publish: &crate::config::Publish,
-    _all: datafusion::prelude::DataFrame,
-    _changed: Option<datafusion::prelude::DataFrame>,
-) -> anyhow::Result<Written> {
-    anyhow::bail!("this build has no Postgres support")
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_type_has_a_feature_and_shares_no_name_or_scheme() {
+        let manifest: toml::Table = include_str!("../Cargo.toml").parse().unwrap();
+        for (i, kind) in TYPES.iter().enumerate() {
+            assert!(manifest["features"].get(kind.name).is_some(), "{kind:?}");
+            for other in &TYPES[..i] {
+                assert_ne!(kind.name, other.name);
+                assert!(
+                    !kind.schemes().iter().any(|s| other.schemes().contains(s)),
+                    "{kind:?} and {other:?}"
+                );
+            }
+        }
+    }
 }

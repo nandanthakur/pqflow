@@ -2,8 +2,8 @@
 //!
 //! A bad one is kept as its error, because only `settings` knows the model's name.
 
-use super::connection::Connection;
-use super::{is_table_name, DatabaseKind};
+use super::is_table_name;
+use crate::database::{postgres, Connection};
 
 /// The longest name Postgres keeps; it silently cuts a longer one.
 pub(crate) const MAX_NAME: usize = 63;
@@ -32,7 +32,7 @@ impl Publish {
             Some(_) => Err(format!("{key} must be a string")),
             None => Err(format!("needs a {key}; it {SHAPE}")),
         };
-        if text("type")? != DatabaseKind::Postgres.name() {
+        if text("type")? != postgres::TYPE.name {
             return Err("type must be \"postgres\"".into());
         }
         let name = text("table")?;
@@ -45,7 +45,7 @@ impl Publish {
         }
         Ok(Self {
             table: name.to_string(),
-            connection: Connection::parse(DatabaseKind::Postgres, text("connection")?)?,
+            connection: Connection::parse(&postgres::URL, text("connection")?)?,
         })
     }
 

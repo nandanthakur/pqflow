@@ -34,8 +34,10 @@ substrait = ["dep:datafusion-substrait"]
 cluster = ["dep:ballista", "tokio/net"]
 google-sheets = ["dep:yup-oauth2", "dep:reqwest"]
 sqlite = ["dep:datafusion-table-providers", "datafusion-table-providers/sqlite"]
-postgres = ["dep:datafusion-table-providers", "datafusion-table-providers/postgres"]
-mysql = ["dep:datafusion-table-providers", "datafusion-table-providers/mysql"]
+postgres = ["database-server", "datafusion-table-providers/postgres"]
+mysql = ["database-server", "datafusion-table-providers/mysql"]
+# What the servers share (src/database/server.rs); on its own it adds no source type.
+database-server = ["dep:datafusion-table-providers"]
 
 [profile.dev]
 # DataFusion is heavy; keep debug builds fast-ish

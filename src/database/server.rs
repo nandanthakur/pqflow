@@ -1,15 +1,10 @@
-//! Postgres and MySQL tables. `datafusion-table-providers` connects and streams
+//! What the servers that take SQL share: the `SELECT`, the filters that are safe to push
+//! down and the strict casts. `datafusion-table-providers` connects and streams
 //! rows; the `SELECT` is pqflow's own, because the library's reads a Postgres
 //! timestamp outside the nanosecond range (`9999-12-31`) as 1970, refuses whole
 //! tables over one column type and compares pushed-down text by the database's rules.
 
-#[cfg(feature = "mysql")]
-mod mysql;
-#[cfg(feature = "postgres")]
-pub(super) mod postgres;
-
-use super::Connection;
-use crate::config::{Database, DatabaseKind};
+use super::{Connection, DatabaseType};
 use datafusion::arrow::array::{RecordBatch, RecordBatchOptions};
 use datafusion::arrow::compute::{cast_with_options, CastOptions};
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
@@ -23,55 +18,86 @@ use datafusion::logical_expr::{BinaryExpr, Operator, TableProviderFilterPushDown
 use datafusion::physical_plan::stream::RecordBatchReceiverStream;
 use datafusion::physical_plan::streaming::{PartitionStream, StreamingTableExec};
 use datafusion::physical_plan::ExecutionPlan;
-use datafusion::prelude::{Expr, SessionContext};
+use datafusion::prelude::Expr;
+use datafusion_table_providers::sql::db_connection_pool::DbConnectionPool;
 use std::future::{poll_fn, Future};
 use std::pin::Pin;
 use std::sync::Arc;
 
-pub(super) type LibraryError = Box<dyn std::error::Error + Send + Sync>;
+pub(crate) type LibraryError = Box<dyn std::error::Error + Send + Sync>;
+
+/// What each server does its own way. The names it is given were checked to be
+/// identifiers.
+pub(super) trait Server: Sync {
+    fn connect(
+        &self,
+        connection: &Connection,
+    ) -> impl Future<Output = std::result::Result<Box<dyn Pool>, LibraryError>> + Send;
+
+    /// The table's quoted name.
+    fn quoted(&self, schema: Option<&str>, table: &str) -> String;
+
+    /// A query for the name and the declared type of every column, in order.
+    fn columns_sql(&self, schema: Option<&str>, table: &str) -> String;
+
+    /// `None` for a type that can't be read.
+    fn column(&self, name: &str, declared: &str) -> Option<Column>;
+}
+
+type Rows<'a> = Pin<
+    Box<
+        dyn Future<Output = std::result::Result<SendableRecordBatchStream, LibraryError>>
+            + Send
+            + 'a,
+    >,
+>;
+
+/// Connections to one server.
+pub(super) trait Pool: Send + Sync {
+    fn query<'a>(&'a self, sql: &'a str) -> Rows<'a>;
+}
+
+struct LibraryPool<T, P>(Box<dyn DbConnectionPool<T, P> + Send + Sync>);
+
+pub(super) fn pool<T: 'static, P: 'static>(
+    pool: impl DbConnectionPool<T, P> + Send + Sync + 'static,
+) -> Box<dyn Pool> {
+    Box::new(LibraryPool(Box::new(pool)))
+}
+
+impl<T: 'static, P: 'static> Pool for LibraryPool<T, P> {
+    fn query<'a>(&'a self, sql: &'a str) -> Rows<'a> {
+        Box::pin(async move {
+            let connection = self.0.connect().await?;
+            let connection = connection
+                .as_async()
+                .ok_or("the connection can't run queries")?;
+            connection.query_arrow(sql, &[], None).await
+        })
+    }
+}
 
 /// How a column is read.
-struct Column {
-    name: String,
+pub(super) struct Column {
+    pub(super) name: String,
     /// The type pqflow gives the column.
-    data_type: DataType,
+    pub(super) data_type: DataType,
     /// The SQL that selects it, in a form the library decodes without loss.
-    select: String,
+    pub(super) select: String,
     /// What a filter compares, when the database compares it as DataFusion does.
-    filter: Option<Comparable>,
+    pub(super) filter: Option<Comparable>,
 }
 
-struct Comparable {
-    sql: String,
+pub(super) struct Comparable {
+    pub(super) sql: String,
     /// Text: only `=` and `IN` are pushed, since a collation orders text and may
     /// call different texts equal. Extra rows are filtered out again here.
-    text: bool,
-}
-
-enum Pool {
-    #[cfg(feature = "postgres")]
-    Postgres(postgres::Pool),
-    #[cfg(feature = "mysql")]
-    Mysql(mysql::Pool),
-}
-
-impl Pool {
-    async fn query(
-        &self,
-        sql: &str,
-    ) -> std::result::Result<SendableRecordBatchStream, LibraryError> {
-        match self {
-            #[cfg(feature = "postgres")]
-            Self::Postgres(pool) => postgres::query(pool, sql).await,
-            #[cfg(feature = "mysql")]
-            Self::Mysql(pool) => mysql::query(pool, sql).await,
-        }
-    }
+    pub(super) text: bool,
 }
 
 /// One table of a server, registered as a source.
 struct Table {
-    pool: Pool,
+    pool: Box<dyn Pool>,
     connection: Connection,
     /// `source 'orders' (postgres table 'public.orders')`, for errors.
     label: String,
@@ -87,86 +113,56 @@ impl std::fmt::Debug for Table {
     }
 }
 
-pub(super) async fn register(
-    ctx: &SessionContext,
+/// Opens the table for the source `name`.
+pub(super) async fn open(
+    server: impl Server,
+    kind: &DatabaseType,
     name: &str,
-    database: &Database,
+    table: &str,
     connection: &Connection,
-) -> Result<()> {
-    let label = format!(
-        "source '{name}' ({} table '{}')",
-        database.kind.name(),
-        database.table
-    );
+) -> Result<Arc<dyn TableProvider>> {
+    let label = format!("source '{name}' ({} table '{table}')", kind.name);
     let fail = |e: LibraryError| failure(&label, connection, &e.to_string());
-    let (schema, table) = match database.table.split_once('.') {
+    let (schema, table) = match table.split_once('.') {
         Some((schema, table)) => (Some(schema), table),
-        None => (None, database.table.as_str()),
+        None => (None, table),
     };
-    let (pool, from, columns) = match database.kind {
-        #[cfg(feature = "postgres")]
-        DatabaseKind::Postgres => {
-            let schema = schema.unwrap_or("public");
-            let pool = Pool::Postgres(postgres::connect(connection).await.map_err(fail)?);
-            let listed = names_and_types(&pool, &postgres::columns_sql(schema, table)).await;
-            let columns = listed
-                .map_err(fail)?
-                .into_iter()
-                .map(|(column, declared)| Ok(postgres::column(column, &declared)))
-                .collect::<Result<Vec<_>>>()?;
-            (pool, format!("\"{schema}\".\"{table}\""), columns)
-        }
-        #[cfg(feature = "mysql")]
-        DatabaseKind::Mysql => {
-            let pool = Pool::Mysql(mysql::connect(connection).await.map_err(fail)?);
-            let listed = names_and_types(&pool, &mysql::columns_sql(schema, table)).await;
-            let columns = listed
-                .map_err(fail)?
-                .into_iter()
-                .map(|(column, declared)| {
-                    mysql::column(&column, &declared).ok_or_else(|| {
-                        fail(
-                            format!(
-                                "column '{column}' has the type {declared}, which can't be read"
-                            )
-                            .into(),
-                        )
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let from = match schema {
-                Some(schema) => format!("`{schema}`.`{table}`"),
-                None => format!("`{table}`"),
-            };
-            (pool, from, columns)
-        }
-        _ => return Err(fail("not a database server".into())),
-    };
+    let pool = server.connect(connection).await.map_err(fail)?;
+    let listed = names_and_types(pool.as_ref(), &server.columns_sql(schema, table)).await;
+    let columns = listed
+        .map_err(fail)?
+        .into_iter()
+        .map(|(column, declared)| {
+            server.column(&column, &declared).ok_or_else(|| {
+                fail(
+                    format!("column '{column}' has the type {declared}, which can't be read")
+                        .into(),
+                )
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
     if columns.is_empty() {
         return Err(fail("table not found, or this user may not see it".into()));
     }
+    let from = server.quoted(schema, table);
     let schema = Arc::new(Schema::new(
         columns
             .iter()
             .map(|c| Field::new(&c.name, c.data_type.clone(), true))
             .collect::<Vec<_>>(),
     ));
-    ctx.register_table(
-        name,
-        Arc::new(ServerTable(Arc::new(Table {
-            pool,
-            connection: connection.clone(),
-            label,
-            from,
-            columns,
-            schema,
-        }))),
-    )?;
-    Ok(())
+    Ok(Arc::new(ServerTable(Arc::new(Table {
+        pool,
+        connection: connection.clone(),
+        label,
+        from,
+        columns,
+        schema,
+    }))))
 }
 
 /// The Arrow type of `decimal(precision, scale)`; `None` for one Arrow can't hold.
-fn decimal(precision: &str, scale: &str) -> Option<DataType> {
+pub(super) fn decimal(precision: &str, scale: &str) -> Option<DataType> {
     let (precision, scale) = (
         precision.trim().parse().ok()?,
         scale.trim().parse::<i8>().ok()?,
@@ -186,7 +182,7 @@ fn failure(label: &str, connection: &Connection, error: &str) -> DataFusionError
 }
 
 /// The error without the login, and with advice when it is about certificates.
-pub(super) fn explain(connection: &Connection, error: &str) -> String {
+pub(crate) fn explain(connection: &Connection, error: &str) -> String {
     let mut text = connection.clean(error);
     if ["TLS", "certificate", "SSL"]
         .iter()
@@ -202,7 +198,7 @@ pub(super) fn explain(connection: &Connection, error: &str) -> String {
 
 /// The rows of a query with two text columns.
 async fn names_and_types(
-    pool: &Pool,
+    pool: &dyn Pool,
     sql: &str,
 ) -> std::result::Result<Vec<(String, String)>, LibraryError> {
     let stream = pool.query(sql).await?;
@@ -314,7 +310,7 @@ impl Table {
     }
 }
 
-/// A literal both databases read as DataFusion does, if it is of the column's kind.
+/// A literal every server reads as DataFusion does, if it is of the column's kind.
 fn literal(value: &ScalarValue, column: &DataType) -> Option<String> {
     if value.is_null() {
         return None;
@@ -325,7 +321,7 @@ fn literal(value: &ScalarValue, column: &DataType) -> Option<String> {
         (DataType::Boolean, DataType::Boolean) => text(),
         (DataType::Date32, DataType::Date32) => plain_date(text()?).map(|d| format!("DATE '{d}'")),
         (DataType::Timestamp(unit, None), DataType::Timestamp(_, None)) => {
-            // Neither database has nanoseconds.
+            // Postgres and MySQL have no nanoseconds.
             if unit == TimeUnit::Nanosecond {
                 return None;
             }

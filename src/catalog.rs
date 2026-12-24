@@ -8,12 +8,11 @@
 
 use crate::checks::cases;
 use crate::config::{
-    Check, ClusterRule, Config, Database, DatabaseKind, FileSource, Metric, Severity, SheetSource,
-    Source,
+    Check, ClusterRule, Config, FileSource, Metric, Severity, SheetSource, Source,
 };
 use crate::dag::{Dag, Model};
 use crate::data_tests;
-use crate::database;
+use crate::database::{self, postgres, Database};
 use crate::lineage::{self, Boundaries, ColumnRef, Lineage};
 use crate::location::{register_object_stores, Location};
 use crate::output_paths::output_root;
@@ -378,7 +377,7 @@ async fn database_entry(
 ) -> SourceEntry {
     let origin = Origin::Database {
         format: None,
-        kind: database.kind.name(),
+        kind: database.kind.name,
         table: database.table.clone(),
     };
     let registered = async {
@@ -595,7 +594,7 @@ fn settings_entry(model: &Model) -> Settings {
         unique_key: (!model.unique_key.is_empty()).then(|| model.unique_key.clone()),
         cluster: model.cluster.map(ClusterRule::name),
         publish: model.publish.as_ref().map(|p| PublishEntry {
-            kind: DatabaseKind::Postgres.name(),
+            kind: postgres::TYPE.name,
             table: p.table.clone(),
         }),
     }
