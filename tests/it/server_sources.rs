@@ -5,7 +5,8 @@
     feature = "postgres",
     feature = "mysql",
     feature = "clickhouse",
-    feature = "mssql"
+    feature = "mssql",
+    feature = "oracle"
 ))]
 
 use crate::common::TempProject;
@@ -26,6 +27,8 @@ const KINDS: &[&str] = &[
     "clickhouse",
     #[cfg(feature = "mssql")]
     "mssql",
+    #[cfg(feature = "oracle")]
+    "oracle",
 ];
 
 fn connection(kind: &str) -> String {
@@ -176,7 +179,8 @@ async fn builds_a_model_with_every_common_type() {
         let (p, _) = build(kind, &connection, "orders", "SELECT * FROM t").await;
         let got = rows(
             &p,
-            "SELECT id, amount, placed, day, country FROM m ORDER BY id",
+            // Oracle's DATE has a time.
+            "SELECT id, amount, placed, CAST(day AS DATE), country FROM m ORDER BY id",
         )
         .await;
         assert_eq!(
@@ -344,6 +348,78 @@ async fn mssql_filters_use_the_digits_that_are_read() {
     assert_eq!(rows(&p, "SELECT nvc FROM m").await, ["資料"]);
 }
 
+/// The lowest and the highest values, and NULLs.
+#[cfg(feature = "oracle")]
+#[tokio::test]
+#[ignore = "needs the servers: scripts/db-test.sh"]
+async fn reads_every_oracle_type() {
+    let connection = connection("oracle");
+    let (p, _) = build("oracle", &connection, "kinds", "SELECT * FROM t").await;
+    let sql = "SELECT * EXCEPT (lng), length(lng) FROM m ORDER BY n";
+    assert_eq!(
+        rows(&p, sql).await,
+        [
+            "1|-99999999999999999999999999999999999999|-999999999999999999|\
+             -9999999999999999999|-999999999999999999.99999999999999999999|-9999999.99|\
+             -99999999999999999999999999999999999.999|-99900|-0.00099|\
+             -999999999999999999999999999999999999990000000000|-0.1|-1.5|-3.4028235e38|\
+             -1.7976931348623157e308|false|0001-01-01T00:00:00|0001-01-01T00:00:00|\
+             0001-01-01T00:00:00.000001|1677-09-21T00:12:43.145224193|0001-01-01T22:00:00Z|\
+             1899-12-31T15:00:00Z|-9999-11|-999 23:59:59.999999|ab|é|café|資料|длинный|\
+             <a>1</a>|{\"a\":1}|00ff|01|7|8|9|2.00000000000000000000|40000",
+            "2|99999999999999999999999999999999999999|999999999999999999|\
+             9999999999999999999|999999999999999999.99999999999999999999|9999999.99|\
+             99999999999999999999999999999999999.999|99900|0.00099|\
+             999999999999999999999999999999999999990000000000|1e125|1.5|inf|NaN|true|\
+             9999-12-31T23:59:59|9999-12-31T23:59:59|9999-12-31T23:59:59.999999|\
+             2262-04-11T23:47:16.854775807|2026-07-05T08:00:00.123Z|\
+             2026-01-05T01:00:00.123456Z|+9999-11|+999 23:59:59.999999|abcd|abcd||||\
+             |[1,2]|0100|||||4.00000000000000000000|",
+            &format!("3{}6.00000000000000000000|", "|".repeat(35)),
+        ]
+    );
+    let sql = "SELECT DISTINCT arrow_typeof(big), arrow_typeof(bigger), arrow_typeof(bare), \
+               arrow_typeof(tiny), arrow_typeof(huge), arrow_typeof(day), arrow_typeof(ts9), \
+               arrow_typeof(key) FROM m";
+    assert_eq!(
+        rows(&p, sql).await,
+        [
+            "Int64|Decimal128(19, 0)|Decimal128(38, 20)|Decimal128(5, 5)|Decimal256(48, 0)|\
+          Timestamp(µs)|Timestamp(ns)|Int64"
+        ]
+    );
+    let sql = "SELECT \"odd name\", \"Key\", key FROM m WHERE n = 1";
+    assert_eq!(rows(&p, sql).await, ["7|8|9"]);
+}
+
+#[cfg(feature = "oracle")]
+#[tokio::test]
+#[ignore = "needs the servers: scripts/db-test.sh"]
+async fn reads_oracle_tables_of_any_name_and_size() {
+    let connection = connection("oracle");
+    let count = "SELECT count(*) AS n, count(DISTINCT id) AS ids FROM t";
+    for (table, expected) in [
+        ("many", "20000|20000"),
+        ("MANY", "20000|20000"),
+        ("Pqflow_Reader.Many", "20000|20000"),
+        ("articles", "2|2"),
+    ] {
+        let (p, _) = build("oracle", &connection, table, count).await;
+        assert_eq!(rows(&p, "SELECT * FROM m").await, [expected], "{table}");
+    }
+    let (p, _) = build("oracle", &connection, "many", "SELECT * FROM t LIMIT 9000").await;
+    let sql = "SELECT count(*), count(DISTINCT note), count(other) FROM m";
+    assert_eq!(rows(&p, sql).await, ["9000|9000|0"]);
+    let (p, _) = build("oracle", &connection, "old_text", "SELECT * FROM t").await;
+    assert_eq!(rows(&p, "SELECT * FROM m").await, ["1|kept in a LONG"]);
+    // More decimals than the 20 that are read are rounded.
+    let (p, _) = build("oracle", &connection, "digits", "SELECT * FROM t").await;
+    assert_eq!(
+        rows(&p, "SELECT * FROM m ORDER BY id").await,
+        ["1|0.33333333333333333333", "2|0.66666666666666666667"]
+    );
+}
+
 /// The library's own reader loses all but one of the batches in each piece of the answer.
 #[cfg(feature = "clickhouse")]
 #[tokio::test]
@@ -389,7 +465,14 @@ async fn sends_filters_to_the_database() {
 #[ignore = "needs the servers: scripts/db-test.sh"]
 async fn filters_return_the_rows_datafusion_would() {
     for (kind, connection) in servers() {
-        let last_day = format!("day = '{}-12-31'", last_year(kind));
+        // Oracle's DATE is a timestamp, which can't be compared with a text after 2262.
+        let day = if kind == "oracle" {
+            "CAST(day AS DATE)"
+        } else {
+            "day"
+        };
+        let last_day = format!("{day} = '{}-12-31'", last_year(kind));
+        let before_last = format!("{day} < '9999-12-31'");
         for (filter, expected) in [
             ("country = 'de'", vec!["2"]),
             ("country <> 'de'", vec!["1", "4"]),
@@ -401,7 +484,7 @@ async fn filters_return_the_rows_datafusion_would() {
             ("country = 'it''s'", vec![]),
             ("amount > 5", vec!["3", "4"]),
             (last_day.as_str(), vec!["4"]),
-            ("day < '9999-12-31'", before_9999(kind)),
+            (before_last.as_str(), before_9999(kind)),
             ("placed > '1700-01-01T00:00:00'", vec!["1", "2", "4"]),
             ("placed = '2026-01-05T10:00:00.123456'", vec!["1"]),
         ] {
@@ -520,6 +603,30 @@ fn missing_tables_and_unreadable_columns_are_named() {
             "anything",
             "SELECT id FROM t",
             ["column 'v'", "sql_variant"],
+        ),
+        (
+            "oracle",
+            "places",
+            "SELECT id FROM t",
+            ["column 'SPOT'", "BFILE"],
+        ),
+        (
+            "oracle",
+            "vectors",
+            "SELECT id FROM t",
+            ["column 'V'", "VECTOR"],
+        ),
+        (
+            "oracle",
+            "wide_numbers",
+            "SELECT amount FROM t",
+            ["column 'amount'", "1234567890123456789"],
+        ),
+        (
+            "oracle",
+            "far",
+            "SELECT seen FROM t",
+            ["column 'SEEN'", "2300"],
         ),
         (
             "clickhouse",

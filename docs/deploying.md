@@ -117,3 +117,23 @@ docker run --rm --entrypoint odbcinst pqflow -q -d   # the names a connection st
 
 For a driver its vendor packages, build that image with `PACKAGES=unixodbc` and add the driver in
 one of your own (`FROM pqflow`, `USER root`, the vendor's steps, `USER pqflow`).
+
+## An image with Oracle Instant Client
+[Oracle sources](sources.md#oracle) need Oracle's client libraries, which are large and have
+a licence of their own, so the released image doesn't have them. Build pqflow with the feature, then add them:
+
+```bash
+docker build --build-arg FEATURES=postgres,oracle --build-arg PACKAGES="libaio1 unzip curl" -t pqflow .
+```
+
+```dockerfile
+FROM pqflow
+USER root
+# On arm64: instantclient-basiclite-linux-arm64.zip.
+RUN curl -fsSLo /tmp/client.zip https://download.oracle.com/otn_software/linux/instantclient/instantclient-basiclite-linuxx64.zip \
+    && unzip -q /tmp/client.zip -d /opt/oracle \
+    && rm /tmp/client.zip \
+    && ls -d /opt/oracle/instantclient_* > /etc/ld.so.conf.d/oracle.conf \
+    && ldconfig
+USER pqflow
+```
