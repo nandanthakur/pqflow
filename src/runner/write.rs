@@ -1,16 +1,15 @@
 //! Writing one model: picks the append, merge, partition or whole rewrite, stages
 //! the rows, then puts them in place.
 
-use crate::cluster::Job;
-use crate::dag::Model;
 use crate::location::Location;
 use crate::output_paths::staging_output;
 use crate::outputs::{has_data, max_value};
 use crate::parquet_write::write_staged;
 use crate::remote_output::{self, Commits, Stop, Write};
+use crate::runner::build::Build;
 use crate::runner::merge::merged_rows;
 use crate::runner::partitions::{
-    check_no_null_days, day_text, existing_days, refresh_partitions, rewrite_window, RefreshRun,
+    check_no_null_days, day_text, existing_days, refresh_partitions, rewrite_window,
 };
 use crate::settings::Materialization;
 use crate::snapshot;
@@ -73,15 +72,15 @@ pub(super) struct ReplaceRun {
     pub(super) stop: Option<Stop>,
 }
 
-pub(super) async fn write_model(
-    ctx: &SessionContext,
-    model: &Model,
-    out: &Location,
-    full_refresh: bool,
-    refresh: &RefreshRun,
-    replace: &ReplaceRun,
-    job: Option<&Job>,
-) -> Result<Written> {
+pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<Written> {
+    let Build {
+        model,
+        out,
+        refresh,
+        replace,
+        job,
+    } = build;
+    let full_refresh = refresh.full_refresh || refresh.restart;
     let plans = &refresh.plans;
     let (name, root) = (&model.name, &replace.root);
     let staging = staging_output(root, name);

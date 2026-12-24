@@ -6,7 +6,6 @@ use crate::dag::Model;
 use crate::location::Location;
 use crate::output_paths::staging_output;
 use crate::outputs::{count_rows, register_model, register_view, total_rows};
-use crate::parquet_write::Blocks;
 use crate::remote_output::{listed_objects, Commits};
 use crate::report::ModelStats;
 use crate::results::ModelResult;
@@ -17,7 +16,7 @@ use crate::session::{model_context, name_limit};
 use anyhow::{bail, Result};
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
 use datafusion::prelude::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 use tokio::task::JoinSet;
 
@@ -49,62 +48,65 @@ pub(super) async fn build_view(
     })
 }
 
+/// One model to build, and how.
+pub(super) struct Build {
+    pub(super) model: Model,
+    pub(super) out: Location,
+    pub(super) refresh: RefreshRun,
+    pub(super) replace: ReplaceRun,
+    /// Set when the model's query runs on the cluster.
+    pub(super) job: Option<Job>,
+}
+
+/// One model that was built.
+pub(super) struct Built {
+    pub(super) stats: ModelStats,
+    /// When each partition of a `refresh` model was last refreshed.
+    pub(super) refreshed: BTreeMap<String, i64>,
+    /// A `refresh` run that rewrote no partition of an existing output.
+    pub(super) unchanged: bool,
+}
+
 /// Build one stage's models, at most `options.max_jobs()` at a time, and
 /// register each output as it finishes. After a failure the models already
 /// running finish, nothing new starts, and the first error is returned along
-/// with the stats of the models that did build and the refresh times of the
-/// `refresh` models among them.
+/// with the models that did build.
 pub(super) async fn build_stage(
     ctx: &SessionContext,
     commits: &Commits,
-    models: Vec<(Model, Location, RefreshRun, ReplaceRun, Option<Job>)>,
+    models: Vec<Build>,
     options: &RunOptions<'_>,
     name_width: usize,
     run_limit: Option<&MemoryLimit>,
     records: &mut [ModelResult],
-) -> (
-    Vec<ModelStats>,
-    BTreeMap<String, BTreeMap<String, i64>>,
-    BTreeSet<String>,
-    Option<anyhow::Error>,
-) {
+) -> (Vec<Built>, Option<anyhow::Error>) {
     // The most models that can use the run-wide pool at once.
-    let sharing = models.iter().filter(|(m, ..)| m.memory_limit.is_none());
+    let sharing = models.iter().filter(|b| b.model.memory_limit.is_none());
     let sharing = sharing.count().min(options.max_jobs());
     let mut pending = models.into_iter();
     let mut running = JoinSet::new();
     // Each task's model and spawn time, to name a model whose task panicked.
     let mut spawned = HashMap::new();
-    let mut stats = Vec::new();
-    let mut refreshed = BTreeMap::new();
-    let mut unchanged = BTreeSet::new();
+    let mut done = Vec::new();
     let mut failure: Option<anyhow::Error> = None;
     loop {
         while failure.is_none() && running.len() < options.max_jobs() {
-            let Some((model, out, refresh, replace, job)) = pending.next() else {
+            let Some(build) = pending.next() else {
                 break;
             };
             let ctx = ctx.clone();
-            let full_refresh = options.full_refresh || refresh.restart;
             let run_limit = run_limit.cloned();
-            let name = model.name.clone();
+            let name = build.model.name.clone();
             let handle = running.spawn(async move {
-                let built = match model_context(&ctx, &model, run_limit.as_ref(), sharing) {
-                    Ok(model_ctx) => {
-                        build_model(
-                            &model_ctx,
-                            model.clone(),
-                            out,
-                            full_refresh,
-                            &refresh,
-                            &replace,
-                            job.as_ref(),
-                        )
-                        .await
-                    }
+                let run_limit = run_limit.as_ref();
+                let built = match model_context(&ctx, &build.model, run_limit, sharing) {
+                    Ok(model_ctx) => build_model(&model_ctx, &build).await,
                     Err(e) => Err(e),
                 };
-                built.map_err(|e| name_limit(e, &model, run_limit.as_ref()))
+                match built {
+                    Ok(built) => Ok((build, built)),
+                    Err(e) => Err(name_limit(e, &build.model, run_limit)),
+                }
             });
             spawned.insert(handle.id(), (name, Instant::now()));
         }
@@ -120,25 +122,21 @@ pub(super) async fn build_stage(
         };
         let origin = spawned.remove(&id);
         let finished = match outcome {
-            Ok((model, model_stats, times, kept, blocks)) => {
-                println!("{}", model_stats.line(name_width));
-                for (label, plan) in &blocks {
+            Ok((Build { model, refresh, .. }, built)) => {
+                println!("{}", built.stats.line(name_width));
+                for (label, plan) in &refresh.plans.take() {
                     println!(
                         "── analyze: {} · {label} ──\n{}",
                         model.name,
                         DisplayableExecutionPlan::with_metrics(plan.as_ref()).indent(true)
                     );
                 }
-                refreshed.insert(model.name.clone(), times);
-                if kept {
-                    unchanged.insert(model.name.clone());
-                }
-                record_built(records, &model_stats);
+                record_built(records, &built.stats);
                 let listed = commits.list(&model.name).await;
                 let registered =
-                    register_model(ctx, &model, &model_stats.location, true, listed.as_deref())
+                    register_model(ctx, &model, &built.stats.location, true, listed.as_deref())
                         .await;
-                stats.push(model_stats);
+                done.push(built);
                 registered
             }
             Err(e) => Err(e),
@@ -150,21 +148,20 @@ pub(super) async fn build_stage(
             failure.get_or_insert(e);
         }
     }
-    (stats, refreshed, unchanged, failure)
+    (done, failure)
 }
 
 /// Write one model and measure it.
-async fn build_model(
-    ctx: &SessionContext,
-    model: Model,
-    out: Location,
-    full_refresh: bool,
-    refresh: &RefreshRun,
-    replace: &ReplaceRun,
-    job: Option<&Job>,
-) -> Result<(Model, ModelStats, BTreeMap<String, i64>, bool, Blocks)> {
+async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
     let t = Instant::now();
-    let write = || write_model(ctx, &model, &out, full_refresh, refresh, replace, job);
+    let Build {
+        model,
+        out,
+        refresh,
+        replace,
+        job,
+    } = build;
+    let write = || write_model(ctx, build);
     // The failure alone: its context repeats it.
     let lost = |e: &anyhow::Error| Some(format!("model '{}': {}", model.name, query_failure(e)?));
     let mut written = write().await;
@@ -187,7 +184,7 @@ async fn build_model(
     let mut unchanged = false;
     let (rows_written, total_rows) = match written {
         Written::Rebuilt(rows) => (rows, None),
-        Written::Appended(rows) => (rows, Some(count_rows(ctx, &model, &out, listed).await?)),
+        Written::Appended(rows) => (rows, Some(count_rows(ctx, model, out, listed).await?)),
         Written::Rewrote {
             rows,
             rewrote,
@@ -196,7 +193,7 @@ async fn build_model(
             partitions_rewritten = Some((rewrote, partitions));
             (
                 rows,
-                Some(total_rows(ctx, &model, &out, listed, partitions).await?),
+                Some(total_rows(ctx, model, out, listed, partitions).await?),
             )
         }
         Written::Refreshed {
@@ -212,7 +209,7 @@ async fn build_model(
             refreshed = times;
             (
                 rows,
-                Some(total_rows(ctx, &model, &out, listed, partitions).await?),
+                Some(total_rows(ctx, model, out, listed, partitions).await?),
             )
         }
     };
@@ -220,7 +217,7 @@ async fn build_model(
         // A lookback run may have removed every partition, which leaves a
         // local directory but no object.
         Some(list) => {
-            let objects = listed_objects(ctx, &out, list).await?;
+            let objects = listed_objects(ctx, out, list).await?;
             let bytes = objects.iter().map(|(_, meta)| meta.size).sum();
             (!objects.is_empty() || total_rows.is_some(), bytes)
         }
@@ -229,7 +226,7 @@ async fn build_model(
     if !exists {
         bail!("model '{}' produced no output", model.name);
     }
-    let model_stats = ModelStats {
+    let stats = ModelStats {
         name: model.name.clone(),
         location: out.clone(),
         rows_written,
@@ -241,11 +238,9 @@ async fn build_model(
         refresh: refresh_counts,
         cluster: job.is_some(),
     };
-    Ok((
-        model,
-        model_stats,
+    Ok(Built {
+        stats,
         refreshed,
         unchanged,
-        refresh.plans.take(),
-    ))
+    })
 }

@@ -1,0 +1,435 @@
+//! The stage loop. `Run::stage` shows the order that makes a crash safe.
+
+use crate::cluster::{self, Job};
+use crate::config::Config;
+use crate::dag::{Dag, Model};
+use crate::location::Location;
+use crate::output_paths::{model_output, output_root};
+use crate::outputs::{register_model, register_view};
+use crate::parquet_write::Plans;
+use crate::query::explain_model;
+use crate::remote_output::Commits;
+use crate::report::{skipped_line, summary, ModelStats};
+use crate::results::{ModelResult, ModelStatus};
+use crate::runner::build::{build_stage, build_view, Build};
+use crate::runner::partitions::RefreshRun;
+use crate::runner::publishing::{publish_stage, published_watermark, ToPublish};
+use crate::runner::write::ReplaceRun;
+use crate::runner::{check_upstream_built, record_built, record_failure, RunOptions};
+use crate::settings::Materialization;
+use crate::sheet_source;
+use crate::snapshot;
+use crate::sources::limited_context;
+use crate::state::{self, Inputs, State, StateFile};
+use anyhow::{bail, Context, Result};
+use datafusion::prelude::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+/// One `pqflow run`: what its stages share.
+pub(super) struct Run<'a> {
+    project: &'a Path,
+    cfg: &'a Config,
+    dag: &'a Dag,
+    options: &'a RunOptions<'a>,
+    records: &'a mut [ModelResult],
+    ctx: SessionContext,
+    root: Location,
+    run_id: String,
+    started: Instant,
+    /// Unix seconds, read once per run.
+    now: i64,
+    name_width: usize,
+    state: State,
+    /// What the state file holds, once known; a reset has to write it at least once.
+    saved: Option<State>,
+    /// The models of a stage that write a remote directory output save the
+    /// state themselves, through this.
+    commits: Commits,
+    stats: Vec<ModelStats>,
+    skipped: usize,
+    /// The models with an output that were built, not skipped, in this run.
+    rebuilt: BTreeSet<String>,
+    /// The models with an output whose variable values changed since their
+    /// last build, or that read one that did.
+    values_changed: BTreeSet<String>,
+    /// Unselected views that do not plan; an error only if a selected model reads one.
+    broken_views: BTreeMap<String, anyhow::Error>,
+    /// Why each failed publish failed.
+    unpublished: Vec<String>,
+}
+
+/// What is left to do for a stage once its models are registered or skipped.
+#[derive(Default)]
+struct Stage<'a> {
+    build: Vec<Build>,
+    /// The inputs of each model in `build`, by name. Sources are measured
+    /// before the build, so one changed while the model runs is seen as
+    /// changed next time.
+    inputs: BTreeMap<String, Inputs>,
+    publish: Vec<ToPublish<'a>>,
+}
+
+impl<'a> Run<'a> {
+    /// Open the sources and the run state. Nothing is written but the output directory.
+    pub(super) async fn start(
+        project: &'a Path,
+        cfg: &'a Config,
+        dag: &'a Dag,
+        options: &'a RunOptions<'a>,
+        records: &'a mut [ModelResult],
+    ) -> Result<Self> {
+        let run_id = snapshot::new_run_id();
+        println!("run id: {run_id}");
+        let started = Instant::now();
+        let now = options.now.unwrap_or_else(unix_now);
+        let ctx = limited_context(project, cfg, cfg.memory_limit.as_ref()).await?;
+        // Views are planned whether or not they are selected.
+        let planned = |m: &&Model| options.selects(&m.name) || !m.has_output();
+        let reads = sheet_source::reads_of(dag.models().iter().filter(planned));
+        sheet_source::register_needed(&ctx, cfg, dag, &reads).await?;
+
+        let root = output_root(project, cfg)?;
+        // A reset starts empty, but a remote state's version is still read, so the
+        // first save replaces that object only if no other run changed it.
+        let (state_file, mut state) = StateFile::open(&ctx, &root, !options.reset_state).await?;
+        check_upstream_built(&ctx, project, cfg, dag, &state, options).await?;
+        if let Some(dir) = root.local_path() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        let commits = Commits::new(state_file, state.clone());
+        let saved = (!options.reset_state).then(|| state.clone());
+        state.retain_models(dag);
+        let selected = dag.models().iter().filter(|m| options.selects(&m.name));
+        Ok(Self {
+            project,
+            cfg,
+            dag,
+            options,
+            records,
+            ctx,
+            root,
+            run_id,
+            started,
+            now,
+            name_width: selected.map(|m| m.name.len()).max().unwrap_or(0),
+            state,
+            saved,
+            commits,
+            stats: Vec::new(),
+            skipped: 0,
+            rebuilt: BTreeSet::new(),
+            values_changed: BTreeSet::new(),
+            broken_views: BTreeMap::new(),
+            unpublished: Vec::new(),
+        })
+    }
+
+    /// Run the models of one stage, which don't read each other.
+    pub(super) async fn stage(&mut self, models: Vec<&'a Model>) -> Result<()> {
+        let mut stage = self.prepare(models).await?;
+        self.forget_before_build(&stage).await?;
+        let failure = self.build(&mut stage).await;
+        let mut saved = self.save_if_changed().await;
+        // After the save, so a publish that is cut short never costs a build.
+        if saved.is_ok() {
+            self.publish(stage.publish).await;
+            saved = self.save_if_changed().await;
+        }
+        // Said here too: a failed build ends the run before the summary.
+        let failure = failure.map(|e| match self.unpublished.is_empty() {
+            true => e,
+            false => e.context(self.unpublished.join("\n")),
+        });
+        match (failure, saved) {
+            (Some(e), Ok(())) => Err(e),
+            (Some(e), Err(save)) => {
+                Err(e.context(format!("and could not save the run state: {save:#}")))
+            }
+            (None, saved) => saved,
+        }
+    }
+
+    /// Print the summary. Fails when a model was not published.
+    pub(super) fn finish(mut self) -> Result<Vec<ModelStats>> {
+        // Stats in run order, whatever order the models finished in.
+        let order = |name: &str| self.dag.models().iter().position(|m| m.name == name);
+        self.stats.sort_by_key(|s| order(&s.name));
+        println!(
+            "{}",
+            summary(&self.stats, self.skipped, self.started.elapsed())
+        );
+        if !self.unpublished.is_empty() {
+            bail!(
+                "{}\nthe models are built; the next run publishes them again",
+                self.unpublished.join("\n")
+            );
+        }
+        Ok(self.stats)
+    }
+
+    /// Register what is not built in this stage, and collect what is.
+    async fn prepare(&mut self, models: Vec<&'a Model>) -> Result<Stage<'a>> {
+        let mut stage = Stage::default();
+        for model in models {
+            let selected = self.options.selects(&model.name);
+            let prepared = match (selected, model.has_output()) {
+                (true, true) => self.prepare_output(model, &mut stage).await,
+                (true, false) => self.prepare_view(model, &mut stage).await,
+                (false, _) => self.register_unselected(model).await,
+            };
+            if let Err(e) = prepared {
+                if selected {
+                    record_failure(self.records, &model.name, &e, None);
+                }
+                return Err(e);
+            }
+        }
+        Ok(stage)
+    }
+
+    async fn register_unselected(&mut self, model: &Model) -> Result<()> {
+        if !model.has_output() {
+            if let Err(e) = register_view(&self.ctx, model).await {
+                self.broken_views.insert(model.name.clone(), e);
+            }
+            return Ok(());
+        }
+        let out = model_output(self.project, self.cfg, model)?;
+        if out.exists(&self.ctx).await? {
+            let sorted = self.state.built_as_defined(model);
+            let listed = self.state.output_list(&model.name);
+            register_model(&self.ctx, model, &out, sorted, listed).await?;
+        }
+        Ok(())
+    }
+
+    async fn prepare_view(&mut self, model: &'a Model, stage: &mut Stage<'a>) -> Result<()> {
+        self.check_views_read(model)?;
+        self.explain(model).await?;
+        let stats = build_view(&self.ctx, &self.root, model).await?;
+        println!("{}", stats.line(self.name_width));
+        record_built(self.records, &stats);
+        self.stats.push(stats);
+        stage.publish.push(ToPublish {
+            model,
+            out: None,
+            since: None,
+        });
+        Ok(())
+    }
+
+    /// Skip a table or incremental model that is up to date, or add it to `stage`.
+    async fn prepare_output(&mut self, model: &'a Model, stage: &mut Stage<'a>) -> Result<()> {
+        self.check_views_read(model)?;
+        let out = model_output(self.project, self.cfg, model)?;
+        let inputs = state::measure(&self.ctx, self.project, self.cfg, self.dag, model).await?;
+        // An incremental model starts again when a variable it uses has a new value.
+        let restart = self.note_changed_values(model) && is_incremental(model);
+        if !restart && self.is_up_to_date(model, &inputs, &out).await? {
+            self.skip(model, &out).await?;
+            stage.publish.push(ToPublish {
+                model,
+                out: Some(out),
+                since: None,
+            });
+            return Ok(());
+        }
+        self.explain(model).await?;
+        let job = self.cluster_job(model).await?;
+        let since = match self.options.full_refresh || restart {
+            true => None,
+            false => published_watermark(&self.ctx, model, &out, &self.state).await?,
+        };
+        stage.inputs.insert(model.name.clone(), inputs);
+        stage.publish.push(ToPublish {
+            model,
+            out: Some(out.clone()),
+            since,
+        });
+        stage.build.push(Build {
+            model: model.clone(),
+            out,
+            refresh: RefreshRun {
+                now: self.now,
+                include_frozen: self.options.include_frozen,
+                full_refresh: self.options.full_refresh,
+                last: self.state.refreshed(model),
+                plans: Plans::new(self.options.analyze),
+                restart,
+            },
+            replace: ReplaceRun {
+                root: self.root.clone(),
+                run_id: self.run_id.clone(),
+                keep: snapshot::keep(self.cfg, model),
+                commits: self.commits.clone(),
+                stop: self.options.stop,
+            },
+            job,
+        });
+        Ok(())
+    }
+
+    fn check_views_read(&self, model: &Model) -> Result<()> {
+        for dep in &model.deps {
+            if let Some(e) = self.broken_views.get(dep) {
+                bail!("model '{}' reads view '{dep}': {e:#}", model.name);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a variable the model uses, or one that a model it reads uses,
+    /// has another value than in the last build.
+    fn note_changed_values(&mut self, model: &Model) -> bool {
+        let changed = self.state.vars_changed(model) || self.reads_any(model, &self.values_changed);
+        if changed {
+            self.values_changed.insert(model.name.clone());
+        }
+        changed
+    }
+
+    fn reads_any(&self, model: &Model, names: &BTreeSet<String>) -> bool {
+        let read = state::reads(self.dag, model).tables;
+        read.keys().any(|t| names.contains(*t))
+    }
+
+    async fn is_up_to_date(&self, model: &Model, inputs: &Inputs, out: &Location) -> Result<bool> {
+        // `--full-refresh` asks for incremental models to restart.
+        let restart = self.options.full_refresh && is_incremental(model);
+        Ok(self.options.skip_up_to_date
+            && !restart
+            && !self.reads_any(model, &self.rebuilt)
+            && self.state.is_up_to_date(model, inputs)
+            && out.exists(&self.ctx).await?)
+    }
+
+    async fn skip(&mut self, model: &Model, out: &Location) -> Result<()> {
+        println!("{}", skipped_line(&model.name, self.name_width));
+        let listed = self.state.output_list(&model.name);
+        register_model(&self.ctx, model, out, true, listed).await?;
+        self.skipped += 1;
+        if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
+            r.status = ModelStatus::Skipped;
+        }
+        Ok(())
+    }
+
+    async fn explain(&self, model: &Model) -> Result<()> {
+        if self.options.explain {
+            let plan = explain_model(&self.ctx, model).await?;
+            println!("── plan: {} ──\n{plan}", model.name);
+        }
+        Ok(())
+    }
+
+    /// The model's query on the cluster, if it runs there.
+    async fn cluster_job(&self, model: &Model) -> Result<Option<Job>> {
+        let (ctx, project, cfg, dag) = (&self.ctx, self.project, self.cfg, self.dag);
+        let Some(place) = cluster::place(ctx, project, cfg, dag, model).await? else {
+            return Ok(None);
+        };
+        if self.options.explain {
+            let side = if place.on_cluster {
+                "on the cluster"
+            } else {
+                "here"
+            };
+            println!("{} runs {side}: {}", model.name, place.why);
+        }
+        if !place.on_cluster {
+            return Ok(None);
+        }
+        Job::new(ctx, project, cfg, dag, &self.state, model)
+            .await
+            .map(Some)
+    }
+
+    /// Nothing renames a remote output into place atomically, so a run that
+    /// dies mid-build must not leave an entry saying the model is up to date.
+    async fn forget_before_build(&mut self, stage: &Stage<'_>) -> Result<()> {
+        if self.root.local_path().is_some() || stage.build.is_empty() {
+            return Ok(());
+        }
+        for name in stage.inputs.keys() {
+            self.state.forget(name);
+        }
+        // Saved even when nothing changed: a run that overlaps this one
+        // fails here, before building, rather than after.
+        self.save().await
+    }
+
+    /// Build the stage's models and note in the state which ones finished.
+    /// Returns the first failure. Drops the models that did not build from
+    /// what the stage publishes.
+    async fn build(&mut self, stage: &mut Stage<'_>) -> Option<anyhow::Error> {
+        self.commits.begin_stage(&self.state).await;
+        let (built, failure) = build_stage(
+            &self.ctx,
+            &self.commits,
+            std::mem::take(&mut stage.build),
+            self.options,
+            self.name_width,
+            self.cfg.memory_limit.as_ref(),
+            self.records,
+        )
+        .await;
+        self.commits.end_stage(&mut self.state).await;
+        for model in built {
+            let name = &model.stats.name;
+            if let (Some(defined), Some(inputs)) = (self.dag.get(name), stage.inputs.remove(name)) {
+                self.state.record(defined, inputs, model.refreshed);
+            }
+            // A refresh model that rewrote nothing leaves its readers' inputs as they were.
+            if !model.unchanged {
+                self.rebuilt.insert(name.clone());
+            }
+            self.stats.push(model.stats);
+        }
+        // A model that did not finish loses its entry, so it is rebuilt next time.
+        for name in stage.inputs.keys() {
+            self.state.forget(name);
+        }
+        stage
+            .publish
+            .retain(|p| !stage.inputs.contains_key(&p.model.name));
+        failure
+    }
+
+    async fn publish(&mut self, models: Vec<ToPublish<'_>>) {
+        let failures = publish_stage(
+            &self.ctx,
+            models,
+            &mut self.state,
+            self.records,
+            self.name_width,
+        )
+        .await;
+        self.unpublished.extend(failures);
+    }
+
+    async fn save(&mut self) -> Result<()> {
+        self.commits.save(&self.ctx, &self.state).await?;
+        self.saved = Some(self.state.clone());
+        Ok(())
+    }
+
+    async fn save_if_changed(&mut self) -> Result<()> {
+        if self.saved.as_ref() == Some(&self.state) {
+            return Ok(());
+        }
+        self.save().await
+    }
+}
+
+fn is_incremental(model: &Model) -> bool {
+    matches!(model.materialization, Materialization::Incremental { .. })
+}
+
+fn unix_now() -> i64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+}
