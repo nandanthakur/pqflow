@@ -37,10 +37,9 @@ fn models_dir(project: &Path) -> PathBuf {
 /// The local file or directory each source reads; remote sources are not watched.
 fn source_paths(project: &Path, cfg: &Config) -> BTreeMap<String, PathBuf> {
     cfg.sources
-        .iter()
-        .filter(|(_, source)| source.database.is_none())
-        .filter_map(|(name, source)| {
-            let loc = Location::parse(project, &source.path).ok()?;
+        .files()
+        .filter_map(|(name, file)| {
+            let loc = Location::parse(project, &file.path).ok()?;
             Some((name.clone(), loc.local_path()?.to_path_buf()))
         })
         .collect()

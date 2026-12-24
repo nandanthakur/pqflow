@@ -16,8 +16,8 @@ pub struct Config {
     #[serde(default = "default_output_dir")]
     pub output_dir: String,
     /// table name -> path (relative to project dir), as a string or
-    /// `{ path, freshness, format, has_header, delimiter }`, or a Google Sheet
-    /// as `{ type = "google_sheet", url, sheet }`
+    /// `{ path, freshness, format, has_header, delimiter }`, or a database table
+    /// or Google Sheet as `{ type, ... }`
     #[serde(deserialize_with = "sources")]
     pub sources: Sources,
     /// Per-model settings as `[models.<name>]`, plus the pre-M2 `order` list.
@@ -65,10 +65,52 @@ pub struct Config {
     pub resolved_vars: crate::vars::Values,
 }
 
-/// A `[sources]` entry: a path, how old its newest file may be, and how to read it.
+/// A `[sources]` entry, by the kind of thing it reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Source {
+pub enum Source {
+    File(FileSource),
+    Database(Database),
+    Sheet(SheetSource),
+}
+
+impl Source {
+    pub fn file(&self) -> Option<&FileSource> {
+        match self {
+            Self::File(file) => Some(file),
+            Self::Database(_) | Self::Sheet(_) => None,
+        }
+    }
+
+    pub fn database(&self) -> Option<&Database> {
+        match self {
+            Self::Database(database) => Some(database),
+            Self::File(_) | Self::Sheet(_) => None,
+        }
+    }
+
+    pub fn sheet(&self) -> Option<&SheetSource> {
+        match self {
+            Self::Sheet(sheet) => Some(sheet),
+            Self::File(_) | Self::Database(_) => None,
+        }
+    }
+
+    /// The file, folder or address the source reads, as written; `None` for a
+    /// sheet and for a table on a server.
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            Self::File(file) => Some(&file.path),
+            Self::Database(database) => database.path(),
+            Self::Sheet(_) => None,
+        }
+    }
+}
+
+/// A file, or a folder of them: local, in a bucket or at a web address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSource {
     pub path: String,
+    /// How old the newest file may be.
     pub freshness: Option<Freshness>,
     /// Given in `format`, else guessed from the path's extension.
     pub format: SourceFormat,
@@ -79,21 +121,35 @@ pub struct Source {
     /// CSV only: one ASCII byte.
     pub delimiter: u8,
     /// CSV and JSON only: as written in `compression`. Unset, a single file's
-    /// compression is guessed from its name (`Source::configured`).
+    /// compression is guessed from its name (`FileSource::configured`).
     pub compression: Option<Compression>,
-    /// Set for a database source, whose `path` is then the SQLite file, or empty
-    /// for a table on a server.
-    pub database: Option<Database>,
 }
 
-/// The table a database source reads.
+/// One table of a database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Database {
     pub kind: DatabaseKind,
     /// An identifier, optionally prefixed with `schema.`.
     pub table: String,
-    /// Postgres and MySQL only.
-    pub server: Option<Connection>,
+    pub at: DatabaseAt,
+}
+
+/// Where a database is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DatabaseAt {
+    /// A local file, as written.
+    File(String),
+    Server(Connection),
+}
+
+impl Database {
+    /// The database's file; a server has none.
+    pub fn path(&self) -> Option<&str> {
+        match &self.at {
+            DatabaseAt::File(path) => Some(path),
+            DatabaseAt::Server(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,12 +210,7 @@ impl DatabaseKind {
     }
 }
 
-impl Source {
-    /// Whether the source is a table on a database server, so it has no files.
-    pub fn on_server(&self) -> bool {
-        self.database.as_ref().is_some_and(|d| d.server.is_some())
-    }
-
+impl FileSource {
     /// The compression the source is set to read: the `compression` key, else
     /// the guess from a single file's name. A folder is never guessed.
     pub fn configured(&self, single_file: bool) -> Compression {
@@ -249,12 +300,10 @@ impl Compression {
     }
 }
 
-/// Every `[sources]` entry. Derefs to the file sources, so code that reads
-/// files never sees a sheet; the sheets are listed apart in `sheets`.
+/// Every `[sources]` entry, by name.
 #[derive(Debug, Default)]
 pub struct Sources {
-    files: BTreeMap<String, Source>,
-    pub sheets: BTreeMap<String, SheetSource>,
+    all: BTreeMap<String, Source>,
     /// The sheets fetched so far by this command (one fetch per sheet).
     pub fetched: SheetCache,
 }
@@ -263,22 +312,25 @@ impl Deref for Sources {
     type Target = BTreeMap<String, Source>;
 
     fn deref(&self) -> &Self::Target {
-        &self.files
+        &self.all
     }
 }
 
 impl Sources {
-    /// The names of all sources, files and sheets.
-    pub fn names(&self) -> BTreeSet<String> {
-        self.files
-            .keys()
-            .chain(self.sheets.keys())
-            .cloned()
-            .collect()
+    pub fn files(&self) -> impl Iterator<Item = (&String, &FileSource)> {
+        self.iter().filter_map(|(n, s)| Some((n, s.file()?)))
     }
 
-    pub fn has(&self, name: &str) -> bool {
-        self.files.contains_key(name) || self.sheets.contains_key(name)
+    pub fn databases(&self) -> impl Iterator<Item = (&String, &Database)> {
+        self.iter().filter_map(|(n, s)| Some((n, s.database()?)))
+    }
+
+    pub fn sheets(&self) -> impl Iterator<Item = (&String, &SheetSource)> {
+        self.iter().filter_map(|(n, s)| Some((n, s.sheet()?)))
+    }
+
+    pub fn sheet(&self, name: &str) -> Option<&SheetSource> {
+        self.get(name)?.sheet()
     }
 }
 
@@ -617,102 +669,158 @@ fn memory_limit<'de, D: Deserializer<'de>>(d: D) -> Result<Option<MemoryLimit>, 
         .transpose()
 }
 
-/// One `[sources]` entry as parsed.
-enum Parsed {
-    File(Source),
-    Sheet(SheetSource),
+/// One `[sources]` entry. Errors name the source.
+fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
+    let parsed = match value {
+        toml::Value::String(path) => {
+            parse_file(&toml::Table::from_iter([("path".into(), path.into())])).map(Source::File)
+        }
+        toml::Value::Table(table) => match table.get("type") {
+            Some(kind) => parse_typed(kind, &table),
+            None => parse_file(&table).map(Source::File),
+        },
+        other => Err(format!(
+            "expected a path or a table, got {}",
+            other.type_str()
+        )),
+    };
+    parsed.map_err(|e| format!("source '{name}': {e}"))
 }
 
 /// A source table with a `type` key: a database table or a Google Sheet.
-fn parse_typed_source(
-    name: &str,
-    kind: &toml::Value,
-    table: &toml::Table,
-) -> Result<Parsed, String> {
+fn parse_typed(kind: &toml::Value, table: &toml::Table) -> Result<Source, String> {
     match kind {
-        toml::Value::String(t) if t == "google_sheet" => {
-            parse_sheet_source(name, table).map(Parsed::Sheet)
-        }
+        toml::Value::String(t) if t == "google_sheet" => parse_sheet(table).map(Source::Sheet),
         toml::Value::String(t) => match DatabaseKind::parse(t) {
-            Some(kind) => parse_database_source(name, kind, table).map(Parsed::File),
+            Some(kind) => parse_database(kind, table).map(Source::Database),
             None => Err(format!(
-                "source '{name}': type \"{t}\" is not supported; the supported types are \
+                "type \"{t}\" is not supported; the supported types are \
                  \"postgres\", \"mysql\", \"sqlite\" and \"google_sheet\""
             )),
         },
         other => Err(format!(
-            "source '{name}': type must be a string (\"postgres\", \"mysql\", \"sqlite\" or \
+            "type must be a string (\"postgres\", \"mysql\", \"sqlite\" or \
              \"google_sheet\"), got {}",
             other.type_str()
         )),
     }
 }
 
-fn parse_sheet_source(name: &str, table: &toml::Table) -> Result<SheetSource, String> {
-    let err = |msg: String| format!("source '{name}': {msg}");
+fn parse_sheet(table: &toml::Table) -> Result<SheetSource, String> {
     for key in table.keys() {
         match key.as_str() {
             "type" | "url" | "sheet" => {}
             "freshness" => {
-                return Err(err(
-                    "freshness does not apply to a google_sheet source: a sheet has no file age to check"
+                return Err(
+                    "freshness does not apply to a google_sheet source: a sheet has no file age \
+                     to check"
                         .into(),
-                ))
+                )
             }
             other => {
-                return Err(err(format!(
-                    "\"{other}\" does not apply to a google_sheet source; it takes only type, url and sheet"
-                )))
+                return Err(format!(
+                    "\"{other}\" does not apply to a google_sheet source; it takes only type, \
+                     url and sheet"
+                ))
             }
         }
     }
     let url = match table.get("url") {
         Some(toml::Value::String(url)) => url,
-        Some(other) => {
-            return Err(err(format!(
-                "url must be a string, got {}",
-                other.type_str()
-            )))
-        }
-        None => return Err(err("a google_sheet source needs a url".into())),
+        Some(other) => return Err(format!("url must be a string, got {}", other.type_str())),
+        None => return Err("a google_sheet source needs a url".into()),
     };
     let sheet = match table.get("sheet") {
         None => None,
         Some(toml::Value::String(title)) if !title.is_empty() => Some(title.clone()),
-        Some(toml::Value::String(_)) => return Err(err("sheet is empty".into())),
+        Some(toml::Value::String(_)) => return Err("sheet is empty".into()),
         Some(other) => {
-            return Err(err(format!(
+            return Err(format!(
                 "sheet must be a tab title string, got {}",
                 other.type_str()
-            )))
+            ))
         }
     };
-    SheetSource::parse(url, sheet).map_err(err)
+    SheetSource::parse(url, sheet)
 }
 
-fn parse_source(name: &str, value: toml::Value) -> Result<Parsed, String> {
-    let err = |msg: String| format!("source '{name}': {msg}");
-    let check_web = |path: &str| -> Result<(), String> {
-        if crate::web::is_web(path) {
-            crate::web::validate(path).map_err(|e| format!("source '{name}': the source {e}"))?;
+/// A table of a database: `{ type = "postgres", connection, table }`.
+fn parse_database(kind: DatabaseKind, table: &toml::Table) -> Result<Database, String> {
+    let kind_name = kind.name();
+    for key in [
+        "path",
+        "format",
+        "compression",
+        "has_header",
+        "delimiter",
+        "freshness",
+    ] {
+        if table.contains_key(key) {
+            return Err(format!(
+                "{key} does not apply to a {kind_name} source; it takes only type, connection and \
+                 table"
+            ));
         }
-        Ok(())
+    }
+    let text = |key: &str| match table.get(key) {
+        Some(toml::Value::String(text)) => Ok(text.clone()),
+        Some(other) => Err(format!("{key} must be a string, got {}", other.type_str())),
+        None => Err(format!("a {kind_name} source needs a {key}")),
     };
-    let table = match value {
-        toml::Value::String(path) => toml::Table::from_iter([("path".to_string(), path.into())]),
-        toml::Value::Table(table) => {
-            if let Some(kind) = table.get("type") {
-                return parse_typed_source(name, kind, &table);
-            }
-            table
+    let connection = text("connection")?;
+    let table = text("table")?;
+    if !is_table_name(&table) {
+        return Err(format!(
+            "table \"{table}\" must be an identifier (letters, digits and _, not starting \
+             with a digit), optionally prefixed with one schema name and a dot"
+        ));
+    }
+    let at = match kind {
+        DatabaseKind::Sqlite if connection.contains("://") => {
+            return Err("connection must be a local file path, not a URL".into());
         }
-        other => {
-            return Err(err(format!(
-                "expected a path or a table, got {}",
+        DatabaseKind::Sqlite => DatabaseAt::File(connection),
+        DatabaseKind::Postgres | DatabaseKind::Mysql => {
+            DatabaseAt::Server(Connection::parse(kind, &connection)?)
+        }
+    };
+    Ok(Database { kind, table, at })
+}
+
+fn parse_file(table: &toml::Table) -> Result<FileSource, String> {
+    let path = file_path(table)?;
+    let freshness = file_freshness(table)?;
+    let compression = file_compression(table)?;
+    let format = file_format(table, &path, compression)?;
+    check_keys_apply(table, format)?;
+    let sheet = match table.get("sheet") {
+        None => None,
+        Some(toml::Value::String(sheet)) if !sheet.is_empty() => Some(sheet.clone()),
+        Some(_) => return Err("sheet must be the name of a sheet".into()),
+    };
+    let has_header = match table.get("has_header") {
+        None => true,
+        Some(toml::Value::Boolean(b)) => *b,
+        Some(other) => {
+            return Err(format!(
+                "has_header must be true or false, got {}",
                 other.type_str()
-            )))
+            ))
         }
     };
+    Ok(FileSource {
+        path,
+        freshness,
+        format,
+        has_header,
+        sheet,
+        delimiter: file_delimiter(table)?,
+        compression,
+    })
+}
+
+/// The `path` of a file source, once the table is known to describe one.
+fn file_path(table: &toml::Table) -> Result<String, String> {
     const KEYS: [&str; 10] = [
         "path",
         "freshness",
@@ -726,222 +834,144 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Parsed, String> {
         "table",
     ];
     if let Some(key) = table.keys().find(|k| !KEYS.contains(&k.as_str())) {
-        return Err(err(format!(
+        return Err(format!(
             "unknown key \"{key}\"; expected path, freshness, format, compression, has_header, \
              delimiter, sheet, type, connection or table"
-        )));
+        ));
     }
     if table.contains_key("connection") || table.contains_key("table") {
-        return Err(err(
+        return Err(
             "connection and table need a type (\"postgres\", \"mysql\" or \"sqlite\"); a file \
              source needs a path"
                 .into(),
-        ));
+        );
     }
     let path = match table.get("path") {
         Some(toml::Value::String(path)) => path.clone(),
-        Some(other) => {
-            return Err(err(format!(
-                "path must be a string, got {}",
-                other.type_str()
-            )))
-        }
-        None => return Err(err("a source table needs a path".into())),
+        Some(other) => return Err(format!("path must be a string, got {}", other.type_str())),
+        None => return Err("a source table needs a path".into()),
     };
     // Not quoted: a database URL usually holds a password.
     if ["postgres://", "postgresql://", "mysql://"]
         .iter()
         .any(|s| path.starts_with(s))
     {
-        return Err(err(
+        return Err(
             "a database URL is not a path; use { type = \"postgres\" or \"mysql\", \
              connection = \"...\", table = \"...\" }"
                 .into(),
-        ));
+        );
     }
-    check_web(&path)?;
-    let freshness = match table.get("freshness") {
-        None => None,
-        Some(toml::Value::String(text)) => Some(Freshness::parse(text).ok_or_else(|| {
-            err(format!(
+    if crate::web::is_web(&path) {
+        crate::web::validate(&path).map_err(|e| format!("the source {e}"))?;
+    }
+    Ok(path)
+}
+
+fn file_freshness(table: &toml::Table) -> Result<Option<Freshness>, String> {
+    match table.get("freshness") {
+        None => Ok(None),
+        Some(toml::Value::String(text)) => Freshness::parse(text).map(Some).ok_or_else(|| {
+            format!(
                 "freshness \"{text}\" is not a duration; use a whole number above zero with \
                  h, hours, day or days, such as \"24h\" or \"3 days\""
-            ))
-        })?),
-        Some(other) => {
-            return Err(err(format!(
-                "freshness must be a string, got {}",
-                other.type_str()
-            )))
-        }
-    };
-    let compression = match table.get("compression") {
-        None => None,
-        Some(toml::Value::String(text)) => Some(Compression::parse(text).ok_or_else(|| {
-            err(format!(
+            )
+        }),
+        Some(other) => Err(format!(
+            "freshness must be a string, got {}",
+            other.type_str()
+        )),
+    }
+}
+
+fn file_compression(table: &toml::Table) -> Result<Option<Compression>, String> {
+    match table.get("compression") {
+        None => Ok(None),
+        Some(toml::Value::String(text)) => Compression::parse(text).map(Some).ok_or_else(|| {
+            format!(
                 "compression \"{text}\" is not supported; use {}",
                 Compression::NAMES
-            ))
-        })?),
-        Some(other) => {
-            return Err(err(format!(
-                "compression must be a string ({}), got {}",
-                Compression::NAMES,
-                other.type_str()
-            )))
-        }
-    };
-    let compressed = compression.unwrap_or_else(|| Compression::guess(&path)) != Compression::None;
+            )
+        }),
+        Some(other) => Err(format!(
+            "compression must be a string ({}), got {}",
+            Compression::NAMES,
+            other.type_str()
+        )),
+    }
+}
+
+/// The `format` key, else what the path's name says. `compression` is the key
+/// as written; the name can say that too, and only CSV and JSON take one.
+fn file_format(
+    table: &toml::Table,
+    path: &str,
+    compression: Option<Compression>,
+) -> Result<SourceFormat, String> {
+    let compressed = compression.unwrap_or_else(|| Compression::guess(path)) != Compression::None;
     let format = match table.get("format") {
-        None if compressed => SourceFormat::named(&path).ok_or_else(|| {
-            err("the name of a compressed file does not say its format; \
-                 set format = \"csv\" or \"json\""
-                .into())
-        })?,
-        None => SourceFormat::guess(&path),
+        None if compressed => SourceFormat::named(path).ok_or(
+            "the name of a compressed file does not say its format; \
+             set format = \"csv\" or \"json\"",
+        )?,
+        None => SourceFormat::guess(path),
         Some(toml::Value::String(text)) => SourceFormat::parse(text).ok_or_else(|| {
-            err(format!(
+            format!(
                 "format \"{text}\" is not supported; use {}",
                 SourceFormat::NAMES
-            ))
+            )
         })?,
         Some(other) => {
-            return Err(err(format!(
+            return Err(format!(
                 "format must be a string ({}), got {}",
                 SourceFormat::NAMES,
                 other.type_str()
-            )))
+            ))
         }
     };
     if (compression.is_some() || compressed)
         && !matches!(format, SourceFormat::Csv | SourceFormat::Json)
     {
-        return Err(err(format!(
+        return Err(format!(
             "compression only applies to csv and json sources, but this one is {}",
             format.name()
-        )));
+        ));
     }
-    for key in ["has_header", "delimiter", "sheet"] {
-        let (applies, to) = match key {
-            "has_header" => (
-                matches!(format, SourceFormat::Csv | SourceFormat::Excel),
-                "csv and excel",
-            ),
-            "sheet" => (format == SourceFormat::Excel, "excel"),
-            _ => (format == SourceFormat::Csv, "csv"),
-        };
-        if table.contains_key(key) && !applies {
-            return Err(err(format!(
-                "{key} only applies to {to} sources, but this one is {}",
-                format.name()
-            )));
-        }
-    }
-    let sheet = match table.get("sheet") {
-        None => None,
-        Some(toml::Value::String(sheet)) if !sheet.is_empty() => Some(sheet.clone()),
-        Some(_) => return Err(err("sheet must be the name of a sheet".into())),
-    };
-    let has_header = match table.get("has_header") {
-        None => true,
-        Some(toml::Value::Boolean(b)) => *b,
-        Some(other) => {
-            return Err(err(format!(
-                "has_header must be true or false, got {}",
-                other.type_str()
-            )))
-        }
-    };
-    let delimiter = match table.get("delimiter") {
-        None => b',',
-        Some(toml::Value::String(text)) if text.len() == 1 && text.is_ascii() => text.as_bytes()[0],
-        Some(toml::Value::String(text)) => {
-            return Err(err(format!(
-                "delimiter \"{text}\" must be exactly one ASCII character"
-            )))
-        }
-        Some(other) => {
-            return Err(err(format!(
-                "delimiter must be a one-character string, got {}",
-                other.type_str()
-            )))
-        }
-    };
-    Ok(Parsed::File(Source {
-        path,
-        freshness,
-        format,
-        has_header,
-        sheet,
-        delimiter,
-        database: None,
-        compression,
-    }))
+    Ok(format)
 }
 
-/// A table of a database: `{ type = "postgres", connection, table }`.
-fn parse_database_source(
-    name: &str,
-    kind: DatabaseKind,
-    table: &toml::Table,
-) -> Result<Source, String> {
-    let err = |msg: String| format!("source '{name}': {msg}");
-    let kind_name = kind.name();
-    for key in [
-        "path",
-        "format",
-        "compression",
-        "has_header",
-        "delimiter",
-        "freshness",
+/// Refuse a key that means nothing for `format`.
+fn check_keys_apply(table: &toml::Table, format: SourceFormat) -> Result<(), String> {
+    let (csv, excel) = (format == SourceFormat::Csv, format == SourceFormat::Excel);
+    for (key, applies, to) in [
+        ("has_header", csv || excel, "csv and excel"),
+        ("delimiter", csv, "csv"),
+        ("sheet", excel, "excel"),
     ] {
-        if table.contains_key(key) {
-            return Err(err(format!(
-                "{key} does not apply to a {kind_name} source; it takes only type, connection and \
-                 table"
-            )));
+        if table.contains_key(key) && !applies {
+            return Err(format!(
+                "{key} only applies to {to} sources, but this one is {}",
+                format.name()
+            ));
         }
     }
-    let text = |key: &str| match table.get(key) {
-        Some(toml::Value::String(text)) => Ok(text.clone()),
-        Some(other) => Err(err(format!(
-            "{key} must be a string, got {}",
+    Ok(())
+}
+
+fn file_delimiter(table: &toml::Table) -> Result<u8, String> {
+    match table.get("delimiter") {
+        None => Ok(b','),
+        Some(toml::Value::String(text)) if text.len() == 1 && text.is_ascii() => {
+            Ok(text.as_bytes()[0])
+        }
+        Some(toml::Value::String(text)) => Err(format!(
+            "delimiter \"{text}\" must be exactly one ASCII character"
+        )),
+        Some(other) => Err(format!(
+            "delimiter must be a one-character string, got {}",
             other.type_str()
-        ))),
-        None => Err(err(format!("a {kind_name} source needs a {key}"))),
-    };
-    let connection = text("connection")?;
-    let table_name = text("table")?;
-    if !is_table_name(&table_name) {
-        return Err(err(format!(
-            "table \"{table_name}\" must be an identifier (letters, digits and _, not starting \
-             with a digit), optionally prefixed with one schema name and a dot"
-        )));
+        )),
     }
-    let (path, server) = match kind {
-        DatabaseKind::Sqlite if connection.contains("://") => {
-            return Err(err("connection must be a local file path, not a URL".into()));
-        }
-        DatabaseKind::Sqlite => (connection, None),
-        _ => (
-            String::new(),
-            Some(Connection::parse(kind, &connection).map_err(err)?),
-        ),
-    };
-    Ok(Source {
-        path,
-        freshness: None,
-        format: SourceFormat::Parquet,
-        has_header: true,
-        sheet: None,
-        delimiter: b',',
-        compression: None,
-        database: Some(Database {
-            kind,
-            table: table_name,
-            server,
-        }),
-    })
 }
 
 pub(crate) fn is_table_name(text: &str) -> bool {
@@ -957,17 +987,15 @@ pub(crate) fn is_table_name(text: &str) -> bool {
 }
 
 fn sources<'de, D: Deserializer<'de>>(d: D) -> Result<Sources, D::Error> {
-    let mut sources = Sources::default();
-    for (name, value) in BTreeMap::<String, toml::Value>::deserialize(d)? {
-        match parse_source(&name, value).map_err(D::Error::custom)? {
-            Parsed::File(source) => sources.files.insert(name, source),
-            Parsed::Sheet(sheet) => {
-                sources.sheets.insert(name, sheet);
-                None
-            }
-        };
-    }
-    Ok(sources)
+    let all = BTreeMap::<String, toml::Value>::deserialize(d)?
+        .into_iter()
+        .map(|(name, value)| parse_source(&name, value).map(|source| (name, source)))
+        .collect::<Result<_, _>>()
+        .map_err(D::Error::custom)?;
+    Ok(Sources {
+        all,
+        fetched: SheetCache::default(),
+    })
 }
 
 /// One `[metrics.<name>]`. `table` and `expression` are `Option` so a missing
@@ -1306,7 +1334,7 @@ impl Config {
     }
 
     pub fn source_names(&self) -> BTreeSet<String> {
-        self.sources.names()
+        self.sources.keys().cloned().collect()
     }
 }
 

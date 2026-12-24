@@ -3,9 +3,12 @@
 //! isn't built. A source or model that fails is listed with a `reason`.
 
 use crate::checks::cases;
-use crate::config::{Check, ClusterRule, Config, DatabaseKind, Severity};
+use crate::config::{
+    Check, ClusterRule, Config, Database, DatabaseKind, FileSource, Severity, SheetSource, Source,
+};
 use crate::dag::{Dag, Model};
 use crate::data_tests;
+use crate::database;
 use crate::lineage::{self, Boundaries, ColumnRef, Lineage};
 use crate::location::{register_object_stores, Location};
 use crate::output_paths::{model_output, output_root};
@@ -13,7 +16,7 @@ use crate::outputs::{has_data, register_model, register_view};
 use crate::session::session;
 use crate::settings::{Every, Materialization};
 use crate::sheet_source;
-use crate::sources::{register_source, resolve_compression};
+use crate::sources::{register_file, resolve_compression};
 use crate::state::{read_saved, State};
 use crate::vars;
 use anyhow::{Context, Result};
@@ -284,61 +287,63 @@ fn tests_for(cfg: &Config, table: &str) -> Vec<TestEntry> {
     entries
 }
 
+impl SourceEntry {
+    fn new(cfg: &Config, name: &str, origin: Origin) -> Self {
+        Self {
+            name: name.to_string(),
+            origin,
+            columns: None,
+            tests: tests_for(cfg, name),
+            reason: None,
+        }
+    }
+
+    fn with_columns(mut self, registered: Result<Vec<ColumnEntry>>) -> Self {
+        match registered {
+            Ok(cols) => self.columns = Some(cols),
+            Err(e) => self.reason = Some(reason(&e)),
+        }
+        self
+    }
+}
+
 async fn source_entry(
     ctx: &SessionContext,
+    project: &Path,
     cfg: &Config,
     name: &str,
-    loc: &Result<Location>,
+    source: &Source,
 ) -> SourceEntry {
-    let source = &cfg.sources[name];
-    let mut entry = SourceEntry {
-        name: name.to_string(),
-        origin: match &source.database {
-            Some(database) => Origin::Database {
-                format: None,
-                kind: database.kind.name(),
-                table: database.table.clone(),
-            },
-            None => Origin::File {
-                format: source.format.name(),
-                compression: Some(source.configured(true).name()),
-                sheet: source.sheet.clone(),
-                location: None,
-                exists: None,
-            },
-        },
-        columns: None,
-        tests: tests_for(cfg, name),
-        reason: None,
-    };
-    let loc = match loc {
-        Ok(loc) => loc,
-        Err(e) => {
-            entry.reason = Some(reason(e));
-            return entry;
-        }
-    };
-    if source.database.is_some() {
-        let registered = async {
-            register_source(ctx, name, source, &loc.url(), true)
-                .await
-                .with_context(|| format!("registering source '{name}'"))?;
-            columns(ctx, name).await
-        }
-        .await;
-        match registered {
-            Ok(cols) => entry.columns = Some(cols),
-            Err(e) => entry.reason = Some(reason(&e)),
-        }
-        return entry;
+    match source {
+        Source::File(file) => file_entry(ctx, project, cfg, name, file).await,
+        Source::Database(database) => database_entry(ctx, project, cfg, name, database).await,
+        Source::Sheet(sheet) => sheet_entry(ctx, cfg, name, sheet).await,
     }
+}
+
+async fn file_entry(
+    ctx: &SessionContext,
+    project: &Path,
+    cfg: &Config,
+    name: &str,
+    file: &FileSource,
+) -> SourceEntry {
+    let origin = Origin::File {
+        format: file.format.name(),
+        compression: Some(file.configured(true).name()),
+        sheet: file.sheet.clone(),
+        location: None,
+        exists: None,
+    };
+    let mut entry = SourceEntry::new(cfg, name, origin);
+    let loc = match file_location(project, name, file) {
+        Ok(loc) => loc,
+        Err(e) => return entry.with_columns(Err(e)),
+    };
     entry.set_location(loc.url());
     match loc.exists(ctx).await {
         Ok(exists) => entry.set_exists(exists),
-        Err(e) => {
-            entry.reason = Some(reason(&e));
-            return entry;
-        }
+        Err(e) => return entry.with_columns(Err(e)),
     }
     if entry.exists() == Some(false) {
         return entry;
@@ -346,48 +351,88 @@ async fn source_entry(
     let registered = async {
         let single_file = loc.is_file(ctx).await?;
         entry.set_compression(None);
-        let compression = resolve_compression(ctx, name, source, &loc.url(), single_file)
+        let compression = resolve_compression(ctx, name, file, &loc.url(), single_file)
             .await
             .with_context(|| format!("registering source '{name}'"))?;
         entry.set_compression(Some(compression.name()));
-        register_source(ctx, name, source, &loc.url(), single_file)
+        register_file(ctx, name, file, &loc.url(), single_file)
             .await
             .with_context(|| format!("registering source '{name}'"))?;
         columns(ctx, name).await
     }
     .await;
-    match registered {
-        Ok(cols) => entry.columns = Some(cols),
-        Err(e) => entry.reason = Some(reason(&e)),
+    entry.with_columns(registered)
+}
+
+async fn database_entry(
+    ctx: &SessionContext,
+    project: &Path,
+    cfg: &Config,
+    name: &str,
+    database: &Database,
+) -> SourceEntry {
+    let origin = Origin::Database {
+        format: None,
+        kind: database.kind.name(),
+        table: database.table.clone(),
+    };
+    let registered = async {
+        database::register(ctx, project, name, database)
+            .await
+            .with_context(|| format!("registering source '{name}'"))?;
+        columns(ctx, name).await
     }
-    entry
+    .await;
+    SourceEntry::new(cfg, name, origin).with_columns(registered)
 }
 
 /// A Google Sheet source: its url as written, and its columns once fetched.
-async fn sheet_entry(ctx: &SessionContext, cfg: &Config, name: &str) -> SourceEntry {
-    let mut entry = SourceEntry {
-        name: name.to_string(),
-        origin: Origin::File {
-            format: "google_sheet",
-            compression: None,
-            sheet: None,
-            location: Some(cfg.sources.sheets[name].url.clone()),
-            exists: None,
-        },
-        columns: None,
-        tests: tests_for(cfg, name),
-        reason: None,
+async fn sheet_entry(
+    ctx: &SessionContext,
+    cfg: &Config,
+    name: &str,
+    sheet: &SheetSource,
+) -> SourceEntry {
+    let origin = Origin::File {
+        format: "google_sheet",
+        compression: None,
+        sheet: None,
+        location: Some(sheet.url.clone()),
+        exists: None,
     };
     let registered = async {
         sheet_source::register(ctx, cfg, name).await?;
         columns(ctx, name).await
     }
     .await;
-    match registered {
-        Ok(cols) => entry.columns = Some(cols),
-        Err(e) => entry.reason = Some(reason(&e)),
+    SourceEntry::new(cfg, name, origin).with_columns(registered)
+}
+
+fn file_location(project: &Path, name: &str, file: &FileSource) -> Result<Location> {
+    Location::parse(project, &file.path).with_context(|| format!("source '{name}'"))
+}
+
+/// Register a source for planning only. A file source with no files is not
+/// registered.
+async fn register_for_plans(
+    ctx: &SessionContext,
+    project: &Path,
+    cfg: &Config,
+    name: &str,
+    source: &Source,
+) -> Result<()> {
+    match source {
+        Source::File(file) => {
+            let loc = file_location(project, name, file)?;
+            if loc.exists(ctx).await? {
+                let single_file = loc.is_file(ctx).await?;
+                register_file(ctx, name, file, &loc.url(), single_file).await?;
+            }
+        }
+        Source::Database(database) => database::register(ctx, project, name, database).await?,
+        Source::Sheet(_) => sheet_source::register(ctx, cfg, name).await?,
     }
-    entry
+    Ok(())
 }
 
 /// Register the model (its output if built, else its planned SQL) and return
@@ -423,43 +468,17 @@ async fn register(
 type ModelLineage = Result<BTreeMap<String, Lineage>, String>;
 
 async fn plan_lineage(
+    project: &Path,
     cfg: &Config,
     dag: &Dag,
-    locations: &BTreeMap<&String, Result<Location>>,
-    root: &Location,
+    locations: &[Location],
 ) -> Result<BTreeMap<String, ModelLineage>> {
     let ctx = session()?;
-    register_object_stores(
-        &ctx,
-        locations
-            .values()
-            .filter_map(|l| l.as_ref().ok())
-            .chain([root]),
-    )?;
+    register_object_stores(&ctx, locations.iter())?;
     let mut known = Boundaries::new();
-    for (name, loc) in locations {
-        let Ok(loc) = loc else { continue };
-        let registered = async {
-            if cfg.sources[*name].on_server() {
-                register_source(&ctx, name, &cfg.sources[*name], "", true).await?;
-                return Ok(());
-            }
-            if !loc.exists(&ctx).await? {
-                return Ok(());
-            }
-            let single_file = loc.is_file(&ctx).await?;
-            register_source(&ctx, name, &cfg.sources[*name], &loc.url(), single_file).await?;
-            Ok::<_, anyhow::Error>(())
-        }
-        .await;
+    for (name, source) in cfg.sources.iter() {
+        let registered = register_for_plans(&ctx, project, cfg, name, source).await;
         if registered.is_ok() {
-            if let Ok(cols) = table_columns(&ctx, name).await {
-                known.insert((*name).clone(), cols);
-            }
-        }
-    }
-    for name in cfg.sources.sheets.keys() {
-        if sheet_source::register(&ctx, cfg, name).await.is_ok() {
             if let Ok(cols) = table_columns(&ctx, name).await {
                 known.insert(name.clone(), cols);
             }
@@ -528,36 +547,24 @@ fn model_columns(cols: Vec<ColumnEntry>, lineage: &ModelLineage) -> Vec<ModelCol
 
 pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog> {
     let root = output_root(project, cfg)?;
-    let locations: BTreeMap<&String, Result<Location>> = cfg
+    // Everything that is read. A file source that has no valid place is reported
+    // in its own entry.
+    let locations: Vec<Location> = cfg
         .sources
-        .iter()
-        .map(|(name, source)| {
-            // A table on a server has an empty path, so nothing of its connection is here.
-            let loc =
-                Location::parse(project, &source.path).with_context(|| format!("source '{name}'"));
-            (name, loc)
-        })
+        .files()
+        .filter_map(|(name, file)| file_location(project, name, file).ok())
+        .chain([root.clone()])
         .collect();
     let ctx = session()?;
-    register_object_stores(
-        &ctx,
-        locations
-            .values()
-            .filter_map(|l| l.as_ref().ok())
-            .chain([&root]),
-    )?;
+    register_object_stores(&ctx, locations.iter())?;
     let state = read_saved(&ctx, &root).await?;
 
     let mut sources = Vec::new();
-    for (name, loc) in &locations {
-        sources.push(source_entry(&ctx, cfg, name, loc).await);
+    for (name, source) in cfg.sources.iter() {
+        sources.push(source_entry(&ctx, project, cfg, name, source).await);
     }
-    for name in cfg.sources.sheets.keys() {
-        sources.push(sheet_entry(&ctx, cfg, name).await);
-    }
-    sources.sort_by(|a, b| a.name.cmp(&b.name));
 
-    let lineage = plan_lineage(cfg, dag, &locations, &root).await?;
+    let lineage = plan_lineage(project, cfg, dag, &locations).await?;
     let mut models = Vec::new();
     for model in dag.models() {
         let out = if model.has_output() {

@@ -44,8 +44,8 @@ fn loads_a_sqlite_source_without_a_path() {
     let p = project(SQLITE);
     let cfg = Config::load(p.path()).unwrap();
     let source = &cfg.sources["shop"];
-    assert_eq!(source.path, "data/shop.db");
-    assert_eq!(source.database.as_ref().unwrap().table, "orders");
+    assert_eq!(source.path(), Some("data/shop.db"));
+    assert_eq!(source.database().unwrap().table, "orders");
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn loads_server_sources_without_showing_the_connection() {
         let p = project(&server(kind, connection));
         let cfg = Config::load(p.path()).unwrap();
         let source = &cfg.sources["shop"];
-        assert!(source.on_server() && source.path.is_empty());
+        assert!(source.database().is_some() && source.path().is_none());
         assert!(!format!("{source:?}").contains("hunter2"));
         let o = cli(&p, &["dag"]);
         assert!(o.status.success(), "{}", text(&o));
@@ -212,8 +212,8 @@ fn connection_expands_variables_with_defaults() {
         "{ type = \"sqlite\", connection = \"${db_load_unset_var:-fallback.db}\", table = \"t\" }",
     );
     assert_eq!(
-        Config::load(p.path()).unwrap().sources["shop"].path,
-        "fallback.db"
+        Config::load(p.path()).unwrap().sources["shop"].path(),
+        Some("fallback.db")
     );
 }
 

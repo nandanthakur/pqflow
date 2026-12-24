@@ -3,11 +3,11 @@
 //! nothing under `output_dir` are read.
 
 use crate::compile;
-use crate::config::{Config, UnitTest};
+use crate::config::{Config, Source, UnitTest};
 use crate::dag::{Dag, Model};
 use crate::location::Location;
 use crate::session::session;
-use crate::sources::{base_context, register_source};
+use crate::sources::{base_context, register_file};
 use crate::vars;
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::arrow::array::{new_empty_array, Array, ArrayRef, RecordBatch};
@@ -110,12 +110,12 @@ async fn schemas(project: &Path, cfg: &Config, dag: &Dag) -> Result<HashMap<Stri
     let ctx = base_context(project, cfg)?;
     let mut known = HashMap::new();
     for (name, source) in cfg.sources.iter() {
-        if source.database.is_some() {
+        let Source::File(file) = source else {
             known.insert(name.clone(), Known::Nothing);
             continue;
-        }
+        };
         let loc =
-            Location::parse(project, &source.path).with_context(|| format!("source '{name}'"))?;
+            Location::parse(project, &file.path).with_context(|| format!("source '{name}'"))?;
         let found = async {
             // Never read over the network: types come from the TOML values.
             if loc.is_web() {
@@ -125,7 +125,7 @@ async fn schemas(project: &Path, cfg: &Config, dag: &Dag) -> Result<HashMap<Stri
                 return Ok(None);
             }
             let single_file = loc.is_file(&ctx).await?;
-            register_source(&ctx, name, source, &loc.url(), single_file).await?;
+            register_file(&ctx, name, file, &loc.url(), single_file).await?;
             Ok::<_, anyhow::Error>(Some(
                 ctx.table(name.as_str()).await?.schema().inner().clone(),
             ))

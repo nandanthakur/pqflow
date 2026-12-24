@@ -2,7 +2,7 @@
 //! whole numbers widened and any other type difference an error.
 
 use crate::arrow_source;
-use crate::config::{Compression, Source, SourceFormat};
+use crate::config::{Compression, FileSource, SourceFormat};
 use crate::location::list_meta;
 use crate::output_types::comparable;
 use datafusion::arrow::array::{new_null_array, RecordBatch};
@@ -51,7 +51,7 @@ pub(crate) enum Folder {
 pub(crate) async fn register_by_name(
     ctx: &SessionContext,
     name: &str,
-    source: &Source,
+    source: &FileSource,
     url: &str,
     compression: Compression,
 ) -> Result<Folder> {
@@ -116,7 +116,7 @@ fn one_table(files: &[FileSchema]) -> Result<Folder> {
 
 async fn read_file(
     ctx: &SessionContext,
-    source: &Source,
+    source: &FileSource,
     file: &FileSchema,
     compression: Compression,
 ) -> Result<DataFrame> {
@@ -142,7 +142,7 @@ async fn read_file(
 pub(crate) async fn folder_schema(
     ctx: &SessionContext,
     name: &str,
-    source: &Source,
+    source: &FileSource,
     url: &str,
     compression: Compression,
 ) -> Result<Option<Schema>> {
@@ -204,7 +204,7 @@ pub(crate) fn combine(
 /// compression's).
 async fn source_files(
     ctx: &SessionContext,
-    source: &Source,
+    source: &FileSource,
     url: &str,
     compression: Compression,
 ) -> Result<Vec<FileSchema>> {

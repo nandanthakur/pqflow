@@ -40,7 +40,7 @@ fn a_sheet_source_loads_with_its_tab_and_expands_variables() {
          table = { path = \"data/t.csv\", has_header = false }\n",
     );
     let cfg = load(&p, &[("sheet_id", "ABC_def-1")]).unwrap();
-    let sheet = &cfg.sources.sheets["pets"];
+    let sheet = cfg.sources.sheet("pets").unwrap();
     assert_eq!(sheet.id, "ABC_def-1");
     assert_eq!(sheet.gid, Some(7));
     assert_eq!(sheet.sheet.as_deref(), Some("2026"));
@@ -49,9 +49,9 @@ fn a_sheet_source_loads_with_its_tab_and_expands_variables() {
         "https://docs.google.com/spreadsheets/d/ABC_def-1/edit#gid=7"
     );
     // The file sources are untouched, and a sheet is not among them.
-    assert_eq!(cfg.sources["plain"].path, "data/plain.parquet");
-    assert!(!cfg.sources["table"].has_header);
-    assert!(!cfg.sources.contains_key("pets"));
+    assert_eq!(cfg.sources["plain"].path(), Some("data/plain.parquet"));
+    assert!(!cfg.sources["table"].file().unwrap().has_header);
+    assert!(cfg.sources["pets"].file().is_none());
     assert!(cfg.source_names().contains("pets"));
 }
 
@@ -61,7 +61,7 @@ fn the_gid_comes_from_the_fragment_or_the_query() {
         let p = project(&format!(
             "pets = {{ type = \"google_sheet\", url = \"{url}\" }}\n"
         ));
-        load(&p, &[]).unwrap().sources.sheets["pets"].gid
+        load(&p, &[]).unwrap().sources.sheet("pets").unwrap().gid
     };
     assert_eq!(
         gid("https://docs.google.com/spreadsheets/d/ID/edit#gid=12"),
@@ -164,7 +164,7 @@ fn a_sheet_with_no_reader_loads() {
     ));
     p.write("models/m.sql", "SELECT * FROM events");
     let (cfg, dag) = load_project(p.path()).unwrap();
-    assert_eq!(cfg.sources.sheets.len(), 1);
+    assert_eq!(cfg.sources.sheets().count(), 1);
     assert_eq!(dag.models().len(), 1);
 }
 

@@ -15,8 +15,7 @@ use std::sync::Arc;
 pub async fn rows(cfg: &Config, name: &str) -> Result<RecordBatch> {
     let sheet = cfg
         .sources
-        .sheets
-        .get(name)
+        .sheet(name)
         .with_context(|| format!("'{name}' is not a Google Sheet source"))?;
     let mut fetched = cfg.sources.fetched.0.lock().await;
     if !fetched.contains_key(name) {
@@ -66,7 +65,7 @@ pub fn sheets_read(cfg: &Config, dag: &Dag, tables: &BTreeSet<String>) -> BTreeS
         if !seen.insert(name.clone()) {
             continue;
         }
-        if cfg.sources.sheets.contains_key(&name) {
+        if cfg.sources.sheet(&name).is_some() {
             sheets.insert(name);
         } else if let Some(view) = dag.get(&name).filter(|m| !m.has_output()) {
             todo.extend(view.deps.iter().chain(&view.sources).cloned());
