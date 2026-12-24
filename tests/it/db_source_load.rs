@@ -80,12 +80,13 @@ fn other_types_fail_naming_the_source_and_the_types() {
         "oracle",
         "flight_sql",
         "odbc",
+        "mongodb",
     ] {
         assert!(e.contains(kind), "{e}");
     }
 }
 
-const SERVERS: [(&str, &str); 7] = [
+const SERVERS: [(&str, &str); 8] = [
     (
         "postgres",
         "postgres://bob:${db_load_pw:-hunter2}@db.invalid/shop",
@@ -113,6 +114,10 @@ const SERVERS: [(&str, &str); 7] = [
     (
         "odbc",
         "Driver={No Driver};Server=db.invalid;PWD=${db_load_pw:-hunter2}",
+    ),
+    (
+        "mongodb",
+        "mongodb://bob:${db_load_pw:-hunter2}@db.invalid,db2.invalid:27018/shop?tls=false",
     ),
 ];
 
@@ -163,6 +168,10 @@ fn a_bad_server_connection_fails_without_showing_it() {
         ("odbc", "postgres://bob:hunter2@h/d"),
         ("odbc", "Server=h;PWD=hunter2"),
         ("odbc", "Driver={X;PWD=hunter2"),
+        ("mongodb", "postgres://bob:hunter2@h/d"),
+        ("mongodb", "mongodb://bob:hunter2@h"),
+        ("mongodb", "mongodb://bob:hunter2/x@h/d"),
+        ("mongodb", "mongodb+srv://bob:hunter2@h?tls=true"),
     ] {
         let e = load_error(&server(kind, connection));
         assert!(e.contains("source 'shop'"), "{connection}: {e}");
@@ -209,6 +218,8 @@ fn a_server_source_without_the_feature_names_it() {
         "flight_sql",
         #[cfg(feature = "odbc")]
         "odbc",
+        #[cfg(feature = "mongodb")]
+        "mongodb",
         "",
     ];
     for (kind, connection) in SERVERS {
@@ -263,6 +274,46 @@ fn missing_or_bad_connection_and_table_fail_naming_the_source() {
     ] {
         let e = load_error(source);
         assert!(e.contains("source 'shop'"), "{source}: {e}");
+    }
+}
+
+#[test]
+fn only_a_mongodb_source_takes_declared_columns_and_any_table_name() {
+    let mongodb =
+        |more: &str| format!("{{ type = \"mongodb\", connection = \"mongodb://h/shop\", {more} }}");
+    let p = project(&mongodb(
+        "table = \"order-items.2026\", columns = { \"Odd name\" = \"Decimal(10, 2)\", id = \"bigint\" }",
+    ));
+    let cfg = Config::load(p.path()).unwrap();
+    let database = cfg.sources["shop"].database().unwrap();
+    assert_eq!(database.table, "order-items.2026");
+    let names: Vec<&str> = database.columns.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["Odd name", "id"]);
+
+    for (source, wants) in [
+        (mongodb("table = \"\""), "collection"),
+        (mongodb("table = \"t\", columns = {}"), "columns is empty"),
+        (mongodb("table = \"t\", columns = \"id\""), "must be a table"),
+        (
+            mongodb("table = \"t\", columns = { id = 3 }"),
+            "column \"id\" must have a type",
+        ),
+        (
+            mongodb("table = \"t\", columns = { id = \"varchar\" }"),
+            "column \"id\": \"varchar\" is not a type",
+        ),
+        (
+            mongodb("table = \"t\", freshness = \"1h\""),
+            "type, connection, table and columns",
+        ),
+        (
+            "{ type = \"sqlite\", connection = \"a.db\", table = \"t\", columns = { id = \"text\" } }"
+                .to_string(),
+            "columns does not apply to a sqlite source",
+        ),
+    ] {
+        let e = load_error(&source);
+        assert!(e.contains("source 'shop'") && e.contains(wants), "{e}");
     }
 }
 

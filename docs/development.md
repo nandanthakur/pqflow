@@ -30,7 +30,7 @@ docker compose up -d     # MinIO :9000, fake-gcs-server :4443, Azurite :10000, e
 scripts/s3-test.sh       # MinIO (S3)
 scripts/gcs-test.sh      # fake-gcs-server (Google Cloud Storage)
 scripts/azure-test.sh    # Azurite (Azure Blob Storage)
-scripts/db-test.sh       # database servers: Postgres :5433, MySQL :3307, ClickHouse :8124, SQL Server :1434
+scripts/db-test.sh       # database servers: Postgres :5433, MySQL :3307, ClickHouse :8124, SQL Server :1434, MongoDB :27018
 scripts/db-test.sh oracle # Oracle :1522; needs Oracle Instant Client
 scripts/odbc-test.sh     # ODBC through the SQLite driver; needs unixODBC and libsqliteodbc, no container
 scripts/cluster-test.sh  # Ballista schedulers and workers it starts itself, over MinIO
