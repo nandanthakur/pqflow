@@ -441,9 +441,9 @@ SELECT id, day, amount, ts FROM events
 (or `lookback = "3 days"` under `[models.<name>]`; `"1 day"` also works). `day` must be a
 `DATE` column. After the first run, pqflow takes the newest partition date in the output,
 subtracts the lookback, and re-runs the SELECT for every partition from that date on.
-Each of those partitions is compared with what is on disk (row count and a hash of the
-contents, in any row order); one that differs is replaced whole, one the SELECT no longer
-produces is removed, and an identical one is left alone. Late rows and rows that share
+One query compares the rows of all those partitions with what is on disk, in any row order;
+a partition that differs is replaced whole, one the SELECT no longer produces is removed, and
+an identical one is left alone. Late rows and rows that share
 the newest `updated_at` therefore land exactly once. The run line reports it as
 `rewrote 2 of 7 partitions`: partitions written or removed, out of all partitions in the
 output. The first run and `--full-refresh` build everything as usual.
@@ -500,7 +500,7 @@ whole days (`"1 day"` works); `every` can also be `"run"`. The `within` values m
 - **Due.** A partition that is not frozen is due when its tier says `every = "run"`, when
   its last-refreshed time is unknown, or when that time is at least `N * 86400` seconds
   ago. Due partitions go through the `lookback` compare-and-replace: the SELECT's rows
-  and the partition's files are compared (row count and a content hash), a changed one is
+  and the partitions' files are compared row by row in one query, a changed one is
   replaced whole, a due partition the SELECT no longer produces is removed, and an
   identical one keeps its files. A partition that is not due is not read, and the
   SELECT's rows for it are ignored. A date in the SELECT but not in the output is written

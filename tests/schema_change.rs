@@ -438,6 +438,25 @@ async fn lookback_window_covering_every_day_rewrites_them_all() {
     );
 }
 
+/// The rows look the same, but models may read the new column from now on.
+#[tokio::test]
+async fn lookback_writes_an_added_column_that_is_all_null() {
+    let project = lookback_project(3).await;
+    let sql = std::fs::read_to_string(project.path().join("models/m.sql")).unwrap();
+    project.write(
+        "models/m.sql",
+        &sql.replace("extra FROM", "CAST(NULL AS BIGINT) AS extra FROM"),
+    );
+    let line = run(&project, false).await.unwrap().remove(0);
+    assert!(line.contains("rewrote 4 of 4 partitions"), "{line}");
+    assert_eq!(
+        select(&project, "SELECT DISTINCT extra FROM m").await,
+        ["NULL"]
+    );
+    let line = run(&project, false).await.unwrap().remove(0);
+    assert!(line.contains("rewrote 0 of 4 partitions"), "{line}");
+}
+
 #[tokio::test]
 async fn compact_keeps_every_row_and_column() {
     for partitioned in [false, true] {

@@ -559,3 +559,64 @@ async fn a_reordered_select_does_not_rewrite_partitions() {
     assert!(line.contains("rewrote 0 of 7 partitions"), "{line}");
     assert_eq!(snapshot(&project), before);
 }
+
+/// The `events_clean` line after a first run over `before` and one over `after`.
+async fn line_after(model: &str, before: &[&str], after: &[&str]) -> String {
+    let project = project(&format!("{INCREMENTAL}{LOOKBACK}"), model).await;
+    let rows = |rows: &[&str]| rows.iter().map(|r| r.to_string()).collect::<Vec<_>>();
+    write_values(&project, &rows(before)).await;
+    run(&project, false).await.unwrap();
+    write_values(&project, &rows(after)).await;
+    run(&project, false).await.unwrap()
+}
+
+const A: &str = "(1, DATE '2026-01-01', 'a', TIMESTAMP '2026-01-01 00:00:00')";
+const B: &str = "(2, DATE '2026-01-01', 'b', TIMESTAMP '2026-01-01 00:00:00')";
+const NO_AMOUNT: &str = "(1, DATE '2026-01-01', NULL, TIMESTAMP '2026-01-01 00:00:00')";
+const EMPTY_AMOUNT: &str = "(1, DATE '2026-01-01', '', TIMESTAMP '2026-01-01 00:00:00')";
+const DAY_2: &str = "(1, DATE '2026-01-02', 'a', TIMESTAMP '2026-01-01 00:00:00')";
+
+#[tokio::test]
+async fn counts_duplicate_rows_when_comparing() {
+    for (before, after, changed) in [
+        (vec![A, A, B], vec![B, A, A], 0),
+        (vec![A, A, B], vec![A, B], 1),
+        // As many rows, and the same distinct ones.
+        (vec![A, A, B], vec![A, B, B], 1),
+    ] {
+        let line = line_after(MODEL, &before, &after).await;
+        let expected = format!("rewrote {changed} of 1 partitions");
+        assert!(line.contains(&expected), "{before:?} {after:?}: {line}");
+    }
+}
+
+#[tokio::test]
+async fn compares_nulls_as_values() {
+    for (before, after, changed) in [
+        (vec![NO_AMOUNT, B], vec![B, NO_AMOUNT], 0),
+        (vec![NO_AMOUNT, B], vec![EMPTY_AMOUNT, B], 1),
+        (vec![NO_AMOUNT, B], vec![A, B], 1),
+    ] {
+        let line = line_after(MODEL, &before, &after).await;
+        let expected = format!("rewrote {changed} of 1 partitions");
+        assert!(line.contains(&expected), "{before:?} {after:?}: {line}");
+    }
+}
+
+#[tokio::test]
+async fn a_row_that_moves_to_another_day_changes_both() {
+    let line = line_after(MODEL, &[A, B, DAY_2], &[B, DAY_2, DAY_2]).await;
+    assert!(line.contains("rewrote 2 of 2 partitions"), "{line}");
+}
+
+#[tokio::test]
+async fn compares_nested_and_floating_point_columns() {
+    let model = "SELECT id, day, ts, CAST(id AS DOUBLE) / 3 AS third, \
+                 make_array(amount, 'x') AS list, \
+                 named_struct('amount', amount, 'at', arrow_cast(ts, 'Timestamp(Second, None)')) AS s \
+                 FROM events";
+    let line = line_after(model, &[A, B], &[B, A]).await;
+    assert!(line.contains("rewrote 0 of 1 partitions"), "{line}");
+    let line = line_after(model, &[NO_AMOUNT, B], &[EMPTY_AMOUNT, B]).await;
+    assert!(line.contains("rewrote 1 of 1 partitions"), "{line}");
+}
