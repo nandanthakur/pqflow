@@ -49,6 +49,7 @@ mod memory_limit;
 mod merge;
 mod metrics;
 mod model_settings;
+mod mongodb_sources;
 mod needed_sources;
 mod observability;
 mod odbc_sources;

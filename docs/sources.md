@@ -137,6 +137,7 @@ sales = { type = "mssql", connection = "${SALES_DB_URL}", table = "dbo.sales" }
 accounts = { type = "oracle", connection = "${ORACLE_URL}", table = "finance.accounts" }
 trips = { type = "flight_sql", connection = "${FLIGHT_SQL_URL}", table = "public.trips" }
 ledger = { type = "odbc", connection = "${LEDGER_ODBC}", table = "finance.ledger" }
+carts = { type = "mongodb", connection = "${MONGODB_URL}", table = "carts" }
 ```
 
 | `type` | Reads | In the release image |
@@ -150,6 +151,7 @@ ledger = { type = "odbc", connection = "${LEDGER_ODBC}", table = "finance.ledger
 | [`oracle`](#oracle) | Oracle Database, with Oracle's client installed | no |
 | [`flight_sql`](#flight-sql) | any server that speaks Arrow Flight SQL | no |
 | [`odbc`](#odbc) | anything with an ODBC driver | no |
+| [`mongodb`](#mongodb) | a collection or view of a MongoDB server | yes |
 
 Each type is a Cargo feature of the same name, off by default:
 `cargo build --features postgres,mysql`. Without it, `run`, `query`, `compile` and `metric`
@@ -160,7 +162,7 @@ What they all share:
 
 - **pqflow only reads.** It never writes to, creates or alters anything in a source database.
 - `table` is a name made of letters, digits and `_`, optionally `schema.table`. For anything
-  else, or to pick columns or rows, read a view. `type` can't be combined with `path`, `format`,
+  else, or to pick columns or rows, read a view. Only a MongoDB collection may have any name. `type` can't be combined with `path`, `format`,
   `compression`, `has_header`, `delimiter` or `freshness`.
 - A database has no modification time, so a model that reads one, directly or through a view, is
   rebuilt on every `run` and never skipped. `--watch` doesn't watch it.
@@ -382,6 +384,56 @@ less and knows the database's types.
   model uses are selected, but every row of the table is read.
 - pqflow only sends `SELECT`s, but a driver may do more: SQLite's creates a missing database file
   unless the string has `NoCreat=1`.
+
+#### MongoDB
+```toml
+[sources]
+carts = { type = "mongodb", connection = "${MONGODB_URL}", table = "carts" }
+
+[sources.payments]
+type = "mongodb"
+connection = "${MONGODB_URL}"
+table = "payments-2026"
+columns = { _id = "text", paid = "timestamp", total = "decimal(12, 2)" }
+```
+
+- `connection` is MongoDB's own URL, `mongodb://user:password@host:27017/database` or
+  `mongodb+srv://…`, with several hosts and any options MongoDB's Rust client reads. It must name
+  the database, where the user is looked up too: one made in `admin` needs `?authSource=admin`. The
+  advice on [passwords and logins](#postgres-and-mysql) holds here too; the `read` role is enough.
+- **TLS is on, and the server's certificate is checked**, unless the URL says `tls=false`; other
+  clients leave it off for `mongodb://`. The certificate must come from one of the public
+  authorities Mozilla lists, or from the one in `?tlsCAFile=/path/to/ca.pem`.
+- `table` is a collection, a time series or a view, whatever characters its name has.
+- **Columns come from a sample.** Documents have no fixed fields, so pqflow reads the 500 documents
+  with the lowest `_id` and the 500 with the highest (the first 1000 of a view or a time series), and
+  every field in them is a column. A field that none of them has is missing from the table without a
+  warning, and an empty collection fails.
+- **Declare `columns`** to read the same table on every run. Those are then all its columns, in
+  alphabetical order, and nothing is sampled; a document without the field has NULL. The types are
+  `text`, `bigint`, `double`, `decimal(p, s)`, `decimal` for `decimal(38, 20)`, `boolean`,
+  `timestamp`, `date` (dates at midnight UTC only), `binary` and `text[]`.
+- **A value that doesn't fit its column fails the model**, naming the field; it is never read as NULL.
+  A declared `text` column holds any value.
+- **Types** of a sampled field:
+
+  | In the documents | Read as |
+  |---|---|
+  | `int`, `long` | `Int64` |
+  | `double`, also mixed with whole numbers | `Float64`; a `long` it can't hold exactly fails the model |
+  | `decimal`, also mixed with other numbers | `DECIMAL(38, 20)`: more decimals are rounded, and a value with more than 18 digits before the point fails the model |
+  | `date` | `TIMESTAMP` in UTC, also when every time is midnight |
+  | `string`, `objectId`, UUIDs | text |
+  | `bool`, `binData` | boolean, binary |
+  | an array | a list of texts |
+  | a document, anything else, a field with several other types | text; what isn't a plain value is JSON |
+  | only `null` | text |
+
+  To work with the fields of a nested document, read a view that lifts them to the top (`$set`).
+- **Filters** run in MongoDB as they do in [Postgres and MySQL](#postgres-and-mysql), for whole
+  numbers, booleans, dates and text. The server then leaves out documents whose value is of
+  another type, instead of failing. Filters on numbers with decimals and on fields with a `.` in
+  their name run in pqflow.
 
 ### Compressed CSV and JSON
 CSV and JSON sources can be gzip, bzip2, xz or zstd files, local or remote. A single file's

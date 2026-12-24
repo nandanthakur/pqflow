@@ -179,21 +179,10 @@ impl Connection {
         }
     }
 
-    /// `text` with nothing of the login in it. Masking a password would show where
-    /// it matched, so a text that contains it is dropped whole.
+    /// `text` with nothing of the login in it.
     #[cfg_attr(not(feature = "database-table"), allow(dead_code))]
     pub fn clean(&self, text: &str) -> String {
-        if self.password.as_ref().is_some_and(|p| text.contains(p)) {
-            return "the database reported an error; it is not shown because its text contains \
-                    the password"
-                .into();
-        }
-        if self.user.is_empty() {
-            return text.to_string();
-        }
-        [format!("'{}'", self.user), format!("\"{}\"", self.user)]
-            .iter()
-            .fold(text.to_string(), |text, user| text.replace(user, "(user)"))
+        without_login(text, &self.user, self.password.as_deref())
     }
 
     /// `clean`, with advice when the error is about certificates.
@@ -211,6 +200,28 @@ impl Connection {
         }
         text
     }
+}
+
+/// `text` with nothing of a login in it; empty passwords and an empty user are none.
+/// Masking a password would show where it matched, so a text that contains it is dropped whole.
+#[cfg_attr(not(feature = "database-scan"), allow(dead_code))]
+pub(super) fn without_login<'a>(
+    text: &str,
+    user: &str,
+    passwords: impl IntoIterator<Item = &'a str>,
+) -> String {
+    let mut passwords = passwords.into_iter().filter(|p| !p.is_empty());
+    if passwords.any(|p| text.contains(p)) {
+        return "the database reported an error; it is not shown because its text contains \
+                the password"
+            .into();
+    }
+    if user.is_empty() {
+        return text.to_string();
+    }
+    [format!("'{user}'"), format!("\"{user}\"")]
+        .iter()
+        .fold(text.to_string(), |text, user| text.replace(user, "(user)"))
 }
 
 /// `host`, `host:port` or `[ipv6]:port`.

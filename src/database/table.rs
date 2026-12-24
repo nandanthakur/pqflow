@@ -1,5 +1,5 @@
-//! A table read with a `SELECT` that pqflow writes: the statement, the filters that are safe
-//! to push down and the strict casts. The `SELECT` is pqflow's own, because the one of
+//! A table read with a `SELECT` that pqflow writes: the statement, its literals and the strict
+//! casts. The `SELECT` is pqflow's own, because the one of
 //! `datafusion-table-providers` reads a Postgres timestamp outside the nanosecond range
 //! (`9999-12-31`) as 1970, refuses whole tables over one column type and compares
 //! pushed-down text by the database's rules.
@@ -8,21 +8,21 @@ use datafusion::arrow::array::{RecordBatch, RecordBatchOptions};
 use datafusion::arrow::compute::{cast_with_options, CastOptions};
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use datafusion::arrow::util::display::array_value_to_string;
-use datafusion::catalog::{Session, TableProvider};
+use datafusion::catalog::TableProvider;
 use datafusion::common::ScalarValue;
-use datafusion::datasource::TableType;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
-use datafusion::logical_expr::{BinaryExpr, Operator, TableProviderFilterPushDown};
+use datafusion::logical_expr::Operator;
 use datafusion::physical_plan::stream::RecordBatchReceiverStream;
-use datafusion::physical_plan::streaming::{PartitionStream, StreamingTableExec};
-use datafusion::physical_plan::ExecutionPlan;
+use datafusion::physical_plan::streaming::PartitionStream;
 use datafusion::prelude::Expr;
 use std::future::{poll_fn, Future};
 use std::pin::Pin;
 use std::sync::Arc;
 
-pub(crate) type LibraryError = Box<dyn std::error::Error + Send + Sync>;
+pub(crate) use super::scan::LibraryError;
+use super::scan::{self, Filters};
+pub(super) use super::scan::{failure, label};
 
 /// The rows of a query.
 pub(super) type Rows<'a> = Pin<
@@ -109,11 +109,6 @@ impl std::fmt::Debug for Table {
     }
 }
 
-/// What errors call a source.
-pub(super) fn label(name: &str, kind: &str, table: &str) -> String {
-    format!("source '{name}' ({kind} table '{table}')")
-}
-
 /// A table whose columns are known. The arguments are the fields of `Table`.
 pub(super) fn provider(
     pool: Box<dyn Pool>,
@@ -130,7 +125,7 @@ pub(super) fn provider(
             .map(|c| Field::new(&c.name, c.data_type.clone(), true))
             .collect::<Vec<_>>(),
     ));
-    Arc::new(ServerTable(Arc::new(Table {
+    scan::provider(Table {
         pool,
         clean,
         literal,
@@ -139,12 +134,7 @@ pub(super) fn provider(
         from,
         columns,
         schema,
-    })))
-}
-
-/// `cleaned` is an error `Table::clean` has been through.
-pub(super) fn failure(label: &str, cleaned: &str) -> DataFusionError {
-    DataFusionError::Execution(format!("{label}: {cleaned}"))
+    })
 }
 
 impl Table {
@@ -174,59 +164,13 @@ impl Table {
         }
         sql
     }
+}
 
-    /// `filter` as SQL that is true for at least every row DataFusion would keep;
-    /// `None` when that is not certain. There is no `NOT`, which would turn extra
-    /// rows into missing ones.
-    fn condition(&self, filter: &Expr) -> Option<String> {
-        match filter {
-            Expr::BinaryExpr(BinaryExpr { left, op, right }) => match op {
-                Operator::And | Operator::Or => Some(format!(
-                    "({} {op} {})",
-                    self.condition(left)?,
-                    self.condition(right)?
-                )),
-                _ => match (left.as_ref(), right.as_ref()) {
-                    (Expr::Column(c), Expr::Literal(value, _)) => {
-                        self.comparison(&c.name, *op, value)
-                    }
-                    (Expr::Literal(value, _), Expr::Column(c)) => {
-                        self.comparison(&c.name, op.swap()?, value)
-                    }
-                    _ => None,
-                },
-            },
-            Expr::Between(between) if !between.negated => {
-                let Expr::Column(c) = between.expr.as_ref() else {
-                    return None;
-                };
-                let (Expr::Literal(low, _), Expr::Literal(high, _)) =
-                    (between.low.as_ref(), between.high.as_ref())
-                else {
-                    return None;
-                };
-                Some(format!(
-                    "({} AND {})",
-                    self.comparison(&c.name, Operator::GtEq, low)?,
-                    self.comparison(&c.name, Operator::LtEq, high)?
-                ))
-            }
-            Expr::InList(list) if !list.negated && !list.list.is_empty() => {
-                let Expr::Column(c) = list.expr.as_ref() else {
-                    return None;
-                };
-                let any = list
-                    .list
-                    .iter()
-                    .map(|item| match item {
-                        Expr::Literal(value, _) => self.comparison(&c.name, Operator::Eq, value),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                Some(format!("({})", any.join(" OR ")))
-            }
-            _ => None,
-        }
+impl Filters for Table {
+    type Condition = String;
+
+    fn joined(&self, op: Operator, conditions: Vec<String>) -> String {
+        format!("({})", conditions.join(&format!(" {op} ")))
     }
 
     fn comparison(&self, column: &str, op: Operator, value: &ScalarValue) -> Option<String> {
@@ -304,70 +248,26 @@ fn plain_date(text: String) -> Option<String> {
     (text.len() == 10 && !text.starts_with(['0', '-']) && text.bytes().all(digits)).then_some(text)
 }
 
-#[derive(Debug)]
-struct ServerTable(Arc<Table>);
-
-impl TableProvider for ServerTable {
-    fn schema(&self) -> SchemaRef {
-        Arc::clone(&self.0.schema)
+impl scan::Source for Table {
+    fn schema(&self) -> &SchemaRef {
+        &self.schema
     }
 
-    fn table_type(&self) -> TableType {
-        TableType::Base
+    fn filters(&self, filter: &Expr) -> bool {
+        self.condition(filter).is_some()
     }
 
-    fn supports_filters_pushdown(
-        &self,
-        filters: &[&Expr],
-    ) -> Result<Vec<TableProviderFilterPushDown>> {
-        Ok(filters
-            .iter()
-            .map(|filter| match self.0.condition(filter) {
-                // DataFusion checks the rows again.
-                Some(_) => TableProviderFilterPushDown::Inexact,
-                None => TableProviderFilterPushDown::Unsupported,
-            })
-            .collect())
-    }
-
-    // Written out as `#[async_trait]` expands it: that crate is not a dependency.
-    fn scan<'a, 'b, 'c, 'd, 'async_trait>(
-        &'a self,
-        _state: &'b dyn Session,
-        projection: Option<&'c [usize]>,
-        filters: &'d [Expr],
+    fn scan(
+        self: Arc<Self>,
+        schema: SchemaRef,
+        projection: &[usize],
+        filters: &[Expr],
         limit: Option<usize>,
-    ) -> Pin<Box<dyn Future<Output = Result<Arc<dyn ExecutionPlan>>> + Send + 'async_trait>>
-    where
-        'a: 'async_trait,
-        'b: 'async_trait,
-        'c: 'async_trait,
-        'd: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move {
-            let all: Vec<usize>;
-            let projection = match projection {
-                Some(projection) => projection,
-                None => {
-                    all = (0..self.0.columns.len()).collect();
-                    &all
-                }
-            };
-            let schema = Arc::new(self.0.schema.project(projection)?);
-            let scan = Arc::new(Scan {
-                sql: self.0.select(projection, filters, limit),
-                schema: Arc::clone(&schema),
-                table: Arc::clone(&self.0),
-            });
-            Ok(Arc::new(StreamingTableExec::try_new(
-                schema,
-                vec![scan as Arc<dyn PartitionStream>],
-                None,
-                [],
-                false,
-                None,
-            )?) as Arc<dyn ExecutionPlan>)
+    ) -> Arc<dyn PartitionStream> {
+        Arc::new(Scan {
+            sql: self.select(projection, filters, limit),
+            schema,
+            table: self,
         })
     }
 }

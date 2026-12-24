@@ -6,7 +6,8 @@
 //! line, its line in `TYPES` and its feature in `Cargo.toml`; a server that takes SQL
 //! implements `server::Server`, and its feature turns on `database-server`. So does DuckDB,
 //! a file. One that lists its columns another way calls `table::provider`, and its feature
-//! turns on `database-table`.
+//! turns on `database-table`. One with a query language of its own implements `scan::Source`,
+//! and its feature turns on `database-scan`.
 //!
 //! `config` reads this module, so nothing here imports `config`.
 //!
@@ -17,17 +18,21 @@
 //! Tests: `tests/it/db_source_load.rs` needs no feature, `tests/it/sqlite_sources.rs` needs
 //! `sqlite`, `tests/it/duckdb_sources.rs` needs `duckdb`, `tests/it/flight_sources.rs` needs
 //! `flight_sql`, `tests/it/odbc_sources.rs` needs `odbc` and a driver, and
-//! `tests/it/server_sources.rs` needs the server `scripts/db-test.sh` is given.
+//! `tests/it/server_sources.rs` and `tests/it/mongodb_sources.rs` need the server
+//! `scripts/db-test.sh` is given.
 
 mod clickhouse;
 mod connection;
 mod duckdb;
 mod flight_sql;
+mod mongodb;
 mod mssql;
 mod mysql;
 mod odbc;
 mod oracle;
 pub(crate) mod postgres;
+#[cfg(feature = "database-scan")]
+mod scan;
 #[cfg(feature = "database-server")]
 mod server;
 mod sqlite;
@@ -38,6 +43,7 @@ pub(crate) use connection::has_written_password;
 pub use connection::{Connection, RawConnection};
 
 use connection::ServerUrl;
+use datafusion::arrow::datatypes::DataType;
 use datafusion::catalog::TableProvider;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::prelude::SessionContext;
@@ -48,7 +54,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 /// Every type, in the order messages list them.
-pub(crate) static TYPES: [&DatabaseType; 9] = [
+pub(crate) static TYPES: [&DatabaseType; 10] = [
     &postgres::TYPE,
     &mysql::TYPE,
     &sqlite::TYPE,
@@ -58,6 +64,7 @@ pub(crate) static TYPES: [&DatabaseType; 9] = [
     &oracle::TYPE,
     &flight_sql::TYPE,
     &odbc::TYPE,
+    &mongodb::TYPE,
 ];
 
 pub struct DatabaseType {
@@ -81,6 +88,14 @@ enum Form {
         check: fn(&str) -> std::result::Result<(), String>,
         open: Option<OpenRaw>,
     },
+    /// A server of documents: a table may have any name, and the source may declare its
+    /// columns. `check` never quotes the connection in its error.
+    Documents {
+        schemes: &'static [&'static str],
+        check: fn(&str) -> std::result::Result<(), String>,
+        column_type: ColumnType,
+        open: Option<OpenDocuments>,
+    },
 }
 
 /// Takes the source's name, the table, and the file's path as resolved and as written.
@@ -91,6 +106,13 @@ type OpenServer = for<'a> fn(&'a str, &'a str, &'a Connection) -> Opening<'a>;
 
 /// Takes the source's name, the table and the connection.
 type OpenRaw = for<'a> fn(&'a str, &'a str, &'a RawConnection) -> Opening<'a>;
+
+/// Takes the source's name, the table, the connection and the declared columns.
+type OpenDocuments =
+    for<'a> fn(&'a str, &'a str, &'a RawConnection, &'a [(String, DataType)]) -> Opening<'a>;
+
+/// Reads the type a source declares for a column.
+type ColumnType = fn(&str) -> std::result::Result<DataType, String>;
 
 type Opening<'a> = Pin<Box<dyn Future<Output = Result<Arc<dyn TableProvider>>> + Send + 'a>>;
 
@@ -105,6 +127,21 @@ impl DatabaseType {
             Form::File { .. } | Form::Raw { .. } => &[],
             Form::Server { url, .. } if url.web => &[],
             Form::Server { url, .. } => url.schemes,
+            Form::Documents { schemes, .. } => schemes,
+        }
+    }
+
+    /// Whether a table may have any name.
+    pub(crate) fn takes_any_name(&self) -> bool {
+        matches!(self.form, Form::Documents { .. })
+    }
+
+    /// Reads a type a source declares for a column; `None` when this type's tables have
+    /// columns of their own.
+    pub(crate) fn column_type(&self) -> Option<ColumnType> {
+        match self.form {
+            Form::Documents { column_type, .. } => Some(column_type),
+            _ => None,
         }
     }
 
@@ -116,7 +153,7 @@ impl DatabaseType {
             }
             Form::File { .. } => Ok(DatabaseAt::File(connection.to_string())),
             Form::Server { url, .. } => Connection::parse(url, connection).map(DatabaseAt::Server),
-            Form::Raw { check, .. } => {
+            Form::Raw { check, .. } | Form::Documents { check, .. } => {
                 check(connection)?;
                 Ok(DatabaseAt::Raw(RawConnection(connection.to_string())))
             }
@@ -142,8 +179,10 @@ impl Eq for DatabaseType {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Database {
     pub kind: &'static DatabaseType,
-    /// An identifier, optionally prefixed with `schema.`.
+    /// An identifier, optionally prefixed with `schema.`; any name where `kind` takes one.
     pub table: String,
+    /// As the source declares them; empty when the database is asked.
+    pub columns: Vec<(String, DataType)>,
     /// As `kind` located it.
     pub at: DatabaseAt,
 }
@@ -174,7 +213,12 @@ pub(crate) async fn register(
     name: &str,
     database: &Database,
 ) -> Result<()> {
-    let Database { kind, table, at } = database;
+    let Database {
+        kind,
+        table,
+        columns,
+        at,
+    } = database;
     let unsupported = || {
         DataFusionError::Plan(format!(
             "source '{name}' is a {} source, but this build has no {} support; \
@@ -195,6 +239,10 @@ pub(crate) async fn register(
         (Form::Raw { open, .. }, DatabaseAt::Raw(connection)) => {
             let open = open.ok_or_else(unsupported)?;
             open(name, table, connection).await?
+        }
+        (Form::Documents { open, .. }, DatabaseAt::Raw(connection)) => {
+            let open = open.ok_or_else(unsupported)?;
+            open(name, table, connection, columns).await?
         }
         _ => unreachable!("source '{name}' was located by its own type"),
     };
