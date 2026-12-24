@@ -370,37 +370,32 @@ fn missing_tables_and_unreadable_columns_are_named() {
         assert!(e.contains("source 't'") && e.contains("'nope'"), "{e}");
         assert!(e.contains("table not found"), "{e}");
     }
-    // One table per server that can't be read, and why.
+    // Tables per server that can't be read, and why.
     for (kind, table, sql, wants) in [
-        #[cfg(feature = "mysql")]
         (
             "mysql",
             "places",
             "SELECT id FROM t",
             ["column 'spot'", "point"],
         ),
-        #[cfg(feature = "postgres")]
         (
             "postgres",
             "endless",
             "SELECT d FROM t",
             ["source 't'", "infinite"],
         ),
-        #[cfg(feature = "clickhouse")]
         (
             "clickhouse",
             "places",
             "SELECT id FROM t",
             ["column 'spot'", "AggregateFunction"],
         ),
-        #[cfg(feature = "clickhouse")]
         (
             "clickhouse",
             "far",
             "SELECT d FROM t",
             ["column 'd'", "2299"],
         ),
-        #[cfg(feature = "clickhouse")]
         (
             "clickhouse",
             "raw",
@@ -408,6 +403,9 @@ fn missing_tables_and_unreadable_columns_are_named() {
             ["source 't'", "UTF"],
         ),
     ] {
+        if !KINDS.contains(&kind) {
+            continue;
+        }
         let p = project(kind, table, sql);
         let o = cli(&p, &connection(kind), &["run"]);
         assert!(!o.status.success(), "{kind} {table}");
