@@ -172,7 +172,12 @@ fn serve_with(mut server: Server, login: Login, parts: usize) -> Running {
     let runtime = Runtime::new().unwrap();
     let queries = Arc::default();
     let engine = Engine {
-        ctx: SessionContext::new_with_config(SessionConfig::new().with_batch_size(1)),
+        // One partition, so that every part of a result counts the same batches.
+        ctx: SessionContext::new_with_config(
+            SessionConfig::new()
+                .with_batch_size(1)
+                .with_target_partitions(1),
+        ),
         login,
         parts,
         queries: Arc::clone(&queries),
