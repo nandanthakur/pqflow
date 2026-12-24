@@ -161,6 +161,27 @@ services:
       interval: 2s
       retries: 60
 
+  cassandra:
+    image: cassandra:5
+    entrypoint: /fixtures/cassandra.sh
+    environment:
+      MAX_HEAP_SIZE: 768M
+      HEAP_NEWSIZE: 200M
+      # Clients connect to the address the node reports, and Docker's own can't be reached.
+      CASSANDRA_BROADCAST_RPC_ADDRESS: 127.0.0.1
+      # One node waits for no others.
+      JVM_EXTRA_OPTS: -Dcassandra.superuser_setup_delay_ms=0 -Dcassandra.skip_wait_for_gossip_to_settle=0
+    ports:
+      - "9043:9042"
+    volumes:
+      - ./tests/fixtures:/fixtures:ro
+    healthcheck:
+      # The table made last, because the server answers before the fixtures are loaded.
+      test: ["CMD", "cqlsh", "-u", "pqflow_reader", "-p", "pq/flow@reader", "-e", "SELECT * FROM pqflow_test.ready"]
+      interval: 5s
+      timeout: 10s
+      retries: 60
+
   # Apart from the others in scripts/db-test.sh: its tests need Oracle Instant Client.
   oracle:
     image: gvenzl/oracle-free:slim

@@ -27,6 +27,7 @@ pub(super) const URL: ServerUrl = ServerUrl {
     ssl_modes: &["disabled", "preferred", "required"],
     root_cert: true,
     web: false,
+    cluster: false,
 };
 
 #[cfg(feature = "mysql")]

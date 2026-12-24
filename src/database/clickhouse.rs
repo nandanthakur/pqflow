@@ -30,6 +30,7 @@ pub(super) const URL: ServerUrl = ServerUrl {
     // The client has the system's roots only.
     root_cert: false,
     web: false,
+    cluster: false,
 };
 
 #[cfg(feature = "clickhouse")]

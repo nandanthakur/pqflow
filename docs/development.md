@@ -31,7 +31,7 @@ docker compose up -d     # MinIO :9000, fake-gcs-server :4443, Azurite :10000, e
 scripts/s3-test.sh       # MinIO (S3)
 scripts/gcs-test.sh      # fake-gcs-server (Google Cloud Storage)
 scripts/azure-test.sh    # Azurite (Azure Blob Storage)
-scripts/db-test.sh       # database servers: Postgres :5433, MySQL :3307, ClickHouse :8124, SQL Server :1434, MongoDB :27018
+scripts/db-test.sh       # database servers: Postgres :5433, MySQL :3307, ClickHouse :8124, SQL Server :1434, MongoDB :27018, Cassandra :9043
 scripts/db-test.sh oracle # Oracle :1522; needs Oracle Instant Client
 scripts/odbc-test.sh     # ODBC through the SQLite driver; needs unixODBC and libsqliteodbc, no container
 scripts/cluster-test.sh  # Ballista schedulers and workers it starts itself, over MinIO
@@ -63,7 +63,7 @@ The three object storages share one test body, `tests/common/remote.rs`, and
 feature CI doesn't build: run `cargo test --features substrait` after changing `src/compile.rs`.
 
 CI tests every pull request in `factory-checks` (no features), `database-tests` (the image's
-features with `flight_sql` and `odbc`, then Oracle and DuckDB), `storage-tests` and
+features with `cassandra`, `flight_sql` and `odbc`, then Oracle and DuckDB), `storage-tests` and
 `cluster-tests`. On `main`, `database-tests` and `storage-tests` run only when the dependencies
 change, and weekly, and a newer merge cancels the tests of the one before.
 

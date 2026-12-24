@@ -14,6 +14,8 @@ pub(crate) struct ServerUrl {
     /// `http(s)://[user:password@]host[:port]`, with no database. `http` is `sslmode`
     /// `disable`, for this machine only.
     pub(super) web: bool,
+    /// `host[:port],host[:port]`, a login only if the servers ask for one, and `datacenter`.
+    pub(super) cluster: bool,
 }
 
 /// Never printed: `Debug` hides every field.
@@ -21,6 +23,8 @@ pub(crate) struct ServerUrl {
 pub struct Connection {
     pub host: String,
     pub port: u16,
+    /// The rest of a cluster's hosts.
+    pub more_hosts: Vec<(String, u16)>,
     /// Empty for no login.
     pub user: String,
     pub password: Option<String>,
@@ -28,6 +32,7 @@ pub struct Connection {
     pub database: String,
     pub sslmode: Option<String>,
     pub sslrootcert: Option<String>,
+    pub datacenter: Option<String>,
 }
 
 impl fmt::Debug for Connection {
@@ -81,7 +86,7 @@ impl Connection {
         };
         let (login, address) = match authority.split_once('@') {
             Some((login, address)) => (Some(login), address),
-            None if form.web => (None, authority),
+            None if form.web || form.cluster => (None, authority),
             None => return Err(hint()),
         };
         if address.contains('@') || database.is_some_and(|d| d.contains(['/', '@', '#'])) {
@@ -92,13 +97,9 @@ impl Connection {
             Some(Err(user)) => (Some(user), None),
             None => (None, None),
         };
-        let (host, port) = split_address(address).ok_or_else(hint)?;
-        let port = match port {
-            None if scheme == "http" => 80,
-            None => form.default_port,
-            Some(port) => port
-                .parse()
-                .map_err(|_| "connection has a port that is not a number".to_string())?,
+        let (address, more) = match address.split_once(',') {
+            Some((address, more)) if form.cluster => (address, Some(more)),
+            _ => (address, None),
         };
         let part = |text: &str, what: &str| match decode(text) {
             Some(text) if text.is_empty() => Err(format!("connection has no {what}")),
@@ -109,9 +110,23 @@ impl Connection {
                  write a literal % as %25"
             )),
         };
+        let host_and_port = |address| {
+            let (host, port) = split_address(address).ok_or_else(hint)?;
+            let port = match port {
+                None if scheme == "http" => 80,
+                None => form.default_port,
+                Some(port) => port
+                    .parse()
+                    .map_err(|_| "connection has a port that is not a number".to_string())?,
+            };
+            Ok::<_, String>((part(host, "host")?, port))
+        };
+        let (host, port) = host_and_port(address)?;
+        let more_hosts = more.iter().flat_map(|more| more.split(','));
         let mut connection = Self {
-            host: part(host, "host")?,
+            host,
             port,
+            more_hosts: more_hosts.map(host_and_port).collect::<Result<_, _>>()?,
             user: user.map_or(Ok(String::new()), |user| part(user, "user"))?,
             password: match password {
                 None | Some("") => None,
@@ -120,6 +135,7 @@ impl Connection {
             database: database.map_or(Ok(String::new()), |d| part(d, "database name"))?,
             sslmode: None,
             sslrootcert: None,
+            datacenter: None,
         };
         if scheme == "http" {
             let host = &connection.host;
@@ -148,9 +164,13 @@ impl Connection {
                 "sslrootcert" if form.root_cert => {
                     connection.sslrootcert = Some(part(value, "sslrootcert")?)
                 }
+                "datacenter" if form.cluster => {
+                    connection.datacenter = Some(part(value, "datacenter")?)
+                }
                 // Not quoted: it may be the tail of a password with a raw `?`.
                 _ => {
                     let read = match (form.ssl_modes, form.root_cert) {
+                        _ if form.cluster => "sslmode, sslrootcert and datacenter are",
                         ([], _) => "sslrootcert is",
                         (_, true) => "sslmode and sslrootcert are",
                         (_, false) => "sslmode is",
@@ -167,20 +187,33 @@ impl Connection {
         Ok(connection)
     }
 
+    #[cfg_attr(not(feature = "cassandra"), allow(dead_code))]
+    pub(super) fn hosts(&self) -> impl Iterator<Item = &str> {
+        let more = self.more_hosts.iter().map(|(host, _)| host.as_str());
+        std::iter::once(self.host.as_str()).chain(more)
+    }
+
+    /// Every host's `host:port`.
+    #[cfg_attr(not(feature = "cassandra"), allow(dead_code))]
+    pub(super) fn addresses(&self) -> Vec<String> {
+        let more = self.more_hosts.iter().map(|(h, p)| address(h, *p));
+        std::iter::once(self.address()).chain(more).collect()
+    }
+
     /// `host:port` as a URL has it.
     #[cfg_attr(
-        not(any(feature = "clickhouse", feature = "flight_sql")),
+        not(any(feature = "clickhouse", feature = "flight_sql", feature = "cassandra")),
         allow(dead_code)
     )]
     pub(super) fn address(&self) -> String {
-        match self.host.contains(':') {
-            true => format!("[{}]:{}", self.host, self.port),
-            false => format!("{}:{}", self.host, self.port),
-        }
+        address(&self.host, self.port)
     }
 
     /// `text` with nothing of the login in it.
-    #[cfg_attr(not(feature = "database-table"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "database-table", feature = "cassandra")),
+        allow(dead_code)
+    )]
     pub fn clean(&self, text: &str) -> String {
         without_login(text, &self.user, self.password.as_deref())
     }
@@ -199,6 +232,17 @@ impl Connection {
             );
         }
         text
+    }
+}
+
+#[cfg_attr(
+    not(any(feature = "clickhouse", feature = "flight_sql", feature = "cassandra")),
+    allow(dead_code)
+)]
+fn address(host: &str, port: u16) -> String {
+    match host.contains(':') {
+        true => format!("[{host}]:{port}"),
+        false => format!("{host}:{port}"),
     }
 }
 
@@ -309,6 +353,32 @@ mod tests {
         );
         let c = postgres("postgres://u:@[::1]:5433/d").unwrap();
         assert_eq!((c.host.as_str(), c.port, c.password), ("::1", 5433, None));
+    }
+
+    #[test]
+    fn a_cluster_has_several_hosts_and_maybe_a_login() {
+        let cluster = |url: &str| Connection::parse(&crate::database::cassandra::URL, url);
+        let c = cluster("cassandra://bob:p%2Cw@a,b:9043,[::1]:9044/shop?datacenter=eu%20west");
+        let c = c.unwrap();
+        assert_eq!((c.host.as_str(), c.port), ("a", 9042));
+        assert_eq!(c.more_hosts, [("b".into(), 9043), ("::1".into(), 9044)]);
+        assert_eq!(c.password.as_deref(), Some("p,w"));
+        assert_eq!(c.datacenter.as_deref(), Some("eu west"));
+        let c = cluster("cassandra://a/shop").unwrap();
+        assert_eq!((c.user.as_str(), c.more_hosts.len()), ("", 0));
+        for url in [
+            "cassandra://bob:hunter2@a,/shop",
+            "cassandra://bob:hunter2@,a/shop",
+            "cassandra://bob:hunter2@a,b:x/shop",
+            "cassandra://bob:hunter2@a,b",
+            "cassandra://bob:hunter2/x@a/shop",
+            "cassandra://bob:hunter2@a/shop?datacenter=",
+            "cassandra://bob:hunter2@a/shop?dc=hunter2",
+        ] {
+            let e = cluster(url).expect_err(url);
+            assert!(!e.contains("hunter2"), "{url}: {e}");
+        }
+        assert!(postgres("postgres://u@a/d?datacenter=x").is_err());
     }
 
     #[test]

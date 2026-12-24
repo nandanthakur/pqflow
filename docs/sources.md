@@ -138,6 +138,7 @@ accounts = { type = "oracle", connection = "${ORACLE_URL}", table = "finance.acc
 trips = { type = "flight_sql", connection = "${FLIGHT_SQL_URL}", table = "public.trips" }
 ledger = { type = "odbc", connection = "${LEDGER_ODBC}", table = "finance.ledger" }
 carts = { type = "mongodb", connection = "${MONGODB_URL}", table = "carts" }
+events = { type = "cassandra", connection = "${CASSANDRA_URL}", table = "shop.events" }
 ```
 
 | `type` | Reads | In the release image |
@@ -152,6 +153,7 @@ carts = { type = "mongodb", connection = "${MONGODB_URL}", table = "carts" }
 | [`flight_sql`](#flight-sql) | any server that speaks Arrow Flight SQL | no |
 | [`odbc`](#odbc) | anything with an ODBC driver | no |
 | [`mongodb`](#mongodb) | a collection or view of a MongoDB server | yes |
+| [`cassandra`](#cassandra) | a table of Cassandra or ScyllaDB | no |
 
 Each type is a Cargo feature of the same name, off by default:
 `cargo build --features postgres,mysql`. Without it, `run`, `query`, `compile` and `metric`
@@ -434,6 +436,42 @@ columns = { _id = "text", paid = "timestamp", total = "decimal(12, 2)" }
   numbers, booleans, dates and text. The server then leaves out documents whose value is of
   another type, instead of failing. Filters on numbers with decimals and on fields with a `.` in
   their name run in pqflow.
+
+#### Cassandra
+- `connection` is `cassandra://user:password@host1,host2:9042/keyspace`. List a few nodes, each
+  with its own port if it isn't 9042: one that answers is enough, and it names the others. pqflow
+  then connects to every node at the address the cluster reports (`broadcast_rpc_address`), so a
+  tunnel to one node doesn't work. `?datacenter=eu-west` prefers the nodes of that datacenter.
+  Leave out `user:password@` if the cluster has no logins. The advice on
+  [passwords and logins](#postgres-and-mysql) holds here too; `SELECT` on the table is enough.
+  ScyllaDB speaks the same protocol, but isn't tested.
+- **TLS is on, and each node's certificate is checked** against the system's certificate
+  authorities, or only `?sslrootcert=/path/to/ca.pem`. It must name the node's IP address or one of
+  the hosts in the connection; `?sslmode=verify-ca` accepts any name. Cassandra has TLS off unless it
+  is configured: `?sslmode=disable` connects without it, and the password travels in the clear.
+- `table` without a keyspace is in the URL's. Names are matched exactly, so `Orders` is not `orders`.
+- **Types.**
+
+  | Cassandra | Read as |
+  |---|---|
+  | `tinyint` to `bigint`, `counter`, `float`, `double`, `boolean`, `date`, `blob` | the same type |
+  | `timestamp` | `TIMESTAMP` in milliseconds, in UTC |
+  | `time` | `TIME` in nanoseconds |
+  | `text`, `ascii`, `uuid`, `timeuuid`, `inet` | text |
+  | `decimal`, `varint` | text, because they have no fixed number of digits; small decimals look like `1E-8` |
+  | `list`, `set`, `map`, `vector` | a list, or a map |
+  | `tuple`, user-defined types | a struct; a tuple's fields are `"0"`, `"1"` and so on |
+
+  Make a decimal a number in the model: `CAST(amount AS DECIMAL(18, 2))`. It rounds more decimals,
+  and a value too large for it fails the model. A column that is or holds a `duration` fails the
+  source, naming the column. Cassandra keeps an empty list, set or map as NULL.
+- **Only filters on the primary key run in Cassandra**, because CQL can't run others without reading
+  the whole table:
+  - `=` or `IN` with constants on **every** column of the partition key;
+  - with those, `=` on the clustering columns in their order, and `<`, `<=`, `>` or `>=` on the next one.
+
+  Any other filter runs in pqflow, **which then reads the whole table** through one node, page by
+  page. That is slow for a large table and loads the cluster, so filter on the partition key.
 
 ### Compressed CSV and JSON
 CSV and JSON sources can be gzip, bzip2, xz or zstd files, local or remote. A single file's

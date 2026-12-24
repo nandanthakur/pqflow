@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the tests that need a database server from docker-compose.yml: the sources
-# (tests/it/server_sources.rs, tests/it/mongodb_sources.rs) and, with postgres, publishing (tests/it/publish.rs).
+# (tests/it/server_sources.rs, mongodb_sources.rs, cassandra_sources.rs) and, with postgres, publishing (tests/it/publish.rs).
 #
 #   docker compose up -d --wait postgres mysql && scripts/db-test.sh postgres mysql
 #
@@ -22,6 +22,8 @@ export PQFLOW_MSSQL_ADMIN_PASSWORD="${PQFLOW_MSSQL_ADMIN_PASSWORD:-pqFlow-admin-
 
 export PQFLOW_MONGODB_TEST_URL="${PQFLOW_MONGODB_TEST_URL:-mongodb://pqflow_reader:pq%2Fflow%40reader@localhost:27018/pqflow_test?tls=false}"
 
+export PQFLOW_CASSANDRA_TEST_URL="${PQFLOW_CASSANDRA_TEST_URL:-cassandra://pqflow_reader:pq%2Fflow%40reader@localhost:9043/pqflow_test?sslmode=disable}"
+
 # Needs Oracle Instant Client where the system looks for libraries, or in LD_LIBRARY_PATH.
 export PQFLOW_ORACLE_TEST_URL="${PQFLOW_ORACLE_TEST_URL:-oracle://pqflow_reader:pq%2Fflow%40reader@localhost:1522/FREEPDB1?sslmode=disable}"
 
@@ -33,10 +35,17 @@ while [[ $# -gt 0 && "$1" != "--" ]]; do
   shift
 done
 [[ $# -eq 0 ]] || shift
-[[ ${#servers[@]} -gt 0 ]] || servers=(postgres mysql clickhouse mssql mongodb)
+[[ ${#servers[@]} -gt 0 ]] || servers=(postgres mysql clickhouse mssql mongodb cassandra)
 if [[ $# -eq 0 ]]; then
-  set -- server_sources:: mongodb_sources::
+  set -- server_sources:: mongodb_sources:: cassandra_sources::
   [[ " ${servers[*]} " != *" postgres "* ]] || set -- "$@" publish::
 fi
-features="$(IFS=,; echo "${servers[*]}")"
-cargo test --locked --features "${FEATURES:-$features}" --test it -- --include-ignored "$@"
+features="${FEATURES:-$(IFS=,; echo "${servers[*]}")}"
+# A server the build can't read has no tests in it, and that would look like a pass.
+for server in "${servers[@]}"; do
+  if [[ ",$features," != *",$server,"* ]]; then
+    echo "FEATURES has no $server, so none of its tests would run" >&2
+    exit 1
+  fi
+done
+cargo test --locked --features "$features" --test it -- --include-ignored "$@"
