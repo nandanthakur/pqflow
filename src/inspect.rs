@@ -173,7 +173,7 @@ async fn output_files(
 }
 
 fn average(sum: u64, count: u64) -> Option<f64> {
-    (count > 0).then(|| sum as f64 / count as f64)
+    (count > 0).then_some(sum as f64 / count as f64)
 }
 
 fn sort_entries(keys: &[SortKey]) -> Option<Vec<SortEntry>> {
@@ -229,9 +229,9 @@ fn report(model: &Model, out: &Location, files: &[FileFacts]) -> Report {
                 logical_type: parts[0].logical_type.clone(),
                 compressed_bytes: compressed,
                 share: (all_compressed > 0)
-                    .then(|| compressed as f64 * 100.0 / all_compressed as f64),
+                    .then_some(compressed as f64 * 100.0 / all_compressed as f64),
                 compression_ratio: (compressed > 0)
-                    .then(|| uncompressed as f64 / compressed as f64),
+                    .then_some(uncompressed as f64 / compressed as f64),
                 encodings: parts
                     .iter()
                     .flat_map(|c| c.encodings.iter().cloned())
