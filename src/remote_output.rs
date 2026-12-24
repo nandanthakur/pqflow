@@ -302,7 +302,10 @@ fn paths(objects: Vec<(String, ObjectMeta)>) -> Vec<String> {
 }
 
 /// Every object under `directory`, by its path relative to it, sorted.
-async fn objects(ctx: &SessionContext, directory: &Location) -> Result<Vec<(String, ObjectMeta)>> {
+pub(crate) async fn objects(
+    ctx: &SessionContext,
+    directory: &Location,
+) -> Result<Vec<(String, ObjectMeta)>> {
     let base = format!("{}/", directory.url());
     let mut found: Vec<(String, ObjectMeta)> = directory
         .object_metas(ctx)

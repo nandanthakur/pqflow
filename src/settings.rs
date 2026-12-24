@@ -1,8 +1,8 @@
 //! Per-model settings from a `-- pqflow: key=value` header in the model file.
 
 use crate::config::{
-    bad_memory_limit, Config, Materialized, MemoryLimit, ModelSettings, OnSchemaChange, RawLimit,
-    RawRows, RawText, RefreshTier,
+    bad_memory_limit, ClusterRule, Config, Materialized, MemoryLimit, ModelSettings,
+    OnSchemaChange, RawLimit, RawRows, RawText, RefreshTier,
 };
 use crate::dag::SortKey;
 use crate::publish::Publish;
@@ -38,6 +38,7 @@ pub const HEADER_KEYS: &[&str] = &[
     "max_page_rows",
     "writer_version",
     "encodings",
+    "cluster",
 ];
 
 /// `a, b, c or d`: the header keys as the `unknown setting` error lists them.
@@ -216,6 +217,16 @@ pub fn parse_header(sql: &str) -> Result<ModelSettings> {
                 }
                 settings.encodings = Some(parse_encodings(value)?);
             }
+            "cluster" => {
+                if settings.cluster.is_some() {
+                    return Err(twice());
+                }
+                settings.cluster = Some(match parse_string(value)?.as_str() {
+                    "always" => ClusterRule::Always,
+                    "never" => ClusterRule::Never,
+                    other => bail!("cluster must be always or never, got '{other}'"),
+                });
+            }
             "publish" => bail!("publish can be set only in pqflow.toml, under [models.<name>]"),
             other => bail!(
                 "unknown setting '{other}' in header (expected {})",
@@ -349,6 +360,7 @@ pub fn merge(name: &str, header: &ModelSettings, config: &ModelSettings) -> Resu
             &header.memory_limit,
             &config.memory_limit,
         )?,
+        cluster: pick(name, "cluster", &header.cluster, &config.cluster)?,
         keep_snapshots: pick(
             name,
             "keep_snapshots",
@@ -466,6 +478,14 @@ pub fn memory_limit(name: &str, settings: &ModelSettings) -> Result<Option<Memor
         bail!("model '{name}' is a view and cannot set memory_limit");
     }
     Ok(Some(limit))
+}
+
+/// The model's own `cluster` rule. A view is computed by the models that read it.
+pub fn cluster(name: &str, settings: &ModelSettings) -> Result<Option<ClusterRule>> {
+    if settings.cluster.is_some() && settings.materialized == Some(Materialized::View) {
+        bail!("model '{name}' is a view and cannot set cluster");
+    }
+    Ok(settings.cluster)
 }
 
 /// The model's own `keep_snapshots`, if it sets one. A view has nothing to snapshot.

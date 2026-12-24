@@ -35,6 +35,9 @@ pub struct Config {
     /// Memory `pqflow run` may use for DataFusion's operators, such as `"2GB"`.
     #[serde(default, deserialize_with = "memory_limit")]
     pub memory_limit: Option<MemoryLimit>,
+    /// The Ballista cluster large models run their SELECT on.
+    #[serde(default)]
+    pub cluster: Option<Cluster>,
     /// How many replaced outputs each model keeps; a model's own setting wins.
     #[serde(default, deserialize_with = "default_keep_snapshots")]
     pub keep_snapshots: u32,
@@ -442,6 +445,75 @@ impl Freshness {
             text: text.to_string(),
         })
     }
+}
+
+/// `[cluster]`: the Ballista cluster that runs the SELECT of large models.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cluster {
+    /// `df://host:port`.
+    #[serde(deserialize_with = "scheduler")]
+    pub scheduler: String,
+    /// Bytes a model must read before it uses the cluster.
+    #[serde(default = "default_min_input", deserialize_with = "min_input")]
+    pub min_input: MemoryLimit,
+}
+
+/// A model's own `cluster` setting, which overrides the size rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClusterRule {
+    Always,
+    Never,
+}
+
+impl ClusterRule {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::Never => "never",
+        }
+    }
+}
+
+const DEFAULT_SCHEDULER_PORT: u16 = 50050;
+
+fn scheduler<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let text = String::deserialize(d)?;
+    // Not quoted: an address with a login in it would be printed.
+    let invalid = || {
+        D::Error::custom("[cluster] scheduler must be an address such as df://host:50050, without a login or path")
+    };
+    let address = text.strip_prefix("df://").ok_or_else(invalid)?;
+    let (host, port) = match address.rsplit_once(':') {
+        Some((host, port)) => (host, port.parse::<u16>().map_err(|_| invalid())?),
+        None => (address, DEFAULT_SCHEDULER_PORT),
+    };
+    if host.is_empty() || host.contains(['/', '@', '?', '#', ' ']) {
+        return Err(invalid());
+    }
+    Ok(format!("df://{host}:{port}"))
+}
+
+fn default_min_input() -> MemoryLimit {
+    MemoryLimit {
+        bytes: 10 * 1024 * 1024 * 1024,
+        text: "10GB".to_string(),
+    }
+}
+
+fn min_input<'de, D: Deserializer<'de>>(d: D) -> Result<MemoryLimit, D::Error> {
+    let raw = RawText::deserialize(d)?;
+    let (RawText::Text(got) | RawText::Other(got)) = &raw;
+    match &raw {
+        RawText::Text(text) => MemoryLimit::parse(text),
+        RawText::Other(_) => None,
+    }
+    .ok_or_else(|| {
+        D::Error::custom(format!(
+            "[cluster] min_input must be a string such as \"10GB\" or \"512MB\", got '{got}'"
+        ))
+    })
 }
 
 /// A `memory_limit`, with the text as written for error messages.
@@ -1071,6 +1143,9 @@ pub struct ModelSettings {
     /// Memory limit for this model's own pool; validated in `settings`.
     #[serde(default)]
     pub memory_limit: Option<RawLimit>,
+    /// Always or never use the cluster, whatever the model reads.
+    #[serde(default)]
+    pub cluster: Option<ClusterRule>,
     /// Replaced outputs to keep under `.snapshots/`; 0 keeps none.
     #[serde(default, deserialize_with = "snapshot_count")]
     pub keep_snapshots: Option<u32>,
@@ -1192,7 +1267,7 @@ impl Config {
     }
 
     /// `load` with the variable lookup injected. `${NAME}` and `${NAME:-default}`
-    /// are expanded in `output_dir`, the source paths and the `memory_limit`s,
+    /// are expanded in `output_dir`, the source paths, `[cluster].scheduler` and the `memory_limit`s,
     /// after parsing, so a value can't change the TOML around it.
     pub fn load_with(
         project: &Path,
@@ -1322,6 +1397,13 @@ fn expand_table(
     }
     if let Some(value) = table.get_mut("memory_limit") {
         expand_value(value, "memory_limit", false, lookup)?;
+    }
+    if let Some(scheduler) = table
+        .get_mut("cluster")
+        .and_then(|c| c.as_table_mut())
+        .and_then(|c| c.get_mut("scheduler"))
+    {
+        expand_value(scheduler, "[cluster] scheduler", true, lookup)?;
     }
     if let Some(toml::Value::Table(sources)) = table.get_mut("sources") {
         for (name, value) in sources.iter_mut() {

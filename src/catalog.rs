@@ -3,7 +3,7 @@
 //! isn't built. A source or model that fails is listed with a `reason`.
 
 use crate::checks::cases;
-use crate::config::{Check, Config, DatabaseKind, Severity};
+use crate::config::{Check, ClusterRule, Config, DatabaseKind, Severity};
 use crate::dag::{Dag, Model};
 use crate::data_tests;
 use crate::lineage::{self, Boundaries, ColumnRef, Lineage};
@@ -175,6 +175,7 @@ struct Settings {
     encodings: Option<BTreeMap<String, &'static str>>,
     sort_by: Option<Vec<SortEntry>>,
     unique_key: Option<Vec<String>>,
+    cluster: Option<&'static str>,
     publish: Option<PublishEntry>,
 }
 
@@ -623,6 +624,7 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
                         .collect()
                 }),
                 unique_key: (!model.unique_key.is_empty()).then(|| model.unique_key.clone()),
+                cluster: model.cluster.map(ClusterRule::name),
                 publish: model.publish.as_ref().map(|p| PublishEntry {
                     kind: DatabaseKind::Postgres.name(),
                     table: p.table.clone(),

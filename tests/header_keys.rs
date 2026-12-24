@@ -3,7 +3,7 @@
 
 use pqflow::settings::{parse_header, HEADER_KEYS};
 
-const KEYS: [&str; 18] = [
+const KEYS: [&str; 19] = [
     "partition_by",
     "materialized",
     "updated_at",
@@ -22,9 +22,10 @@ const KEYS: [&str; 18] = [
     "max_page_rows",
     "writer_version",
     "encodings",
+    "cluster",
 ];
 
-const SAMPLES: [(&str, &str); 18] = [
+const SAMPLES: [(&str, &str); 19] = [
     ("partition_by", "partition_by=country"),
     ("materialized", "materialized=table"),
     ("updated_at", "updated_at=ts"),
@@ -49,15 +50,16 @@ const SAMPLES: [(&str, &str); 18] = [
     ("max_page_rows", "max_page_rows=5000"),
     ("writer_version", "writer_version=2.0"),
     ("encodings", "encodings={ id = \"delta_binary_packed\" }"),
+    ("cluster", "cluster=always"),
 ];
 
 const EXPECTED_LIST: &str = "partition_by, materialized, updated_at, lookback, refresh, \
     target_rows_per_file, on_schema_change, memory_limit, keep_snapshots, compression, \
     max_row_group_size, bloom_filter_columns, statistics, sort_by, unique_key, max_page_rows, \
-    writer_version or encodings";
+    writer_version, encodings or cluster";
 
 #[test]
-fn header_keys_are_the_eighteen_keys_in_parser_order() {
+fn header_keys_are_the_nineteen_keys_in_parser_order() {
     assert!(!HEADER_KEYS.is_empty());
     assert_eq!(HEADER_KEYS, KEYS);
 }
