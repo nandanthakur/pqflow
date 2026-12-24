@@ -227,7 +227,11 @@ number above zero and `MB` or `GB` (1024-based), such as `"512MB"` or `"2 GB"`.
 
 - Sorts and aggregates that outgrow the limit spill to the OS temp directory and
   finish. Operators that can't spill, such as the build side of a hash join, fail when
-  they reach the limit. A limited run uses one partition per operator, so it is slower.
+  they reach the limit.
+- Each operator uses one partition per 256 MB of the limit, up to the number of CPUs: one
+  below `512MB`, which is slower, and all eight on an 8-core machine from `2GB`. Models that
+  a stage runs at once divide the run-wide limit first, so three of them under `"2GB"` get
+  two partitions each. Fewer `--jobs` or a limit of its own gives a heavy model more.
 - A model that fails on its limit stops the run with
   `model '<name>' exceeded its memory_limit of <limit>` (or `the memory_limit of` for the
   run-wide limit) and keeps its previous output.

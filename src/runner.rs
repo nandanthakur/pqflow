@@ -76,19 +76,32 @@ fn session_with(limit: Option<&MemoryLimit>) -> Result<SessionContext> {
     let runtime = runtime_builder(limit).build_arc()?;
     let mut config = SessionConfig::new();
     if let Some(limit) = limit {
-        limit_sort_reservation(&mut config, limit);
+        fit_to_limit(&mut config, limit, 1);
     }
     Ok(SessionContext::new_with_config_rt(config, runtime))
+}
+
+/// The memory one partition of an operator needs to spill rather than fail.
+/// Measured on 10M rows: a DISTINCT, a window and a sort in one SELECT failed
+/// with 64 MB per partition, and three such models at once with 128 MB each.
+const PARTITION_BYTES: u64 = 256 << 20;
+
+/// How many partitions each operator gets when `models` share a pool of
+/// `limit`: one per `PARTITION_BYTES` of a model's share, at most `cpus`.
+fn limited_partitions(limit: &MemoryLimit, models: usize, cpus: usize) -> usize {
+    let share = limit.bytes / models.max(1) as u64;
+    usize::try_from(share / PARTITION_BYTES).map_or(cpus, |n| n.clamp(1, cpus.max(1)))
 }
 
 /// Partitions of one operator each take an equal share of a fair pool and a
 /// sort reserves 10 MB for its merge by default, so under a small pool many
 /// partitions leave nothing for each other's merge and fail instead of
-/// spilling. One partition gets the whole pool; the reservation is capped at
-/// a quarter of it.
-fn limit_sort_reservation(config: &mut SessionConfig, limit: &MemoryLimit) {
+/// spilling. A small pool therefore gets one partition, which has all of it,
+/// and the reservation is capped at a quarter of it.
+fn fit_to_limit(config: &mut SessionConfig, limit: &MemoryLimit, models: usize) {
+    let cpus = SessionConfig::new().target_partitions();
     let execution = &mut config.options_mut().execution;
-    execution.target_partitions = 1;
+    execution.target_partitions = limited_partitions(limit, models, cpus);
     let quarter = usize::try_from(limit.bytes / 4).unwrap_or(usize::MAX);
     execution.sort_spill_reservation_bytes = execution.sort_spill_reservation_bytes.min(quarter);
 }
@@ -2218,6 +2231,9 @@ async fn build_stage(
     BTreeSet<String>,
     Option<anyhow::Error>,
 ) {
+    // The most models that can use the run-wide pool at once.
+    let sharing = models.iter().filter(|(m, ..)| m.memory_limit.is_none());
+    let sharing = sharing.count().min(options.max_jobs());
     let mut pending = models.into_iter();
     let mut running = JoinSet::new();
     // Each task's model and spawn time, to name a model whose task panicked.
@@ -2236,7 +2252,7 @@ async fn build_stage(
             let run_limit = run_limit.cloned();
             let name = model.name.clone();
             let handle = running.spawn(async move {
-                let built = match model_context(&ctx, &model) {
+                let built = match model_context(&ctx, &model, run_limit.as_ref(), sharing) {
                     Ok(model_ctx) => {
                         build_model(
                             &model_ctx,
@@ -2300,20 +2316,30 @@ async fn build_stage(
     (stats, refreshed, unchanged, failure)
 }
 
-/// The context a model builds in: the shared one, or for a model with its own
-/// `memory_limit` a copy with its own pool. The copy shares the catalog and
+/// The context a model builds in: the shared one without a limit, else a copy
+/// with as many partitions as its pool allows: its own pool, or the run's,
+/// which up to `sharing` models use at once. The copy shares the catalog and
 /// the object store registry, so it sees every table registered so far.
-fn model_context(ctx: &SessionContext, model: &Model) -> Result<SessionContext> {
-    let Some(limit) = &model.memory_limit else {
-        return Ok(ctx.clone());
+fn model_context(
+    ctx: &SessionContext,
+    model: &Model,
+    run_limit: Option<&MemoryLimit>,
+    sharing: usize,
+) -> Result<SessionContext> {
+    let (limit, sharing) = match (&model.memory_limit, run_limit) {
+        (Some(limit), _) => (limit, 1),
+        (None, Some(limit)) => (limit, sharing),
+        (None, None) => return Ok(ctx.clone()),
     };
-    let runtime = runtime_builder(Some(limit))
-        .with_object_store_registry(ctx.runtime_env().object_store_registry.clone())
-        .build_arc()?;
-    let mut state = SessionStateBuilder::new_from_existing(ctx.state())
-        .with_runtime_env(runtime)
-        .build();
-    limit_sort_reservation(state.config_mut(), limit);
+    let mut builder = SessionStateBuilder::new_from_existing(ctx.state());
+    if model.memory_limit.is_some() {
+        let runtime = runtime_builder(Some(limit))
+            .with_object_store_registry(ctx.runtime_env().object_store_registry.clone())
+            .build_arc()?;
+        builder = builder.with_runtime_env(runtime);
+    }
+    let mut state = builder.build();
+    fit_to_limit(state.config_mut(), limit, sharing);
     Ok(SessionContext::new_with_state(state))
 }
 
@@ -2659,4 +2685,30 @@ pub(crate) fn reads_line(model: &Model, width: usize) -> String {
         inputs.join(", ")
     };
     format!("{:<width$}  <- {inputs}\n", model.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partitions_scale_with_a_models_share_of_the_limit() {
+        for (limit, models, cpus, expected) in [
+            ("8MB", 1, 8, 1),
+            ("511MB", 1, 8, 1),
+            ("512MB", 1, 8, 2),
+            ("2GB", 1, 8, 8),
+            ("16GB", 1, 8, 8),
+            ("2GB", 1, 4, 4),
+            // Models running at once share the pool.
+            ("2GB", 3, 8, 2),
+            ("2GB", 8, 8, 1),
+            ("2GB", 20, 8, 1),
+            ("2GB", 0, 8, 8),
+        ] {
+            let limit = MemoryLimit::parse(limit).unwrap();
+            let partitions = limited_partitions(&limit, models, cpus);
+            assert_eq!(partitions, expected, "{} {models} {cpus}", limit.text);
+        }
+    }
 }
