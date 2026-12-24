@@ -35,9 +35,8 @@ use datafusion::execution::cache::cache_manager::CacheManagerConfig;
 use datafusion::execution::memory_pool::FairSpillPool;
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::execution::SessionStateBuilder;
-use datafusion::functions_aggregate::expr_fn::{count, max};
-use datafusion::functions_aggregate::string_agg::string_agg_udaf;
-use datafusion::logical_expr::{ExprFunctionExt, LogicalPlanBuilder, SortExpr};
+use datafusion::functions_aggregate::expr_fn::{count, max, sum};
+use datafusion::logical_expr::{LogicalPlanBuilder, SortExpr};
 use datafusion::parquet::arrow::ArrowSchemaConverter;
 use datafusion::parquet::basic::Type as ParquetType;
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
@@ -1167,9 +1166,8 @@ async fn max_value(
 /// A date partition value: days since the epoch, as in Arrow's `Date32`.
 type Day = i32;
 
-/// What a lookback run did to one partition.
+/// What a lookback run did to one changed partition.
 enum Partition {
-    Kept,
     Removed,
     Replaced(u64),
 }
@@ -1186,14 +1184,15 @@ struct Window<'a> {
     existing: BTreeSet<Day>,
     produced: BTreeSet<Day>,
     plans: &'a Plans,
+    /// The output before the run.
+    output: DataFrame,
     /// In remote storage: the write that replaces every changed partition at
-    /// once at the end, and the output before it.
-    remote: Option<(&'a Write<'a>, DataFrame)>,
+    /// once at the end.
+    remote: Option<&'a Write<'a>>,
 }
 
 /// A lookback run: run the SELECT once, then for every date partition from
-/// `newest - days` on replace the ones whose row count or content hash
-/// changed. Older partitions and rows are left alone.
+/// `newest - days` on replace the ones whose rows changed. Older partitions and rows are left alone.
 async fn rewrite_window(
     ctx: &SessionContext,
     model: &Model,
@@ -1231,10 +1230,8 @@ async fn rewrite_window(
         existing,
         produced,
         plans,
-        remote: match &target.write {
-            Some(write) => Some((write, read_model(ctx, model, out, listed).await?)),
-            None => None,
-        },
+        output: read_model(ctx, model, out, listed).await?,
+        remote: target.write.as_ref(),
     };
     let (rows, rewrote, existing) = window.rewrite_days(window_days).await?;
     Ok(Written::Rewrote {
@@ -1302,10 +1299,8 @@ async fn refresh_partitions(
         existing,
         produced,
         plans,
-        remote: match &target.write {
-            Some(write) => Some((write, read_model(ctx, model, out, listed).await?)),
-            None => None,
-        },
+        output: read_model(ctx, model, out, listed).await?,
+        remote: target.write.as_ref(),
     };
     let (rows, rewrote, existing) = window.rewrite_days(due.clone()).await?;
     // Every due partition that is still there was just checked; the others
@@ -1350,10 +1345,14 @@ impl Window<'_> {
     /// changed and the partitions the output has afterwards.
     async fn rewrite_days(&self, days: BTreeSet<Day>) -> Result<(u64, u64, BTreeSet<Day>)> {
         let (name, column) = (&self.model.name, &self.model.partition_by[0]);
+        let unchanged = self
+            .unchanged_days(&days)
+            .await
+            .with_context(|| format!("comparing the partitions of model '{name}'"))?;
         let mut existing = self.existing.clone();
         let (mut rows_written, mut rewrote) = (0, 0);
         let mut changed = Vec::new();
-        for day in days {
+        for day in days.difference(&unchanged).copied() {
             let partition = self.rewrite_partition(day).await.with_context(|| {
                 format!(
                     "rewriting partition {column}={} of model '{name}'",
@@ -1361,7 +1360,6 @@ impl Window<'_> {
                 )
             })?;
             match partition {
-                Partition::Kept => {}
                 Partition::Removed => {
                     existing.remove(&day);
                     changed.push(format!("{column}={}/", day_text(day)));
@@ -1375,11 +1373,70 @@ impl Window<'_> {
                 }
             }
         }
-        if let Some((write, _)) = &self.remote {
+        if let Some(write) = self.remote {
             let replaced = |path: &str| changed.iter().any(|dir| path.starts_with(dir));
             write.commit(replaced).await?;
         }
         Ok((rows_written, rewrote, existing))
+    }
+
+    /// The `days` whose rows in the output are the ones the SELECT returned,
+    /// in any order. One query compares them all: grouping by every column, a
+    /// row counts +1 where the SELECT returned it and -1 where the output has
+    /// it, so a day has changed when any of its rows doesn't add up to 0.
+    async fn unchanged_days(&self, days: &BTreeSet<Day>) -> Result<BTreeSet<Day>> {
+        let column = &self.model.partition_by[0];
+        let both: BTreeSet<Day> = days
+            .iter()
+            .filter(|day| self.existing.contains(day) && self.produced.contains(day))
+            .copied()
+            .collect();
+        let new = portable_types(self.rows.clone())?;
+        let old = self.output.schema();
+        // Every partition is rewritten for a column the output doesn't have
+        // yet, even if it is all NULL: models that read the output expect it.
+        let added = new
+            .schema()
+            .fields()
+            .iter()
+            .any(|f| !old.has_column_with_unqualified_name(f.name()));
+        if both.is_empty() || added {
+            return Ok(BTreeSet::new());
+        }
+
+        // Numbered names, so no column of the model can clash with `n`.
+        let (mut new_columns, mut old_columns, mut keys) = (Vec::new(), Vec::new(), Vec::new());
+        let mut day_key = String::new();
+        for (i, field) in new.schema().fields().iter().enumerate() {
+            let key = format!("c{i}");
+            if field.name() == column {
+                day_key.clone_from(&key);
+            }
+            new_columns.push(ident(field.name()).alias(&key));
+            old_columns.push(cast(ident(field.name()), field.data_type().clone()).alias(&key));
+            keys.push(ident(key));
+        }
+        new_columns.push(lit(1i64).alias("n"));
+        old_columns.push(lit(-1i64).alias("n"));
+        let dates = both.iter().map(|d| lit(ScalarValue::Date32(Some(*d))));
+        // The partition column reads back as text; comparing it as text lets
+        // the scan skip the other partitions.
+        let texts = both.iter().map(|d| lit(day_text(*d)));
+        let new = new
+            .filter(ident(column).in_list(dates.collect(), false))?
+            .select(new_columns)?;
+        let old = self
+            .output
+            .clone()
+            .filter(ident(column).in_list(texts.collect(), false))?
+            .select(old_columns)?;
+        let changed = new
+            .union(old)?
+            .aggregate(keys, vec![sum(ident("n")).alias("n")])?
+            .filter(ident("n").not_eq(lit(0i64)))?
+            .select(vec![ident(day_key)])?;
+        let changed = distinct_days(changed).await?;
+        Ok(both.difference(&changed).copied().collect())
     }
 
     /// Replace one partition with the SELECT's rows for that day. The new
@@ -1400,24 +1457,6 @@ impl Window<'_> {
             .rows
             .clone()
             .filter(ident(column).eq(lit(ScalarValue::Date32(Some(day)))))?;
-        if self.existing.contains(&day) {
-            let new = portable_types(rows.clone().drop_columns(&[column])?)?;
-            let new = fingerprint(new).await?;
-            let old = match &self.remote {
-                Some((_, output)) => output
-                    .clone()
-                    .filter(ident(column).eq(lit(day_text(day))))?
-                    .drop_columns(&[column])?,
-                None => {
-                    let url = format!("{}/", dir.url());
-                    read_output(ctx, &url, ParquetReadOptions::default()).await?
-                }
-            };
-            if new == fingerprint(old).await? {
-                return Ok(Partition::Kept);
-            }
-        }
-
         let old_files = match self.remote {
             Some(_) => Vec::new(),
             None => dir.files(ctx).await?,
@@ -1481,44 +1520,6 @@ async fn distinct_days(df: DataFrame) -> Result<BTreeSet<Day>> {
 /// `2026-01-31`, the text of a partition directory name.
 fn day_text(day: Day) -> String {
     Date32Type::to_naive_date_opt(day).map_or_else(|| day.to_string(), |d| d.to_string())
-}
-
-/// Row count and an order-independent content hash of every column: the
-/// sorted per-row hashes, hashed again. The same query over new rows and an
-/// existing partition gives equal values only when the rows are the same.
-async fn fingerprint(df: DataFrame) -> Result<Vec<ScalarValue>> {
-    // Each value is length-prefixed and NULL is its own marker, so no two
-    // different rows give the same text.
-    // In column-name order, so a SELECT that only reorders columns matches
-    // the existing partition, which reads them back in its written order.
-    let mut names: Vec<&String> = df.schema().fields().iter().map(|f| f.name()).collect();
-    names.sort();
-    let pieces: Vec<String> = names
-        .into_iter()
-        .map(|name| {
-            let text = format!("CAST({} AS VARCHAR)", quote_ident(name));
-            format!(
-                "CASE WHEN {text} IS NULL THEN '~' ELSE CONCAT(LENGTH({text}), ':', {text}) END"
-            )
-        })
-        .collect();
-    let row = df.parse_sql_expr(&format!("MD5(CONCAT('', {}))", pieces.join(", ")))?;
-    let hashes = string_agg_udaf()
-        .call(vec![row.clone(), lit(",")])
-        .order_by(vec![row.sort(true, true)])
-        .build()?;
-    let batches = df
-        .aggregate(vec![], vec![count(lit(1)).alias("n"), hashes.alias("h")])?
-        .select_exprs(&["n", "MD5(h)"])?
-        .collect()
-        .await?;
-    let batch = batches
-        .iter()
-        .find(|b| b.num_rows() > 0)
-        .context("the fingerprint query returned no row")?;
-    (0..batch.num_columns())
-        .map(|i| Ok(ScalarValue::try_from_array(batch.column(i), 0)?))
-        .collect()
 }
 
 /// An append must not change the output's columns: names and types must match
