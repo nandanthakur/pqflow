@@ -2,7 +2,7 @@
 //! backticks, so a new key can't ship undocumented, and links between the
 //! documents must lead somewhere.
 
-use pqflow::settings::HEADER_KEYS;
+use pqflow::settings::header_keys;
 use std::path::{Path, PathBuf};
 
 /// One message per key that `text` doesn't name in backticks. `file` names the
@@ -33,7 +33,7 @@ fn where_to_add(file: &str) -> &'static str {
 
 #[test]
 fn claude_and_configuration_name_every_header_key() {
-    assert!(!HEADER_KEYS.is_empty());
+    assert!(!header_keys().is_empty());
     for file in ["CLAUDE.md", "docs/configuration.md"] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
         let text = std::fs::read_to_string(&path)
@@ -43,7 +43,7 @@ fn claude_and_configuration_name_every_header_key() {
         } else {
             text.as_str()
         };
-        let missing = missing_keys(file, scope, HEADER_KEYS);
+        let missing = missing_keys(file, scope, &header_keys());
         assert!(missing.is_empty(), "{}", missing.join("\n"));
     }
 }
@@ -64,9 +64,8 @@ fn naming(keys: &[&str]) -> String {
 }
 
 fn keys_except(skip: &str) -> Vec<&'static str> {
-    HEADER_KEYS
-        .iter()
-        .copied()
+    header_keys()
+        .into_iter()
         .filter(|key| *key != skip)
         .collect()
 }
@@ -74,7 +73,7 @@ fn keys_except(skip: &str) -> Vec<&'static str> {
 #[test]
 fn missing_key_is_reported_with_its_file_and_name() {
     let text = naming(&keys_except("lookback"));
-    let missing = missing_keys("CLAUDE.md", &text, HEADER_KEYS);
+    let missing = missing_keys("CLAUDE.md", &text, &header_keys());
     assert_eq!(missing.len(), 1, "{missing:?}");
     assert!(missing[0].contains("CLAUDE.md"), "{}", missing[0]);
     assert!(missing[0].contains("`lookback`"), "{}", missing[0]);
@@ -82,14 +81,14 @@ fn missing_key_is_reported_with_its_file_and_name() {
 
 #[test]
 fn complete_document_reports_nothing() {
-    let text = naming(HEADER_KEYS);
-    assert!(missing_keys("docs/configuration.md", &text, HEADER_KEYS).is_empty());
+    let text = naming(&header_keys());
+    assert!(missing_keys("docs/configuration.md", &text, &header_keys()).is_empty());
 }
 
 #[test]
 fn prefix_of_another_key_does_not_count() {
     let text = format!("{} `partition_by_x`", naming(&keys_except("partition_by")));
-    let missing = missing_keys("docs/configuration.md", &text, HEADER_KEYS);
+    let missing = missing_keys("docs/configuration.md", &text, &header_keys());
     assert_eq!(missing.len(), 1, "{missing:?}");
     assert!(missing[0].contains("`partition_by`"), "{}", missing[0]);
 }
@@ -97,7 +96,7 @@ fn prefix_of_another_key_does_not_count() {
 #[test]
 fn key_in_prose_without_backticks_does_not_count() {
     let text = format!("{} statistics", naming(&keys_except("statistics")));
-    let missing = missing_keys("docs/configuration.md", &text, HEADER_KEYS);
+    let missing = missing_keys("docs/configuration.md", &text, &header_keys());
     assert_eq!(missing.len(), 1, "{missing:?}");
     assert!(missing[0].contains("`statistics`"), "{}", missing[0]);
 }

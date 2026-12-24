@@ -1,7 +1,7 @@
 //! The `-- pqflow:` header keys: the public list, a sample value for each key,
 //! and the `unknown setting` error that is built from the list.
 
-use pqflow::settings::{parse_header, HEADER_KEYS};
+use pqflow::settings::{header_keys, parse_header};
 
 const KEYS: [&str; 19] = [
     "partition_by",
@@ -60,8 +60,7 @@ const EXPECTED_LIST: &str = "partition_by, materialized, updated_at, lookback, r
 
 #[test]
 fn header_keys_are_the_nineteen_keys_in_parser_order() {
-    assert!(!HEADER_KEYS.is_empty());
-    assert_eq!(HEADER_KEYS, KEYS);
+    assert_eq!(header_keys(), KEYS);
 }
 
 #[test]
