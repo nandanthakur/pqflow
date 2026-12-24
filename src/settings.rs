@@ -41,24 +41,29 @@ fn expected_keys() -> String {
     }
 }
 
-/// Read `-- pqflow:` lines from the comment block at the top of a model.
-/// Parsing stops at the first line that is not blank or a `--` comment.
+/// The `key` and `value` of each `-- pqflow:` line in the comment block at the
+/// top of a SQL file, which ends at the first line that is not blank or a `--`
+/// comment.
+pub(crate) fn header_lines(sql: &str) -> impl Iterator<Item = Result<(&str, &str)>> {
+    sql.lines()
+        .map(str::trim)
+        .take_while(|line| line.is_empty() || line.starts_with("--"))
+        .filter_map(|line| {
+            let setting = line.strip_prefix("--")?.trim().strip_prefix(PREFIX)?;
+            Some(
+                setting
+                    .split_once('=')
+                    .map(|(key, value)| (key.trim(), value.trim()))
+                    .with_context(|| format!("header line '{line}' is not key=value")),
+            )
+        })
+}
+
+/// Read a model's `-- pqflow:` header.
 pub fn parse_header(sql: &str) -> Result<ModelSettings> {
     let mut settings = ModelSettings::default();
-    for line in sql.lines().map(str::trim) {
-        if line.is_empty() {
-            continue;
-        }
-        let Some(comment) = line.strip_prefix("--") else {
-            break;
-        };
-        let Some(setting) = comment.trim().strip_prefix(PREFIX) else {
-            continue;
-        };
-        let (key, value) = setting
-            .split_once('=')
-            .with_context(|| format!("header line '{line}' is not key=value"))?;
-        let (key, value) = (key.trim(), value.trim());
+    for line in header_lines(sql) {
+        let (key, value) = line?;
         let twice = || anyhow::anyhow!("{key} is set twice in the header");
         match key {
             "partition_by" => {

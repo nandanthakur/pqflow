@@ -3,10 +3,11 @@
 //! that query returns none.
 
 use crate::config::{Check, Config, Freshness, Severity};
-use crate::dag::Dag;
+use crate::dag::{Dag, Model};
 use crate::location::Location;
 use crate::runner::{base_context, context_with_models_for, model_output};
 use anyhow::{bail, Context, Result};
+use datafusion::prelude::SessionContext;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -135,19 +136,7 @@ pub async fn run(project: &Path, cfg: &Config, dag: &Dag) -> Result<Vec<Outcome>
         cfg.tests.keys().chain(targets).cloned().collect();
     let ctx = context_with_models_for(project, cfg, dag, &needed).await?;
     for model in needed.iter().filter_map(|t| dag.get(t)) {
-        if !model.has_output() {
-            crate::vars::check(dag, model)?;
-            let df = ctx
-                .sql(&model.sql)
-                .await
-                .map_err(|e| anyhow::anyhow!("model '{}' does not plan: {e}", model.name))?;
-            crate::vars::bind(df, model)?;
-        } else if !model_output(project, cfg, model)?.exists(&ctx).await? {
-            bail!(
-                "model '{}' has not been built; run `pqflow run` first",
-                model.name
-            );
-        }
+        ensure_readable(&ctx, project, cfg, dag, model).await?;
     }
     let mut outcomes = Vec::with_capacity(cases.len());
     for case in cases {
@@ -162,6 +151,30 @@ pub async fn run(project: &Path, cfg: &Config, dag: &Dag) -> Result<Vec<Outcome>
         outcomes.push(Outcome { case, failing_rows });
     }
     Ok(outcomes)
+}
+
+/// Fail unless a test can read `model`: a table must be built, a view must plan.
+pub(crate) async fn ensure_readable(
+    ctx: &SessionContext,
+    project: &Path,
+    cfg: &Config,
+    dag: &Dag,
+    model: &Model,
+) -> Result<()> {
+    if !model.has_output() {
+        crate::vars::check(dag, model)?;
+        let df = ctx
+            .sql(&model.sql)
+            .await
+            .map_err(|e| anyhow::anyhow!("model '{}' does not plan: {e}", model.name))?;
+        crate::vars::bind(df, model)?;
+    } else if !model_output(project, cfg, model)?.exists(ctx).await? {
+        bail!(
+            "model '{}' has not been built; run `pqflow run` first",
+            model.name
+        );
+    }
+    Ok(())
 }
 
 /// One line per check, plus the query under each failure.

@@ -1,7 +1,8 @@
-# Only Cargo.toml, Cargo.lock, src/, models/ and pqflow.toml go into the image.
+# Only Cargo.toml, Cargo.lock, src/, models/, data_tests/ and pqflow.toml go into the image.
 *
 !Cargo.toml
 !Cargo.lock
 !src/
 !models/
+!data_tests/
 !pqflow.toml

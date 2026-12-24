@@ -615,6 +615,32 @@ the default). A failing `warn` check prints `⚠ ... (warn)` with its query, and
 check that can't run (an unknown column, an unbuilt model) still fails the command.
 Freshness checks are always errors.
 
+#### Tests written in SQL
+A rule about several columns or tables goes in `data_tests/<name>.sql`: one SELECT that
+returns the rows that break it. `pqflow test` runs every file in that folder after the column
+checks, and a test passes when it returns no rows.
+
+```sql
+-- pqflow: severity=warn
+-- Orders over the credit limit.
+SELECT o.order_id, o.amount
+FROM stg_orders o
+WHERE o.amount > $credit_limit
+```
+
+It reads models and sources by name and uses `$key` [variables](#variables) as a model does.
+`severity` is the only header key; the default is `error`. A failure prints the row count and
+the file:
+
+```
+✗ sql  over_credit_limit  3 failing rows
+    data_tests/over_credit_limit.sql
+```
+
+A test that can't run (a syntax error, an unknown table, an unbuilt model, anything but one
+SELECT) prints `could not run` with the reason. It counts as failed whatever its severity, and
+the other SQL tests still run. `pqflow test --unit` runs none of them.
+
 Good to know: `unique` and `accepted_values` ignore NULLs, so pair them with `not_null`.
 `accepted_values` compares as text, so a numeric column uses `["1", "2"]`.
 
@@ -757,6 +783,8 @@ pqflow catalog
 ```
 
 - `sources` and `models` are sorted by name; the output is the same on every run.
+- `data_tests` lists each `data_tests/<name>.sql` sorted by name, with its `sql`, `severity`,
+  `reads` and `variables`; `reason` says why a file can't run, else null.
 - `metrics` lists each `[metrics.<name>]` sorted by name. `sql` is the ungrouped SQL that
   `pqflow metric <name>` runs without `--by`.
 - `columns` come from the built output (partition columns last, as text). A model that
@@ -900,7 +928,7 @@ failed.
 | `success` | boolean | Whether the command exited 0 |
 | `error` | string or null | The error text when it failed |
 | `models` | array | `run` only: one entry per selected model, in run order |
-| `tests` | array | `test` only: unit tests, then freshness checks, then column checks |
+| `tests` | array | `test` only: unit tests, then freshness checks, column checks and SQL tests |
 
 A `models` entry has `name`, `status`, `rows`, `bytes`, `elapsed_ms` and `error`. `status` is
 `built`, `skipped` (up to date), `failed` or `not_run` (never started, because an earlier
@@ -910,11 +938,12 @@ too) and `bytes` are set for a built table only (a view is `built` with both nul
 failed one. Two models in one stage can both fail with `-j 2`.
 A selection that matches nothing writes `models: []`.
 
-A `tests` entry has `kind` (`unit`, `freshness` or `column`), `name`, `status` (`passed` or
+A `tests` entry has `kind` (`unit`, `freshness`, `column` or `sql`), `name`, `status` (`passed` or
 `failed`), `failing_rows` and `error`. The name is the unit test's name, the source's name,
-or `<table>.<column> <check>` for a column check. `failing_rows` is set for column checks
-only; `error` holds a failed unit test's detail or a failed freshness check's detail
-(`missing at <path>`). When the source of a freshness check is missing, the column checks
+`<table>.<column> <check>` for a column check, or the file name without `.sql` for a SQL test.
+`failing_rows` is set for column checks and SQL tests that ran; `error` holds a failed unit
+test's detail, a failed freshness check's detail (`missing at <path>`) or why a SQL test
+couldn't run. When the source of a freshness check is missing, the column checks
 can't run, so the file ends after the freshness entries and `error` says why. A warn-severity
 check that finds rows is recorded as `failed`; it doesn't make the command fail.
 
@@ -1341,7 +1370,7 @@ The image is built with the `google-sheets` feature by default, so it reads
 [Google Sheets sources](#google-sheets). Mount the service account key file as a secret and set
 `GOOGLE_APPLICATION_CREDENTIALS` to its path.
 
-The image runs from `/project` as a non-root user. `models/` and `pqflow.toml` are built
+The image runs from `/project` as a non-root user. `models/`, `data_tests/` and `pqflow.toml` are built
 into it, so each release is one image; tag it with the git commit. For production, point
 `[sources]` and `output_dir` at `s3://`, `gs://` or `az://` and give the container a cloud
 identity instead of keys in config: on AWS an IAM role (ECS task role, EKS service account

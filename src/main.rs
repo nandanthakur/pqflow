@@ -1,8 +1,8 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use pqflow::{
-    catalog, checks, compact, compile, dag::Selector, gen, load_project, load_project_with,
-    metrics, results, runner, snapshot, unit_tests, vars,
+    catalog, checks, compact, compile, dag::Selector, data_tests, gen, load_project,
+    load_project_with, metrics, results, runner, snapshot, unit_tests, vars,
 };
 use results::{Results, TestResult, TestStatus};
 use std::path::{Path, PathBuf};
@@ -102,7 +102,7 @@ enum Cmd {
     /// all of them, or just MODEL
     Compact { model: Option<String> },
     /// Run the unit tests in [unit_tests.<name>], then the column checks in [tests.<table>]
-    /// against built models and sources
+    /// and the SQL tests in data_tests/ against built models and sources
     Test {
         /// Run only the `[unit_tests.<name>]` cases
         #[arg(long)]
@@ -168,6 +168,16 @@ fn column_result(o: &checks::Outcome) -> TestResult {
         status: TestStatus::from_passed(o.passed()),
         failing_rows: Some(o.failing_rows as u64),
         error: None,
+    }
+}
+
+fn sql_result(o: &data_tests::Outcome) -> TestResult {
+    TestResult {
+        kind: "sql".to_string(),
+        name: o.test.name.clone(),
+        status: TestStatus::from_passed(o.passed()),
+        failing_rows: o.result.as_ref().ok().map(|rows| *rows as u64),
+        error: o.result.as_ref().err().cloned(),
     }
 }
 
@@ -275,9 +285,23 @@ async fn main() -> Result<()> {
         } => {
             let started = (SystemTime::now(), Instant::now());
             let (cfg, dag) = load_project_with(project, &vars)?;
-            vars::warn_unused(&vars, &dag, None);
+            let sql_tests = match unit {
+                true => Vec::new(),
+                false => data_tests::load(project)?,
+            };
+            let model_vars: Vec<String> = vars
+                .iter()
+                .filter(|arg| {
+                    let key = arg.split_once('=').map_or(arg.as_str(), |(key, _)| key);
+                    !sql_tests
+                        .iter()
+                        .any(|t| t.variables.iter().any(|v| v == key))
+                })
+                .cloned()
+                .collect();
+            vars::warn_unused(&model_vars, &dag, None);
             let mut tests = Vec::new();
-            let result = run_tests(project, &cfg, &dag, unit, &mut tests).await;
+            let result = run_tests(project, &cfg, &dag, unit, sql_tests, &mut tests).await;
             finish(results.as_deref(), result, |error| {
                 Results::test(started.0, started.1.elapsed(), error, tests)
             })
@@ -285,13 +309,14 @@ async fn main() -> Result<()> {
     }
 }
 
-/// Run the unit tests, then (unless `unit`) freshness and column checks,
-/// printing each group and recording its entries in `tests` as it finishes.
+/// Run the unit tests, then (unless `unit`) freshness, column checks and
+/// `sql_tests`, printing each group and recording its entries in `tests` as it finishes.
 async fn run_tests(
     project: &Path,
     cfg: &pqflow::config::Config,
     dag: &pqflow::dag::Dag,
     unit: bool,
+    sql_tests: Vec<data_tests::SqlTest>,
     tests: &mut Vec<TestResult>,
 ) -> Result<()> {
     let units = unit_tests::run(project, cfg, dag).await?;
@@ -310,10 +335,18 @@ async fn run_tests(
         let outcomes = checks::run(project, cfg, dag).await?;
         tests.extend(outcomes.iter().map(column_result));
         print!("{}", checks::full_report(&fresh, &outcomes));
-        total += fresh.len() + outcomes.len();
-        warned = outcomes.iter().filter(|o| o.is_warning()).count();
+        let sql = data_tests::run(project, cfg, dag, sql_tests).await?;
+        tests.extend(sql.iter().map(sql_result));
+        print!("{}", data_tests::report(&sql));
+        total += fresh.len() + outcomes.len() + sql.len();
+        warned = outcomes.iter().filter(|o| o.is_warning()).count()
+            + sql.iter().filter(|o| o.is_warning()).count();
         failed += fresh.iter().filter(|o| !o.passed()).count()
             + outcomes
+                .iter()
+                .filter(|o| !o.passed() && !o.is_warning())
+                .count()
+            + sql
                 .iter()
                 .filter(|o| !o.passed() && !o.is_warning())
                 .count();

@@ -32,7 +32,7 @@ start_date = "2026-01-01"
 
 [tests.orders]
 order_id    = ["not_null", "unique"]
-customer_id = ["not_null"]
+customer_id = ["not_null", { relationships = { table = "customers", column = "customer_id" } }]
 
 [tests.customers]
 customer_id = ["not_null", "unique"]

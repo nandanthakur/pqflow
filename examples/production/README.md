@@ -15,8 +15,9 @@ customers ─> stg_customers (view) ──┘   (incremental) └─> mart_daily
 | `models/fct_orders.sql` | an incremental fact table partitioned by day, with `refresh` tiers for late data, `sort_by`, a bloom filter and a `$start_date` variable |
 | `models/mart_*.sql` | the tables people and dashboards read |
 | `pqflow.toml` | source freshness limits, `memory_limit`, `keep_snapshots`, `compression`, `[vars]`, data tests on sources and models, unit tests, metrics |
+| `data_tests/*.sql` | a data test written in SQL: the two marts must agree on total revenue |
 | `ci/pull-request.yml` | a GitHub Actions workflow: unit tests on every pull request, then the project image |
-| `Dockerfile` | the project image: the pinned pqflow release plus these models and config |
+| `Dockerfile` | the project image: the pinned pqflow release plus these models, data tests and config |
 
 ## Try it
 
