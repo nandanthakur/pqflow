@@ -259,6 +259,9 @@ detected at all. S3 only does conditional writes when asked: set `AWS_CONDITIONA
   plan with rows, time and spill per operator.
 - **Keep `lookback` and `refresh` windows small.** The rows inside the window are held in
   memory during the compare.
+- **Let the files tell you what to tune.** `pqflow inspect <model>` shows a built output's
+  size per column, sort order and how much a filter can skip, and suggests settings
+  ([inspect](../README.md#inspect-an-output)).
 - **Make lookups cheaper in this order**: `sort_by` the column people filter on, then a lower
   `max_page_rows`. Give ordered ID and timestamp columns
   `encodings = { … = "delta_binary_packed" }` to shrink them. Set `writer_version = "2.0"`

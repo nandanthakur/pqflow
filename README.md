@@ -98,6 +98,7 @@ run order to maintain by hand.
 | `pqflow run --explain` | Prints each model's physical plan before running it |
 | `pqflow run --analyze` | Prints each built model's executed plan with per-operator metrics after it writes |
 | `pqflow run --results <file>` | Also writes a JSON account of every model's outcome to a local file ([results file](#results-file)) |
+| `pqflow inspect <model> [--json]` | Shows how a built output is laid out and which settings its numbers point to ([inspect](#inspect-an-output)) |
 | `pqflow compact [model]` | Rewrites directory outputs into fewer files ([compaction](#compaction)) |
 | `pqflow test [--unit] [--vars key=value]` | Runs the model unit tests, column checks and source freshness limits from `pqflow.toml`; `--unit` runs only the unit tests ([data tests](#data-tests), [unit tests](#unit-tests)) |
 | `pqflow test --results <file>` | Also writes a JSON account of every test's outcome to a local file; works with `--unit` ([results file](#results-file)) |
@@ -140,6 +141,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Run stats and query plans](#run-stats-and-query-plans) | rows, size, time, `--explain` and `--analyze` |
 | [Sorted outputs](#sorted-outputs-sort_by) | `sort_by` sorts every write |
 | [Parquet write options](#parquet-write-options) | compression, row-group and page size, bloom filters, statistics, column encodings |
+| [Inspect an output](#inspect-an-output) | file, column and sort-order facts, with suggested settings |
 | [Portable column types](#column-types-other-tools-can-read) | text and timestamps other Parquet tools can read |
 | [Exact money](#exact-money) | `DECIMAL` amounts |
 | [Sources and formats](#sources-and-formats) | Parquet, CSV, JSON and Arrow sources, local, remote or over HTTPS; CSV and JSON may be compressed; SQLite tables; [Google Sheets](#google-sheets) |
@@ -964,6 +966,55 @@ A column the SELECT doesn't produce fails the run before anything is written.
 - Snapshots (`query --as-of`), `compile` and remote outputs declare no order. Remote writes
   are still sorted.
 - `sort_by` is part of the run state, so changing it rebuilds the model. A view can't set it.
+
+### Inspect an output
+`pqflow inspect <model>` shows how a built output is laid out, and suggests settings its own
+numbers point to. It reads only the files' metadata, never their rows, and changes nothing. It
+works on local and remote outputs.
+
+```console
+$ pqflow inspect orders_sorted
+orders_sorted -> ./target/pqflow/orders_sorted.parquet
+
+1 file, 400,000 rows, 4.8 MB, 1 row group
+400,000 rows per file, 400,000 per row group on average
+
+column       type                 size      share  ratio  encodings                 bloom  page stats  row group overlap  page overlap
+order_id     INT64                1.2 MB    27.3%  2.8x   PLAIN RLE_DICTIONARY      yes    yes         n/a                100.0%
+customer_id  INT64                5.7 KB    0.1%   2.1x   PLAIN RLE RLE_DICTIONARY  no     yes         n/a                11.8%
+order_ts     INT64 (Timestamp)    2.2 MB    50.9%  1.5x   PLAIN RLE RLE_DICTIONARY  no     yes         n/a                100.0%
+amount       INT64 (Decimal)      898.2 KB  20.3%  1.3x   PLAIN RLE RLE_DICTIONARY  no     yes         n/a                100.0%
+status       BYTE_ARRAY (String)  60.0 KB   1.4%   1.7x   PLAIN RLE_DICTIONARY      no     yes         n/a                100.0%
+
+sort order in the files: customer_id ASC
+sort_by setting: customer_id ASC
+
+Suggestions
+1. The bloom filter on order_id covers a single row group of 400,000 rows, so a match skips nothing. 50,000 rows a group is a starting point.
+   max_row_group_size = 50000
+2. The files are sorted by customer_id, and its pages hold 23,529 rows on average. A lookup reads whole pages; 5,000 rows is a starting point.
+   max_page_rows = 5000
+```
+
+- **Overlap** says whether a filter on a column can skip data: how much of the other row groups
+  or pages share values with one of them, on average. Near 0% a filter skips almost
+  everything; at 100% it reads everything. `n/a` means there is only one, or no usable
+  statistics.
+- **Suggestions** are starting points to measure, not promised savings. An output under 1 MB
+  gets none.
+- `--json` prints the same facts and suggestions as one JSON document.
+
+Which settings for which output:
+
+| Output | Settings |
+|--------|----------|
+| looked up by one key | `sort_by` the key, then a lower `max_page_rows` |
+| time series | `partition_by` the date, `sort_by` the time |
+| looked up by random IDs | `bloom_filter_columns` on the ID and a smaller `max_row_group_size` |
+| many small appends | [`pqflow compact`](#compaction) |
+| small summary tables | the defaults |
+
+[Parquet write options](#which-write-options-help) explains each setting.
 
 ### Column types other tools can read
 Three column types have no portable form in Parquet, so every write converts them, inside

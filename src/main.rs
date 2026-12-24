@@ -1,7 +1,7 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use pqflow::{
-    catalog, checks, compact, compile, dag::Selector, data_tests, gen, load_project,
+    catalog, checks, compact, compile, dag::Selector, data_tests, gen, inspect, load_project,
     load_project_with, metrics, results, runner, snapshot, unit_tests, vars,
 };
 use results::{Results, TestResult, TestStatus};
@@ -89,6 +89,13 @@ enum Cmd {
     Dag,
     /// Print JSON describing every source and model
     Catalog,
+    /// Print a built output's Parquet layout and the settings it points to
+    Inspect {
+        model: String,
+        /// Print one JSON document instead of text
+        #[arg(long)]
+        json: bool,
+    },
     /// Print each model's reads and optimised plan in run order;
     /// `--substrait` also writes Substrait plans
     Compile {
@@ -261,6 +268,16 @@ async fn main() -> Result<()> {
             let (cfg, dag) = load_project(project)?;
             let catalog = catalog::catalog(project, &cfg, &dag).await?;
             println!("{}", catalog::to_json(&catalog)?);
+            Ok(())
+        }
+        Cmd::Inspect { model, json } => {
+            let (cfg, dag) = load_project(project)?;
+            let report = inspect::inspect(project, &cfg, &dag, &model).await?;
+            if json {
+                println!("{}", inspect::to_json(&report)?);
+            } else {
+                print!("{}", inspect::render(&report));
+            }
             Ok(())
         }
         Cmd::Compile { substrait, vars } => {
