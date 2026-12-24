@@ -8,9 +8,9 @@
 
 use crate::dag::Model;
 use crate::location::Location;
+use crate::output_paths::output_url;
 use crate::output_types::mixed_text_schema;
 use crate::partition_types::{self, OutputFile};
-use crate::runner::output_url;
 use crate::state::{State, StateFile};
 use anyhow::{bail, Context, Result};
 use datafusion::datasource::file_format::options::ReadOptions;

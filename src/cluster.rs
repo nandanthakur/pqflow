@@ -1,7 +1,7 @@
 //! `[cluster]`: which models run their SELECT on a Ballista cluster, and the
-//! tables such a SELECT reads. Workers only compute. Sorting, writing and
-//! swapping the output stay in `runner`, because workers that write files
-//! leave duplicates behind when one of them dies.
+//! tables such a SELECT reads. Workers only compute. pqflow itself sorts,
+//! writes and swaps the output (`runner`, `parquet_write`), because workers
+//! that write files leave duplicates behind when one of them dies.
 
 #[cfg(feature = "cluster")]
 mod remote;
@@ -9,8 +9,8 @@ mod remote;
 use crate::config::{ClusterRule, Config, Source, SourceFormat};
 use crate::dag::{Dag, Model};
 use crate::location::{Location, Scheme};
+use crate::output_paths::model_output;
 use crate::report::human_bytes;
-use crate::runner::model_output;
 use crate::state::reads;
 #[cfg(not(feature = "cluster"))]
 use crate::state::State;

@@ -4,7 +4,7 @@
 use crate::checks::ensure_readable;
 use crate::config::{Config, Severity};
 use crate::dag::{table_refs, Dag};
-use crate::runner::context_with_models_for;
+use crate::query::context_with_models_for;
 use crate::settings::header_lines;
 use crate::vars;
 use anyhow::{bail, Context, Result};

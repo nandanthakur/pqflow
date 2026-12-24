@@ -6,7 +6,7 @@
 use crate::config::{Compression, Config, Source, SourceFormat};
 use crate::dag::{Dag, Model};
 use crate::location::{Location, Scheme};
-use crate::runner::model_output;
+use crate::output_paths::model_output;
 use crate::settings::{Materialization, ParquetWrite};
 use crate::watch::{record, Snapshot};
 use anyhow::{anyhow, bail, Context, Result};

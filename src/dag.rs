@@ -500,3 +500,30 @@ fn normalize(ident: &datafusion::sql::sqlparser::ast::Ident) -> String {
         None => ident.value.to_lowercase(),
     }
 }
+
+/// One line per model in run order: `name  <- dep, dep (source)`.
+pub fn render_dag(dag: &Dag) -> String {
+    let width = name_width(dag);
+    dag.models().iter().map(|m| reads_line(m, width)).collect()
+}
+
+/// Width the model names are padded to so the `<-` columns line up.
+pub(crate) fn name_width(dag: &Dag) -> usize {
+    dag.models().iter().map(|m| m.name.len()).max().unwrap_or(0)
+}
+
+/// `name  <- dep, dep (source)` and a newline, the name padded to `width`.
+pub(crate) fn reads_line(model: &Model, width: usize) -> String {
+    let inputs: Vec<String> = model
+        .sources
+        .iter()
+        .map(|s| format!("{s} (source)"))
+        .chain(model.deps.iter().cloned())
+        .collect();
+    let inputs = if inputs.is_empty() {
+        "(nothing)".to_string()
+    } else {
+        inputs.join(", ")
+    };
+    format!("{:<width$}  <- {inputs}\n", model.name)
+}

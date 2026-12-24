@@ -8,12 +8,12 @@ use crate::config::Config;
 use crate::dag::{Dag, Model};
 use crate::location::Location;
 use crate::lock;
+use crate::output_paths::{model_output, output_root, staging_output};
 use crate::output_types::register_output;
-use crate::runner::{
-    context, model_output, output_root, register_model, register_view, session, staging_output,
-    swap_layout,
-};
+use crate::outputs::{register_model, register_view, swap_layout};
+use crate::session::session;
 use crate::sheet_source;
+use crate::sources::context;
 use crate::state::State;
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::{ParquetReadOptions, SessionContext};
