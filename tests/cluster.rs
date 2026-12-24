@@ -57,7 +57,8 @@ impl Cluster {
         command.args(["--executor-timeout-seconds", "6"]);
         command.args(["--expire-dead-executor-interval-seconds", "1"]);
         let keys = (key, secret);
-        let scheduler = spawn(command, &keys, &dir, "scheduler");
+        let mut scheduler = spawn(command, &keys, &dir, "scheduler");
+        assert!(wait_for(&mut scheduler, port), "the scheduler exited");
         let mut cluster = Self {
             scheduler,
             port,
@@ -66,7 +67,6 @@ impl Cluster {
             started: 0,
             keys,
         };
-        wait_for(port);
         cluster.add_worker();
         cluster.add_worker();
         cluster
@@ -77,6 +77,20 @@ impl Cluster {
         let name = format!("worker-{}", self.started);
         let work_dir = self.dir.path().join(&name);
         std::fs::create_dir_all(&work_dir).unwrap();
+        // Another process can take a free port before the worker does, and the
+        // worker then exits.
+        for _ in 0..5 {
+            if let Some(worker) = self.start_worker(&name, &work_dir) {
+                self.workers.push(worker);
+                return;
+            }
+        }
+        let log = std::fs::read_to_string(self.dir.path().join(format!("{name}.log")));
+        panic!("{name} exited five times: {}", log.unwrap());
+    }
+
+    /// `None` when the worker exits instead of opening its port.
+    fn start_worker(&self, name: &str, work_dir: &Path) -> Option<Child> {
         let ports: Vec<String> = (0..3).map(|_| free_port().to_string()).collect();
         let mut command = Command::new(env("BALLISTA_EXECUTOR"));
         command.args(["--bind-host", "127.0.0.1", "--external-host", "127.0.0.1"]);
@@ -85,10 +99,9 @@ impl Cluster {
         command.args(["--bind-port", &ports[0], "--bind-grpc-port", &ports[1]]);
         command.args(["--bind-health-port", &ports[2], "--vcores", "2"]);
         command.args(["--executor-heartbeat-interval-seconds", "1"]);
-        command.arg("--work-dir").arg(&work_dir);
-        let worker = spawn(command, &self.keys, &self.dir, &name);
-        self.workers.push(worker);
-        wait_for(ports[0].parse().unwrap());
+        command.arg("--work-dir").arg(work_dir);
+        let mut worker = spawn(command, &self.keys, &self.dir, name);
+        wait_for(&mut worker, ports[0].parse().unwrap()).then_some(worker)
     }
 
     /// `kill -9` the oldest worker.
@@ -133,12 +146,17 @@ fn free_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
-fn wait_for(port: u16) {
+/// Waits until `child` listens on `port`; false when it exits first.
+fn wait_for(child: &mut Child, port: u16) -> bool {
     let started = Instant::now();
     while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        if child.try_wait().unwrap().is_some() {
+            return false;
+        }
         assert!(started.elapsed() < Duration::from_secs(30), "port {port}");
         std::thread::sleep(Duration::from_millis(50));
     }
+    true
 }
 
 /// A folder in the test bucket that no other test uses.
