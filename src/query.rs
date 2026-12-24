@@ -2,8 +2,8 @@
 
 use crate::config::Config;
 use crate::dag::{Dag, Model};
-use crate::output_paths::{model_output, output_root};
-use crate::outputs::{register_model, register_view};
+use crate::output_paths::output_root;
+use crate::outputs::{register_view, Output};
 use crate::sheet_source;
 use crate::sources::context;
 use crate::state;
@@ -60,11 +60,8 @@ pub async fn context_with_models_for(
     sheet_source::register_needed(&ctx, cfg, dag, tables).await?;
     let state = state::read_saved(&ctx, &output_root(project, cfg)?).await?;
     for model in dag.models().iter().filter(|m| m.has_output()) {
-        let out = model_output(project, cfg, model)?;
-        if out.exists(&ctx).await? {
-            let sorted = state.built_as_defined(model);
-            register_model(&ctx, model, &out, sorted, state.output_list(&model.name)).await?;
-        }
+        let output = Output::saved(project, cfg, &state, model)?;
+        output.register(&ctx, state.built_as_defined(model)).await?;
     }
     // A view that does not plan (an input is not built) stays unregistered, so
     // queries that do not name it still work.

@@ -7,8 +7,8 @@ use crate::config::MemoryLimit;
 use crate::dag::Model;
 use crate::location::Location;
 use crate::output_paths::staging_output;
-use crate::outputs::{count_rows, register_model, register_view, total_rows};
-use crate::remote_output::{listed_objects, Commits};
+use crate::outputs::{register_view, Output};
+use crate::remote_output::Commits;
 use crate::report::ModelStats;
 use crate::results::ModelResult;
 use crate::runner::partitions::RefreshRun;
@@ -134,10 +134,8 @@ pub(super) async fn build_stage(
                     );
                 }
                 record_built(records, &built.stats);
-                let listed = commits.list(&model.name).await;
-                let registered =
-                    register_model(ctx, &model, &built.stats.location, true, listed.as_deref())
-                        .await;
+                let output = Output::recorded(&model, &built.stats.location, commits).await;
+                let registered = output.register(ctx, true).await;
                 done.push(built);
                 registered
             }
@@ -178,25 +176,21 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
         Some(why) => anyhow::anyhow!(why),
         None => e,
     })?;
-    let listed = replace.commits.list(&model.name).await;
-    let listed = listed.as_deref().filter(|_| model.writes_directory());
+    let output = Output::recorded(model, out, &replace.commits).await;
     let mut partitions_rewritten = None;
     let mut refresh_counts = None;
     let mut refreshed = BTreeMap::new();
     let mut unchanged = false;
     let (rows_written, total_rows) = match written {
         Written::Rebuilt(rows) => (rows, None),
-        Written::Appended(rows) => (rows, Some(count_rows(ctx, model, out, listed).await?)),
+        Written::Appended(rows) => (rows, Some(output.count(ctx).await?)),
         Written::Rewrote {
             rows,
             rewrote,
             partitions,
         } => {
             partitions_rewritten = Some((rewrote, partitions));
-            (
-                rows,
-                Some(total_rows(ctx, model, out, listed, partitions).await?),
-            )
+            (rows, Some(rows_in(ctx, &output, partitions).await?))
         }
         Written::Refreshed {
             rows,
@@ -209,25 +203,14 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
             unchanged = had_output && rewrote == 0;
             refresh_counts = Some((checked, rewrote));
             refreshed = times;
-            (
-                rows,
-                Some(total_rows(ctx, model, out, listed, partitions).await?),
-            )
+            (rows, Some(rows_in(ctx, &output, partitions).await?))
         }
     };
-    let (exists, bytes) = match listed {
-        // A lookback run may have removed every partition, which leaves a
-        // local directory but no object.
-        Some(list) => {
-            let objects = listed_objects(ctx, out, list).await?;
-            let bytes = objects.iter().map(|(_, meta)| meta.size).sum();
-            (!objects.is_empty() || total_rows.is_some(), bytes)
-        }
-        None => (out.exists(ctx).await?, out.size(ctx).await?),
-    };
-    if !exists {
+    // A lookback run may have removed every partition, which leaves nothing.
+    if total_rows.is_none() && !output.is_built(ctx).await? {
         bail!("model '{}' produced no output", model.name);
     }
+    let bytes = output.size(ctx).await?;
     let stats = ModelStats {
         name: model.name.clone(),
         location: out.clone(),
@@ -245,4 +228,12 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
         refreshed,
         unchanged,
     })
+}
+
+/// Rows in an output of `partitions` partitions; one without any can't be read.
+async fn rows_in(ctx: &SessionContext, output: &Output<'_>, partitions: u64) -> Result<u64> {
+    match partitions {
+        0 => Ok(0),
+        _ => output.count(ctx).await,
+    }
 }

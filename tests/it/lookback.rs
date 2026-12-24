@@ -485,6 +485,35 @@ async fn an_emptied_output_is_rebuilt_by_the_next_run() {
 }
 
 #[tokio::test]
+async fn an_emptied_output_is_not_up_to_date() {
+    let header =
+        format!("{INCREMENTAL}-- pqflow: partition_by=day\n-- pqflow: lookback=\"10 days\"\n");
+    let project = project(&header, MODEL).await;
+    run(&project, false).await.unwrap();
+    project.write(
+        "models/events_clean.sql",
+        &format!("{header}{MODEL} WHERE id < 0"),
+    );
+    run(&project, false).await.unwrap();
+    assert!(snapshot(&project).is_empty());
+
+    // Nothing changed, but an output without files can't be read: the next run
+    // makes it an empty table, and only then is the model skipped.
+    let (cfg, dag) = load_project(project.path()).unwrap();
+    let options = RunOptions {
+        skip_up_to_date: true,
+        ..RunOptions::default()
+    };
+    for built in [1, 0] {
+        let stats = runner::run_with(project.path(), &cfg, &dag, &options)
+            .await
+            .unwrap();
+        assert_eq!(stats.len(), built);
+        assert_eq!(output_rows(&project).await.len(), 0);
+    }
+}
+
+#[tokio::test]
 async fn a_downstream_run_after_an_emptied_output_asks_for_the_upstream() {
     let header =
         format!("{INCREMENTAL}-- pqflow: partition_by=day\n-- pqflow: lookback=\"10 days\"\n");

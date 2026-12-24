@@ -2,7 +2,7 @@
 
 use crate::dag::Model;
 use crate::location::Location;
-use crate::outputs::{has_rows, max_value};
+use crate::outputs::Output;
 use crate::publish;
 use crate::results::{ModelResult, ModelStatus};
 use crate::settings::Materialization;
@@ -24,26 +24,23 @@ pub(super) struct ToPublish<'a> {
 /// what the model's table holds: the table then only needs the rows from it on.
 pub(super) async fn published_watermark(
     ctx: &SessionContext,
-    model: &Model,
-    out: &Location,
+    output: &Output<'_>,
     state: &State,
 ) -> Result<Option<ScalarValue>> {
+    let model = output.model;
     let (Some(publish), Materialization::Incremental { updated_at }) =
         (&model.publish, &model.materialization)
     else {
         return Ok(None);
     };
-    let listed = state.output_list(&model.name);
-    if model.unique_key.is_empty() || !has_rows(ctx, out, listed).await? {
+    if model.unique_key.is_empty() || !output.has_rows(ctx).await? {
         return Ok(None);
     }
-    let current = state::output_id(ctx, out).await;
+    let current = state::output_id(ctx, &output.location).await;
     if !current.is_some_and(|id| state.is_published(&model.name, &publish.record(model, id))) {
         return Ok(None);
     }
-    max_value(ctx, model, out, updated_at, listed)
-        .await
-        .map(Some)
+    output.max_value(ctx, updated_at).await.map(Some)
 }
 
 /// Publish the stage's models whose table does not hold their current output.

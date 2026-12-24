@@ -8,10 +8,10 @@ use crate::config::Config;
 use crate::dag::{Dag, Model};
 use crate::location::Location;
 use crate::lock;
-use crate::output_paths::{model_output, output_root, staging_output};
-use crate::outputs::{count_rows, read_model, swap_in};
-use crate::parquet_write::{one_writer, write_staged, Plans};
-use crate::remote_output::{Commits, Write};
+use crate::output_paths::{model_output, output_root};
+use crate::output_write::OutputWrite;
+use crate::parquet_write::{one_writer, Plans};
+use crate::remote_output::Commits;
 use crate::report::thousands;
 use crate::snapshot::new_run_id;
 use crate::sources::base_context;
@@ -117,65 +117,39 @@ async fn compact_model(
         }
         return Ok(skipped("not built"));
     }
-    let staging = staging_output(root, &name);
     let run_id = new_run_id();
-    // Left behind by a run or compaction that was interrupted.
-    staging.remove(ctx).await?;
-    let write = match commits {
-        Some(commits) => {
-            Some(Write::begin(ctx, model, out, &staging, &run_id, commits, None).await?)
-        }
-        None => None,
-    };
-    let listed = write.as_ref().map(Write::list);
-    let files_before = match listed {
-        Some(list) => list.len(),
-        None => out.files(ctx).await?.len(),
-    };
+    let write = OutputWrite::begin(ctx, model, out, root, &run_id, commits, None).await?;
+    let files_before = write.output.files(ctx).await?.len();
     if files_before == 0 {
         return Ok(skipped("no files"));
     }
 
-    if let Err(e) = rewrite(ctx, model, out, &staging, listed).await {
+    if let Err(e) = rewrite(ctx, &write).await {
         let e = e.context(format!("compacting model '{name}'"));
-        return Err(match staging.remove(ctx).await {
-            Ok(()) => e,
-            Err(c) => e.context(format!("and could not remove {staging}: {c:#}")),
-        });
+        return Err(write.discard(e).await);
     }
     // Nothing is staged when there are no rows; the old files stay as they are.
-    if !staging.exists(ctx).await? {
+    if !write.has_staged().await? {
         return Ok(skipped("no rows"));
     }
-    match &write {
-        Some(write) => write.replace(root).await,
-        None => swap_in(ctx, root, model, &staging, out).await,
-    }
-    .with_context(|| format!("replacing the output of model '{name}'"))?;
-    let listed = match commits {
-        Some(commits) => commits.list(&name).await,
-        None => None,
-    };
+    // The rows are the same, so the old files are no snapshot.
+    write
+        .replace(0)
+        .await
+        .with_context(|| format!("replacing the output of model '{name}'"))?;
+    let output = write.current().await;
     Ok(Outcome::Compacted {
         files_before,
-        files_after: match &listed {
-            Some(list) => list.len(),
-            None => out.files(ctx).await?.len(),
-        },
-        rows: count_rows(ctx, model, out, listed.as_deref()).await?,
+        files_after: output.files(ctx).await?.len(),
+        rows: output.count(ctx).await?,
         name,
     })
 }
 
-/// Read the output and write it to `staging`.
-async fn rewrite(
-    ctx: &SessionContext,
-    model: &Model,
-    out: &Location,
-    staging: &Location,
-    listed: Option<&[String]>,
-) -> Result<()> {
-    let mut df = read_model(ctx, model, out, listed).await?;
+/// Read the output and stage it again.
+async fn rewrite(ctx: &SessionContext, write: &OutputWrite<'_>) -> Result<()> {
+    let model = write.output.model;
+    let mut df = write.output.read(ctx).await?;
     // Without a target, an unpartitioned output must come out as one file;
     // with one, `write_staged` limits each pass itself.
     if model.target_rows_per_file.is_none() && model.partition_by.is_empty() {
@@ -191,6 +165,6 @@ async fn rewrite(
              to rebuild it"
         );
     }
-    write_staged(df, model, staging, &Plans::default(), "write").await?;
+    write.stage(df, &Plans::default(), "write").await?;
     Ok(())
 }

@@ -35,7 +35,7 @@ Running models:
 
 Outputs:
 - `parquet_write.rs` — the only Parquet writer; `write_checks.rs` — column checks before a write
-- `outputs.rs` — reading and replacing outputs; `output_paths.rs` — where they are; `location.rs` — local and remote paths
+- `outputs.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `output_paths.rs` — where they are; `location.rs` — local and remote paths
 - `output_types.rs`, `partition_types.rs` — the types files are written and read with; `parquet_footer.rs` — reading a footer
 - `remote_output.rs` — directory outputs in remote storage; `snapshot.rs` — snapshots, rollback, `--as-of`
 - `compact.rs`, `publish.rs` (copies an output to Postgres), `inspect.rs` + `inspect/` (`facts`, `suggest`)

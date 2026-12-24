@@ -3,9 +3,8 @@
 use super::QueryFailed;
 use crate::config::Config;
 use crate::dag::{Dag, Model};
-use crate::output_paths::model_output;
 use crate::output_types::portable_type;
-use crate::outputs::register_view;
+use crate::outputs::{register_view, Output};
 use crate::remote_output::objects;
 use crate::state::{reads, State};
 use crate::vars;
@@ -70,10 +69,11 @@ impl Job {
         }
         for (name, table) in read.tables {
             let provider = plain_text(ctx.table_provider(name).await?)?;
-            let provider = match state.output_list(name).filter(|_| table.writes_directory()) {
+            let output = Output::saved(project, cfg, state, table)?;
+            let provider = match output.listed() {
                 Some(list) => {
-                    let out = model_output(project, cfg, table)?;
-                    let there = objects(ctx, &out).await?;
+                    let out = &output.location;
+                    let there = objects(ctx, out).await?;
                     let there = there.iter().filter(|(_, meta)| meta.size > 0);
                     let there: Vec<&str> = there.map(|(path, _)| path.as_str()).collect();
                     listed_only(ctx, provider, &out.url(), &there, list)

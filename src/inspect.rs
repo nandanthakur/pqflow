@@ -8,8 +8,8 @@ mod suggest;
 use crate::config::Config;
 use crate::dag::{Dag, Model, SortKey};
 use crate::location::Location;
-use crate::output_paths::{model_output, output_root};
-use crate::remote_output::listed_objects;
+use crate::output_paths::output_root;
+use crate::outputs::Output;
 use crate::report::{human_bytes, thousands};
 use crate::sources::base_context;
 use crate::state::read_saved;
@@ -98,12 +98,11 @@ pub async fn inspect(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Res
     if !model.has_output() {
         bail!("model '{name}' is a view and has no output to inspect");
     }
-    let out = model_output(project, cfg, model)?;
     let ctx = base_context(project, cfg)?;
     let root = output_root(project, cfg)?;
     let state = read_saved(&ctx, &root).await?;
-    let listed = state.output_list(name);
-    let files = output_files(&ctx, model, &out, listed)
+    let output = Output::saved(project, cfg, &state, model)?;
+    let files = output_files(&ctx, &output)
         .await
         .with_context(|| format!("model '{name}'"))?;
     if files.is_empty() {
@@ -125,48 +124,13 @@ pub async fn inspect(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Res
             facts.push(read.with_context(|| format!("model '{name}': reading {}", file.url()))?);
         }
     }
-    Ok(report(model, &out, &facts))
+    Ok(report(model, &output.location, &facts))
 }
 
 /// Every `.parquet` file of the output with its size, in path order; empty
 /// when the output is not built.
-async fn output_files(
-    ctx: &SessionContext,
-    model: &Model,
-    out: &Location,
-    listed: Option<&[String]>,
-) -> Result<Vec<(Location, u64)>> {
-    let mut files = match out {
-        Location::Remote { .. } if model.writes_directory() && listed.is_some() => {
-            listed_objects(ctx, out, listed.unwrap_or_default())
-                .await?
-                .into_iter()
-                .map(|(path, meta)| (out.join(&path), meta.size))
-                .collect()
-        }
-        Location::Remote { .. } => out
-            .object_metas(ctx)
-            .await?
-            .into_iter()
-            .map(|(location, meta)| (location, meta.size))
-            .collect(),
-        Location::Local(path) if model.writes_directory() => {
-            let mut files = Vec::new();
-            for file in out.files(ctx).await? {
-                if let Location::Local(p) = &file {
-                    let size = std::fs::metadata(p)
-                        .with_context(|| format!("reading {}", p.display()))?
-                        .len();
-                    files.push((file, size));
-                }
-            }
-            files
-        }
-        Location::Local(path) => match std::fs::metadata(path) {
-            Ok(meta) if meta.is_file() => vec![(out.clone(), meta.len())],
-            _ => Vec::new(),
-        },
-    };
+async fn output_files(ctx: &SessionContext, output: &Output<'_>) -> Result<Vec<(Location, u64)>> {
+    let mut files = output.files(ctx).await?;
     files.retain(|(file, _)| file.url().ends_with(".parquet"));
     files.sort_by_key(|(file, _)| file.url());
     Ok(files)

@@ -1,5 +1,5 @@
-//! Writing one model: picks the append, merge, partition or whole rewrite, stages
-//! the rows, then puts them in place.
+//! Writing one model: `strategy` picks the append, merge, partition or whole rewrite,
+//! and `write_model` stages the rows, then puts them in place (`output_write`).
 //!
 //! Rows always go to the staging path first, so a model that fails keeps its previous
 //! output. An append checks its columns against the output before it writes.
@@ -7,18 +7,18 @@
 //! A SELECT without rows leaves an empty table, not a missing one: a directory output
 //! gets one file with the columns and no rows, and the next run starts it again.
 
+use crate::dag::Model;
 use crate::location::Location;
-use crate::output_paths::staging_output;
-use crate::outputs::{has_data, has_rows, max_value};
-use crate::parquet_write::{write_empty, write_staged};
-use crate::remote_output::{self, Commits, Stop, Write};
+use crate::output_write::OutputWrite;
+use crate::outputs::Output;
+use crate::parquet_write::Plans;
+use crate::remote_output::{Commits, Stop};
 use crate::runner::build::Build;
 use crate::runner::merge::merged_rows;
 use crate::runner::partitions::{
     check_no_null_days, day_text, existing_days, refresh_partitions, rewrite_window,
 };
-use crate::settings::Materialization;
-use crate::snapshot;
+use crate::settings::{Materialization, Tier};
 use crate::sql::newer_than;
 use crate::vars;
 use crate::write_checks::{
@@ -51,21 +51,6 @@ pub(super) enum Written {
     },
 }
 
-/// Where a model's rows go. `write` is set for a directory output in remote
-/// storage, which is read and replaced by its object list.
-pub(super) struct Target<'a> {
-    pub(super) out: &'a Location,
-    pub(super) staging: &'a Location,
-    pub(super) write: Option<Write<'a>>,
-}
-
-impl Target<'_> {
-    /// The output's recorded objects before the write.
-    pub(super) fn listed(&self) -> Option<&[String]> {
-        self.write.as_ref().map(Write::list)
-    }
-}
-
 /// How a model's output is replaced this run: the snapshots it keeps and, for
 /// a directory in remote storage, the run state that records its objects.
 #[derive(Clone)]
@@ -78,6 +63,44 @@ pub(super) struct ReplaceRun {
     pub(super) stop: Option<Stop>,
 }
 
+/// How a run changes a model's output.
+enum Strategy<'m> {
+    /// Rewrite the partitions that are due.
+    Refresh(&'m [Tier]),
+    /// Rewrite the changed partitions of the newest this many days.
+    Lookback(u32),
+    /// Add the rows past the newest value of this column.
+    Append(&'m str),
+    /// Replace the output by its rows merged with the changed ones, or
+    /// without `existing` rows by the SELECT's newest row per key.
+    Merge { updated_at: &'m str, existing: bool },
+    /// Replace the output by the SELECT's rows.
+    Rebuild,
+}
+
+/// `has_rows` is about the output before the run.
+fn strategy(model: &Model, has_rows: bool, full_refresh: bool) -> Strategy<'_> {
+    let Materialization::Incremental { updated_at } = &model.materialization else {
+        return Strategy::Rebuild;
+    };
+    // A refresh model is never rebuilt as a whole once it has an output.
+    if let (true, Some(tiers)) = (has_rows, &model.refresh) {
+        return Strategy::Refresh(tiers);
+    }
+    let existing = has_rows && !full_refresh;
+    if !model.unique_key.is_empty() {
+        return Strategy::Merge {
+            updated_at,
+            existing,
+        };
+    }
+    match (existing, model.lookback_days) {
+        (false, _) => Strategy::Rebuild,
+        (true, Some(days)) => Strategy::Lookback(days),
+        (true, None) => Strategy::Append(updated_at),
+    }
+}
+
 pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<Written> {
     let Build {
         model,
@@ -86,30 +109,21 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
         replace,
         job,
     } = build;
-    let full_refresh = refresh.full_refresh || refresh.restart;
-    let plans = &refresh.plans;
-    let (name, root) = (&model.name, &replace.root);
-    let staging = staging_output(root, name);
-    // Left behind by a run that was interrupted.
-    staging.remove(ctx).await?;
-    let write = if out.scheme().is_some() && model.writes_directory() {
-        let (run_id, commits) = (&replace.run_id, &replace.commits);
-        Some(Write::begin(ctx, model, out, &staging, run_id, commits, replace.stop).await?)
-    } else {
-        None
-    };
-    let target = Target {
-        out,
-        staging: &staging,
-        write,
-    };
-    let listed = target.listed();
+    let ReplaceRun {
+        root,
+        run_id,
+        commits,
+        stop,
+        ..
+    } = replace;
+    let write = OutputWrite::begin(ctx, model, out, root, run_id, Some(commits), *stop).await?;
+    let output = &write.output;
     let df = match job {
         Some(job) => ctx.read_table(job.rows().await?)?,
         None => vars::bind(
             ctx.sql(&model.sql)
                 .await
-                .with_context(|| format!("planning model '{name}'"))?,
+                .with_context(|| format!("planning model '{}'", model.name))?,
             model,
         )?,
     };
@@ -118,102 +132,94 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
     check_parquet_columns(model, &df)?;
 
     let incremental = matches!(model.materialization, Materialization::Incremental { .. });
-    let has_output = incremental && has_rows(ctx, out, listed).await?;
-    // A refresh model is never rebuilt as a whole once it has an output.
-    if let (true, Some(tiers)) = (has_output, &model.refresh) {
-        check_append_schema(ctx, model, out, &df, listed).await?;
-        return refresh_partitions(ctx, model, df, &target, tiers, refresh).await;
-    }
-    let existing = has_output && !full_refresh;
-    // A merge rewrites the whole output, so it is not an append.
-    let append = existing && model.unique_key.is_empty();
-    if let (true, Some(days)) = (append, model.lookback_days) {
-        check_append_schema(ctx, model, out, &df, listed).await?;
-        return rewrite_window(ctx, model, df, &target, days, plans).await;
-    }
-    let df = match &model.materialization {
-        Materialization::Incremental { updated_at } if !model.unique_key.is_empty() => {
-            merged_rows(ctx, model, df, &target, updated_at, existing, plans).await?
+    let has_rows = incremental && output.has_rows(ctx).await?;
+    let full_refresh = refresh.full_refresh || refresh.restart;
+    let plans = &refresh.plans;
+    match strategy(model, has_rows, full_refresh) {
+        Strategy::Refresh(tiers) => {
+            check_append_schema(ctx, output, &df).await?;
+            refresh_partitions(ctx, df, &write, tiers, refresh).await
         }
-        Materialization::Incremental { updated_at } if append => {
-            let watermark = max_value(ctx, model, out, updated_at, listed).await?;
-            check_append_schema(ctx, model, out, &df, listed).await?;
-            df.filter(newer_than(updated_at, watermark, false))?
+        Strategy::Lookback(days) => {
+            check_append_schema(ctx, output, &df).await?;
+            rewrite_window(ctx, df, &write, days, plans).await
         }
-        _ => {
+        Strategy::Append(updated_at) => {
+            let watermark = output.max_value(ctx, updated_at).await?;
+            check_append_schema(ctx, output, &df).await?;
+            let df = df.filter(newer_than(updated_at, watermark, false))?;
+            let rows = staged(&write, write.stage(df, plans, "write").await).await?;
+            write.append().await?;
+            Ok(Written::Appended(rows))
+        }
+        Strategy::Merge {
+            updated_at,
+            existing,
+        } => {
+            let df = merged_rows(ctx, output, df, updated_at, existing, plans).await?;
+            replace_whole(df, &write, replace.keep, plans).await
+        }
+        Strategy::Rebuild => {
             if let Some(setting) = date_setting(model) {
                 check_no_null_days(&df, model, setting).await?;
             }
-            df
+            let written = replace_whole(df, &write, replace.keep, plans).await?;
+            match (written, &model.refresh) {
+                (Written::Rebuilt(rows), Some(_)) => {
+                    first_refresh(ctx, rows, &write.current().await, refresh.now).await
+                }
+                (written, _) => Ok(written),
+            }
         }
-    };
+    }
+}
 
-    let staged = async {
-        let rows = write_staged(df.clone(), model, &staging, plans, "write").await?;
-        if rows == 0 && !append && model.writes_directory() {
-            write_empty(df, model, &staging).await?;
-        }
-        Ok::<_, anyhow::Error>(rows)
-    };
-    let rows = match staged.await {
-        Ok(rows) => rows,
+/// The rows staged; a write that failed leaves nothing behind.
+async fn staged(write: &OutputWrite<'_>, rows: Result<u64>) -> Result<u64> {
+    match rows {
+        Ok(rows) => Ok(rows),
         Err(e) => {
-            let e = e.context(format!("writing model '{name}'"));
-            return Err(match staging.remove(ctx).await {
-                Ok(()) => e,
-                Err(cleanup) => e.context(format!("and could not remove {staging}: {cleanup:#}")),
-            });
+            let e = e.context(format!("writing model '{}'", write.output.model.name));
+            Err(write.discard(e).await)
         }
-    };
-    if let (true, Some(write)) = (append, &target.write) {
-        write.commit(|_| false).await?;
-    } else if append {
-        staging.move_into(ctx, out).await?;
-    } else if let Err(e) = match &target.write {
-        Some(write) => write.replace(root).await,
-        None => {
-            snapshot::replace(
-                ctx,
-                root,
-                name,
-                model.writes_directory(),
-                &staging,
-                (&replace.run_id, replace.keep),
-            )
-            .await
-        }
-    } {
-        // A stop is a test's crash: nothing is cleaned up after it.
-        if remote_output::is_stop(&e) {
-            return Err(e);
-        }
+    }
+}
+
+/// Write `df` in place of the whole output.
+async fn replace_whole(
+    df: DataFrame,
+    write: &OutputWrite<'_>,
+    keep: u32,
+    plans: &Plans,
+) -> Result<Written> {
+    let rows = staged(write, write.stage_whole(df, plans).await).await?;
+    if let Err(e) = write.replace(keep).await {
+        let name = &write.output.model.name;
         let e = e.context(format!("replacing the output of model '{name}'"));
-        return Err(match staging.remove(ctx).await {
-            Ok(()) => e,
-            Err(cleanup) => e.context(format!("and could not remove {staging}: {cleanup:#}")),
-        });
+        return Err(write.discard(e).await);
     }
-    if model.refresh.is_some() {
-        // The first run: every partition written is new, so checked and rewritten.
-        let listed = replace.commits.list(name).await;
-        let listed = listed.as_deref();
-        let days = match has_data(ctx, out, listed).await? {
-            true => existing_days(ctx, model, out, listed).await?,
-            false => BTreeSet::new(),
-        };
-        let partitions = days.len() as u64;
-        return Ok(Written::Refreshed {
-            rows,
-            checked: partitions,
-            rewrote: partitions,
-            partitions,
-            refreshed: days.iter().map(|d| (day_text(*d), refresh.now)).collect(),
-            had_output: false,
-        });
-    }
-    Ok(if append {
-        Written::Appended(rows)
-    } else {
-        Written::Rebuilt(rows)
+    Ok(Written::Rebuilt(rows))
+}
+
+/// The first run of a `refresh` model wrote `rows` to `output`: every
+/// partition in it is new, so checked and rewritten.
+async fn first_refresh(
+    ctx: &SessionContext,
+    rows: u64,
+    output: &Output<'_>,
+    now: i64,
+) -> Result<Written> {
+    let days = match output.is_built(ctx).await? {
+        true => existing_days(ctx, output).await?,
+        false => BTreeSet::new(),
+    };
+    let partitions = days.len() as u64;
+    Ok(Written::Refreshed {
+        rows,
+        checked: partitions,
+        rewrote: partitions,
+        partitions,
+        refreshed: days.iter().map(|d| (day_text(*d), now)).collect(),
+        had_output: false,
     })
 }
