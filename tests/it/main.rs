@@ -42,6 +42,7 @@ mod lineage;
 mod location;
 mod lock;
 mod lookback;
+mod lost_answers;
 mod memory_limit;
 mod merge;
 mod metrics;
