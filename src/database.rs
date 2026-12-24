@@ -16,7 +16,8 @@
 //!
 //! Tests: `tests/it/db_source_load.rs` needs no feature, `tests/it/sqlite_sources.rs` needs
 //! `sqlite`, `tests/it/duckdb_sources.rs` needs `duckdb`, `tests/it/flight_sources.rs` needs
-//! `flight_sql`, `tests/it/odbc_sources.rs` needs `odbc` and a driver, and `tests/it/server_sources.rs` needs the server `scripts/db-test.sh` is given.
+//! `flight_sql`, `tests/it/odbc_sources.rs` needs `odbc` and a driver, and
+//! `tests/it/server_sources.rs` needs the server `scripts/db-test.sh` is given.
 
 mod clickhouse;
 mod connection;
@@ -25,6 +26,7 @@ mod flight_sql;
 mod mssql;
 mod mysql;
 mod odbc;
+mod oracle;
 pub(crate) mod postgres;
 #[cfg(feature = "database-server")]
 mod server;
@@ -46,13 +48,14 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 /// Every type, in the order messages list them.
-pub(crate) static TYPES: [&DatabaseType; 8] = [
+pub(crate) static TYPES: [&DatabaseType; 9] = [
     &postgres::TYPE,
     &mysql::TYPE,
     &sqlite::TYPE,
     &duckdb::TYPE,
     &clickhouse::TYPE,
     &mssql::TYPE,
+    &oracle::TYPE,
     &flight_sql::TYPE,
     &odbc::TYPE,
 ];

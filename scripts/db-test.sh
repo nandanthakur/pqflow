@@ -4,7 +4,7 @@
 #
 #   docker compose up -d --wait postgres mysql && scripts/db-test.sh postgres mysql
 #
-# Without a server's name it tests all of them. After `--` come filters for `cargo test`:
+# Without a server's name it tests all of them but Oracle, which needs its own client. After `--` come filters for `cargo test`:
 # `scripts/db-test.sh mysql -- server_sources::a_wrong`.
 # Any variable already set wins over the local defaults below.
 set -euo pipefail
@@ -18,6 +18,9 @@ export PQFLOW_CLICKHOUSE_TEST_URL="${PQFLOW_CLICKHOUSE_TEST_URL:-clickhouse://pq
 # `require` encrypts without checking the certificate, which the server makes itself.
 export PQFLOW_MSSQL_TEST_URL="${PQFLOW_MSSQL_TEST_URL:-mssql://pqflow_reader:pq%2Fflow%40reader1A@localhost:1434/pqflow_test?sslmode=require}"
 export PQFLOW_MSSQL_ADMIN_PASSWORD="${PQFLOW_MSSQL_ADMIN_PASSWORD:-pqFlow-admin-1}"
+
+# Needs Oracle Instant Client where the system looks for libraries, or in LD_LIBRARY_PATH.
+export PQFLOW_ORACLE_TEST_URL="${PQFLOW_ORACLE_TEST_URL:-oracle://pqflow_reader:pq%2Fflow%40reader@localhost:1522/FREEPDB1?sslmode=disable}"
 
 [[ -d "$HOME/.cargo/bin" ]] && export PATH="$HOME/.cargo/bin:$PATH"
 

@@ -77,6 +77,7 @@ fn other_types_fail_naming_the_source_and_the_types() {
         "duckdb",
         "clickhouse",
         "mssql",
+        "oracle",
         "flight_sql",
         "odbc",
     ] {
@@ -84,7 +85,7 @@ fn other_types_fail_naming_the_source_and_the_types() {
     }
 }
 
-const SERVERS: [(&str, &str); 6] = [
+const SERVERS: [(&str, &str); 7] = [
     (
         "postgres",
         "postgres://bob:${db_load_pw:-hunter2}@db.invalid/shop",
@@ -100,6 +101,10 @@ const SERVERS: [(&str, &str); 6] = [
     (
         "mssql",
         "mssql://bob:${db_load_pw:-hunter2}@db.invalid/shop",
+    ),
+    (
+        "oracle",
+        "oracle://bob:${db_load_pw:-hunter2}@db.invalid/shop",
     ),
     (
         "flight_sql",
@@ -147,6 +152,10 @@ fn a_bad_server_connection_fails_without_showing_it() {
         ("mssql", "Server=h;User Id=bob;Password=hunter2"),
         ("mssql", "mssql://bob:hunter2@h/d?sslmode=true"),
         ("mssql", "mssql://bob:hunter2@h/d?encrypt=false"),
+        ("oracle", "bob/hunter2@//h:1521/shop"),
+        ("oracle", "oracle://bob:hunter2@h"),
+        ("oracle", "oracle://bob:hunter2@h/shop?sslmode=require"),
+        ("oracle", "oracle://bob:hunter2@h/shop?sslrootcert=ca.pem"),
         ("flight_sql", "http://bob:hunter2@db.example:32010"),
         ("flight_sql", "https://bob:hunter2@h/d"),
         ("flight_sql", "https://bob:hunter2@h?token=x"),
@@ -194,6 +203,8 @@ fn a_server_source_without_the_feature_names_it() {
         "clickhouse",
         #[cfg(feature = "mssql")]
         "mssql",
+        #[cfg(feature = "oracle")]
+        "oracle",
         #[cfg(feature = "flight_sql")]
         "flight_sql",
         #[cfg(feature = "odbc")]

@@ -32,15 +32,19 @@ scripts/s3-test.sh       # MinIO (S3)
 scripts/gcs-test.sh      # fake-gcs-server (Google Cloud Storage)
 scripts/azure-test.sh    # Azurite (Azure Blob Storage)
 scripts/db-test.sh       # database servers: Postgres :5433, MySQL :3307, ClickHouse :8124, SQL Server :1434
+scripts/db-test.sh oracle # Oracle :1522; needs Oracle Instant Client
 scripts/odbc-test.sh     # ODBC through the SQLite driver; needs unixODBC and libsqliteodbc, no container
 scripts/cluster-test.sh  # Ballista schedulers and workers it starts itself, over MinIO
 ```
 
-`db-test.sh` tests every server unless you name some, in a build that reads only those:
+`db-test.sh` tests every server but Oracle unless you name some, in a build that reads only those:
 
 ```bash
 docker compose up -d --wait clickhouse && scripts/db-test.sh clickhouse
 ```
+
+Oracle isn't among them because its tests also need Oracle Instant Client, where the
+system looks for libraries or in `LD_LIBRARY_PATH`.
 
 `cluster-test.sh` needs the two Ballista programs
 (`cargo install --locked ballista-scheduler@56.0.0 ballista-executor@56.0.0`); CI runs it in

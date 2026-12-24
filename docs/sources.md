@@ -134,6 +134,7 @@ stores = { type = "sqlite", connection = "data/stores.db", table = "stores" }
 events = { type = "duckdb", connection = "data/events.duckdb", table = "main.events" }
 clicks = { type = "clickhouse", connection = "${CLICKHOUSE_URL}", table = "analytics.clicks" }
 sales = { type = "mssql", connection = "${SALES_DB_URL}", table = "dbo.sales" }
+accounts = { type = "oracle", connection = "${ORACLE_URL}", table = "finance.accounts" }
 trips = { type = "flight_sql", connection = "${FLIGHT_SQL_URL}", table = "public.trips" }
 ledger = { type = "odbc", connection = "${LEDGER_ODBC}", table = "finance.ledger" }
 ```
@@ -146,6 +147,7 @@ ledger = { type = "odbc", connection = "${LEDGER_ODBC}", table = "finance.ledger
 | [`duckdb`](#duckdb) | a local file | no |
 | [`clickhouse`](#clickhouse) | a server | yes |
 | [`mssql`](#sql-server) | SQL Server or Azure SQL | yes |
+| [`oracle`](#oracle) | Oracle Database, with Oracle's client installed | no |
 | [`flight_sql`](#flight-sql) | any server that speaks Arrow Flight SQL | no |
 | [`odbc`](#odbc) | anything with an ODBC driver | no |
 
@@ -298,6 +300,46 @@ For a private certificate authority add `&sslrootcert=/path/to/ca.pem`.
   the column. An alias type reads as the type it stands for.
 - **Filters** run in SQL Server as they do in [Postgres and MySQL](#postgres-and-mysql); the
   collation, often one that ignores case, doesn't change a result.
+
+#### Oracle
+- `connection` is `oracle://user:password@host:1521/service_name`; the port is optional. It takes a
+  service name, not a SID. The advice on [passwords and logins](#postgres-and-mysql) holds here too:
+  `CREATE SESSION` and `SELECT` on the tables are enough.
+- **Oracle Instant Client is yours to install.** Building pqflow doesn't need it, but the first
+  connection loads it (the Basic or Basic Light package, version 19 or later for TLS), and fails
+  with a message that says so when it isn't where the system looks for libraries.
+  [Deploying](deploying.md#an-image-with-oracle-instant-client) has an image with it.
+- **TLS is on, and the server's certificate and host name are checked**, with the client's trust
+  settings: Instant Client 23 trusts the system's certificate authorities, so install a private one
+  there; an older client needs a wallet named in its `sqlnet.ora`. Many Oracle servers have no port
+  with TLS: `?sslmode=disable` connects without it. Oracle then doesn't send the password as it is,
+  but everything read travels in the clear unless the server encrypts it in Oracle's own way
+  (`SQLNET.ENCRYPTION_SERVER`). No other option is read.
+- **Names.** `table` finds a table whatever the case of its letters, as Oracle does: `finance.accounts`
+  is `FINANCE.ACCOUNTS`. Without a schema it is in the user's own; a synonym works too. One that was
+  created with small letters in quotes needs a view or a synonym. A column with no small letters gets
+  small ones, so `ACCOUNT_ID` is `account_id` in a model; one that has some keeps its name.
+- **An empty text is NULL**, because Oracle doesn't tell them apart.
+- **Types.**
+
+  | Oracle | Read as |
+  |---|---|
+  | `NUMBER(p)` up to 18 digits | `Int64` |
+  | `NUMBER(p, s)`, `INTEGER` | `DECIMAL(p, s)`, `DECIMAL(38, 0)` |
+  | `NUMBER`, and what an expression in a view gives | `DECIMAL(38, 20)`: more decimals are rounded, and a value with more than 18 digits before the point fails the model |
+  | `FLOAT`, `REAL`, `BINARY_DOUBLE` | `Float64`, which holds 15 digits of a `FLOAT` for sure |
+  | `BINARY_FLOAT`, `BOOLEAN` | the same type |
+  | `DATE`, `TIMESTAMP` up to 6 decimals | `TIMESTAMP` in microseconds: a `DATE` has a time in Oracle |
+  | `TIMESTAMP(7)` to `(9)` | `TIMESTAMP` in nanoseconds; a year after 2262 fails the model |
+  | `TIMESTAMP WITH TIME ZONE`, `WITH LOCAL TIME ZONE` | the same, in UTC |
+  | `VARCHAR2`, `NVARCHAR2`, `CLOB`, `NCLOB`, `LONG`, `XMLTYPE`, `JSON`, `ROWID` | text |
+  | `CHAR`, `NCHAR` | text without the spaces that pad it |
+  | `INTERVAL` | text, as `+02-06` or `+10 08:30:00.000000` |
+  | `RAW`, `BLOB`, `LONG RAW` | binary |
+
+  Any other type (`BFILE`, `VECTOR`, an object or a collection) fails the source, naming the column.
+- **Filters** run in Oracle as they do in [Postgres and MySQL](#postgres-and-mysql), for `NUMBER(p)`
+  up to 18 digits, `DATE`, `TIMESTAMP` up to 6 decimals, `BOOLEAN` and ASCII text.
 
 #### Flight SQL
 - `connection` is `https://user:password@host:443`, without a database; the port is optional, and

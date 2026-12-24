@@ -38,6 +38,14 @@ pub(super) trait Pool: Send + Sync {
     fn query<'a>(&'a self, sql: &'a str) -> Rows<'a>;
 }
 
+/// Runs what a client library can only do while its thread waits.
+#[cfg(any(feature = "odbc", feature = "oracle"))]
+pub(super) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> std::result::Result<T, LibraryError> + Send + 'static,
+) -> std::result::Result<T, LibraryError> {
+    tokio::task::spawn_blocking(work).await?
+}
+
 /// How a column is read.
 pub(super) struct Column {
     pub(super) name: String,
@@ -57,7 +65,10 @@ pub(super) enum Limit {
         allow(dead_code)
     )]
     There,
-    /// DataFusion, for a database that may not.
+    /// The database, which counts rows with Oracle's `ROWNUM`.
+    #[cfg_attr(not(feature = "oracle"), allow(dead_code))]
+    Rownum,
+    /// DataFusion, for a database that may do neither.
     #[cfg_attr(not(feature = "odbc"), allow(dead_code))]
     Here,
 }
@@ -154,8 +165,12 @@ impl Table {
             sql.push_str(&format!(" WHERE {}", conditions.join(" AND ")));
         }
         // A limit below a filter would cut rows the filter has not seen yet.
-        if let (Some(limit), Limit::There, true) = (limit, &self.limit, filters.is_empty()) {
-            sql.push_str(&format!(" LIMIT {limit}"));
+        if let (Some(limit), true) = (limit, filters.is_empty()) {
+            match self.limit {
+                Limit::There => sql.push_str(&format!(" LIMIT {limit}")),
+                Limit::Rownum => sql.push_str(&format!(" WHERE ROWNUM <= {limit}")),
+                Limit::Here => {}
+            }
         }
         sql
     }

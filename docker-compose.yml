@@ -145,6 +145,26 @@ services:
       interval: 2s
       retries: 60
 
+  # Apart from the others in scripts/db-test.sh: its tests need Oracle Instant Client.
+  oracle:
+    image: gvenzl/oracle-free:slim
+    environment:
+      ORACLE_PASSWORD: pqFlow-admin-1
+    ports:
+      - "1522:1521"
+    volumes:
+      - ./tests/fixtures/oracle.sql:/container-entrypoint-initdb.d/oracle.sql:ro
+    healthcheck:
+      # The fixture's last view, because the server answers before the fixture is loaded.
+      test:
+        - CMD-SHELL
+        - >-
+          printf 'whenever sqlerror exit failure\nselect count(*) from guarded where id = 2;\n' |
+          sqlplus -s -L 'pqflow_reader/"pq/flow@reader"@//localhost/FREEPDB1'
+      interval: 5s
+      timeout: 10s
+      retries: 60
+
   # A Ballista scheduler and two workers on MinIO, for trying `[cluster]` with
   # scheduler = "df://localhost:50050": `docker compose --profile cluster up -d`.
   # scripts/cluster-test.sh doesn't use them: its tests start and kill their own.
