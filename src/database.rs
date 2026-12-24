@@ -2,12 +2,16 @@
 //! feature of its name; a build without it still loads the project.
 
 mod connection;
+#[cfg(feature = "postgres")]
+mod publish;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 mod server;
 #[cfg(feature = "sqlite")]
 mod sqlite;
 
 pub use connection::{has_written_password, Connection};
+#[cfg(feature = "postgres")]
+pub(crate) use publish::publish;
 
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 use crate::config::DatabaseKind;
@@ -49,4 +53,15 @@ pub(crate) async fn register(
             )))
         }
     }
+}
+
+/// Without the feature `publish::check_supported` stops the run before this.
+#[cfg(not(feature = "postgres"))]
+pub(crate) async fn publish(
+    _model: &crate::dag::Model,
+    _publish: &crate::publish::Publish,
+    _all: datafusion::prelude::DataFrame,
+    _changed: Option<datafusion::prelude::DataFrame>,
+) -> anyhow::Result<crate::publish::Written> {
+    anyhow::bail!("this build has no Postgres support")
 }

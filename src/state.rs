@@ -95,6 +95,20 @@ pub struct State {
     /// list here is read by prefix.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     outputs: BTreeMap<String, Vec<String>>,
+    /// Each model's last successful publish. Apart from `models` because it
+    /// says what a database holds: rebuilding a model does not change that.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    published: BTreeMap<String, Published>,
+}
+
+/// One successful publish: which output went to which table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Published {
+    /// For whoever reads the file; `target` also covers the server.
+    pub table: String,
+    pub target: String,
+    /// `output_id` of the output that was published.
+    pub output: String,
 }
 
 impl Default for State {
@@ -103,6 +117,7 @@ impl Default for State {
             version: VERSION,
             models: BTreeMap::new(),
             outputs: BTreeMap::new(),
+            published: BTreeMap::new(),
         }
     }
 }
@@ -211,6 +226,17 @@ impl State {
     /// Drop the entries of models that no longer exist.
     pub fn retain_models(&mut self, dag: &Dag) {
         self.models.retain(|name, _| dag.get(name).is_some());
+        self.published
+            .retain(|name, _| dag.get(name).is_some_and(|m| m.publish.is_some()));
+    }
+
+    /// True if `now` is what the last successful publish of `name` wrote.
+    pub(crate) fn is_published(&self, name: &str, now: &Published) -> bool {
+        self.published.get(name) == Some(now)
+    }
+
+    pub(crate) fn record_published(&mut self, name: &str, published: Published) {
+        self.published.insert(name.to_string(), published);
     }
 
     /// The recorded objects of `name`'s directory output, if it has a list.
@@ -593,6 +619,14 @@ async fn configured_compression(
     }
     let single_file = location.is_file(ctx).await.ok()?;
     Some(source.configured(single_file))
+}
+
+/// Identifies an output's files as they are now: it changes with any rebuild,
+/// rollback or compaction. `None` when they cannot be listed.
+pub(crate) async fn output_id(ctx: &SessionContext, output: &Location) -> Option<String> {
+    let mut hasher = DefaultHasher::new();
+    format!("{:?}", stamps_of(ctx, output).await?).hash(&mut hasher);
+    Some(format!("{:016x}", hasher.finish()))
 }
 
 /// The stamp of every file under `location`; `None` when a remote listing

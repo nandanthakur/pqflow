@@ -1,5 +1,6 @@
 use crate::database::{has_written_password, Connection};
 use crate::expand::expand;
+use crate::publish::Publish;
 use anyhow::{bail, Context, Result};
 use datafusion::datasource::file_format::file_compression_type::FileCompressionType;
 use serde::de::Error as _;
@@ -848,7 +849,7 @@ fn parse_database_source(
     })
 }
 
-fn is_table_name(text: &str) -> bool {
+pub(crate) fn is_table_name(text: &str) -> bool {
     let identifier = |part: &str| {
         part.chars()
             .next()
@@ -1079,6 +1080,16 @@ pub struct ModelSettings {
     /// changed rows into the output; validated in `settings`.
     #[serde(default)]
     pub unique_key: Option<Vec<String>>,
+    /// The database table a run copies the output into, or what is wrong with
+    /// the setting; `settings` adds the model's name.
+    #[serde(default, deserialize_with = "publish")]
+    pub publish: Option<Result<Publish, String>>,
+}
+
+fn publish<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Result<Publish, String>>, D::Error> {
+    // Through `Value`: serde's own error would quote a connection given alone.
+    let value = toml::Value::deserialize(d)?;
+    Ok(Some(Publish::parse(&value)))
 }
 
 /// One `refresh` tier as written: partitions up to `within` days old are
@@ -1217,15 +1228,28 @@ fn parse_toml(text: &str) -> Result<toml::Table> {
 }
 
 fn warn_written_passwords(table: &toml::Table) {
-    let Some(toml::Value::Table(sources)) = table.get("sources") else {
-        return;
-    };
-    for (name, source) in sources {
+    let sources = table.get("sources").and_then(toml::Value::as_table);
+    for (name, source) in sources.into_iter().flatten() {
         let connection = source.get("connection").and_then(toml::Value::as_str);
         if connection.is_some_and(has_written_password) {
             eprintln!(
                 "warning: source '{name}': the connection has a password written in pqflow.toml; \
                  put it in an environment variable and write ${{NAME}} instead"
+            );
+        }
+    }
+    let Some(toml::Value::Table(models)) = table.get("models") else {
+        return;
+    };
+    for (name, model) in models {
+        let connection = model
+            .get("publish")
+            .and_then(|p| p.get("connection"))
+            .and_then(toml::Value::as_str);
+        if connection.is_some_and(has_written_password) {
+            eprintln!(
+                "warning: model '{name}': the publish connection has a password written in \
+                 pqflow.toml; put it in an environment variable and write ${{NAME}} instead"
             );
         }
     }
@@ -1253,6 +1277,19 @@ fn expand_value(
     Ok(())
 }
 
+fn expand_connection(
+    connection: &mut toml::Value,
+    label: &str,
+    lookup: &impl Fn(&str) -> Result<Option<String>, VarError>,
+) -> Result<()> {
+    // `expand` quotes the text around a malformed `${`, and that text may be a
+    // password.
+    if connection.as_str().is_some_and(|text| !is_expandable(text)) {
+        bail!("{label} has a ${{ that is not a ${{NAME}} or ${{NAME:-default}}");
+    }
+    expand_value(connection, label, true, lookup)
+}
+
 fn expand_table(
     table: &mut toml::Table,
     lookup: &impl Fn(&str) -> Result<Option<String>, VarError>,
@@ -1277,14 +1314,7 @@ fn expand_table(
                     }
                     if let Some(connection) = source.get_mut("connection") {
                         let label = format!("source '{name}' connection");
-                        // `expand` quotes the text around a malformed `${`, and that
-                        // text may be a password.
-                        if connection.as_str().is_some_and(|text| !is_expandable(text)) {
-                            bail!(
-                                "{label} has a ${{ that is not a ${{NAME}} or ${{NAME:-default}}"
-                            );
-                        }
-                        expand_value(connection, &label, true, lookup)?;
+                        expand_connection(connection, &label, lookup)?;
                     }
                 }
                 other => expand_value(other, &label, true, lookup)?,
@@ -1296,6 +1326,14 @@ fn expand_table(
             if let Some(limit) = value.as_table_mut().and_then(|m| m.get_mut("memory_limit")) {
                 let label = format!("model '{name}' memory_limit");
                 expand_value(limit, &label, false, lookup)?;
+            }
+            let publish = value.as_table_mut().and_then(|m| m.get_mut("publish"));
+            if let Some(connection) = publish
+                .and_then(toml::Value::as_table_mut)
+                .and_then(|p| p.get_mut("connection"))
+            {
+                let label = format!("model '{name}' publish connection");
+                expand_connection(connection, &label, lookup)?;
             }
         }
     }

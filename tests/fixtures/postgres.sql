@@ -1,6 +1,7 @@
 -- Loaded once into the test database (docker-compose.yml, tests/server_sources.rs).
 -- The tests only read, as a login that may do nothing else.
 CREATE ROLE pqflow_reader LOGIN PASSWORD 'pq/flow@reader';
+CREATE ROLE pqflow_writer LOGIN PASSWORD 'pq/flow@writer';
 CREATE TYPE mood AS ENUM ('ok', 'bad');
 
 CREATE TABLE orders (
@@ -42,3 +43,7 @@ CREATE VIEW guarded AS
 
 GRANT USAGE ON SCHEMA shop TO pqflow_reader;
 GRANT SELECT ON ALL TABLES IN SCHEMA public, shop TO pqflow_reader;
+
+-- For tests/publish.rs: may create tables in one schema and touch nothing else.
+CREATE SCHEMA bi;
+GRANT USAGE, CREATE ON SCHEMA bi TO pqflow_writer;
