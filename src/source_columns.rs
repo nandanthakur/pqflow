@@ -1,6 +1,7 @@
 //! The columns of a source folder whose files disagree: matched by name, with
 //! whole numbers widened and any other type difference an error.
 
+use crate::arrow_source;
 use crate::config::{Compression, Source, SourceFormat};
 use crate::location::list_meta;
 use crate::output_types::comparable;
@@ -20,6 +21,7 @@ use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::logical_expr::Expr;
 use datafusion::prelude::*;
+use std::any::Any;
 use std::sync::Arc;
 
 /// One file of a folder: where to read it and the schema it has on its own.
@@ -29,11 +31,20 @@ pub(crate) struct FileSchema {
     pub(crate) schema: SchemaRef,
 }
 
+/// How `register_by_name` left a folder.
+pub(crate) enum Folder {
+    /// Registered, because its files differ.
+    Registered,
+    /// Not registered: one table reads it. The schema its files share, or
+    /// `None` when it has no files.
+    OneTable(Option<Schema>),
+}
+
 /// Register the CSV or Arrow folder `url` as `name`, reading each file with its
 /// own columns, when its files differ. DataFusion's readers for these formats
 /// take columns by position, so one table over such files would swap values.
-/// Returns false, registering nothing, when the files agree (or there are
-/// fewer than two): the caller then reads the folder as one table.
+/// Registers nothing when the files agree (or there are fewer than two): the
+/// caller then reads the folder as one table.
 ///
 /// CSV with `has_header = false` stays positional, so files with different
 /// column counts are an error.
@@ -43,14 +54,14 @@ pub(crate) async fn register_by_name(
     source: &Source,
     url: &str,
     compression: Compression,
-) -> Result<bool> {
+) -> Result<Folder> {
     let files = source_files(ctx, source, url, compression).await?;
     if files.len() < 2 {
-        return Ok(false);
+        return one_table(&files);
     }
     if source.format == SourceFormat::Csv && !source.has_header {
         check_same_count(name, &files)?;
-        return Ok(false);
+        return Ok(Folder::OneTable(None));
     }
     // Files that agree in names, order and types are read as one listing table.
     let columns = |f: &FileSchema| -> Vec<(String, DataType)> {
@@ -60,7 +71,7 @@ pub(crate) async fn register_by_name(
     };
     let first = columns(&files[0]);
     if files.iter().all(|f| columns(f) == first) {
-        return Ok(false);
+        return one_table(&files);
     }
     let union = union_columns(name, &files)?;
     let mut parts = Vec::with_capacity(files.len());
@@ -91,7 +102,16 @@ pub(crate) async fn register_by_name(
         frame = frame.union(part)?;
     }
     ctx.register_table(name, frame.into_view())?;
-    Ok(true)
+    Ok(Folder::Registered)
+}
+
+/// Merged the way DataFusion merges the files of one table.
+fn one_table(files: &[FileSchema]) -> Result<Folder> {
+    if files.is_empty() {
+        return Ok(Folder::OneTable(None));
+    }
+    let schemas = files.iter().map(|f| f.schema.as_ref().clone());
+    Ok(Folder::OneTable(Some(Schema::try_merge(schemas)?)))
 }
 
 async fn read_file(
@@ -240,9 +260,12 @@ async fn file_schemas(
     let root = store_url.as_str().trim_end_matches('/');
     let mut files = Vec::with_capacity(metas.len());
     for meta in metas {
-        let schema = format
-            .infer_schema(&state, &store, std::slice::from_ref(&meta))
-            .await?;
+        let schema = if (format as &dyn Any).is::<ArrowFormat>() {
+            arrow_source::of_object(&state, &store, &meta).await?
+        } else {
+            let object = std::slice::from_ref(&meta);
+            format.infer_schema(&state, &store, object).await?
+        };
         files.push(FileSchema {
             path: format!("{root}/{}", meta.location),
             url: format!("{root}/{}", encode_path(meta.location.as_ref())),

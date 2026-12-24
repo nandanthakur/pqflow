@@ -1,10 +1,11 @@
+use crate::arrow_source;
 use crate::checks::quote_ident;
 use crate::cluster::{self, query_failure, Job};
 use crate::config::{Compression, Config, MemoryLimit, OnSchemaChange, Source, SourceFormat};
 use crate::dag::{Dag, Model, SortKey};
 use crate::database;
 use crate::excel;
-use crate::location::{list_meta, register_object_stores, Location};
+use crate::location::{list_meta, register_object_stores, Location, Scheme};
 use crate::lock;
 use crate::output_types::{
     comparable, portable_type, portable_types, read_output, register_output,
@@ -16,7 +17,7 @@ use crate::results::{ModelResult, ModelStatus};
 use crate::settings::{Encoding, Every, Materialization, Tier};
 use crate::sheet_source;
 use crate::snapshot;
-use crate::source_columns;
+use crate::source_columns::{self, Folder};
 use crate::state::{self, Inputs, State, StateFile};
 use crate::vars;
 use anyhow::{bail, Context, Result};
@@ -275,10 +276,12 @@ pub(crate) async fn register_source(
             }
         }
         SourceFormat::Csv => {
-            if !single_file
-                && source_columns::register_by_name(ctx, name, source, url, compression).await?
-            {
-                return Ok(());
+            if !single_file {
+                let folder =
+                    source_columns::register_by_name(ctx, name, source, url, compression).await?;
+                if matches!(folder, Folder::Registered) {
+                    return Ok(());
+                }
             }
             let extension = suffix_for(".csv");
             let options = CsvReadOptions::new()
@@ -305,12 +308,19 @@ pub(crate) async fn register_source(
             ctx.register_json(name, url, options).await
         }
         SourceFormat::Arrow => {
-            if !single_file
-                && source_columns::register_by_name(ctx, name, source, url, compression).await?
-            {
-                return Ok(());
+            if url.starts_with(&Scheme::Azure.store_url("")) {
+                arrow_source::read_files_whole(ctx);
             }
+            let schema = if single_file {
+                Some(Arc::unwrap_or_clone(arrow_source::of_file(ctx, url).await?))
+            } else {
+                match source_columns::register_by_name(ctx, name, source, url, compression).await? {
+                    Folder::Registered => return Ok(()),
+                    Folder::OneTable(schema) => schema,
+                }
+            };
             let options = ArrowReadOptions {
+                schema: schema.as_ref(),
                 file_extension: if single_file { "" } else { ".arrow" },
                 ..Default::default()
             };

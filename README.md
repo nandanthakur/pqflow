@@ -1187,6 +1187,10 @@ CSV and Arrow folders whose files differ are read file by file, without projecti
 pushdown; Parquet and JSON keep theirs. Types come from the first 1,000 rows of each file. For a
 remote JSON folder that means every file is downloaded once to find its columns.
 
+A project with an Arrow source on `az://` doesn't split large files between threads, in any
+format: Azure refuses the request that reading part of an Arrow file needs. Separate files are
+still read in parallel.
+
 A directory source reads only the files that end in the format's extension: `.parquet`,
 `.csv`, `.json` or `.arrow` (any of the four for Excel). A single file is read whatever it is called. Local and remote
 sources work the same way. Freshness, `pqflow catalog` (which shows each source's `format`),

@@ -1,7 +1,7 @@
 mod common;
 
 use common::workbook::{xlsx, Cell};
-use common::TempProject;
+use common::{arrow_file, TempProject};
 use datafusion::prelude::SessionContext;
 use pqflow::checks::{self, FreshnessStatus};
 use pqflow::config::Config;
@@ -259,6 +259,16 @@ async fn reads_a_parquet_source_in_run_query_and_catalog() {
     let json = stdout(&catalog);
     assert!(json.contains(&server.url("data/orders.parquet")), "{json}");
     assert!(json.contains("\"amount\""), "{json}");
+}
+
+#[test]
+fn reads_an_arrow_source() {
+    let server = Server::start();
+    server.put("orders.arrow", &arrow_file(64, 1..4), Some(HOUR));
+    let project = project(&format!("orders = \"{}\"", server.url("orders.arrow")));
+    let query = pqflow(&project, &["query", "SELECT SUM(id) AS total FROM orders"]);
+    assert!(query.status.success(), "{}", stderr(&query));
+    assert!(stdout(&query).contains(" 6 "), "{}", stdout(&query));
 }
 
 #[tokio::test]

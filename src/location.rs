@@ -42,7 +42,7 @@ impl Scheme {
     }
 
     /// `s3://bucket`: the URL a bucket's store is registered under.
-    fn store_url(self, bucket: &str) -> String {
+    pub(crate) fn store_url(self, bucket: &str) -> String {
         format!("{}://{bucket}", self.as_str())
     }
 
