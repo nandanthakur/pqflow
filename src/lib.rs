@@ -15,6 +15,7 @@ pub mod lineage;
 pub mod location;
 pub mod lock;
 pub mod metrics;
+mod output_types;
 pub mod report;
 pub mod results;
 pub mod runner;

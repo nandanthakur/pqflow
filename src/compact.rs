@@ -4,6 +4,7 @@ use crate::config::Config;
 use crate::dag::{Dag, Model};
 use crate::location::Location;
 use crate::lock;
+use crate::output_types::read_output;
 use crate::report::thousands;
 use crate::runner::{
     base_context, count_rows, model_output, one_writer, output_root, output_url, read_options,
@@ -135,9 +136,7 @@ async fn rewrite(
     out: &Location,
     staging: &Location,
 ) -> Result<()> {
-    let mut df = ctx
-        .read_parquet(output_url(model, out), read_options(model))
-        .await?;
+    let mut df = read_output(ctx, &output_url(model, out), read_options(model)).await?;
     // Without a target, an unpartitioned output must come out as one file;
     // with one, `write_staged` limits each pass itself.
     if model.target_rows_per_file.is_none() && model.partition_by.is_empty() {

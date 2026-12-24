@@ -8,6 +8,7 @@ use crate::config::Config;
 use crate::dag::{Dag, Model};
 use crate::location::Location;
 use crate::lock;
+use crate::output_types::register_output;
 use crate::runner::{
     context, model_output, output_root, register_model, register_view, session, staging_output,
     swap_layout,
@@ -415,7 +416,7 @@ async fn register_stored(
     } else {
         stored.url()
     };
-    ctx.register_parquet(model.name.as_str(), &url, ParquetReadOptions::default())
+    register_output(ctx, &model.name, &url, ParquetReadOptions::default())
         .await
         .with_context(|| format!("registering model '{}' from its snapshot", model.name))
 }

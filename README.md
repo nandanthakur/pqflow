@@ -140,6 +140,7 @@ To work on a project outside the current directory, put `-p <dir>` before the co
 | [Run stats and query plans](#run-stats-and-query-plans) | rows, size, time, `--explain` and `--analyze` |
 | [Sorted outputs](#sorted-outputs-sort_by) | `sort_by` sorts every write |
 | [Parquet write options](#parquet-write-options) | compression, row-group size, bloom filters, statistics |
+| [Portable column types](#column-types-other-tools-can-read) | text and timestamps other Parquet tools can read |
 | [Exact money](#exact-money) | `DECIMAL` amounts |
 | [Sources and formats](#sources-and-formats) | Parquet, CSV, JSON and Arrow sources, local, remote or over HTTPS; CSV and JSON may be compressed; SQLite tables; [Google Sheets](#google-sheets) |
 | [Object storage](#object-storage) | `s3://`, `gs://` and `az://` sources and outputs |
@@ -935,6 +936,24 @@ A column the SELECT doesn't produce fails the run before anything is written.
   are still sorted.
 - `sort_by` is part of the run state, so changing it rebuilds the model. A view can't set it.
 
+### Column types other tools can read
+Three column types have no portable form in Parquet, so every write converts them, inside
+lists, structs and maps too:
+
+| In the model | In the file | Why |
+|--------------|-------------|-----|
+| `Utf8View` text | `Utf8` | other tools, such as pyarrow, may not know the view types and refuse the file |
+| `BinaryView` | `Binary` | the same |
+| a timestamp in whole seconds, such as `to_timestamp_seconds(...)` | milliseconds, same time zone | Parquet timestamps have no seconds unit, so other tools would see a plain integer |
+
+Values, column names and order don't change, and there is nothing to configure.
+
+Outputs written before this conversion existed stay readable by pqflow and are not rebuilt.
+`pqflow run --full` rewrites table outputs and `pqflow compact` rewrites directory outputs.
+Until then an incremental output can hold old and new files, which pqflow reads together but
+other tools may not. An old incremental output with a timestamp in seconds has to be rewritten,
+with either `pqflow compact` or `--full-refresh`, before it takes new rows.
+
 ### Exact money
 The sample `amount` column is `DECIMAL(10, 2)`, so revenue sums exactly, with no
 `33288.019999999` float noise.
@@ -1420,6 +1439,11 @@ supported.
 **`freshness` fails with `server gave no date at https://...`.** The server's response has no
 `Last-Modified` header, so pqflow can't tell how old the file is. Remove `freshness` from
 that source, or have the server send the header.
+
+**`model 'x' cannot append to its output: column 'ts' changed type from Timestamp(s) to
+Timestamp(ms)`.** The output was written before pqflow stored timestamps in milliseconds. Run
+`pqflow compact x` to convert it without losing rows, then run again
+([column types](#column-types-other-tools-can-read)).
 
 **A directory source returns no rows.** A directory reads only files ending in its format's
 extension (`.parquet`, `.csv`, `.json` or `.arrow`). Rename the files, or point the source at

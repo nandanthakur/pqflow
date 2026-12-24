@@ -313,7 +313,11 @@ to rebuild it, or, if the change only adds columns, set
 1. In a pull request, change the version in your Dockerfile's `FROM` line (and in CI).
 2. Read the release notes for settings that joined the run-state fingerprint: those rebuild
    every model once on the first run after the upgrade, so expect a longer run.
-3. Let CI run the unit tests, then run the new image against staging and its data tests
+3. Run `pqflow compact` once after upgrading from a version that wrote text as a view type or
+   timestamps in seconds: it makes old incremental files readable by other tools, and an
+   incremental model with a timestamp in seconds can't append until it's done
+   ([column types](../README.md#column-types-other-tools-can-read)).
+4. Let CI run the unit tests, then run the new image against staging and its data tests
    before prod.
 
 ## Checklist

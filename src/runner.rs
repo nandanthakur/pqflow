@@ -6,6 +6,9 @@ use crate::csv_columns;
 use crate::dag::{Dag, Model, SortKey};
 use crate::location::{list_meta, register_object_stores, Location};
 use crate::lock;
+use crate::output_types::{
+    comparable, portable_type, portable_types, read_output, register_output,
+};
 use crate::report::{skipped_line, summary, ModelStats};
 use crate::results::{ModelResult, ModelStatus};
 use crate::settings::{Every, Materialization, Tier};
@@ -886,8 +889,7 @@ async fn existing_rows_without(
     out: &Location,
     latest: &DataFrame,
 ) -> Result<DataFrame> {
-    let old = ctx
-        .read_parquet(output_url(model, out), read_options(model))
+    let old = read_output(ctx, &output_url(model, out), read_options(model))
         .await
         .with_context(|| format!("reading the output of model '{}'", model.name))?;
     let aligned = latest
@@ -1004,6 +1006,7 @@ pub(crate) async fn write_staged(
     label: &str,
 ) -> Result<u64> {
     check_bloom_columns(model, &df)?;
+    let df = portable_types(df)?;
     let url = output_url(model, staging);
     let session = df.clone().into_parts().0;
     let sort = sort_exprs(model);
@@ -1227,8 +1230,7 @@ async fn max_value(
     out: &Location,
     column: &str,
 ) -> Result<ScalarValue> {
-    let batches = ctx
-        .read_parquet(output_url(model, out), read_options(model))
+    let batches = read_output(ctx, &output_url(model, out), read_options(model))
         .await?
         .aggregate(vec![], vec![max(ident(column))])?
         .collect()
@@ -1401,7 +1403,7 @@ async fn existing_days(
     let column = &model.partition_by[0];
     // The partition column reads back as text; cast it to compare dates.
     distinct_days(
-        ctx.read_parquet(output_url(model, out), read_options(model))
+        read_output(ctx, &output_url(model, out), read_options(model))
             .await?
             .select(vec![cast(ident(column), DataType::Date32)])?,
     )
@@ -1455,10 +1457,14 @@ impl Window<'_> {
             .clone()
             .filter(ident(column).eq(lit(ScalarValue::Date32(Some(day)))))?;
         if self.existing.contains(&day) {
-            let new = fingerprint(rows.clone().drop_columns(&[column])?).await?;
-            let old = ctx
-                .read_parquet(format!("{}/", dir.url()), ParquetReadOptions::default())
-                .await?;
+            let new = portable_types(rows.clone().drop_columns(&[column])?)?;
+            let new = fingerprint(new).await?;
+            let old = read_output(
+                ctx,
+                &format!("{}/", dir.url()),
+                ParquetReadOptions::default(),
+            )
+            .await?;
             if new == fingerprint(old).await? {
                 return Ok(Partition::Kept);
             }
@@ -1571,8 +1577,7 @@ async fn check_append_schema(
     out: &Location,
     new: &DataFrame,
 ) -> Result<()> {
-    let existing = ctx
-        .read_parquet(output_url(model, out), read_options(model))
+    let existing = read_output(ctx, &output_url(model, out), read_options(model))
         .await
         .with_context(|| format!("reading the schema of model '{}'", model.name))?;
     let is_partition = |c: &str| model.partition_by.iter().any(|p| p == c);
@@ -1586,13 +1591,14 @@ async fn check_append_schema(
             )),
             Ok(old)
                 if !is_partition(field.name())
-                    && comparable(old.data_type()) != comparable(field.data_type()) =>
+                    && comparable(old.data_type())
+                        != comparable(&portable_type(field.data_type())) =>
             {
                 problems.push(format!(
                     "column '{}' changed type from {} to {}",
                     field.name(),
                     old.data_type(),
-                    field.data_type()
+                    portable_type(field.data_type())
                 ));
             }
             Ok(_) => {}
@@ -1619,16 +1625,6 @@ async fn check_append_schema(
         );
     }
     Ok(())
-}
-
-/// Parquet reads text and binary back as the view types, so a model that
-/// produces `Utf8` must not look changed.
-fn comparable(t: &DataType) -> DataType {
-    match t {
-        DataType::LargeUtf8 | DataType::Utf8View => DataType::Utf8,
-        DataType::LargeBinary | DataType::BinaryView => DataType::Binary,
-        other => other.clone(),
-    }
 }
 
 /// `write_parquet` returns one batch with a single `count` column.
@@ -1684,7 +1680,7 @@ pub(crate) async fn register_model(
     if model.writes_directory() && !has_data(ctx, out).await? {
         return Ok(());
     }
-    ctx.register_parquet(model.name.as_str(), &output_url(model, out), options)
+    register_output(ctx, &model.name, &output_url(model, out), options)
         .await
         .with_context(|| format!("registering model '{}'", model.name))
 }
@@ -2329,8 +2325,7 @@ async fn total_rows(
 }
 
 pub(crate) async fn count_rows(ctx: &SessionContext, model: &Model, out: &Location) -> Result<u64> {
-    let rows = ctx
-        .read_parquet(output_url(model, out), read_options(model))
+    let rows = read_output(ctx, &output_url(model, out), read_options(model))
         .await?
         .count()
         .await
