@@ -2,6 +2,7 @@
 
 What a model can read, and where files can live.
 
+- [Which sources a command opens](#which-sources-a-command-opens)
 - [Sources and formats](#sources-and-formats)
   - [Files whose columns differ](#files-whose-columns-differ)
   - [Excel workbooks](#excel-workbooks)
@@ -9,6 +10,23 @@ What a model can read, and where files can live.
   - [Compressed CSV and JSON](#compressed-csv-and-json)
 - [Google Sheets](#google-sheets)
 - [Object storage](#object-storage)
+
+## Which sources a command opens
+A command opens only the sources it reads, so one that is missing or unreachable stops only the
+commands that need it. A model that has been built is read from its output, so reading it opens
+no source; a view opens the sources behind it.
+
+| Command | Opens the sources read by |
+|---------|---------------------------|
+| `run` | the selected models |
+| `query`, `metric` | the SQL, or the metric's table |
+| `test` | the column checks (`relationships` targets too), then the tests written in SQL; each source once |
+| `test --unit` | nothing: the `given` rows replace them |
+| `compile` | every model |
+| `catalog` | it describes every source; one it can't open gets a `reason` instead of columns |
+
+`query "SHOW TABLES"` lists the sources, so it opens all of them but the Google Sheets. A
+[`freshness`](testing.md#data-tests) check looks at the files of its source without opening it.
 
 ## Sources and formats
 A source can be Parquet, CSV, JSON (one object per line), Arrow (the IPC file format) or an
@@ -102,7 +120,7 @@ targets = { path = "data/targets", format = "excel", sheet = "Plan" }  # a folde
   sheet fails, naming the sheet and cell.
 - **A folder** reads that sheet from every workbook in it and
   [matches columns by name](#files-whose-columns-differ).
-- A workbook is loaded into memory whole each time a command reads the sources, so this suits files
+- A workbook is loaded into memory whole each time a command reads the source, so this suits files
   up to about 100 MB. One over 500 MB is refused: export the sheet as CSV.
 
 ### Databases
@@ -128,8 +146,9 @@ What all three share:
   `compression`, `has_header`, `delimiter` or `freshness`.
 - A database has no modification time, so a model that reads one, directly or through a view, is
   rebuilt on every `run` and never skipped. `--watch` doesn't watch it.
-- Every command that reads data connects to **every** database source, also for models left out
-  by `--select`. Two sources of one database are read separately, not in one transaction.
+- A command connects only to the database sources
+  [it reads](#which-sources-a-command-opens). Two sources of one database are read separately,
+  not in one transaction.
 - The connection never appears in output, errors, plans, the catalog or the state file. The
   catalog shows the `type` and `table`.
 
@@ -274,10 +293,9 @@ SELECT CAST("Lease Expiration" AS DATE) AS expires FROM budget
 ```
 
 **What it does and doesn't do.**
-- A sheet is fetched only when the command reads it: a selected model (or a view) reads it, a
-  column check or metric names it, or the `query` SQL names it (through views too). A sheet
-  nothing reads is never fetched, so it needs no credentials for that command; `pqflow
-  catalog` lists every source, so it fetches every sheet. `compile` plans every model.
+- A sheet is fetched only when the command
+  [reads it](#which-sources-a-command-opens), so one that nothing reads needs no credentials for
+  that command. `pqflow catalog` lists every source, so it fetches every sheet.
 - Each sheet is fetched at most once per command, however many models, checks or catalog
   entries read it; a failed fetch is not tried again. A 429 or 5xx answer is retried three
   times.

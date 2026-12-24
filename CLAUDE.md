@@ -22,7 +22,7 @@ Command line and project (`src/`):
 - `dag.rs` — models, their order, stages and `--select`; `vars.rs` — `$key` variables in SQL
 
 Sources:
-- `sources.rs` — registers every source; `source_columns.rs` — folders whose files differ; `arrow_source.rs` — remote Arrow files
+- `sources.rs` — opens the sources a command reads; `source_columns.rs` — folders whose files differ; `arrow_source.rs` — remote Arrow files
 - `excel.rs`, `web.rs` (`https://`), `sheet_source.rs` + `google_sheets.rs` (feature `google-sheets`)
 - `database.rs` + `database/` — `server` (`postgres`, `mysql`), `sqlite`, and `publish`, which writes to Postgres (a feature each)
 
@@ -41,7 +41,7 @@ Outputs:
 - `compact.rs`, `publish.rs` (copies an output to Postgres), `inspect.rs` + `inspect/` (`facts`, `suggest`)
 
 Reading and testing:
-- `query.rs`, `metrics.rs`, `compile.rs` (plans; Substrait with feature `substrait`), `catalog.rs`, `lineage.rs` — what those commands print
+- `query.rs` (and `Reader`, the context other commands read in), `metrics.rs`, `compile.rs` (plans; Substrait with feature `substrait`), `catalog.rs`, `lineage.rs` — what those commands print
 - `checks.rs` (column checks, freshness), `data_tests.rs` (SQL tests), `unit_tests.rs`
 - `sql.rs` — quoting and placeholders; `files.rs` — times and sizes of local files; `gen.rs` — sample data
 

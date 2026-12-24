@@ -1,37 +1,47 @@
 //! Registering the config's sources as tables, whatever their kind or format.
+//!
+//! A command opens only the sources that what it plans reads (`open`), so one that is
+//! missing or unreachable stops only the commands that read it. `catalog` describes
+//! them all, and registers them itself.
 
 use crate::arrow_source;
-use crate::config::{Compression, Config, FileSource, MemoryLimit, SourceFormat};
+use crate::config::{Compression, Config, FileSource, MemoryLimit, Source, SourceFormat};
+use crate::dag::{Dag, Model};
 use crate::database;
 use crate::excel;
 use crate::location::{list_meta, register_object_stores, Location, Scheme};
 use crate::output_paths::output_root;
 use crate::session::session_with;
+use crate::sheet_source;
 use crate::source_columns::{self, Folder};
+use crate::state::reads;
 use anyhow::{bail, Context, Result};
 use datafusion::datasource::file_format::options::ArrowReadOptions;
 use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::error::DataFusionError;
 use datafusion::prelude::*;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
 /// A SessionContext with object stores for every bucket in the config; no table
 /// is registered yet.
 pub(crate) fn base_context(project: &Path, cfg: &Config) -> Result<SessionContext> {
-    limited_base_context(project, cfg, None)
+    let ctx = output_context(project, cfg, None)?;
+    let sources = source_locations(project, cfg)?;
+    register_object_stores(&ctx, sources.iter().map(|(_, l)| l))?;
+    Ok(ctx)
 }
 
-/// `base_context`, with a spilling memory pool of `limit` when one is given.
-fn limited_base_context(
+/// A SessionContext with the object store of the outputs, and a spilling memory
+/// pool of `limit` when one is given. `open` adds the sources that are read.
+pub(crate) fn output_context(
     project: &Path,
     cfg: &Config,
     limit: Option<&MemoryLimit>,
 ) -> Result<SessionContext> {
     let ctx = session_with(limit)?;
-    let sources = source_locations(project, cfg)?;
-    let root = output_root(project, cfg)?;
-    register_object_stores(&ctx, sources.iter().map(|(_, l)| l).chain([&root]))?;
+    register_object_stores(&ctx, [&output_root(project, cfg)?])?;
     Ok(ctx)
 }
 
@@ -50,49 +60,95 @@ pub(crate) fn source_locations<'a>(
         .collect()
 }
 
-/// A SessionContext with object stores for every bucket in the config and
-/// every source registered but the sheets: `sheet_source` registers those when
-/// something reads them.
-pub(crate) async fn context(project: &Path, cfg: &Config) -> Result<SessionContext> {
-    limited_context(project, cfg, None).await
+/// What the SQL of `models` reads: other models and sources, by name.
+pub(crate) fn reads_of<'a>(models: impl IntoIterator<Item = &'a Model>) -> BTreeSet<String> {
+    models
+        .into_iter()
+        .flat_map(|m| m.deps.iter().chain(&m.sources))
+        .cloned()
+        .collect()
 }
 
-pub(crate) async fn limited_context(
+/// The sources that reading `tables` opens: the sources named, and those read
+/// through views (a table model is read from its output, not its SQL).
+fn needed<'a>(
+    cfg: &'a Config,
+    dag: &'a Dag,
+    tables: &BTreeSet<String>,
+) -> Vec<(&'a str, &'a Source)> {
+    let mut names = BTreeSet::new();
+    for table in tables {
+        match dag.get(table) {
+            Some(view) if !view.has_output() => names.extend(reads(dag, view).sources),
+            Some(_) => {}
+            None => names.extend(
+                cfg.sources
+                    .get_key_value(table)
+                    .map(|(name, _)| name.as_str()),
+            ),
+        }
+    }
+    names
+        .into_iter()
+        .filter_map(|name| Some((name, cfg.sources.get(name)?)))
+        .collect()
+}
+
+/// Register the sources that reading `tables` needs and `ctx` doesn't have yet.
+/// The first failure stops the command; a source nothing reads is never opened.
+pub(crate) async fn open(
+    ctx: &SessionContext,
     project: &Path,
     cfg: &Config,
-    limit: Option<&MemoryLimit>,
-) -> Result<SessionContext> {
-    let ctx = limited_base_context(project, cfg, limit)?;
-    for (name, database) in cfg.sources.databases() {
-        database::register(&ctx, project, name, database)
-            .await
-            .with_context(|| format!("registering source '{name}'"))?;
-    }
-    for (name, file) in cfg.sources.files() {
-        let loc =
-            Location::parse(project, &file.path).with_context(|| format!("source '{name}'"))?;
-        if !loc
-            .exists(&ctx)
-            .await
-            .with_context(|| format!("source '{name}'"))?
-        {
-            if loc.is_web() {
-                bail!("source '{name}' not found at {loc}");
-            }
-            bail!("source '{name}' not found at {loc} (try `pqflow gen-data` first)");
+    dag: &Dag,
+    tables: &BTreeSet<String>,
+) -> Result<()> {
+    for (name, source) in needed(cfg, dag, tables) {
+        if !ctx.table_exist(name)? {
+            register(ctx, project, cfg, name, source).await?;
         }
-        let single_file = loc.is_file(&ctx).await?;
-        register_file(&ctx, name, file, &loc.url(), single_file)
-            .await
-            .with_context(|| {
-                if loc.is_web() {
-                    format!("registering source '{name}' from {loc}")
-                } else {
-                    format!("registering source '{name}'")
-                }
-            })?;
     }
-    Ok(ctx)
+    Ok(())
+}
+
+async fn register(
+    ctx: &SessionContext,
+    project: &Path,
+    cfg: &Config,
+    name: &str,
+    source: &Source,
+) -> Result<()> {
+    let file = match source {
+        Source::File(file) => file,
+        Source::Database(database) => {
+            return database::register(ctx, project, name, database)
+                .await
+                .with_context(|| format!("registering source '{name}'"));
+        }
+        Source::Sheet(_) => return sheet_source::register(ctx, cfg, name).await,
+    };
+    let loc = Location::parse(project, &file.path).with_context(|| format!("source '{name}'"))?;
+    register_object_stores(ctx, [&loc])?;
+    if !loc
+        .exists(ctx)
+        .await
+        .with_context(|| format!("source '{name}'"))?
+    {
+        if loc.is_web() {
+            bail!("source '{name}' not found at {loc}");
+        }
+        bail!("source '{name}' not found at {loc} (try `pqflow gen-data` first)");
+    }
+    let single_file = loc.is_file(ctx).await?;
+    register_file(ctx, name, file, &loc.url(), single_file)
+        .await
+        .with_context(|| {
+            if loc.is_web() {
+                format!("registering source '{name}' from {loc}")
+            } else {
+                format!("registering source '{name}'")
+            }
+        })
 }
 
 /// The compression `register_file` reads a source with. A single file, or a

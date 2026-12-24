@@ -11,11 +11,11 @@ use crate::settings::{
 };
 use crate::sql::placeholders;
 use anyhow::{bail, Context, Result};
-use datafusion::sql::sqlparser::ast::{ObjectName, ObjectNamePart, Query, Visit, Visitor};
+use datafusion::sql::parser::Statement;
+use datafusion::sql::resolve::resolve_table_references;
 use datafusion::sql::sqlparser::dialect::GenericDialect;
 use datafusion::sql::sqlparser::parser::Parser;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::ControlFlow;
 use std::path::Path;
 use std::str::FromStr;
 
@@ -420,51 +420,22 @@ fn find_cycle(pending: &BTreeMap<String, Model>) -> Vec<String> {
     }
 }
 
-/// The table names a SQL text reads, normalized the way DataFusion resolves
-/// them (unquoted identifiers are lowercased, only the last name part is kept),
-/// minus the names its own CTEs define.
+/// The table names a SQL text reads, as DataFusion resolves them (unquoted
+/// identifiers are lowercased, and only the last name part is kept). The name of
+/// a CTE counts where that CTE is not in scope, as in
+/// `WITH orders AS (SELECT * FROM orders)`.
 pub fn table_refs(sql: &str) -> Result<BTreeSet<String>> {
-    let statements = Parser::parse_sql(&GenericDialect {}, sql)?;
-    let mut collector = RefCollector::default();
-    let _ = statements.visit(&mut collector);
-    Ok(collector
-        .relations
-        .difference(&collector.ctes)
-        .cloned()
-        .collect())
+    let mut names = BTreeSet::new();
+    for statement in Parser::parse_sql(&GenericDialect {}, sql)? {
+        names.extend(statement_refs(&Statement::Statement(Box::new(statement)))?);
+    }
+    Ok(names)
 }
 
-#[derive(Default)]
-struct RefCollector {
-    relations: BTreeSet<String>,
-    ctes: BTreeSet<String>,
-}
-
-impl Visitor for RefCollector {
-    type Break = ();
-
-    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
-        if let Some(with) = &query.with {
-            for cte in &with.cte_tables {
-                self.ctes.insert(normalize(&cte.alias.name));
-            }
-        }
-        ControlFlow::Continue(())
-    }
-
-    fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<()> {
-        if let Some(ObjectNamePart::Identifier(ident)) = relation.0.last() {
-            self.relations.insert(normalize(ident));
-        }
-        ControlFlow::Continue(())
-    }
-}
-
-fn normalize(ident: &datafusion::sql::sqlparser::ast::Ident) -> String {
-    match ident.quote_style {
-        Some(_) => ident.value.clone(),
-        None => ident.value.to_lowercase(),
-    }
+/// `table_refs` of one parsed statement.
+pub(crate) fn statement_refs(statement: &Statement) -> Result<BTreeSet<String>> {
+    let (tables, _ctes) = resolve_table_references(statement, true)?;
+    Ok(tables.iter().map(|t| t.table().to_string()).collect())
 }
 
 /// One line per model in run order: `name  <- dep, dep (source)`.

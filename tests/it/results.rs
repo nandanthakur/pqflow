@@ -287,11 +287,33 @@ async fn test_results_order_and_fields() {
     assert!(out.stderr.contains(error), "{}", out.stderr);
 }
 
-/// A missing source stops the column checks (the command errors, as it does
-/// without `--results`), so the file holds the groups that finished.
+#[tokio::test]
+async fn a_missing_source_only_freshness_looks_at_does_not_stop_the_checks() {
+    let p = failing_test_project(true).await;
+    let path = results_path(&p);
+    let out = pqflow(&p, &["test", "--results", &path]);
+    assert_ne!(out.code, 0);
+    let doc = read(&path);
+    let kinds: Vec<_> = doc["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["unit", "freshness", "column"], "{doc}");
+    assert_eq!(doc["error"], "3 of 3 tests failed");
+}
+
+/// A missing source that a column check reads stops the column checks (the command
+/// errors, as it does without `--results`), so the file holds the groups that finished.
 #[tokio::test]
 async fn missing_freshness_source_is_recorded_before_the_error() {
     let p = failing_test_project(true).await;
+    let toml = std::fs::read_to_string(p.path().join("pqflow.toml")).unwrap();
+    p.write(
+        "pqflow.toml",
+        &format!("{toml}[tests.events]\nid = [\"not_null\"]\n"),
+    );
     let path = results_path(&p);
     let out = pqflow(&p, &["test", "--results", &path]);
     assert_ne!(out.code, 0);

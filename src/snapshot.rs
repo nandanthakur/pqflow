@@ -13,9 +13,9 @@ use crate::lock;
 use crate::output_paths::{model_output, output_root, staging_output};
 use crate::output_types::register_output;
 use crate::outputs::{register_view, swap_layout, Output};
+use crate::query::tables_of_query;
 use crate::session::session;
-use crate::sheet_source;
-use crate::sources::context;
+use crate::sources::{self, output_context, reads_of};
 use crate::state::State;
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::{ParquetReadOptions, SessionContext};
@@ -352,7 +352,7 @@ pub async fn rollback(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Re
     Ok(restored.clone())
 }
 
-/// A context with every source, and every model output as of `run_id`: from
+/// A context with the sources the models read, and every model output as of `run_id`: from
 /// that run's snapshot where the model has one, from its current output
 /// otherwise. Views are planned on top. Fails when no model has such a snapshot.
 pub async fn context_as_of(
@@ -361,17 +361,10 @@ pub async fn context_as_of(
     dag: &Dag,
     run_id: &str,
 ) -> Result<SessionContext> {
-    context_as_of_for(
-        project,
-        cfg,
-        dag,
-        run_id,
-        &sheet_source::reads_of(dag.models()),
-    )
-    .await
+    context_as_of_for(project, cfg, dag, run_id, &reads_of(dag.models())).await
 }
 
-/// `context_as_of`, fetching only the sheets that reading `tables` needs.
+/// `context_as_of`, opening only the sources that reading `tables` needs.
 async fn context_as_of_for(
     project: &Path,
     cfg: &Config,
@@ -382,8 +375,8 @@ async fn context_as_of_for(
     check_name("run id", run_id)?;
     let root = output_root(project, cfg)?;
     require_local(&root, "read a snapshot")?;
-    let ctx = context(project, cfg).await?;
-    sheet_source::register_needed(&ctx, cfg, dag, tables).await?;
+    let ctx = output_context(project, cfg, None)?;
+    sources::open(&ctx, project, cfg, dag, tables).await?;
     let mut found = false;
     for model in dag.models().iter().filter(|m| m.has_output()) {
         let snapshot = snapshot_dir(&root, &model.name, run_id);
@@ -436,7 +429,7 @@ pub async fn query_as_of(
     run_id: &str,
     sql: &str,
 ) -> Result<()> {
-    let tables = crate::dag::table_refs(sql).unwrap_or_default();
+    let tables = tables_of_query(cfg, sql)?;
     let ctx = context_as_of_for(project, cfg, dag, run_id, &tables).await?;
     crate::vars::plan_query(&ctx, sql, &cfg.resolved_vars)
         .await?

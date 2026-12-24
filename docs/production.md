@@ -189,7 +189,7 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
 - **Run `test` after every `run`**, even when the run succeeded: the tests are what catch
   wrong data in a source.
 - **Go easy on a source database.** A model that reads one is rebuilt on every run, and every
-  command that reads data connects to each database source. Schedule runs outside busy hours,
+  command that reads its source connects to it. Schedule runs outside busy hours,
   point the connection at a read replica if you have one, and land big tables in a `stg_` model
   first: an incremental model whose filter is a comparison on a date or number reads only the new
   rows, because the filter runs in the database.

@@ -46,6 +46,7 @@ mod memory_limit;
 mod merge;
 mod metrics;
 mod model_settings;
+mod needed_sources;
 mod observability;
 mod parallel;
 mod parquet_options;

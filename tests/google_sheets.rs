@@ -798,17 +798,19 @@ async fn a_sheet_is_fetched_only_by_commands_that_read_it() {
     );
     let (cfg, dag) = load_project(p.path()).unwrap();
     let only = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
-    // Selecting the model that reads no sheet leaves the sheet alone, but a view is always planned.
-    let options = RunOptions {
-        selected: Some(&only(&["unrelated"])),
-        ..RunOptions::default()
-    };
-    runner::run_with(p.path(), &cfg, &dag, &options)
-        .await
-        .unwrap();
-    assert_eq!(fake.values_requests(), 1, "the view reads the sheet");
+    // Only selecting the view that reads the sheet fetches it.
+    for (model, fetched) in [("unrelated", 0), ("v", 1)] {
+        let options = RunOptions {
+            selected: Some(&only(&[model])),
+            ..RunOptions::default()
+        };
+        runner::run_with(p.path(), &cfg, &dag, &options)
+            .await
+            .unwrap();
+        assert_eq!(fake.values_requests(), fetched, "{model}");
+    }
 
-    // With no view reading it, nothing fetches it.
+    // The same for a table model.
     let id = "lazy-sheet-2";
     let fake = one_tab(id, json!([["n"], [1]]));
     let p = project(

@@ -2,7 +2,8 @@
 
 **``source 'orders' not found at ./data/orders.parquet (try `pqflow gen-data` first)``**
 The sample data isn't generated yet. Run `pqflow gen-data`, or point `[sources]` at your
-own files.
+own files. Only a command that [reads the source](sources.md#which-sources-a-command-opens)
+needs it.
 
 **`model 'x' reads 'y', which is not selected and has not been built; try --select +x`.**
 You selected a model whose input has never been built. Add `+` in front of the selector
