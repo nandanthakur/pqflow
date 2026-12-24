@@ -20,7 +20,7 @@ jobs:
       - run: cargo clippy --all-targets --locked --features google-sheets -- -D warnings
       - run: cargo test --locked --features google-sheets
 
-  # Apart from `checks`: a third set of test programs doesn't fit on one runner's disk.
+  # Apart from `checks`, so the two run at the same time.
   cluster-feature:
     runs-on: ubuntu-latest
     steps:

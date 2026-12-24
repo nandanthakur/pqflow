@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run the Postgres and MySQL source tests (tests/server_sources.rs) and the
-# publishing tests (tests/publish.rs) against the servers from docker-compose.yml (`docker compose up -d --wait postgres mysql`).
+# Run the Postgres and MySQL source tests (tests/it/server_sources.rs) and the
+# publishing tests (tests/it/publish.rs) against the servers from docker-compose.yml (`docker compose up -d --wait postgres mysql`).
 # Any variable already set wins over the local defaults below.
 set -euo pipefail
 
@@ -10,4 +10,6 @@ export PQFLOW_POSTGRES_PUBLISH_URL="${PQFLOW_POSTGRES_PUBLISH_URL:-postgres://pq
 export PQFLOW_MYSQL_TEST_URL="${PQFLOW_MYSQL_TEST_URL:-mysql://pqflow_reader:pq%2Fflow%40reader@127.0.0.1:3307/pqflow_test?sslmode=preferred}"
 
 [[ -d "$HOME/.cargo/bin" ]] && export PATH="$HOME/.cargo/bin:$PATH"
-cargo test --features postgres,mysql,sqlite --test server_sources --test publish -- --include-ignored "$@"
+# Arguments replace this filter: `$0 server_sources::<test>` runs one test.
+[[ $# -gt 0 ]] || set -- server_sources:: publish::
+cargo test --features postgres,mysql,sqlite --test it -- --include-ignored "$@"

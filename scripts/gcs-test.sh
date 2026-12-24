@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the Google Cloud Storage integration tests (tests/gcs.rs) against
+# Run the Google Cloud Storage integration tests (tests/it/gcs.rs) against
 # fake-gcs-server on localhost:4443 (`docker compose up -d`). Any variable
 # already set wins over the local emulator defaults below.
 set -euo pipefail
@@ -14,4 +14,6 @@ export GOOGLE_SERVICE_ACCOUNT_KEY="${GOOGLE_SERVICE_ACCOUNT_KEY:-$emulator_key}"
 export PQFLOW_GCS_TEST_BUCKET="${PQFLOW_GCS_TEST_BUCKET:-pqflow-test}"
 
 [[ -d "$HOME/.cargo/bin" ]] && export PATH="$HOME/.cargo/bin:$PATH"
-cargo test --test gcs -- --ignored "$@"
+# Arguments replace this filter: `$0 gcs::<test>` runs one test.
+[[ $# -gt 0 ]] || set -- gcs::
+cargo test --test it -- --ignored "$@"

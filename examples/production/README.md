@@ -38,5 +38,5 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/project" -w /project ghcr.i
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/project" -w /project ghcr.io/nandanthakur/pqflow:v0.1.0 run
 ```
 
-`tests/examples.rs` in the pqflow repository runs this project on every change, so it
+`tests/it/examples.rs` in the pqflow repository runs this project on every change, so it
 keeps working as pqflow changes.

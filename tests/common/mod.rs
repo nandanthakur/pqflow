@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod remote;
 pub mod workbook;
 
 use datafusion::arrow::array::{ArrayRef, DictionaryArray, Int64Array, RecordBatch, StringArray};

@@ -3,7 +3,7 @@
 //! but its field in `ModelSettings`.
 //!
 //! What a header and `[models.<name>]` accept, and every message, is pinned in
-//! `tests/model_settings.rs`.
+//! `tests/it/model_settings.rs`.
 
 use super::{
     ClusterRule, Materialized, ModelSettings, OnSchemaChange, Publish, RawLimit, RawRows, RawText,

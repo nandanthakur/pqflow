@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the S3 integration tests (tests/s3.rs) against MinIO on localhost:9000
+# Run the S3 integration tests (tests/it/s3.rs) against MinIO on localhost:9000
 # (`docker compose up -d`). Any AWS_* variable already set wins over the
 # local MinIO defaults below.
 set -euo pipefail
@@ -14,4 +14,6 @@ export AWS_CONDITIONAL_PUT="${AWS_CONDITIONAL_PUT:-etag}"
 export PQFLOW_S3_TEST_BUCKET="${PQFLOW_S3_TEST_BUCKET:-pqflow-test}"
 
 [[ -d "$HOME/.cargo/bin" ]] && export PATH="$HOME/.cargo/bin:$PATH"
-cargo test --test s3 -- --ignored "$@"
+# Arguments replace this filter: `$0 s3::<test>` runs one test.
+[[ $# -gt 0 ]] || set -- s3::
+cargo test --test it -- --ignored "$@"

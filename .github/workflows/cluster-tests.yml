@@ -1,6 +1,6 @@
 name: cluster-tests
 
-# The Ballista tests (tests/cluster.rs): a scheduler and workers over a real MinIO server.
+# The Ballista tests (tests/it/cluster.rs): a scheduler and workers over a real MinIO server.
 # MinIO no longer publishes public container images, so this builds the same
 # release docker-compose.yml pins from its open-source code.
 
