@@ -28,6 +28,7 @@ pub(super) const URL: ServerUrl = ServerUrl {
     ssl_modes: &["disable", "require", "verify-full"],
     root_cert: true,
     web: false,
+    cluster: false,
 };
 
 #[cfg(feature = "mssql")]

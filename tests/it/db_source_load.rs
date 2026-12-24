@@ -81,12 +81,13 @@ fn other_types_fail_naming_the_source_and_the_types() {
         "flight_sql",
         "odbc",
         "mongodb",
+        "cassandra",
     ] {
         assert!(e.contains(kind), "{e}");
     }
 }
 
-const SERVERS: [(&str, &str); 8] = [
+const SERVERS: [(&str, &str); 9] = [
     (
         "postgres",
         "postgres://bob:${db_load_pw:-hunter2}@db.invalid/shop",
@@ -118,6 +119,10 @@ const SERVERS: [(&str, &str); 8] = [
     (
         "mongodb",
         "mongodb://bob:${db_load_pw:-hunter2}@db.invalid,db2.invalid:27018/shop?tls=false",
+    ),
+    (
+        "cassandra",
+        "cassandra://bob:${db_load_pw:-hunter2}@db.invalid,db2.invalid:9043/shop?datacenter=eu",
     ),
 ];
 
@@ -172,6 +177,13 @@ fn a_bad_server_connection_fails_without_showing_it() {
         ("mongodb", "mongodb://bob:hunter2@h"),
         ("mongodb", "mongodb://bob:hunter2/x@h/d"),
         ("mongodb", "mongodb+srv://bob:hunter2@h?tls=true"),
+        ("cassandra", "cassandra://bob:hunter2@a,b"),
+        ("cassandra", "cassandra://bob:hunter2@a,,b/shop"),
+        (
+            "cassandra",
+            "cassandra://bob:hunter2@h/shop?sslmode=require",
+        ),
+        ("cassandra", "cassandra://bob:hunter2@h/shop?tls=false"),
     ] {
         let e = load_error(&server(kind, connection));
         assert!(e.contains("source 'shop'"), "{connection}: {e}");
@@ -220,6 +232,8 @@ fn a_server_source_without_the_feature_names_it() {
         "odbc",
         #[cfg(feature = "mongodb")]
         "mongodb",
+        #[cfg(feature = "cassandra")]
+        "cassandra",
         "",
     ];
     for (kind, connection) in SERVERS {

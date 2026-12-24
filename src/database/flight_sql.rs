@@ -27,6 +27,7 @@ pub(super) const URL: ServerUrl = ServerUrl {
     ssl_modes: &[],
     root_cert: true,
     web: true,
+    cluster: false,
 };
 
 #[cfg(feature = "flight_sql")]
