@@ -10,11 +10,10 @@ pub(super) const TYPE: DatabaseType = DatabaseType {
         #[cfg(feature = "mysql")]
         open: Some(|source, table, connection| {
             Box::pin(super::server::open(
-                read::Mysql,
-                &TYPE,
+                read::Mysql(connection.clone()),
+                TYPE.name,
                 source,
                 table,
-                connection,
             ))
         }),
         #[cfg(not(feature = "mysql"))]
@@ -30,17 +29,20 @@ pub(super) const URL: ServerUrl = ServerUrl {
 
 #[cfg(feature = "mysql")]
 mod read {
-    use crate::database::server::{self, decimal, Column, Comparable, LibraryError, Pool, Server};
+    use crate::database::server::{
+        self, decimal, explain, Column, Comparable, LibraryError, Pool, Server,
+    };
     use crate::database::Connection;
     use datafusion::arrow::datatypes::{DataType, TimeUnit};
     use datafusion_table_providers::sql::db_connection_pool::mysqlpool::MySQLConnectionPool;
     use datafusion_table_providers::util::secrets::to_secret_map;
     use std::collections::HashMap;
 
-    pub(super) struct Mysql;
+    pub(super) struct Mysql(pub(super) Connection);
 
     impl Server for Mysql {
-        async fn connect(&self, connection: &Connection) -> Result<Box<dyn Pool>, LibraryError> {
+        async fn connect(&mut self) -> Result<Box<dyn Pool>, LibraryError> {
+            let connection = &self.0;
             let mut params = HashMap::from([
                 ("host".to_string(), connection.host.clone()),
                 ("tcp_port".to_string(), connection.port.to_string()),
@@ -61,6 +63,10 @@ mod read {
             }
             let pool = MySQLConnectionPool::new(to_secret_map(params)).await?;
             Ok(server::pool(pool))
+        }
+
+        fn clean(&self, error: &str) -> String {
+            explain(&self.0, error)
         }
 
         fn quoted(&self, schema: Option<&str>, table: &str) -> String {

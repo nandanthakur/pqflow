@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   checks:
     runs-on: ubuntu-latest
@@ -49,3 +52,15 @@ jobs:
       - run: cargo test --features postgres,mysql,sqlite --locked
       - run: docker compose up -d --wait postgres mysql
       - run: scripts/db-test.sh
+
+  # Apart from `databases`: it compiles DuckDB from C++.
+  duckdb:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets --features duckdb --locked -- -D warnings
+      - run: "cargo test --features duckdb --locked --test it -- duckdb_sources:: db_source_load::"

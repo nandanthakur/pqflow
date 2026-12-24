@@ -39,7 +39,7 @@ events    = { path = "data/events.parquet", freshness = "24h" }
 refunds   = { path = "data/refunds.csv", delimiter = ";", has_header = true }
 # one tab of a Google Sheet (see "Google Sheets"; needs the google-sheets feature)
 budget    = { type = "google_sheet", url = "https://docs.google.com/spreadsheets/d/<id>/edit#gid=0" }
-# one database table (see "Databases"; needs the postgres, mysql or sqlite feature)
+# one database table (see "Databases"; each type needs its Cargo feature)
 sales     = { type = "postgres", connection = "${SALES_DB_URL}", table = "public.sales" }
 
 # Optional per-model settings (or put them in a `-- pqflow:` header in the model)
@@ -58,7 +58,7 @@ model = "stg_orders"
 A source is a path string or a table with `path` and the optional keys `freshness`, `format`,
 `has_header` and `delimiter`; no other key is allowed. A table with `type = "google_sheet"` is
 a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url` and `sheet`; one with `type =
-"postgres"`, `"mysql"` or `"sqlite"` is a [database table](sources.md#databases) and takes only `type`,
+"postgres"`, `"mysql"`, `"sqlite"` or `"duckdb"` is a [database table](sources.md#databases) and takes only `type`,
 `connection` and `table`. `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
 `1 day` for one). A bad value fails every command that loads the project.
 

@@ -4,6 +4,7 @@
 cargo fmt && cargo clippy -- -D warnings && cargo test
 cargo clippy --all-targets --features google-sheets -- -D warnings && cargo test --features google-sheets
 cargo clippy --all-targets --features postgres,mysql,sqlite -- -D warnings && cargo test --features postgres,mysql,sqlite
+cargo clippy --all-targets --features duckdb -- -D warnings && cargo test --features duckdb --test it duckdb_sources::
 cargo clippy --all-targets --features cluster -- -D warnings && cargo test --features cluster
 ```
 
@@ -11,7 +12,8 @@ The second line builds the optional Google Sheets reader and runs its tests agai
 of Google's API. One more test reads a real sheet and is `#[ignore]`d: set `PQFLOW_TEST_SHEET_URL`
 and `GOOGLE_APPLICATION_CREDENTIALS`, then run
 `cargo test --features google-sheets -- --ignored reads_a_real_sheet`. The third line needs the
-`sqlite3` command and, on Linux, OpenSSL's headers (`libssl-dev`).
+`sqlite3` command and, on Linux, OpenSSL's headers (`libssl-dev`). The fourth compiles DuckDB from
+C++ the first time.
 
 Tests live in `tests/it/`, one program with a module per feature, because every test program
 links all of DataFusion. `cargo test --test it lookback::` runs one module. A test that changes

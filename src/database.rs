@@ -4,7 +4,8 @@
 //! A database type is one file. Its `TYPE` says what the config needs in every build, and
 //! how to open a table in a build with the feature. A new type is that file, its `mod`
 //! line, its line in `TYPES` and its feature in `Cargo.toml`; a server that takes SQL
-//! implements `server::Server`, and its feature turns on `database-server`.
+//! implements `server::Server`, and its feature turns on `database-server`. So does DuckDB,
+//! a file.
 //!
 //! `config` reads this module, so nothing here imports `config`.
 //!
@@ -13,10 +14,11 @@
 //! one is never skipped, and `--watch` doesn't watch it.
 //!
 //! Tests: `tests/it/db_source_load.rs` needs no feature, `tests/it/sqlite_sources.rs` needs
-//! `sqlite`, and `tests/it/server_sources.rs` needs the servers `scripts/db-test.sh`
-//! uses.
+//! `sqlite`, `tests/it/duckdb_sources.rs` needs `duckdb`, and `tests/it/server_sources.rs`
+//! needs the servers `scripts/db-test.sh` uses.
 
 mod connection;
+mod duckdb;
 mod mysql;
 pub(crate) mod postgres;
 #[cfg(feature = "database-server")]
@@ -37,7 +39,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 /// Every type, in the order messages list them.
-pub(crate) static TYPES: [&DatabaseType; 3] = [&postgres::TYPE, &mysql::TYPE, &sqlite::TYPE];
+pub(crate) static TYPES: [&DatabaseType; 4] =
+    [&postgres::TYPE, &mysql::TYPE, &sqlite::TYPE, &duckdb::TYPE];
 
 pub struct DatabaseType {
     /// The `type` value, which is also the Cargo feature.

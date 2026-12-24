@@ -193,6 +193,8 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
   point the connection at a read replica if you have one, and land big tables in a `stg_` model
   first: an incremental model whose filter is a comparison on a date or number reads only the new
   rows, because the filter runs in the database.
+- **Give pqflow its own copy of a DuckDB file** when another program writes to it: DuckDB lets
+  either one writer or several readers open a file, so a run fails while the writer has it open.
 - **Compact on its own schedule.** Incremental models add a file per run; run
   `pqflow compact` weekly, in a slot where no run is scheduled.
 

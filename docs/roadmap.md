@@ -89,3 +89,7 @@ M46 reads an output back to say how it is laid out.
 M42 is for data that outgrows one machine.
 
 - [x] **M42 — Distributed runs.** With `[cluster]` and the optional Cargo feature `cluster` (`ballista` 56, not in the release image), a model whose S3 inputs, through views, reach `min_input` runs its SELECT on Ballista; `cluster = "always"` / `"never"` per model overrides the size. Workers only compute: pqflow alone receives the rows, writes and swaps outputs, because workers that write leave duplicates when one dies. A query the cluster doesn't finish is run once more; an unreachable scheduler fails the run, never a local fallback. Scheduler and workers use their own S3 identity.
+
+M47 to M55 add database sources to M37's, one type each.
+
+- [x] **M47 — DuckDB sources.** `{ type = "duckdb", connection, table }` reads one table or view of a local DuckDB file, opened read-only, behind the optional Cargo feature `duckdb`. It shares the SELECT, the pushed-down filters and the strict casts of the Postgres and MySQL sources. Limits: types without a Parquet counterpart, nested ones included, are read as text; a file another process has open for writing can't be read; not in the release image.

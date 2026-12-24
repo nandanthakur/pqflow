@@ -124,21 +124,29 @@ targets = { path = "data/targets", format = "excel", sheet = "Plan" }  # a folde
   up to about 100 MB. One over 500 MB is refused: export the sheet as CSV.
 
 ### Databases
-A source can be one table or view of a Postgres, MySQL or SQLite database:
+A source can be one table or view of a database:
 
 ```toml
 [sources]
 orders = { type = "postgres", connection = "${ORDERS_DB_URL}", table = "public.orders" }
 stock = { type = "mysql", connection = "${STOCK_DB_URL}", table = "stock" }
 stores = { type = "sqlite", connection = "data/stores.db", table = "stores" }
+events = { type = "duckdb", connection = "data/events.duckdb", table = "main.events" }
 ```
 
-Each type is a Cargo feature, off by default and on in the release image:
-`cargo build --features postgres,mysql,sqlite`. Without it, `run`, `query`, `compile` and `metric`
+| `type` | Reads | In the release image |
+|---|---|---|
+| [`postgres`](#postgres-and-mysql) | a server | yes |
+| [`mysql`](#postgres-and-mysql) | a server | yes |
+| [`sqlite`](#sqlite) | a local file | yes |
+| [`duckdb`](#duckdb) | a local file | no |
+
+Each type is a Cargo feature of the same name, off by default:
+`cargo build --features postgres,mysql`. Without it, `run`, `query`, `compile` and `metric`
 fail on a project with such a source, naming the source and the feature; `dag`, `test --unit`
 with `given` rows and `catalog` still work.
 
-What all three share:
+What they all share:
 
 - **pqflow only reads.** It never writes to, creates or alters anything in a source database.
 - `table` is a name made of letters, digits and `_`, optionally `schema.table`. For anything
@@ -208,6 +216,24 @@ For a private certificate authority add `&sslrootcert=/path/to/ca.pem`.
   `WHERE` is evaluated by DataFusion, because SQLite's casts, date handling and case-insensitive
   `LIKE` would return other rows. A filter therefore reads the whole table.
 - A SQLite file inside `output_dir`, or inside a model's output, fails the run before anything is written.
+
+#### DuckDB
+- `connection` is a local path, as for SQLite; a URL is an error. The file must exist, and one
+  inside `output_dir` or a model's output fails the run before anything is written.
+- The file is opened read-only and stays as it is. DuckDB doesn't let pqflow open a file that
+  another process has open for writing: the run fails and says so. Several readers at once are fine.
+- `table` without a schema is in `main`. As in DuckDB, names match whatever their case.
+- **Types.** Whole numbers, floats, booleans, text, binary, `DECIMAL(p, s)`, dates and
+  timestamps keep their type; `TIMESTAMPTZ` is read in UTC. `HUGEINT` and `UHUGEINT` are
+  `DECIMAL(38, 0)`, and a value with 39 digits fails the model, as does an `infinity` date.
+  Everything else (`UUID`, `TIME`, `INTERVAL`, enums, lists, structs, maps) is read as the text
+  DuckDB prints, `[1, 2]` or `{'a': 1}`. To get at the values inside, read a view that takes them
+  apart (`list[1]`, `struct.a`, `unnest(list)`).
+- **Filters** run in DuckDB as they do in [Postgres and MySQL](#postgres-and-mysql); DataFusion
+  checks every row again.
+- pqflow has DuckDB's core only and never downloads an extension. A view that needs one (`json`,
+  `parquet`, `icu` for time zones) fails; store its rows in a table instead.
+- Building the feature compiles DuckDB from C++, which adds minutes to the first build.
 
 ### Compressed CSV and JSON
 CSV and JSON sources can be gzip, bzip2, xz or zstd files, local or remote. A single file's
