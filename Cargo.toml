@@ -23,8 +23,10 @@ calamine = { version = "0.40", features = ["dates"] }
 # Optional: Google Sheets sources (cargo build --features google-sheets).
 yup-oauth2 = { version = "12", default-features = false, features = ["service-account", "hyper-rustls", "aws-lc-rs"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"], optional = true }
-# Optional: database sources (cargo build --features postgres,mysql,sqlite).
+# Optional: database sources (cargo build --features postgres,mysql,sqlite,duckdb).
 datafusion-table-providers = { version = "0.16", default-features = false, optional = true }
+# The version datafusion-table-providers uses, for its `AccessMode`: it opens files read-write by default.
+duckdb = { version = "1.20001", default-features = false, optional = true }
 # Optional: run large models on a Ballista cluster (cargo build --features cluster).
 ballista = { version = "56", default-features = false, optional = true }
 
@@ -34,6 +36,7 @@ substrait = ["dep:datafusion-substrait"]
 cluster = ["dep:ballista", "tokio/net"]
 google-sheets = ["dep:yup-oauth2", "dep:reqwest"]
 sqlite = ["dep:datafusion-table-providers", "datafusion-table-providers/sqlite"]
+duckdb = ["database-server", "datafusion-table-providers/duckdb", "dep:duckdb"]
 postgres = ["database-server", "datafusion-table-providers/postgres"]
 mysql = ["database-server", "datafusion-table-providers/mysql"]
 # What the servers share (src/database/server.rs); on its own it adds no source type.

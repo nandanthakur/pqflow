@@ -1,10 +1,11 @@
-//! What the servers that take SQL share: the `SELECT`, the filters that are safe to push
-//! down and the strict casts. `datafusion-table-providers` connects and streams
-//! rows; the `SELECT` is pqflow's own, because the library's reads a Postgres
+//! What the databases that take pqflow's own SQL share, DuckDB's file among them: the
+//! `SELECT`, the filters that are safe to push down and the strict casts.
+//! `datafusion-table-providers` connects and streams rows; the `SELECT` is pqflow's
+//! own, because the library's reads a Postgres
 //! timestamp outside the nanosecond range (`9999-12-31`) as 1970, refuses whole
 //! tables over one column type and compares pushed-down text by the database's rules.
 
-use super::{Connection, DatabaseType};
+use super::Connection;
 use datafusion::arrow::array::{RecordBatch, RecordBatchOptions};
 use datafusion::arrow::compute::{cast_with_options, CastOptions};
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
@@ -26,13 +27,15 @@ use std::sync::Arc;
 
 pub(crate) type LibraryError = Box<dyn std::error::Error + Send + Sync>;
 
-/// What each server does its own way. The names it is given were checked to be
-/// identifiers.
-pub(super) trait Server: Sync {
+/// What each server does its own way. It holds its connection. The names it is given
+/// were checked to be identifiers.
+pub(super) trait Server: Send + Sync + Sized + 'static {
     fn connect(
-        &self,
-        connection: &Connection,
+        &mut self,
     ) -> impl Future<Output = std::result::Result<Box<dyn Pool>, LibraryError>> + Send;
+
+    /// An error's text with nothing of the connection in it.
+    fn clean(&self, error: &str) -> String;
 
     /// The table's quoted name.
     fn quoted(&self, schema: Option<&str>, table: &str) -> String;
@@ -69,10 +72,13 @@ impl<T: 'static, P: 'static> Pool for LibraryPool<T, P> {
     fn query<'a>(&'a self, sql: &'a str) -> Rows<'a> {
         Box::pin(async move {
             let connection = self.0.connect().await?;
-            let connection = connection
-                .as_async()
-                .ok_or("the connection can't run queries")?;
-            connection.query_arrow(sql, &[], None).await
+            if let Some(connection) = connection.as_async() {
+                return connection.query_arrow(sql, &[], None).await;
+            }
+            connection
+                .as_sync()
+                .ok_or("the connection can't run queries")?
+                .query_arrow(sql, &[], None)
         })
     }
 }
@@ -98,7 +104,8 @@ pub(super) struct Comparable {
 /// One table of a server, registered as a source.
 struct Table {
     pool: Box<dyn Pool>,
-    connection: Connection,
+    /// `Server::clean`.
+    clean: Box<dyn Fn(&str) -> String + Send + Sync>,
     /// `source 'orders' (postgres table 'public.orders')`, for errors.
     label: String,
     /// The table's quoted name.
@@ -113,21 +120,21 @@ impl std::fmt::Debug for Table {
     }
 }
 
-/// Opens the table for the source `name`.
+/// Opens the table for the source `name`; `kind` is its `type`.
 pub(super) async fn open(
-    server: impl Server,
-    kind: &DatabaseType,
+    mut server: impl Server,
+    kind: &str,
     name: &str,
     table: &str,
-    connection: &Connection,
 ) -> Result<Arc<dyn TableProvider>> {
-    let label = format!("source '{name}' ({} table '{table}')", kind.name);
-    let fail = |e: LibraryError| failure(&label, connection, &e.to_string());
+    let label = format!("source '{name}' ({kind} table '{table}')");
     let (schema, table) = match table.split_once('.') {
         Some((schema, table)) => (Some(schema), table),
         None => (None, table),
     };
-    let pool = server.connect(connection).await.map_err(fail)?;
+    let connected = server.connect().await;
+    let fail = |e: LibraryError| failure(&label, &server.clean(&e.to_string()));
+    let pool = connected.map_err(fail)?;
     let listed = names_and_types(pool.as_ref(), &server.columns_sql(schema, table)).await;
     let columns = listed
         .map_err(fail)?
@@ -153,7 +160,7 @@ pub(super) async fn open(
     ));
     Ok(Arc::new(ServerTable(Arc::new(Table {
         pool,
-        connection: connection.clone(),
+        clean: Box::new(move |error| server.clean(error)),
         label,
         from,
         columns,
@@ -177,11 +184,13 @@ pub(super) fn decimal(precision: &str, scale: &str) -> Option<DataType> {
     }
 }
 
-fn failure(label: &str, connection: &Connection, error: &str) -> DataFusionError {
-    DataFusionError::Execution(format!("{label}: {}", explain(connection, error)))
+/// `cleaned` is an error `Server::clean` has been through.
+fn failure(label: &str, cleaned: &str) -> DataFusionError {
+    DataFusionError::Execution(format!("{label}: {cleaned}"))
 }
 
 /// The error without the login, and with advice when it is about certificates.
+#[cfg_attr(not(any(feature = "postgres", feature = "mysql")), allow(dead_code))]
 pub(crate) fn explain(connection: &Connection, error: &str) -> String {
     let mut text = connection.clean(error);
     if ["TLS", "certificate", "SSL"]
@@ -194,6 +203,18 @@ pub(crate) fn explain(connection: &Connection, error: &str) -> String {
         );
     }
     text
+}
+
+/// The one value of a query.
+#[cfg_attr(not(feature = "duckdb"), allow(dead_code))]
+pub(super) async fn text(pool: &dyn Pool, sql: &str) -> std::result::Result<String, LibraryError> {
+    let stream = pool.query(sql).await?;
+    let batches = datafusion::physical_plan::common::collect(stream).await?;
+    let batch = batches
+        .iter()
+        .find(|batch| batch.num_rows() > 0)
+        .ok_or("the query returned no row")?;
+    Ok(array_value_to_string(batch.column(0), 0)?)
 }
 
 /// The rows of a query with two text columns.
@@ -432,7 +453,7 @@ impl PartitionStream for Scan {
         let table = Arc::clone(&self.table);
         let (sql, schema) = (self.sql.clone(), Arc::clone(&self.schema));
         builder.spawn(async move {
-            let fail = |e: String| failure(&table.label, &table.connection, &e);
+            let fail = |e: String| failure(&table.label, &(table.clean)(&e));
             let mut rows = table
                 .pool
                 .query(&sql)

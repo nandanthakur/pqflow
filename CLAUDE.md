@@ -24,7 +24,7 @@ Command line and project (`src/`):
 Sources:
 - `sources.rs` — opens the sources a command reads; `source_columns.rs` — folders whose files differ; `arrow_source.rs` — remote Arrow files
 - `excel.rs`, `web.rs` (`https://`), `sheet_source.rs` + `google_sheets.rs` (feature `google-sheets`)
-- `database.rs` + `database/` — what a database type is and the list of them; one file per type (`postgres`, `mysql`, `sqlite`, a feature each), `server` (what the servers share), `connection` (their URLs)
+- `database.rs` + `database/` — what a database type is and the list of them; one file per type (`postgres`, `mysql`, `sqlite`, `duckdb`, a feature each), `server` (what those that take SQL share), `connection` (their URLs)
 
 Running models:
 - `runner.rs` + `runner/` — `stages` (the loop, in crash-safe order), `build`, `write` (picks how), `merge` (`unique_key`), `partitions` (`lookback`, `refresh`), `publishing`
@@ -67,7 +67,7 @@ Outside `src/`:
 - Data tests: `cargo run -- test` (column checks need `run` first; source freshness checks need no `run`)
 - Object storage tests: `docker compose up -d && scripts/s3-test.sh` (MinIO), `scripts/gcs-test.sh` (fake-gcs-server), `scripts/azure-test.sh` (Azurite)
 - Cluster tests: `scripts/cluster-test.sh` (MinIO running, `ballista-scheduler` and `ballista-executor` 56.0.0 installed)
-- Database sources: `docker compose up -d --wait postgres mysql && scripts/db-test.sh`; SQLite: `cargo test --features sqlite`
+- Database sources: `docker compose up -d --wait postgres mysql && scripts/db-test.sh`; SQLite: `cargo test --features sqlite`; DuckDB: `cargo test --features duckdb` (its first build compiles DuckDB)
 - Google Sheets reader: `cargo test --features google-sheets` (a local fake API; `-- --ignored` reads a real sheet from `PQFLOW_TEST_SHEET_URL`)
 - Before you call a task done: `cargo fmt && cargo clippy -- -D warnings && cargo test`
 
@@ -81,8 +81,9 @@ Outside `src/`:
 - Imports go one way: nothing under `config` imports a module that reads it, nothing under `database` imports `config`, and `sql` and `files` import no other module.
 
 ## Roadmap
-No milestone is open; the finished ones (M1–M46) are in `docs/roadmap.md`. Write a new one here as
-`- [ ] **M47 — Name.** What to build and its limits`, work through them one at a time (finish it,
+M48 to M56 are GitHub issues 123 to 131: more database sources, then join keys in database queries. The
+finished ones (M1–M47) are in `docs/roadmap.md`. Write a new one here as
+`- [ ] **M57 — Name.** What to build and its limits`, work through them one at a time (finish it,
 test it, then commit), and move it to `docs/roadmap.md` when it is done.
 
 ## Software factory

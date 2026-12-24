@@ -70,7 +70,7 @@ fn type_with_path_or_neither_fails_naming_the_source() {
 fn other_types_fail_naming_the_source_and_the_types() {
     let e = load_error("{ type = \"nope\", connection = \"a.db\", table = \"t\" }");
     assert!(e.contains("source 'shop'"), "{e}");
-    for kind in ["postgres", "mysql", "sqlite"] {
+    for kind in ["postgres", "mysql", "sqlite", "duckdb"] {
         assert!(e.contains(kind), "{e}");
     }
 }
@@ -184,6 +184,8 @@ fn missing_or_bad_connection_and_table_fail_naming_the_source() {
         "{ type = \"sqlite\", connection = 3, table = \"t\" }",
         "{ type = \"sqlite\", connection = \"a.db\", table = 3 }",
         "{ type = \"sqlite\", connection = \"s3://b/a.db\", table = \"t\" }",
+        "{ type = \"duckdb\", connection = \"md:shop://x\", table = \"t\" }",
+        "{ type = \"duckdb\", connection = \"a.duckdb\", table = \"t\", freshness = \"1h\" }",
         "{ type = \"sqlite\", connection = \"a.db\", table = \"t; DROP TABLE x\" }",
         "{ type = \"sqlite\", connection = \"a.db\", table = \"1t\" }",
         "{ type = \"sqlite\", connection = \"a.db\", table = \"a.b.c\" }",
@@ -254,6 +256,18 @@ fn run_without_the_feature_names_the_source_and_how_to_enable_it() {
         "{out}"
     );
     assert!(out.contains("cargo build --features sqlite"), "{out}");
+}
+
+#[cfg(not(feature = "duckdb"))]
+#[test]
+fn a_duckdb_source_without_the_feature_names_it() {
+    let p = project("{ type = \"duckdb\", connection = \"a.duckdb\", table = \"orders\" }");
+    for (command, succeeds) in [("dag", true), ("run", false), ("catalog", true)] {
+        let o = cli(&p, &[command]);
+        assert_eq!(o.status.success(), succeeds, "{}", text(&o));
+        let named = text(&o).contains("cargo build --features duckdb");
+        assert_eq!(named, command != "dag", "{}", text(&o));
+    }
 }
 
 #[cfg(not(feature = "sqlite"))]

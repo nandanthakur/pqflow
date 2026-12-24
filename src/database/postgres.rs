@@ -10,11 +10,10 @@ pub(crate) const TYPE: DatabaseType = DatabaseType {
         #[cfg(feature = "postgres")]
         open: Some(|source, table, connection| {
             Box::pin(super::server::open(
-                read::Postgres,
-                &TYPE,
+                read::Postgres(connection.clone()),
+                TYPE.name,
                 source,
                 table,
-                connection,
             ))
         }),
         #[cfg(not(feature = "postgres"))]
@@ -33,7 +32,9 @@ pub(crate) use read::{columns_sql, connect};
 
 #[cfg(feature = "postgres")]
 mod read {
-    use crate::database::server::{self, decimal, Column, Comparable, LibraryError, Pool, Server};
+    use crate::database::server::{
+        self, decimal, explain, Column, Comparable, LibraryError, Pool, Server,
+    };
     use crate::database::Connection;
     use datafusion::arrow::datatypes::{DataType, TimeUnit};
     use datafusion_table_providers::sql::db_connection_pool::postgrespool::PostgresConnectionPool;
@@ -45,11 +46,15 @@ mod read {
     /// The digits after the point of a `numeric` declared without any.
     const BARE_NUMERIC: (u8, i8) = (38, 20);
 
-    pub(super) struct Postgres;
+    pub(super) struct Postgres(pub(super) Connection);
 
     impl Server for Postgres {
-        async fn connect(&self, connection: &Connection) -> Result<Box<dyn Pool>, LibraryError> {
-            Ok(server::pool(connect(connection).await?))
+        async fn connect(&mut self) -> Result<Box<dyn Pool>, LibraryError> {
+            Ok(server::pool(connect(&self.0).await?))
+        }
+
+        fn clean(&self, error: &str) -> String {
+            explain(&self.0, error)
         }
 
         fn quoted(&self, schema: Option<&str>, table: &str) -> String {

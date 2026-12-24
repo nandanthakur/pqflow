@@ -26,6 +26,7 @@ mod data_tests;
 mod db_source_load;
 mod decimal;
 mod docs;
+mod duckdb_sources;
 mod empty_outputs;
 mod examples;
 mod excel;
