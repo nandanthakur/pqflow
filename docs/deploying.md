@@ -32,8 +32,8 @@ its access key or a managed identity setup the `AZURE_*` variables describe. A l
 the data mounted: `docker run --rm -v "$PWD/data:/project/data" pqflow`.
 
 `.github/workflows/image.yml` builds the image and runs the sample pipeline inside it: on
-every push to `main`, and on pull requests that change the `Dockerfile`, the dependencies or
-the sample project. Pull requests never log in or push. On `main` and on `v*` tags it pushes
+pushes to `main` that change what the image is made of, and on pull requests that change the
+`Dockerfile`, the dependencies or the sample project. Pull requests never log in or push. On `main` and on `v*` tags it pushes
 the one image it built to GitHub Container Registry, and to each of Amazon ECR, Azure
 Container Registry and Google Artifact Registry whose repository variables are all set
 (Settings > Secrets and variables > Actions > Variables). A registry with a variable missing

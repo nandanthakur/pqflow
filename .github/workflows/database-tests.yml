@@ -10,6 +10,16 @@ name: database-tests
 
 on:
   pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - src/**
+      - tests/**
+      - Dockerfile
+      - docker-compose.yml
+      - scripts/db-test.sh
+      - scripts/odbc-test.sh
+      - .github/workflows/database-tests.yml
   push:
     branches: [main]
     paths: [Cargo.toml, Cargo.lock, .github/workflows/database-tests.yml]

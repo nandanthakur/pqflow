@@ -1,9 +1,26 @@
 name: factory-checks
 
+# On any change but to files `cargo test` doesn't read. Of the documents it reads two, to compare
+# them with the code (tests/it/docs.rs); docs-checks checks the links in all of them.
 on:
   pull_request:
+    paths: &paths
+      - "**"
+      - "!**.md"
+      - "!docs/**"
+      - "!.github/**"
+      - "!deploy/**"
+      - "!scripts/**"
+      - "!Dockerfile"
+      - "!docker-compose.yml"
+      - "!LICENSE"
+      - "!NOTICE"
+      - CLAUDE.md
+      - docs/configuration.md
+      - .github/workflows/factory-checks.yml
   push:
     branches: [main]
+    paths: *paths
 
 permissions:
   contents: read
