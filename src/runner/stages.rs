@@ -4,8 +4,8 @@ use crate::cluster::{self, Job};
 use crate::config::Config;
 use crate::dag::{Dag, Model};
 use crate::location::Location;
-use crate::output_paths::{model_output, output_root};
-use crate::outputs::{register_model, register_view};
+use crate::output_paths::output_root;
+use crate::outputs::{register_view, Output};
 use crate::parquet_write::Plans;
 use crate::query::explain_model;
 use crate::remote_output::Commits;
@@ -196,13 +196,13 @@ impl<'a> Run<'a> {
             }
             return Ok(());
         }
-        let out = model_output(self.project, self.cfg, model)?;
-        if out.exists(&self.ctx).await? {
-            let sorted = self.state.built_as_defined(model);
-            let listed = self.state.output_list(&model.name);
-            register_model(&self.ctx, model, &out, sorted, listed).await?;
-        }
-        Ok(())
+        let sorted = self.state.built_as_defined(model);
+        self.output(model)?.register(&self.ctx, sorted).await
+    }
+
+    /// The model's output as the stages so far have left it.
+    fn output<'m>(&self, model: &'m Model) -> Result<Output<'m>> {
+        Output::saved(self.project, self.cfg, &self.state, model)
     }
 
     async fn prepare_view(&mut self, model: &'a Model, stage: &mut Stage<'a>) -> Result<()> {
@@ -223,15 +223,15 @@ impl<'a> Run<'a> {
     /// Skip a table or incremental model that is up to date, or add it to `stage`.
     async fn prepare_output(&mut self, model: &'a Model, stage: &mut Stage<'a>) -> Result<()> {
         self.check_views_read(model)?;
-        let out = model_output(self.project, self.cfg, model)?;
+        let output = self.output(model)?;
         let inputs = state::measure(&self.ctx, self.project, self.cfg, self.dag, model).await?;
         // An incremental model starts again when a variable it uses has a new value.
         let restart = self.note_changed_values(model) && is_incremental(model);
-        if !restart && self.is_up_to_date(model, &inputs, &out).await? {
-            self.skip(model, &out).await?;
+        if !restart && self.is_up_to_date(&inputs, &output).await? {
+            self.skip(&output).await?;
             stage.publish.push(ToPublish {
                 model,
-                out: Some(out),
+                out: Some(output.location),
                 since: None,
             });
             return Ok(());
@@ -240,17 +240,17 @@ impl<'a> Run<'a> {
         let job = self.cluster_job(model).await?;
         let since = match self.options.full_refresh || restart {
             true => None,
-            false => published_watermark(&self.ctx, model, &out, &self.state).await?,
+            false => published_watermark(&self.ctx, &output, &self.state).await?,
         };
         stage.inputs.insert(model.name.clone(), inputs);
         stage.publish.push(ToPublish {
             model,
-            out: Some(out.clone()),
+            out: Some(output.location.clone()),
             since,
         });
         stage.build.push(Build {
             model: model.clone(),
-            out,
+            out: output.location,
             refresh: RefreshRun {
                 now: self.now,
                 include_frozen: self.options.include_frozen,
@@ -295,20 +295,21 @@ impl<'a> Run<'a> {
         read.keys().any(|t| names.contains(*t))
     }
 
-    async fn is_up_to_date(&self, model: &Model, inputs: &Inputs, out: &Location) -> Result<bool> {
+    async fn is_up_to_date(&self, inputs: &Inputs, output: &Output<'_>) -> Result<bool> {
+        let model = output.model;
         // `--full-refresh` asks for incremental models to restart.
         let restart = self.options.full_refresh && is_incremental(model);
         Ok(self.options.skip_up_to_date
             && !restart
             && !self.reads_any(model, &self.rebuilt)
             && self.state.is_up_to_date(model, inputs)
-            && out.exists(&self.ctx).await?)
+            && output.is_built(&self.ctx).await?)
     }
 
-    async fn skip(&mut self, model: &Model, out: &Location) -> Result<()> {
+    async fn skip(&mut self, output: &Output<'_>) -> Result<()> {
+        let model = output.model;
         println!("{}", skipped_line(&model.name, self.name_width));
-        let listed = self.state.output_list(&model.name);
-        register_model(&self.ctx, model, out, true, listed).await?;
+        output.register(&self.ctx, true).await?;
         self.skipped += 1;
         if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
             r.status = ModelStatus::Skipped;

@@ -16,8 +16,8 @@ use crate::data_tests;
 use crate::database;
 use crate::lineage::{self, Boundaries, ColumnRef, Lineage};
 use crate::location::{register_object_stores, Location};
-use crate::output_paths::{model_output, output_root};
-use crate::outputs::{has_data, register_model, register_view};
+use crate::output_paths::output_root;
+use crate::outputs::{register_view, Output};
 use crate::session::session;
 use crate::settings::{Every, Materialization};
 use crate::sheet_source;
@@ -445,19 +445,15 @@ async fn register_for_plans(
 async fn register(
     ctx: &SessionContext,
     model: &Model,
-    out: Option<&Location>,
+    out: Option<&Output<'_>>,
     state: &State,
 ) -> (bool, Result<Vec<ColumnEntry>>) {
     let mut built = false;
     let result = async {
         if let Some(out) = out {
-            built = out.exists(ctx).await?;
-            let listed = state.output_list(&model.name);
-            if built && model.writes_directory() {
-                built = has_data(ctx, out, listed).await?;
-            }
+            built = out.is_built(ctx).await?;
             if built {
-                register_model(ctx, model, out, state.built_as_defined(model), listed).await?;
+                out.register(ctx, state.built_as_defined(model)).await?;
                 return columns(ctx, &model.name).await;
             }
         }
@@ -614,7 +610,7 @@ async fn model_entry(
     state: &State,
 ) -> Result<ModelEntry> {
     let out = if model.has_output() {
-        Some(model_output(project, cfg, model)?)
+        Some(Output::saved(project, cfg, state, model)?)
     } else {
         None
     };
@@ -632,7 +628,7 @@ async fn model_entry(
             sources: model.sources.clone(),
         },
         settings: settings_entry(model),
-        output: out.as_ref().map(|o| o.url()),
+        output: out.as_ref().map(|o| o.location.url()),
         built,
         columns,
         tests: tests_for(cfg, &model.name),

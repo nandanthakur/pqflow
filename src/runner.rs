@@ -21,8 +21,8 @@ use crate::cluster;
 use crate::config::Config;
 use crate::dag::{Dag, Model};
 use crate::lock;
-use crate::output_paths::{model_output, output_root, staging_output};
-use crate::outputs::has_data;
+use crate::output_paths::{output_root, staging_output};
+use crate::outputs::Output;
 use crate::publish;
 use crate::remote_output::Stop;
 use crate::report::ModelStats;
@@ -236,12 +236,8 @@ async fn check_upstream_built(
             let mut built = dag.get(dep).is_some();
             // A view is built when every table behind it is.
             for table in tables_behind(dag, dep).filter(|t| !options.selects(&t.name)) {
-                let out = model_output(project, cfg, table)?;
-                built &= if table.writes_directory() {
-                    has_data(ctx, &out, state.output_list(&table.name)).await?
-                } else {
-                    out.exists(ctx).await?
-                };
+                let output = Output::saved(project, cfg, state, table)?;
+                built &= output.is_built(ctx).await?;
             }
             if !built {
                 bail!(

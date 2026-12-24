@@ -4,11 +4,9 @@
 //! `sort_by` and the Parquet settings apply to it.
 
 use crate::dag::Model;
-use crate::location::Location;
-use crate::outputs::{max_value, read_model};
+use crate::outputs::Output;
 use crate::parquet_write::{one_writer, Plans};
 use crate::row_cache::cache_rows;
-use crate::runner::write::Target;
 use crate::sql::{newer_than, quote_ident};
 use crate::write_checks::check_append_schema;
 use anyhow::{bail, Context, Result};
@@ -27,21 +25,20 @@ const RANK_COLUMN: &str = "__pqflow_rank";
 /// newest `updated_at` of a key wins; identical rows count once.
 pub(super) async fn merged_rows(
     ctx: &SessionContext,
-    model: &Model,
+    output: &Output<'_>,
     df: DataFrame,
-    target: &Target<'_>,
     updated_at: &str,
     existing: bool,
     plans: &Plans,
 ) -> Result<DataFrame> {
+    let model = output.model;
     let name = &model.name;
-    let (out, listed) = (target.out, target.listed());
     if df.schema().has_column_with_unqualified_name(RANK_COLUMN) {
         bail!("model '{name}' has a column named '{RANK_COLUMN}', which unique_key uses");
     }
     let df = if existing {
-        let watermark = max_value(ctx, model, out, updated_at, listed).await?;
-        check_append_schema(ctx, model, out, &df, listed).await?;
+        let watermark = output.max_value(ctx, updated_at).await?;
+        check_append_schema(ctx, output, &df).await?;
         df.filter(newer_than(updated_at, watermark, true))?
     } else {
         df
@@ -51,7 +48,7 @@ pub(super) async fn merged_rows(
         .with_context(|| format!("running model '{name}'"))?;
     let latest = latest_per_key(model, rows, updated_at).await?;
     let merged = if existing {
-        let kept = existing_rows_without(ctx, model, out, &latest, listed).await?;
+        let kept = existing_rows_without(ctx, output, &latest).await?;
         kept.union(latest)?
     } else {
         latest
@@ -116,12 +113,12 @@ async fn latest_per_key(model: &Model, rows: DataFrame, updated_at: &str) -> Res
 /// `partition_types` reads back as text.
 async fn existing_rows_without(
     ctx: &SessionContext,
-    model: &Model,
-    out: &Location,
+    output: &Output<'_>,
     latest: &DataFrame,
-    listed: Option<&[String]>,
 ) -> Result<DataFrame> {
-    let old = read_model(ctx, model, out, listed)
+    let model = output.model;
+    let old = output
+        .read(ctx)
         .await
         .with_context(|| format!("reading the output of model '{}'", model.name))?;
     let aligned = latest

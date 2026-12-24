@@ -7,9 +7,8 @@
 
 use crate::config::OnSchemaChange;
 use crate::dag::Model;
-use crate::location::Location;
 use crate::output_types::{comparable, portable_type};
-use crate::outputs::read_model;
+use crate::outputs::Output;
 use crate::settings::{Encoding, Materialization};
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::datatypes::DataType;
@@ -180,12 +179,12 @@ pub(crate) fn check_columns(model: &Model, df: &DataFrame) -> Result<()> {
 /// every partition reads as a value of it.
 pub(crate) async fn check_append_schema(
     ctx: &SessionContext,
-    model: &Model,
-    out: &Location,
+    output: &Output<'_>,
     new: &DataFrame,
-    listed: Option<&[String]>,
 ) -> Result<()> {
-    let existing = read_model(ctx, model, out, listed)
+    let (model, out) = (output.model, &output.location);
+    let existing = output
+        .read(ctx)
         .await
         .with_context(|| format!("reading the schema of model '{}'", model.name))?;
     let mut problems = Vec::new();

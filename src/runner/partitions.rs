@@ -1,13 +1,12 @@
 //! `lookback` and `refresh` models: rewriting only the date partitions that changed.
 
 use crate::dag::Model;
-use crate::location::Location;
 use crate::output_types::portable_types;
-use crate::outputs::read_model;
-use crate::parquet_write::{write_staged, Plans};
-use crate::remote_output::Write;
+use crate::output_write::OutputWrite;
+use crate::outputs::Output;
+use crate::parquet_write::Plans;
 use crate::row_cache::cache_rows;
-use crate::runner::write::{Target, Written};
+use crate::runner::write::Written;
 use crate::settings::{Every, Tier};
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::array::AsArray;
@@ -73,10 +72,7 @@ enum Partition {
 /// The SELECT's rows inside a lookback window, computed once, and the
 /// partitions of the output before the run.
 struct Window<'a> {
-    ctx: &'a SessionContext,
-    model: &'a Model,
-    out: &'a Location,
-    staging: &'a Location,
+    write: &'a OutputWrite<'a>,
     /// The SELECT's rows dated inside the window (and any with a NULL date).
     rows: DataFrame,
     existing: BTreeSet<Day>,
@@ -84,25 +80,21 @@ struct Window<'a> {
     plans: &'a Plans,
     /// The output before the run.
     output: DataFrame,
-    /// In remote storage: the write that replaces every changed partition at
-    /// once at the end.
-    remote: Option<&'a Write<'a>>,
 }
 
 /// A lookback run: run the SELECT once, then for every date partition from
 /// `newest - days` on replace the ones whose rows changed. Older partitions and rows are left alone.
 pub(super) async fn rewrite_window(
     ctx: &SessionContext,
-    model: &Model,
     df: DataFrame,
-    target: &Target<'_>,
+    write: &OutputWrite<'_>,
     days: u32,
     plans: &Plans,
 ) -> Result<Written> {
+    let model = write.output.model;
     let name = &model.name;
     let column = &model.partition_by[0];
-    let (out, listed) = (target.out, target.listed());
-    let existing = existing_days(ctx, model, out, listed).await?;
+    let existing = existing_days(ctx, &write.output).await?;
     let start = existing
         .last()
         .map_or(Day::MIN, |newest| newest.saturating_sub(days as Day));
@@ -120,16 +112,12 @@ pub(super) async fn rewrite_window(
         .copied()
         .collect();
     let window = Window {
-        ctx,
-        model,
-        out,
-        staging: target.staging,
+        write,
         rows,
         existing,
         produced,
         plans,
-        output: read_model(ctx, model, out, listed).await?,
-        remote: target.write.as_ref(),
+        output: write.output.read(ctx).await?,
     };
     let (rows, rewrote, existing) = window.rewrite_days(window_days).await?;
     Ok(Written::Rewrote {
@@ -146,17 +134,16 @@ pub(super) async fn rewrite_window(
 /// partitions are included.
 pub(super) async fn refresh_partitions(
     ctx: &SessionContext,
-    model: &Model,
     df: DataFrame,
-    target: &Target<'_>,
+    write: &OutputWrite<'_>,
     tiers: &[Tier],
     refresh: &RefreshRun,
 ) -> Result<Written> {
     let plans = &refresh.plans;
+    let model = write.output.model;
     let name = &model.name;
     let column = &model.partition_by[0];
-    let (out, listed) = (target.out, target.listed());
-    let existing = existing_days(ctx, model, out, listed).await?;
+    let existing = existing_days(ctx, &write.output).await?;
     let (due_existing, not_due): (BTreeSet<Day>, Vec<Day>) = match existing.last() {
         Some(newest) => {
             let due = |day: &Day| refresh.is_due(tiers, *newest, *day);
@@ -189,16 +176,12 @@ pub(super) async fn refresh_partitions(
 
     let due: BTreeSet<Day> = due_existing.iter().chain(&produced).copied().collect();
     let window = Window {
-        ctx,
-        model,
-        out,
-        staging: target.staging,
+        write,
         rows,
         existing,
         produced,
         plans,
-        output: read_model(ctx, model, out, listed).await?,
-        remote: target.write.as_ref(),
+        output: write.output.read(ctx).await?,
     };
     let (rows, rewrote, existing) = window.rewrite_days(due.clone()).await?;
     // Every due partition that is still there was just checked; the others
@@ -223,14 +206,14 @@ pub(super) async fn refresh_partitions(
 /// The distinct dates of a date-partitioned output's partitions.
 pub(super) async fn existing_days(
     ctx: &SessionContext,
-    model: &Model,
-    out: &Location,
-    listed: Option<&[String]>,
+    output: &Output<'_>,
 ) -> Result<BTreeSet<Day>> {
+    let model = output.model;
     let column = &model.partition_by[0];
     // An output from before `partition_types` has its dates as text.
     distinct_days(
-        read_model(ctx, model, out, listed)
+        output
+            .read(ctx)
             .await?
             .select(vec![cast(ident(column), DataType::Date32)])?,
     )
@@ -242,40 +225,34 @@ impl Window<'_> {
     /// Rewrite each of `days`; returns the rows written, the partitions
     /// changed and the partitions the output has afterwards.
     async fn rewrite_days(&self, days: BTreeSet<Day>) -> Result<(u64, u64, BTreeSet<Day>)> {
-        let (name, column) = (&self.model.name, &self.model.partition_by[0]);
+        let model = self.write.output.model;
+        let (name, column) = (&model.name, &model.partition_by[0]);
         let unchanged = self
             .unchanged_days(&days)
             .await
             .with_context(|| format!("comparing the partitions of model '{name}'"))?;
         let mut existing = self.existing.clone();
-        let (mut rows_written, mut rewrote) = (0, 0);
+        let mut rows_written = 0;
         let mut changed = Vec::new();
         for day in days.difference(&unchanged).copied() {
-            let partition = self.rewrite_partition(day).await.with_context(|| {
-                format!(
-                    "rewriting partition {column}={} of model '{name}'",
-                    day_text(day)
-                )
-            })?;
+            let dir = format!("{column}={}", day_text(day));
+            let partition = self
+                .rewrite_partition(day, &dir)
+                .await
+                .with_context(|| format!("rewriting partition {dir} of model '{name}'"))?;
             match partition {
                 Partition::Removed => {
                     existing.remove(&day);
-                    changed.push(format!("{column}={}/", day_text(day)));
-                    rewrote += 1;
                 }
                 Partition::Replaced(written) => {
                     existing.insert(day);
-                    changed.push(format!("{column}={}/", day_text(day)));
                     rows_written += written;
-                    rewrote += 1;
                 }
             }
+            changed.push(dir);
         }
-        if let Some(write) = self.remote {
-            let replaced = |path: &str| changed.iter().any(|dir| path.starts_with(dir));
-            write.commit(replaced).await?;
-        }
-        Ok((rows_written, rewrote, existing))
+        self.write.commit_partitions(&changed).await?;
+        Ok((rows_written, changed.len() as u64, existing))
     }
 
     /// The `days` whose rows in the output are the ones the SELECT returned,
@@ -283,7 +260,7 @@ impl Window<'_> {
     /// row counts +1 where the SELECT returned it and -1 where the output has
     /// it, so a day has changed when any of its rows doesn't add up to 0.
     async fn unchanged_days(&self, days: &BTreeSet<Day>) -> Result<BTreeSet<Day>> {
-        let column = &self.model.partition_by[0];
+        let column = &self.write.output.model.partition_by[0];
         let both: BTreeSet<Day> = days
             .iter()
             .filter(|day| self.existing.contains(day) && self.produced.contains(day))
@@ -341,50 +318,30 @@ impl Window<'_> {
         Ok(both.difference(&changed).copied().collect())
     }
 
-    /// Replace one partition with the SELECT's rows for that day. The new
-    /// files are staged and moved in before the old ones are deleted, so a
-    /// failed write leaves the old partition as it was. In remote storage they
-    /// are only staged.
-    async fn rewrite_partition(&self, day: Day) -> Result<Partition> {
-        let (ctx, model, out) = (self.ctx, self.model, self.out);
-        let column = &model.partition_by[0];
-        let dir = out.join(&format!("{column}={}", day_text(day)));
+    /// Replace one partition, the directory `dir`, with the SELECT's rows for
+    /// that day. The rows are staged first, so a failed write leaves the old
+    /// partition as it was.
+    async fn rewrite_partition(&self, day: Day, dir: &str) -> Result<Partition> {
+        let write = self.write;
         if !self.produced.contains(&day) {
-            if self.remote.is_none() {
-                dir.remove(ctx).await?;
-            }
+            write.remove_partition(dir).await?;
             return Ok(Partition::Removed);
         }
+        let column = &write.output.model.partition_by[0];
         let rows = self
             .rows
             .clone()
             .filter(ident(column).eq(lit(ScalarValue::Date32(Some(day)))))?;
-        let old_files = match self.remote {
-            Some(_) => Vec::new(),
-            None => dir.files(ctx).await?,
+        let replaced = async {
+            let label = format!("partition {dir}");
+            let written = write.stage(rows, self.plans, &label).await?;
+            write.replace_partition(dir).await?;
+            Ok(written)
         };
-        let staged = async {
-            let label = format!("partition {column}={}", day_text(day));
-            let written = write_staged(rows, model, self.staging, self.plans, &label).await?;
-            if self.remote.is_none() {
-                self.staging.move_into(ctx, out).await?;
-            }
-            Ok::<_, anyhow::Error>(written)
+        match replaced.await {
+            Ok(written) => Ok(Partition::Replaced(written)),
+            Err(e) => Err(write.discard(e).await),
         }
-        .await;
-        let written = match staged {
-            Ok(written) => written,
-            Err(e) => {
-                return Err(match self.staging.remove(ctx).await {
-                    Ok(()) => e,
-                    Err(c) => e.context(format!("and could not remove {}: {c:#}", self.staging)),
-                })
-            }
-        };
-        for file in &old_files {
-            file.remove(ctx).await?;
-        }
-        Ok(Partition::Replaced(written))
     }
 }
 

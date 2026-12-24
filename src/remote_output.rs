@@ -147,7 +147,7 @@ pub(crate) struct Write<'a> {
     ctx: &'a SessionContext,
     model: &'a Model,
     out: &'a Location,
-    staging: &'a Location,
+    staging: Location,
     run_id: &'a str,
     commits: &'a Commits,
     stop: Option<Stop>,
@@ -167,7 +167,7 @@ impl<'a> Write<'a> {
         ctx: &'a SessionContext,
         model: &'a Model,
         out: &'a Location,
-        staging: &'a Location,
+        staging: Location,
         run_id: &'a str,
         commits: &'a Commits,
         stop: Option<Stop>,
@@ -229,9 +229,9 @@ impl<'a> Write<'a> {
             .partition(|path| going.contains(file_name(path)));
         kept = stay;
 
-        let mut uploads = paths(objects(self.ctx, self.staging).await?)
+        let mut uploads = paths(objects(self.ctx, &self.staging).await?)
             .into_iter()
-            .map(|path| (self.staging, path))
+            .map(|path| (&self.staging, path))
             .collect::<Vec<_>>();
         uploads.extend(renamed.iter().map(|path| (self.out, path.clone())));
         old.extend(renamed);

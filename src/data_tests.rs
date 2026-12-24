@@ -155,7 +155,7 @@ pub async fn run(
     let ctx = context_with_models_for(project, cfg, dag, &needed).await?;
     let mut outcomes = Vec::with_capacity(tests.len());
     for test in tests {
-        let result = failing_rows(&ctx, project, cfg, dag, &test)
+        let result = failing_rows(&ctx, cfg, dag, &test)
             .await
             .map_err(|e| format!("{e:#}"));
         outcomes.push(Outcome { test, result });
@@ -165,7 +165,6 @@ pub async fn run(
 
 async fn failing_rows(
     ctx: &SessionContext,
-    project: &Path,
     cfg: &Config,
     dag: &Dag,
     test: &SqlTest,
@@ -174,7 +173,7 @@ async fn failing_rows(
         bail!("{reason}");
     }
     for model in test.reads.iter().filter_map(|t| dag.get(t)) {
-        ensure_readable(ctx, project, cfg, dag, model).await?;
+        ensure_readable(ctx, dag, model).await?;
     }
     let df = vars::plan_query(ctx, &test.sql, &cfg.resolved_vars).await?;
     Ok(df.count().await?)

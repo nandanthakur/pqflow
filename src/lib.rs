@@ -25,6 +25,7 @@ pub mod lock;
 pub mod metrics;
 mod output_paths;
 mod output_types;
+mod output_write;
 mod outputs;
 mod parquet_footer;
 mod parquet_write;

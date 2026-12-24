@@ -12,7 +12,7 @@ use crate::location::Location;
 use crate::lock;
 use crate::output_paths::{model_output, output_root, staging_output};
 use crate::output_types::register_output;
-use crate::outputs::{register_model, register_view, swap_layout};
+use crate::outputs::{register_view, swap_layout, Output};
 use crate::session::session;
 use crate::sheet_source;
 use crate::sources::context;
@@ -393,9 +393,7 @@ async fn context_as_of_for(
             continue;
         }
         let out = model_output(project, cfg, model)?;
-        if out.exists(&ctx).await? {
-            register_model(&ctx, model, &out, false, None).await?;
-        }
+        Output::new(model, out, None).register(&ctx, false).await?;
     }
     if !found {
         bail!("no model has a snapshot for run id '{run_id}'");
@@ -408,7 +406,7 @@ async fn context_as_of_for(
 }
 
 /// Register a snapshot's output. One in the model's current layout goes
-/// through `register_model`; one from before a layout change is read as it
+/// through `Output::register`; one from before a layout change is read as it
 /// is, without partition columns.
 async fn register_stored(
     ctx: &SessionContext,
@@ -417,7 +415,8 @@ async fn register_stored(
     stored: &Location,
 ) -> Result<()> {
     if (entry == model.name) == model.writes_directory() {
-        return register_model(ctx, model, stored, false, None).await;
+        let output = Output::new(model, stored.clone(), None);
+        return output.register(ctx, false).await;
     }
     let url = if entry == model.name {
         format!("{}/", stored.url())
