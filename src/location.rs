@@ -232,7 +232,7 @@ impl Location {
     /// Bytes stored here: one file/object, or everything under a directory/prefix.
     pub async fn size(&self, ctx: &SessionContext) -> Result<u64> {
         match self {
-            Self::Local(path) => crate::report::disk_size(path),
+            Self::Local(path) => crate::files::disk_size(path),
             Self::Remote { .. } => {
                 let (store, key) = self.store(ctx)?;
                 if let Some(size) = self.head_size(&store, &key).await? {

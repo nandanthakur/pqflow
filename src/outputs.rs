@@ -58,18 +58,6 @@ pub(crate) async fn swap_layout(
     }
 }
 
-/// The rows of `column` past `watermark`, the largest value in the output
-/// (`inclusive` keeps the rows at it). A NULL watermark means the output has
-/// no timestamps yet, so any non-NULL one is new.
-pub(crate) fn newer_than(column: &str, watermark: ScalarValue, inclusive: bool) -> Expr {
-    let column = ident(column);
-    match (watermark.is_null(), inclusive) {
-        (true, _) => column.is_not_null(),
-        (false, true) => column.gt_eq(lit(watermark)),
-        (false, false) => column.gt(lit(watermark)),
-    }
-}
-
 /// The largest `column` value in a model's existing output (NULL if none).
 pub(crate) async fn max_value(
     ctx: &SessionContext,

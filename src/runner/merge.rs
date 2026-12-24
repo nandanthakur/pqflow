@@ -1,12 +1,12 @@
 //! `unique_key` models: merging changed rows by key into the existing output.
 
-use crate::checks::quote_ident;
 use crate::dag::Model;
 use crate::location::Location;
-use crate::outputs::{max_value, newer_than, read_model};
+use crate::outputs::{max_value, read_model};
 use crate::parquet_write::{one_writer, Plans};
 use crate::row_cache::cache_rows;
 use crate::runner::write::Target;
+use crate::sql::{newer_than, quote_ident};
 use crate::write_checks::check_append_schema;
 use anyhow::{bail, Context, Result};
 use datafusion::common::ScalarValue;

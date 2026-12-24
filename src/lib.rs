@@ -12,6 +12,7 @@ pub mod data_tests;
 pub mod database;
 mod excel;
 pub mod expand;
+mod files;
 pub mod gen;
 #[cfg(feature = "google-sheets")]
 pub mod google_sheets;
@@ -39,6 +40,7 @@ pub mod sheet_source;
 pub mod snapshot;
 mod source_columns;
 mod sources;
+mod sql;
 pub mod state;
 pub mod unit_tests;
 pub mod vars;

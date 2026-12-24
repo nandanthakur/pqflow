@@ -5,14 +5,14 @@
 use crate::config::{is_table_name, Config, Database, DatabaseKind};
 use crate::dag::{Dag, Model};
 use crate::database::{self, Connection};
-use crate::outputs::newer_than;
 use crate::report::{duration, thousands};
 use crate::settings::Materialization;
-use crate::state::Published;
+use crate::sql::newer_than;
 use crate::vars;
 use anyhow::{bail, Context, Result};
 use datafusion::common::ScalarValue;
 use datafusion::prelude::{cast, ident, DataFrame, Expr, SessionContext};
+use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -94,6 +94,16 @@ impl Publish {
             output,
         }
     }
+}
+
+/// One successful publish: which output went to which table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Published {
+    /// For whoever reads the file; `target` also covers the server.
+    pub table: String,
+    pub target: String,
+    /// `output_id` of the output that was published.
+    pub output: String,
 }
 
 fn schema_and_table(name: &str) -> (&str, &str) {

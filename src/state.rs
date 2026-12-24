@@ -5,10 +5,11 @@
 
 use crate::config::{Compression, Config, Source, SourceFormat};
 use crate::dag::{Dag, Model};
+use crate::files::{record, Snapshot};
 use crate::location::{Location, Scheme};
 use crate::output_paths::model_output;
+use crate::publish::Published;
 use crate::settings::{Materialization, ParquetWrite};
-use crate::watch::{record, Snapshot};
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::prelude::SessionContext;
 use object_store::path::Path as ObjectPath;
@@ -106,16 +107,6 @@ pub struct State {
     /// says what a database holds: rebuilding a model does not change that.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     published: BTreeMap<String, Published>,
-}
-
-/// One successful publish: which output went to which table.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Published {
-    /// For whoever reads the file; `target` also covers the server.
-    pub table: String,
-    pub target: String,
-    /// `output_id` of the output that was published.
-    pub output: String,
 }
 
 impl Default for State {

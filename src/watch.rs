@@ -2,6 +2,8 @@
 
 use crate::config::Config;
 use crate::dag::{Dag, Selector};
+use crate::files::record;
+pub use crate::files::Snapshot;
 use crate::location::Location;
 use crate::lock::LockHeld;
 use crate::report::ModelStats;
@@ -9,13 +11,10 @@ use crate::runner::{self, RunOptions};
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 /// How often `watch` looks at the files again.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
-
-/// Modification time and size of every watched file.
-pub type Snapshot = BTreeMap<PathBuf, (SystemTime, u64)>;
 
 /// What to rerun after some files changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,21 +44,6 @@ fn source_paths(project: &Path, cfg: &Config) -> BTreeMap<String, PathBuf> {
             Some((name.clone(), loc.local_path()?.to_path_buf()))
         })
         .collect()
-}
-
-/// Record a file, or every file under a directory. Missing paths are skipped:
-/// a file that disappears shows up as a change.
-pub(crate) fn record(path: &Path, snapshot: &mut Snapshot) {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return;
-    };
-    if meta.is_dir() {
-        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
-            record(&entry.path(), snapshot);
-        }
-    } else if let Ok(modified) = meta.modified() {
-        snapshot.insert(path.to_path_buf(), (modified, meta.len()));
-    }
 }
 
 /// pqflow.toml, every `models/*.sql` and every local source in `cfg`.
