@@ -21,6 +21,8 @@ pub mod location;
 pub mod lock;
 pub mod metrics;
 mod output_types;
+mod parquet_footer;
+mod partition_types;
 pub mod publish;
 pub mod remote_output;
 pub mod report;

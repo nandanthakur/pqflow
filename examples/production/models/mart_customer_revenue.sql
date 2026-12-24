@@ -5,8 +5,8 @@ SELECT
     country,
     COUNT(*)                         AS order_count,
     SUM(amount)                      AS revenue,
-    MIN(CAST(order_date AS DATE))    AS first_order_date,
-    MAX(CAST(order_date AS DATE))    AS last_order_date
+    MIN(order_date)                  AS first_order_date,
+    MAX(order_date)                  AS last_order_date
 FROM fct_orders
 WHERE status = 'complete'
 GROUP BY customer_id, country

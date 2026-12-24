@@ -3,17 +3,13 @@
 
 use super::SortEntry;
 use crate::location::Location;
-use anyhow::{Context, Result};
+use crate::parquet_footer::read_footer;
+use anyhow::Result;
 use datafusion::parquet::basic::{ConvertedType, LogicalType, Type as ParquetType};
-use datafusion::parquet::errors::ParquetError;
-use datafusion::parquet::file::metadata::{
-    ColumnChunkMetaData, PageIndexPolicy, ParquetMetaData, ParquetMetaDataReader,
-};
+use datafusion::parquet::file::metadata::{ColumnChunkMetaData, PageIndexPolicy, ParquetMetaData};
 use datafusion::parquet::file::page_index::column_index::ColumnIndexMetaData;
 use datafusion::parquet::file::statistics::Statistics;
 use datafusion::prelude::SessionContext;
-use object_store::path::Path as ObjectPath;
-use object_store::ObjectStoreExt;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
@@ -61,9 +57,6 @@ pub(super) struct FileFacts {
     pub(super) sorting: Vec<Option<Vec<SortEntry>>>,
 }
 
-/// What is fetched from the end of a remote file first; most footers fit.
-const FIRST_READ_BYTES: u64 = 64 * 1024;
-
 /// One footer read for local and remote files alike: only the footer and the
 /// page index are fetched, never a data page.
 pub(super) async fn file_facts(
@@ -71,32 +64,7 @@ pub(super) async fn file_facts(
     file: &Location,
     size: u64,
 ) -> Result<FileFacts> {
-    let reader = ParquetMetaDataReader::new().with_page_index_policy(PageIndexPolicy::Optional);
-    let metadata = match file {
-        Location::Local(path) => {
-            let handle =
-                std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-            reader.parse_and_finish(&handle)?
-        }
-        Location::Remote { key, .. } => {
-            let (store, _) = file.store(ctx)?;
-            // As listed, so a partition value is already percent-encoded.
-            let key = ObjectPath::parse(key)?;
-            let mut reader = reader;
-            let mut tail = FIRST_READ_BYTES.min(size);
-            loop {
-                let bytes = store.get_range(&key, size - tail..size).await?;
-                match reader.try_parse_sized(&bytes, size) {
-                    // Never larger than the file: that is an error of its own.
-                    Err(ParquetError::NeedMoreData(needed)) if needed as u64 > tail => {
-                        tail = needed as u64;
-                    }
-                    result => break result?,
-                }
-            }
-            reader.finish()?
-        }
-    };
+    let metadata = read_footer(ctx, file, size, PageIndexPolicy::Optional).await?;
     let url = file.url();
     let directory = url.rsplit_once('/').map_or("", |(dir, _)| dir);
     Ok(facts_of(&metadata, directory, size))

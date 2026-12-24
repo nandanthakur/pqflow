@@ -102,7 +102,7 @@ async fn built_table_reports_output_columns() {
 }
 
 #[tokio::test]
-async fn partition_column_is_last_and_text() {
+async fn text_partition_column_is_last() {
     let p = project(
         "",
         &[(
