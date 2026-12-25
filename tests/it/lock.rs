@@ -8,6 +8,13 @@ use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How long `try_lock` retries a held lock, and the pause between tries, as in
+/// `src/lock.rs`: other tests in this program spawn processes, and each one
+/// briefly holds a copy of every open lock.
+const RETRY_TOTAL: Duration = Duration::from_millis(250);
+const RETRY_STEP: Duration = Duration::from_millis(10);
 
 const V1: [Row; 2] = [(1, 1, "SE"), (2, 2, "DK")];
 const V2: [Row; 3] = [(1, 1, "SE"), (2, 2, "DK"), (3, 3, "SE")];
@@ -51,19 +58,30 @@ fn open_lock(project: &TempProject) -> File {
         .unwrap()
 }
 
+/// Whether `file` got the lock within `RETRY_TOTAL`.
+fn try_lock(file: &File) -> bool {
+    let started = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return true,
+            Err(TryLockError::WouldBlock) if started.elapsed() < RETRY_TOTAL => {
+                std::thread::sleep(RETRY_STEP);
+            }
+            Err(TryLockError::WouldBlock) => return false,
+            Err(TryLockError::Error(e)) => panic!("{e}"),
+        }
+    }
+}
+
 /// Hold the lock through a second open file description.
 fn hold(project: &TempProject) -> File {
     let file = open_lock(project);
-    file.try_lock().unwrap();
+    assert!(try_lock(&file), "the lock is held");
     file
 }
 
 fn is_free(project: &TempProject) -> bool {
-    match open_lock(project).try_lock() {
-        Ok(()) => true,
-        Err(TryLockError::WouldBlock) => false,
-        Err(TryLockError::Error(e)) => panic!("{e}"),
-    }
+    try_lock(&open_lock(project))
 }
 
 /// Every file under `dir` with its bytes, except the lock file.
@@ -93,6 +111,32 @@ fn assert_locked(err: &anyhow::Error, project: &TempProject) {
     assert!(err.downcast_ref::<LockHeld>().is_some());
 }
 
+#[test]
+fn a_held_lock_is_not_free() {
+    let project = TempProject::new();
+    let held = hold(&project);
+    assert!(!is_free(&project));
+    drop(held);
+    assert!(is_free(&project));
+}
+
+#[test]
+fn the_helpers_wait_out_a_brief_holder() {
+    let project = TempProject::new();
+    let release_soon = |held: File| {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(held);
+        })
+    };
+    let release = release_soon(hold(&project));
+    let held = hold(&project);
+    release.join().unwrap();
+    let release = release_soon(held);
+    assert!(is_free(&project));
+    release.join().unwrap();
+}
+
 #[tokio::test]
 async fn run_fails_at_once_and_changes_nothing() {
     let project = project().await;
@@ -108,7 +152,7 @@ async fn a_lock_held_only_briefly_is_acquired() {
     let project = project().await;
     let held = hold(&project);
     let release = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(50));
         drop(held);
     });
     run(&project).await.unwrap();
@@ -120,9 +164,9 @@ async fn a_lock_held_longer_still_fails_and_changes_nothing() {
     let project = project().await;
     let before = tree(&out(&project));
     let _held = hold(&project);
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let err = run(&project).await.unwrap_err();
-    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(started.elapsed() < Duration::from_secs(5));
     assert_locked(&err, &project);
     assert_eq!(tree(&out(&project)), before);
 }
