@@ -162,7 +162,8 @@ pub async fn run_with(reader: &mut Reader<'_>, tests: Vec<SqlTest>) -> Result<Ve
     Ok(outcomes)
 }
 
-async fn failing_rows(
+/// How many rows the test returns; what it reads is registered on `ctx`.
+pub(crate) async fn failing_rows(
     ctx: &SessionContext,
     cfg: &Config,
     dag: &Dag,

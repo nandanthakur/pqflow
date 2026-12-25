@@ -17,6 +17,8 @@ pub enum ModelStatus {
     Built,
     Skipped,
     Failed,
+    /// Built or skipped, and then one of its tests failed (`run --test`).
+    TestsFailed,
     NotRun,
 }
 
@@ -28,7 +30,8 @@ pub struct ModelResult {
     pub bytes: Option<u64>,
     pub elapsed_ms: Option<u64>,
     pub error: Option<String>,
-    /// What the run printed about a model it built, such as rows its old SQL wrote.
+    /// What the run printed about a model it built, such as rows its old SQL wrote or
+    /// why it was not published.
     pub warning: Option<String>,
 }
 
@@ -51,6 +54,8 @@ impl ModelResult {
 pub enum TestStatus {
     Passed,
     Failed,
+    /// Only in `run --test`: a model it reads has not been built.
+    NotRun,
 }
 
 impl TestStatus {
@@ -110,9 +115,11 @@ impl Results {
         elapsed: Duration,
         error: Option<String>,
         models: Vec<ModelResult>,
+        tests: Option<Vec<TestResult>>,
     ) -> Self {
         Results {
             models: Some(models),
+            tests,
             ..Self::new("run", started_at, elapsed, error)
         }
     }
@@ -191,7 +198,7 @@ mod tests {
     }
 
     fn sample() -> Results {
-        Results::run(at(0), Duration::from_millis(5), None, Vec::new())
+        Results::run(at(0), Duration::from_millis(5), None, Vec::new(), None)
     }
 
     #[test]

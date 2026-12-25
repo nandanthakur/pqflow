@@ -142,14 +142,16 @@ pub async fn step(
     before: &Snapshot,
     jobs: usize,
 ) -> (Snapshot, Option<Result<Vec<ModelStats>>>) {
-    step_with(project, before, jobs, &[]).await
+    step_with(project, before, jobs, false, &[]).await
 }
 
-/// `step` with `--vars` values, applied over the `[vars]` defaults on every load.
+/// `step` with `--test`, and with `--vars` values, applied over the `[vars]` defaults on
+/// every load.
 pub async fn step_with(
     project: &Path,
     before: &Snapshot,
     jobs: usize,
+    test: bool,
     cli_vars: &[String],
 ) -> (Snapshot, Option<Result<Vec<ModelStats>>>) {
     let loaded = crate::load_project_with(project, cli_vars);
@@ -172,6 +174,7 @@ pub async fn step_with(
     let options = RunOptions {
         selected: selected.as_ref(),
         jobs,
+        test,
         ..RunOptions::default()
     };
     let result = runner::run_with(project, &cfg, &dag, &options).await;
@@ -185,15 +188,20 @@ pub async fn step_with(
 /// Run every model, then rerun what changes, until the process is stopped
 /// (Ctrl-C). A failed run prints its error and keeps watching.
 pub async fn watch(project: &Path, jobs: usize) -> Result<()> {
-    watch_with(project, jobs, &[]).await
+    watch_with(project, jobs, false, &[]).await
 }
 
-/// `watch` with `--vars` values.
-pub async fn watch_with(project: &Path, jobs: usize, cli_vars: &[String]) -> Result<()> {
+/// `watch` with `--test` and `--vars` values.
+pub async fn watch_with(
+    project: &Path,
+    jobs: usize,
+    test: bool,
+    cli_vars: &[String],
+) -> Result<()> {
     // An empty snapshot makes the first step see every file as new.
     let mut last = Snapshot::new();
     loop {
-        let (now, ran) = step_with(project, &last, jobs, cli_vars).await;
+        let (now, ran) = step_with(project, &last, jobs, test, cli_vars).await;
         if let Some(result) = ran {
             if let Err(e) = result {
                 eprintln!("error: {e:#}");

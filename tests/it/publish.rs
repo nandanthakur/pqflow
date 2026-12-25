@@ -489,6 +489,33 @@ mod server {
 
     #[tokio::test]
     #[ignore = "needs Postgres: scripts/db-test.sh"]
+    async fn the_table_keeps_its_rows_until_the_tests_pass() {
+        let (p, db) = start("tested", "", "SELECT * FROM t").await;
+        p.write("models/reader.sql", "SELECT * FROM m");
+        std::fs::create_dir_all(p.path().join("data_tests")).unwrap();
+        // Read with a later model, so the publish waits for a stage that isn't its own.
+        p.write(
+            "data_tests/small.sql",
+            "SELECT m.id FROM m JOIN reader ON m.id = reader.id WHERE m.n > 25",
+        );
+        run(&p, &["--test"]);
+        assert_eq!(db.table("tested").await, ["(1,10)", "(2,20)"]);
+
+        p.write("data/t.csv", "id,n\n3,30\n");
+        for _ in 0..2 {
+            let o = cli(&p, &url(), &["run", "--test"]);
+            assert!(!o.status.success(), "{}", text(&o));
+            assert_eq!(db.table("tested").await, ["(1,10)", "(2,20)"]);
+        }
+
+        p.write("data_tests/small.sql", "SELECT id FROM m WHERE n > 35");
+        let o = run(&p, &["--test"]);
+        assert!(o.contains("up to date"), "{o}");
+        assert_eq!(db.table("tested").await, ["(3,30)"]);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Postgres: scripts/db-test.sh"]
     async fn a_changed_table_name_publishes_without_a_build() {
         let (p, db) = start("moved_a", "", "SELECT * FROM t").await;
         db.exec("DROP TABLE IF EXISTS bi.moved_b").await;

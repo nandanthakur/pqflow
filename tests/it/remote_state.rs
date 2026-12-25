@@ -573,9 +573,16 @@ async fn changed_incremental_sql_warns_on_a_remote_output() {
     let warned = async |options: &RunOptions<'_>| {
         let (cfg, dag) = load_project(project.path()).unwrap();
         let mut records = Vec::new();
-        runner::run_recorded(project.path(), &cfg, &dag, options, &mut records)
-            .await
-            .unwrap();
+        runner::run_recorded(
+            project.path(),
+            &cfg,
+            &dag,
+            options,
+            &mut records,
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap();
         let recent = records.into_iter().find(|r| r.name == "recent").unwrap();
         recent.warning.is_some()
     };
