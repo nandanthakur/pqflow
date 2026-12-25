@@ -11,7 +11,8 @@ production you run it on a schedule from a container image.
 docker build -t pqflow .                                  # release binary + models/ + pqflow.toml
 docker run --rm pqflow                                    # pqflow run
 docker run --rm pqflow test                               # any other pqflow command
-docker build --build-arg FEATURES=google-sheets,substrait -t pqflow .   # also compile --substrait
+docker build --build-arg FEATURES=google-sheets,substrait \
+  --build-arg BUILD_PACKAGES="protobuf-compiler libprotobuf-dev" -t pqflow .   # also compile --substrait
 docker build --build-arg FEATURES= -t pqflow .            # without sheets and databases
 docker build --build-arg FEATURES=postgres,cluster -t pqflow .          # large models on a cluster
 ```

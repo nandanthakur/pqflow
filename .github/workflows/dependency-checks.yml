@@ -1,0 +1,35 @@
+name: dependency-checks
+
+# Known vulnerabilities, and crates that are unmaintained or withdrawn, among the packages in
+# Cargo.lock (https://rustsec.org). deny.toml has the exceptions, each with its reason.
+
+on:
+  pull_request:
+    paths: &paths
+      - Cargo.toml
+      - Cargo.lock
+      - deny.toml
+      - .github/workflows/dependency-checks.yml
+  push:
+    branches: [main]
+    paths: *paths
+  # New advisories appear for packages that haven't changed.
+  schedule:
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+          arguments: --all-features

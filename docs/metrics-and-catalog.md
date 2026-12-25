@@ -147,7 +147,8 @@ Aggregate: groupBy=[[orders.customer_id]], aggr=[[sum(orders.amount)]]
 [Substrait](https://substrait.io) file, `<output_dir>/substrait/<model>.substrait`, a
 portable plan other engines can run. A model that fails keeps its previous file. It is
 local only: with a remote `output_dir` it fails. The default build does not include
-it; build with the `substrait` feature, which pulls in `datafusion-substrait`:
+it; build with the `substrait` feature, which pulls in `datafusion-substrait` and needs `protoc`
+(on Debian and Ubuntu the packages `protobuf-compiler` and `libprotobuf-dev`):
 
 ```
 cargo build --features substrait
@@ -156,3 +157,6 @@ pqflow compile --substrait
 
 `cargo test --features substrait` also runs the round-trip test, which reads each written
 plan back and checks it returns the same rows as the model's SQL.
+
+In a build with this feature, `SELECT *` over a JSON source gives the columns in the order of the
+file; in other builds they are sorted by name.
