@@ -4,6 +4,7 @@
 //! operations go through the object store registered on the SessionContext
 //! for that scheme and bucket.
 
+use crate::azure_copy::AzureConnector;
 use crate::{object_copy, web};
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::execution::object_store::ObjectStoreUrl;
@@ -690,6 +691,7 @@ pub fn register_object_stores<'a>(
             Scheme::Azure => Arc::new(
                 object_store::azure::MicrosoftAzureBuilder::from_env()
                     .with_container_name(bucket)
+                    .with_http_connector(AzureConnector)
                     .build()
                     .with_context(|| {
                         format!(
