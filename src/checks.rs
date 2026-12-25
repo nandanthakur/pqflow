@@ -41,7 +41,7 @@ impl Case {
         match &self.check {
             Check::NotNull => format!("SELECT * FROM {t} WHERE {c} IS NULL"),
             Check::Unique => format!(
-                "SELECT {c}, COUNT(*) AS n FROM {t} WHERE {c} IS NOT NULL \
+                "SELECT {c}, COUNT(*) FROM {t} WHERE {c} IS NOT NULL \
                  GROUP BY {c} HAVING COUNT(*) > 1"
             ),
             Check::AcceptedValues(values) => {
@@ -51,7 +51,7 @@ impl Case {
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!(
-                    "SELECT {c}, COUNT(*) AS n FROM {t} WHERE {c} IS NOT NULL \
+                    "SELECT {c}, COUNT(*) FROM {t} WHERE {c} IS NOT NULL \
                      AND CAST({c} AS VARCHAR) NOT IN ({list}) GROUP BY {c}"
                 )
             }
@@ -59,7 +59,7 @@ impl Case {
                 let tt = quote_ident(table);
                 let tc = quote_ident(column);
                 format!(
-                    "SELECT {c}, COUNT(*) AS n FROM {t} WHERE {c} IS NOT NULL \
+                    "SELECT {c}, COUNT(*) FROM {t} WHERE {c} IS NOT NULL \
                      AND CAST({c} AS VARCHAR) NOT IN \
                      (SELECT CAST({tc} AS VARCHAR) FROM {tt} WHERE {tc} IS NOT NULL) GROUP BY {c}"
                 )
