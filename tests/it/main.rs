@@ -12,6 +12,7 @@ mod common;
 
 mod analyze;
 mod azure;
+mod azure_copies;
 mod benchmarks;
 mod cassandra_sources;
 mod catalog;

@@ -8,6 +8,7 @@ cargo clippy --all-targets --features duckdb -- -D warnings && cargo test --feat
 cargo clippy --all-targets --features flight_sql -- -D warnings && cargo test --features flight_sql --test it flight_sources::
 cargo clippy --all-targets --features clickhouse,mssql -- -D warnings   # their tests need the servers, below
 cargo clippy --all-targets --features cluster -- -D warnings && cargo test --features cluster
+cargo clippy --all-targets --features substrait -- -D warnings && cargo test --features substrait   # needs protoc
 ```
 
 The second line builds the optional Google Sheets reader and runs its tests against a local fake
@@ -60,16 +61,17 @@ builds it from source for your machine, while CI runs the published one in the s
 Azurite is a public image in both.
 
 The three object storages share one test body, `tests/common/remote.rs`, and
-`scripts/create-azurite-container.sh` makes Azurite's container. Substrait is the one optional
-feature CI doesn't build: run `cargo test --features substrait` after changing `src/compile.rs`.
+`scripts/create-azurite-container.sh` makes Azurite's container.
 
 CI tests a pull request in `factory-checks` (no features), `database-tests` (the image's
-features with `cassandra`, `flight_sql` and `odbc`, then Oracle and DuckDB), `storage-tests` and
-`cluster-tests`, each only when a file under its `paths` changes, so a new file such a workflow
-needs has to match them. `docs-checks` always runs: it is `scripts/docs-test.sh`, which checks the
-links between the documents in a second, and all that a change to them starts. On `main`,
-`database-tests` and `storage-tests` run only when the dependencies change, and weekly, and a newer
-merge cancels the tests of the one before. `codeql-rust` and `codeql-actions` scan the
+features with `cassandra`, `flight_sql` and `odbc`, then Oracle and DuckDB), `storage-tests`,
+`cluster-tests` and `substrait-tests`. All but the first start only when a file under their `paths`
+changes, so a new file such a workflow needs has to match them. `factory-checks` always starts, and
+skips its steps when only files that `cargo test` doesn't read have changed: a check that is
+required to merge must report on every pull request. `docs-checks` always runs too: it is
+`scripts/docs-test.sh`, which checks the links between the documents in a second. On `main`,
+`database-tests`, `storage-tests` and `substrait-tests` run only when the dependencies change, and
+weekly, and a newer merge cancels the tests of the one before. `codeql-rust` and `codeql-actions` scan the
 Rust code and the workflows for security problems when those change, and weekly.
 
 `scripts/bench.sh` prints how long a few fixed runs take, in a release build: about a minute once it
@@ -77,6 +79,10 @@ is built. Run it before and after a change to how outputs are read or written, o
 with nothing else running, and compare the medians; if their ranges overlap, the change may be
 noise. CI doesn't run it, because its machines are too uneven. What a run asks of remote storage can
 be counted exactly, so `tests/it/remote_requests.rs` checks that in `cargo test`.
+
+`dependency-checks` looks for known vulnerabilities in the packages of `Cargo.lock` when it changes,
+and weekly, with `cargo deny check advisories`. If it finds one, update the package. If you can't, or
+it doesn't affect pqflow, add it to `deny.toml` with the reason and when the exception can go.
 
 [`examples/production/`](../examples/production/) is run by `tests/it/examples.rs`, so a change that
 breaks it fails `cargo test`.

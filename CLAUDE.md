@@ -35,7 +35,7 @@ Running models:
 
 Outputs:
 - `parquet_write.rs` — the only Parquet writer; `write_checks.rs` — column checks before a write
-- `outputs.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `output_paths.rs` — where they are; `location.rs` — local and remote paths; `object_copy.rs` — copying an object, in parts when S3 finds it too large
+- `outputs.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `output_paths.rs` — where they are; `location.rs` — local and remote paths; `object_copy.rs` — copying an object, in parts when S3 finds it too large; `azure_copy.rs` — waiting for a copy that Azure finishes later
 - `partition_case.rs` — partitions a disk that ignores case takes for one
 - `output_types.rs`, `partition_types.rs` — the types files are written and read with; `parquet_footer.rs` — reading a footer
 - `remote_output.rs` — directory outputs in remote storage; `snapshot.rs` — snapshots, rollback, `--as-of`
@@ -51,6 +51,7 @@ Outside `src/`:
 - `examples/production/` — the project `docs/production.md` describes; `tests/it/examples.rs` runs it
 - `tests/it/` — one test program with a module per feature (a new file gets a `mod` line in `main.rs`; its `//!` says what needs a program of its own), helpers in `tests/common/`; `scripts/` + `docker-compose.yml` run the tests that need servers (`docs/development.md`)
 - `Dockerfile`, `.github/workflows/image.yml`, `deploy/` — image, registries and recipes (`docs/deploying.md`)
+- `deny.toml` — known vulnerabilities in dependencies that CI lets pass, and why (`docs/development.md`)
 
 ## Commands
 - Build: `cargo build` (the first build takes about 4 minutes because DataFusion is large; later builds are fast)

@@ -10,7 +10,8 @@
 # BUILD_PACKAGES and PACKAGES are Debian packages to add to the build and to the image.
 #
 #   docker build -t pqflow .
-#   docker build --build-arg FEATURES=google-sheets,substrait -t pqflow .   # also compile --substrait
+#   docker build --build-arg FEATURES=google-sheets,substrait \
+#     --build-arg BUILD_PACKAGES="protobuf-compiler libprotobuf-dev" -t pqflow .   # also compile --substrait
 #   docker build --build-arg FEATURES= -t pqflow .                          # none
 
 ARG RUST_VERSION=1
