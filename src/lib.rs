@@ -3,6 +3,7 @@
 //! The modules are public for the command line in `main.rs` and for `tests/`.
 
 mod arrow_source;
+mod azure_copy;
 pub mod catalog;
 pub mod checks;
 pub mod cluster;

@@ -2,8 +2,10 @@
 //! for an object over 5 GB. That one is read and uploaded again in parts, through this
 //! machine: `object_store` can't ask S3 to copy the parts
 //! (apache/arrow-rs-object-store#563). The new object appears when its last part is in,
-//! so a copy that fails leaves what was at `to`.
+//! so a copy that fails leaves what was at `to`. Azure may finish a copy later
+//! (`azure_copy`); `copy` waits for it, but what was at `to` is gone once it is accepted.
 
+use crate::azure_copy;
 use anyhow::{Context, Result};
 use futures::future::try_join_all;
 use object_store::path::Path as ObjectPath;
@@ -18,14 +20,17 @@ const SMALLEST_PART: u64 = 8 * 1024 * 1024;
 /// How many parts are read, then uploaded, at the same time. All of them are in memory.
 const PARTS_AT_ONCE: usize = 8;
 
-/// Copy `from` to `to`, replacing what is there.
+/// Copy `from` to `to`, replacing what is there. It is done when this returns, so `from`
+/// may be deleted.
 pub(crate) async fn copy(
     store: &dyn ObjectStore,
     from: &ObjectPath,
     to: &ObjectPath,
 ) -> Result<()> {
-    let Err(refusal) = store.copy(from, to).await else {
-        return Ok(());
+    let refusal = match azure_copy::noted(store.copy(from, to)).await {
+        (Ok(()), None) => return Ok(()),
+        (Ok(()), Some(accepted)) => return azure_copy::finish(store, from, to, accepted).await,
+        (Err(refusal), _) => refusal,
     };
     // Asked for only now, so that other copies stay one request.
     match store.head(from).await {
