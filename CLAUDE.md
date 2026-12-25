@@ -24,7 +24,7 @@ Command line and project (`src/`):
 Sources:
 - `sources.rs` — opens the sources a command reads; `source_columns.rs` — folders whose files differ; `arrow_source.rs` — remote Arrow files
 - `excel.rs`, `web.rs` (`https://`), `sheet_source.rs` + `google_sheets.rs` (feature `google-sheets`)
-- `database.rs` + `database/` — what a database type is and the list of them; one file per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `mongodb`, `cassandra`, a feature each), `scan` (what DataFusion sees and which filters are pushed down), `table` (the SELECT, filters and casts of those pqflow writes a SELECT for), `server` (what those that take SQL share), `connection` (the URLs)
+- `database.rs` + `database/` — what a database type is and the list of them; one file per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `mongodb`, `cassandra`, a feature each), `scan` (what DataFusion sees and which filters are pushed down), `join_keys` (sends the keys of a join to Postgres and MySQL), `table` (the SELECT, filters and casts of those pqflow writes a SELECT for), `server` (what those that take SQL share), `connection` (the URLs)
 
 Running models:
 - `runner.rs` + `runner/` — `stages` (the loop, in crash-safe order), `build`, `write` (picks how), `merge` (`unique_key`), `partitions` (`lookback`, `refresh`), `publishing`
@@ -81,8 +81,7 @@ Outside `src/`:
 - Imports go one way: nothing under `config` imports a module that reads it, nothing under `database` imports `config`, and `sql` and `files` import no other module.
 
 ## Roadmap
-M52 and M56 are GitHub issues 127 and 131: ADBC sources, then join keys in
-database queries. The finished ones (M1–M51 and M53–M55) are in `docs/roadmap.md`. Write a new one here as
+M52 is GitHub issue 127: ADBC sources. The finished ones (M1–M51 and M53–M56) are in `docs/roadmap.md`. Write a new one here as
 `- [ ] **M57 — Name.** What to build and its limits`, work through them one at a time (finish it,
 test it, then commit), and move it to `docs/roadmap.md` when it is done.
 

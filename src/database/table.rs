@@ -57,6 +57,13 @@ pub(super) struct Column {
     pub(super) filter: Option<Comparable>,
 }
 
+/// What a database does beyond the comparisons of its columns.
+pub(super) struct Abilities {
+    pub(super) limit: Limit,
+    /// It gets the keys of a join, so that it returns only the rows that can match.
+    pub(super) join_keys: bool,
+}
+
 /// Who stops after the rows of a `LIMIT`.
 pub(super) enum Limit {
     /// The database, which takes `LIMIT n`.
@@ -105,7 +112,7 @@ struct Table {
     /// The literal a filter compares with, given as standard SQL; `None` keeps the filter
     /// here.
     literal: Box<Literal>,
-    limit: Limit,
+    abilities: Abilities,
     /// `source 'orders' (postgres table 'public.orders')`, for errors.
     label: String,
     /// The table's quoted name.
@@ -125,7 +132,7 @@ pub(super) fn provider(
     pool: Box<dyn Pool>,
     clean: Box<Clean>,
     literal: Box<Literal>,
-    limit: Limit,
+    abilities: Abilities,
     label: String,
     from: String,
     columns: Vec<Column>,
@@ -140,7 +147,7 @@ pub(super) fn provider(
         pool,
         clean,
         literal,
-        limit,
+        abilities,
         label,
         from,
         columns,
@@ -168,7 +175,7 @@ impl Table {
         }
         // A limit below a filter would cut rows the filter has not seen yet.
         if let (Some(limit), true) = (limit, filters.is_empty()) {
-            match self.limit {
+            match self.abilities.limit {
                 Limit::There => sql.push_str(&format!(" LIMIT {limit}")),
                 Limit::Rownum => sql.push_str(&format!(" WHERE ROWNUM <= {limit}")),
                 Limit::Here => {}
@@ -210,7 +217,7 @@ impl Filters for Table {
             .map(|value| self.literal(value, data_type))
             .collect::<Option<Vec<_>>>()?;
         let mut lists: Vec<String> = literals
-            .chunks(self.limit.list_items())
+            .chunks(self.abilities.limit.list_items())
             .map(|items| format!("{} IN ({})", filter.sql, items.join(", ")))
             .collect();
         match lists.len() {
@@ -304,6 +311,10 @@ impl scan::Source for Table {
 
     fn filters(&self, filter: &Expr) -> bool {
         self.condition(filter).is_some()
+    }
+
+    fn join_keys(&self) -> bool {
+        self.abilities.join_keys
     }
 
     fn scan(
@@ -429,7 +440,10 @@ mod tests {
             pool: Box::new(NoServer),
             clean: Box::new(str::to_string),
             literal: Box::new(|_, standard| (standard != "'odd'").then_some(standard)),
-            limit,
+            abilities: Abilities {
+                limit,
+                join_keys: false,
+            },
             label: "t".into(),
             from: "t".into(),
             columns,

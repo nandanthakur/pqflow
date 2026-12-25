@@ -71,7 +71,7 @@ cassandra = ["database-scan", "datafusion-table-providers/cassandra", "dep:scyll
 # own they add no source type.
 database-server = ["database-table"]
 database-table = ["database-scan"]
-database-scan = []
+database-scan = ["dep:futures"]
 
 [profile.dev]
 # DataFusion is heavy; keep debug builds fast-ish

@@ -1,6 +1,7 @@
 //! What every table read by pqflow's own statement shares, whatever language the statement is
 //! in: the table DataFusion sees, and which filters are safe to push down.
 
+use super::join_keys::JoinKeyScan;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::ScalarValue;
@@ -36,6 +37,12 @@ pub(super) trait Source: std::fmt::Debug + Send + Sync + 'static {
 
     /// Whether the database can run `filter`.
     fn filters(&self, filter: &Expr) -> bool;
+
+    /// Whether the database gets the keys of a join, as filters that `scan` leaves out when the
+    /// database can't run them.
+    fn join_keys(&self) -> bool {
+        false
+    }
 
     /// The statement for the columns in `projection`, whose types are `schema`. The filters
     /// are ones `filters` said yes to; a limit below them would cut rows that they have not
@@ -200,6 +207,11 @@ impl TableProvider for SourceTable {
             };
             let schema = Arc::new(self.0.schema().project(projection)?);
             let source = Arc::clone(&self.0);
+            if source.join_keys() && limit.is_none() {
+                let (projection, filters) = (projection.to_vec(), filters.to_vec());
+                let scan = JoinKeyScan::new(source, schema, projection, filters);
+                return Ok(Arc::new(scan) as Arc<dyn ExecutionPlan>);
+            }
             let scan = source.scan(Arc::clone(&schema), projection, filters, limit);
             Ok(Arc::new(StreamingTableExec::try_new(
                 schema,

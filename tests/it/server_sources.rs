@@ -16,7 +16,8 @@ use datafusion::arrow::datatypes::Date32Type;
 use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::prelude::*;
 use std::net::TcpListener;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 const NEEDS: &str = "set by scripts/db-test.sh";
 
@@ -545,6 +546,231 @@ async fn filters_return_the_rows_datafusion_would() {
         let limited = "SELECT id FROM t WHERE country LIKE 'F%' LIMIT 1";
         let (p, _) = build(kind, &connection, "orders", limited).await;
         assert_eq!(rows(&p, "SELECT id FROM m").await, ["4"], "{kind}");
+    }
+}
+
+/// The servers that get the keys of a join.
+fn servers_with_join_keys() -> impl Iterator<Item = (&'static str, String)> {
+    KINDS
+        .iter()
+        .filter(|kind| ["postgres", "mysql"].contains(kind))
+        .map(|kind| (*kind, connection(kind)))
+}
+
+/// Builds `m` from `sql`, which joins `t` to `keys`, a model of one query.
+fn join(kind: &str, connection: &str, table: &str, keys: &str, sql: &str) -> (TempProject, Output) {
+    let p = project(kind, table, sql);
+    p.write("models/keys.sql", keys);
+    let o = cli(&p, connection, &["run", "--analyze"]);
+    (p, o)
+}
+
+/// `guarded` shows that the keys ran in the database: reading its row with id 1 fails.
+#[tokio::test]
+#[ignore = "needs the servers: scripts/db-test.sh"]
+async fn sends_the_keys_of_a_join_to_the_database() {
+    let inner = "SELECT t.id, t.q FROM t JOIN keys k ON t.id = k.id";
+    let two_and_four = "SELECT * FROM (VALUES (2), (4)) v(id)";
+    let two_and_nine = "SELECT * FROM (VALUES (2), (9)) v(id)";
+    for (kind, connection) in servers_with_join_keys() {
+        for (keys, sql, expected) in [
+            // They are BIGINT, and `id` is an INT.
+            (two_and_four, inner, vec!["2", "4"]),
+            (
+                "SELECT CAST(id AS INT) AS id FROM (VALUES (2), (4), (4), (NULL)) v(id)",
+                inner,
+                vec!["2", "4", "4"],
+            ),
+            // As many as are sent one by one, around the row that can't be read.
+            (
+                "SELECT * FROM generate_series(-498, 503) v(id) WHERE id NOT IN (1, 3)",
+                inner,
+                vec!["2", "4"],
+            ),
+            // The same from a query of unknown size, which is joined in parts.
+            (
+                two_and_four,
+                "SELECT t.id, t.q FROM \
+                 (SELECT id FROM generate_series(-498, 503) v(id) WHERE id NOT IN (1, 3)) k \
+                 JOIN t ON t.id = k.id",
+                vec!["2", "4"],
+            ),
+            // More than that, so a range.
+            (
+                "SELECT value AS id FROM generate_series(3, 5000)",
+                inner,
+                vec!["3", "4"],
+            ),
+            // One is no INT.
+            (
+                "SELECT * FROM (VALUES (2), (5000000000)) v(id)",
+                inner,
+                vec!["2"],
+            ),
+            ("SELECT 7 AS id WHERE false", inner, vec![]),
+            (
+                "SELECT * FROM (VALUES ('FR'), ('fr')) v(id)",
+                "SELECT t.id, t.q FROM t JOIN keys k ON t.country = k.id",
+                vec!["4"],
+            ),
+            (
+                "SELECT CAST(d AS DATE) AS id FROM (VALUES ('2026-01-06'), ('2026-02-06')) v(d)",
+                "SELECT t.id, t.q FROM t JOIN keys k ON t.day = k.id",
+                vec!["2"],
+            ),
+            (
+                "SELECT * FROM (VALUES (2, 'de'), (4, 'DE')) v(id, c)",
+                "SELECT t.id, t.q FROM t JOIN keys k ON t.id = k.id AND t.country = k.c",
+                vec!["2"],
+            ),
+            (
+                two_and_nine,
+                "SELECT k.id, t.q FROM keys k LEFT JOIN t ON t.id = k.id",
+                vec!["2", "9"],
+            ),
+            (
+                two_and_nine,
+                "SELECT id, q FROM t WHERE id IN (SELECT id FROM keys)",
+                vec!["2"],
+            ),
+            (
+                two_and_four,
+                "SELECT t.id, t.q FROM t JOIN keys k ON t.id = k.id WHERE t.id < 4",
+                vec!["2"],
+            ),
+        ] {
+            let (p, o) = join(kind, &connection, "guarded", keys, sql);
+            assert!(o.status.success(), "{kind}: {keys}: {sql}: {}", text(&o));
+            let got = rows(&p, "SELECT id FROM m ORDER BY id").await;
+            assert_eq!(got, expected, "{kind}: {keys}: {sql}");
+        }
+        let (_, o) = join(kind, &connection, "guarded", two_and_four, inner);
+        let out = text(&o);
+        let scan = out.lines().find(|line| line.contains("DatabaseScan"));
+        assert!(scan.unwrap().contains("output_rows=2"), "{kind}: {out}");
+    }
+}
+
+/// Every kind of join returns what it does without the keys.
+#[tokio::test]
+#[ignore = "needs the servers: scripts/db-test.sh"]
+async fn joins_return_the_rows_datafusion_would() {
+    let two_and_null = "SELECT * FROM (VALUES (2, 'de'), (NULL, NULL)) v(id, c)";
+    let four = "SELECT * FROM (VALUES (4, 'FR'), (4, 'FR')) v(id, c)";
+    for (kind, connection) in servers_with_join_keys() {
+        for (keys, sql, expected) in [
+            (
+                two_and_null,
+                "SELECT t.id FROM t LEFT JOIN keys k ON t.id = k.id",
+                vec!["1", "2", "3", "4"],
+            ),
+            (
+                two_and_null,
+                "SELECT t.id FROM t FULL JOIN keys k ON t.id = k.id",
+                vec!["1", "2", "3", "4", ""],
+            ),
+            (
+                two_and_null,
+                "SELECT t.id FROM t RIGHT JOIN keys k ON t.id = k.id",
+                vec!["2", ""],
+            ),
+            (
+                two_and_null,
+                "SELECT id FROM t WHERE country NOT IN (SELECT c FROM keys)",
+                vec![],
+            ),
+            (
+                four,
+                "SELECT id FROM t WHERE country NOT IN (SELECT c FROM keys)",
+                vec!["1", "2"],
+            ),
+            (
+                four,
+                "SELECT id FROM t WHERE NOT EXISTS (SELECT 1 FROM keys k WHERE k.id = t.id)",
+                vec!["1", "2", "3"],
+            ),
+            (
+                two_and_null,
+                "SELECT t.id FROM t JOIN keys k ON t.country IS NOT DISTINCT FROM k.c",
+                vec!["2", "3"],
+            ),
+            // `de` and `DE` are one text to MySQL.
+            (
+                two_and_null,
+                "SELECT t.id FROM t JOIN keys k ON t.country = k.c",
+                vec!["2"],
+            ),
+            (
+                four,
+                "SELECT t.id FROM t JOIN keys k ON t.id = k.id",
+                vec!["4", "4"],
+            ),
+            // Keys below the LIMIT would let another row through.
+            (
+                four,
+                "SELECT t.id FROM (SELECT id FROM t LIMIT 1) t JOIN keys k ON t.id = k.id",
+                vec![],
+            ),
+            (
+                four,
+                "SELECT t.id FROM (SELECT id FROM t ORDER BY id LIMIT 2) t \
+                 JOIN keys k ON t.id = k.id",
+                vec![],
+            ),
+            (
+                four,
+                "SELECT t.id FROM t JOIN keys k ON t.id = k.id ORDER BY t.id DESC LIMIT 1",
+                vec!["4"],
+            ),
+            (four, "SELECT id FROM t ORDER BY id LIMIT 2", vec!["1", "2"]),
+            // The scan runs once for every step, each with other keys.
+            (
+                four,
+                "WITH RECURSIVE r AS (SELECT CAST(1 AS BIGINT) AS id UNION ALL \
+                 SELECT CAST(t.id AS BIGINT) + 1 FROM r JOIN t ON t.id = r.id) SELECT id FROM r",
+                vec!["1", "2", "3", "4", "5"],
+            ),
+        ] {
+            let (p, o) = join(kind, &connection, "orders", keys, sql);
+            assert!(o.status.success(), "{kind}: {sql}: {}", text(&o));
+            let got = rows(&p, "SELECT id FROM m ORDER BY id NULLS LAST").await;
+            assert_eq!(got, expected, "{kind}: {sql}");
+        }
+    }
+}
+
+/// The large side starts after the small one, and must not wait for one that failed.
+#[test]
+#[ignore = "needs the servers: scripts/db-test.sh"]
+fn a_small_side_that_fails_ends_the_run() {
+    for (kind, connection) in servers_with_join_keys() {
+        let p = project(
+            kind,
+            "orders",
+            "SELECT t.id FROM t JOIN (SELECT id / (id - 2) AS id FROM keys) k ON t.id = k.id",
+        );
+        p.write("models/keys.sql", "SELECT * FROM (VALUES (2), (4)) v(id)");
+        let mut run = Command::new(env!("CARGO_BIN_EXE_pqflow"))
+            .env("TEST_DB", connection)
+            .arg("-p")
+            .arg(p.path())
+            .arg("run")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        let status = loop {
+            if let Some(status) = run.try_wait().unwrap() {
+                break status;
+            }
+            if started.elapsed() > Duration::from_secs(60) {
+                run.kill().unwrap();
+                panic!("{kind}: the run did not end");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(!status.success(), "{kind}");
     }
 }
 
