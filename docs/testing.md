@@ -6,6 +6,7 @@ Checks on the data, and tests of the SQL.
   - [Tests written in SQL](#tests-written-in-sql)
 - [Unit tests](#unit-tests)
 - [Test part of the graph](#test-part-of-the-graph)
+- [Test during the run](#test-during-the-run)
 
 ## Data tests
 Declare column checks per table (a model or a source) in `pqflow.toml`:
@@ -150,3 +151,47 @@ sources that the tests need are opened, and `--results` lists only the tests tha
 
 A SQL test that also reads a model that isn't built fails, as it does without `--select`. One that
 can't be parsed is reported with every selection, because pqflow can't tell what it reads.
+
+## Test during the run
+`pqflow run && pqflow test` finds bad rows after they have been published. `pqflow run --test`
+runs the tests as it builds, and stops the bad rows on their way:
+
+- a model that fails a test isn't [published](outputs.md#publishing-to-postgres), so its table keeps
+  the rows it had;
+- the models that read it aren't built, and keep their previous output;
+- the models that don't depend on it are built, tested and published as usual, and the run
+  exits non-zero at the end.
+
+```
+✓ stg_orders        1,000 rows    24.1 KB     12ms  -> target/pqflow/stg_orders.parquet
+✗ unique  stg_orders.order_id  2 failing rows
+    SELECT "order_id", COUNT(*) FROM "stg_orders" WHERE "order_id" IS NOT NULL GROUP BY "order_id" HAVING COUNT(*) > 1
+- orders_by_status  not built: reads 'stg_orders', which failed its tests
+tests: 3 passed, 1 failed
+```
+
+**Which tests.** The column checks of the selected models, and the [SQL tests](#tests-written-in-sql)
+that read one, directly or through views. Unit tests, `freshness` and column checks on sources
+stay in `pqflow test`, so keep that on the schedule too. A check with `severity = "warn"` is printed and
+stops nothing. One that can't run counts as failed, and a SQL test that can't be parsed stops the
+run before it builds anything, because pqflow can't tell which models it is about.
+
+**When.** A test runs after the last model it reads is built (a `relationships` target counts too). If
+it fails, every selected model it reads is held back. So a test over an early and a late model holds
+back the early one's publish until the late one is built; models built in between stay
+built, but aren't published if they read a model that failed.
+
+**The next run** tests a model again even when it is up to date, so one that failed stays blocked until
+it passes. It is rebuilt only when its SQL, settings or inputs changed. A run without `--test`
+doesn't look at tests: it publishes the model and builds what reads it.
+
+Good to know:
+
+- **The model's own Parquet output is replaced before it is tested.** Whoever reads the files directly
+  sees the bad rows until the model is fixed or [rolled back](outputs.md#snapshots-and-rollback).
+- **An incremental model keeps the bad rows it appended**, even after the source is fixed. Rebuild it
+  with `--full-refresh`, or roll it back.
+- **With `--select mart`, the models `mart` reads aren't tested**, so it can be built from one that failed
+  before. `--select +mart` tests them too.
+- A SQL test that reads a model that is neither selected nor built is reported as `not run`. It blocks nothing.
+- Tests run one at a time and count toward the run's [`memory_limit`](running.md#memory-limits).

@@ -13,6 +13,7 @@ use crate::sources::base_context;
 use crate::sql::{quote_ident, quote_literal};
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::SessionContext;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -34,6 +35,25 @@ impl Case {
         }
     }
 
+    /// `orders.id unique`, its name in a results file.
+    pub fn name(&self) -> String {
+        format!("{}.{} {}", self.table, self.column, self.kind())
+    }
+
+    /// What an error calls it.
+    pub(crate) fn label(&self) -> String {
+        format!("{} test on {}.{}", self.kind(), self.table, self.column)
+    }
+
+    /// The tables its query reads.
+    pub(crate) fn tables(&self) -> BTreeSet<String> {
+        let target = match &self.check {
+            Check::Relationships { table, .. } => Some(table),
+            _ => None,
+        };
+        target.into_iter().chain([&self.table]).cloned().collect()
+    }
+
     /// The query that returns this check's failing rows.
     pub fn sql(&self) -> String {
         let t = quote_ident(&self.table);
@@ -41,7 +61,7 @@ impl Case {
         match &self.check {
             Check::NotNull => format!("SELECT * FROM {t} WHERE {c} IS NULL"),
             Check::Unique => format!(
-                "SELECT {c}, COUNT(*) AS n FROM {t} WHERE {c} IS NOT NULL \
+                "SELECT {c}, COUNT(*) FROM {t} WHERE {c} IS NOT NULL \
                  GROUP BY {c} HAVING COUNT(*) > 1"
             ),
             Check::AcceptedValues(values) => {
@@ -51,7 +71,7 @@ impl Case {
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!(
-                    "SELECT {c}, COUNT(*) AS n FROM {t} WHERE {c} IS NOT NULL \
+                    "SELECT {c}, COUNT(*) FROM {t} WHERE {c} IS NOT NULL \
                      AND CAST({c} AS VARCHAR) NOT IN ({list}) GROUP BY {c}"
                 )
             }
@@ -59,7 +79,7 @@ impl Case {
                 let tt = quote_ident(table);
                 let tc = quote_ident(column);
                 format!(
-                    "SELECT {c}, COUNT(*) AS n FROM {t} WHERE {c} IS NOT NULL \
+                    "SELECT {c}, COUNT(*) FROM {t} WHERE {c} IS NOT NULL \
                      AND CAST({c} AS VARCHAR) NOT IN \
                      (SELECT CAST({tc} AS VARCHAR) FROM {tt} WHERE {tc} IS NOT NULL) GROUP BY {c}"
                 )
@@ -131,37 +151,34 @@ pub async fn run_with(reader: &mut Reader<'_>) -> Result<Vec<Outcome>> {
     if cases.is_empty() {
         return Ok(Vec::new());
     }
-    if let Some(table) = cfg
-        .tests
-        .keys()
-        .find(|t| dag.get(t).is_none() && !cfg.sources.contains_key(*t))
-    {
-        bail!("tests name '{table}', which is neither a model nor a source");
-    }
-
-    let targets = cases.iter().filter_map(|c| match &c.check {
-        Check::Relationships { table, .. } => Some(table),
-        _ => None,
-    });
-    let needed: std::collections::BTreeSet<String> =
-        cfg.tests.keys().chain(targets).cloned().collect();
+    known_tables(cfg, dag)?;
+    let needed: BTreeSet<String> = cases.iter().flat_map(Case::tables).collect();
     let ctx = reader.context(&needed).await?;
     for model in needed.iter().filter_map(|t| dag.get(t)) {
         ensure_readable(&ctx, dag, model).await?;
     }
     let mut outcomes = Vec::with_capacity(cases.len());
     for case in cases {
-        let label = || format!("{} test on {}.{}", case.kind(), case.table, case.column);
-        let failing_rows = ctx
-            .sql(&case.sql())
+        let failing_rows = failing_rows(&ctx, &case)
             .await
-            .with_context(label)?
-            .count()
-            .await
-            .with_context(label)?;
+            .with_context(|| case.label())?;
         outcomes.push(Outcome { case, failing_rows });
     }
     Ok(outcomes)
+}
+
+/// Fails when `[tests]` names a table that is neither a model nor a source.
+pub(crate) fn known_tables(cfg: &Config, dag: &Dag) -> Result<()> {
+    let known = |t: &String| dag.get(t).is_some() || cfg.sources.contains_key(t);
+    if let Some(table) = cfg.tests.keys().find(|t| !known(t)) {
+        bail!("tests name '{table}', which is neither a model nor a source");
+    }
+    Ok(())
+}
+
+/// How many rows break the check.
+pub(crate) async fn failing_rows(ctx: &SessionContext, case: &Case) -> Result<usize> {
+    Ok(ctx.sql(&case.sql()).await?.count().await?)
 }
 
 /// Fail unless a test can read `model`: a table must be built, so registered on

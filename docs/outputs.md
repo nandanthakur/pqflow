@@ -59,6 +59,12 @@ keep files smaller with `target_rows_per_file` (directory outputs) or `partition
 - A run that is killed during an upload can leave its parts in the bucket, which S3 bills but
   doesn't list. A lifecycle rule that aborts incomplete multipart uploads removes them.
 
+**Copies that Azure finishes later.** Azure may accept a copy and do it in the background.
+pqflow then asks once a second until the copy is done, and deletes the staged file only after
+that. If Azure gives up on the copy, the model fails. A directory output keeps its previous
+rows. A single file is empty from the moment Azure accepts the copy until it is done, so after
+such a failure it stays empty until the next `pqflow run`, which builds it again.
+
 `pqflow compact` writes to the same staging directory and replaces the old files only
 after the new ones are written, so a failed compaction leaves the output as it was.
 

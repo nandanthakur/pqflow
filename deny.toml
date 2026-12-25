@@ -1,0 +1,10 @@
+# What `cargo deny check advisories` (.github/workflows/dependency-checks.yml) lets pass.
+# Every exception says why, and when it can go; cargo-deny warns about one that no longer applies.
+
+[graph]
+all-features = true
+
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2026-0459", reason = "SQLite before 3.54 can leak memory into the rows it reads from a crafted database file with its -wal. It affects `sqlite` sources that read files from people you don't trust (docs/sources.md). No fix is in reach: datafusion-table-providers 0.16, the newest, needs rusqlite 0.37, which bundles SQLite 3.50. Remove this when it takes rusqlite 0.41." },
+]

@@ -236,11 +236,11 @@ async fn watch_step_keeps_its_snapshot_while_locked() {
     let project = project().await;
     let before = Snapshot::new();
     let held = hold(&project);
-    let (after, ran) = watch::step_with(project.path(), &before, 1, &[]).await;
+    let (after, ran) = watch::step_with(project.path(), &before, 1, false, &[]).await;
     assert_eq!(after, before);
     assert_locked(&ran.unwrap().unwrap_err(), &project);
     drop(held);
-    let (after, ran) = watch::step_with(project.path(), &before, 1, &[]).await;
+    let (after, ran) = watch::step_with(project.path(), &before, 1, false, &[]).await;
     assert_ne!(after, before);
     ran.unwrap().unwrap();
 }
@@ -248,9 +248,9 @@ async fn watch_step_keeps_its_snapshot_while_locked() {
 #[tokio::test]
 async fn idle_watch_step_takes_no_lock() {
     let project = project().await;
-    let (now, ran) = watch::step_with(project.path(), &Snapshot::new(), 1, &[]).await;
+    let (now, ran) = watch::step_with(project.path(), &Snapshot::new(), 1, false, &[]).await;
     ran.unwrap().unwrap();
-    let (_, ran) = watch::step_with(project.path(), &now, 1, &[]).await;
+    let (_, ran) = watch::step_with(project.path(), &now, 1, false, &[]).await;
     assert!(ran.is_none());
     assert!(is_free(&project));
 }

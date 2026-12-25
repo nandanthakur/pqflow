@@ -50,7 +50,7 @@ fn compiles_checks_to_sql() {
     );
     assert_eq!(
         case("t", "c", Check::Unique).sql(),
-        r#"SELECT "c", COUNT(*) AS n FROM "t" WHERE "c" IS NOT NULL GROUP BY "c" HAVING COUNT(*) > 1"#
+        r#"SELECT "c", COUNT(*) FROM "t" WHERE "c" IS NOT NULL GROUP BY "c" HAVING COUNT(*) > 1"#
     );
     assert_eq!(
         case(
@@ -59,7 +59,7 @@ fn compiles_checks_to_sql() {
             Check::AcceptedValues(vec!["a".into(), "b".into()])
         )
         .sql(),
-        r#"SELECT "c", COUNT(*) AS n FROM "t" WHERE "c" IS NOT NULL AND CAST("c" AS VARCHAR) NOT IN ('a', 'b') GROUP BY "c""#
+        r#"SELECT "c", COUNT(*) FROM "t" WHERE "c" IS NOT NULL AND CAST("c" AS VARCHAR) NOT IN ('a', 'b') GROUP BY "c""#
     );
 }
 
@@ -141,6 +141,25 @@ async fn reports_failing_rows_per_check() {
     );
 }
 
+/// The checks count rows, and the count must not get the name of the column.
+#[tokio::test]
+async fn every_check_runs_on_a_column_called_n() {
+    let (project, cfg, _) = built(
+        "[tests.numbers]\nn = [\"not_null\", \"unique\", { accepted_values = [\"1\"] }, \
+         { relationships = { table = \"dirty\", column = \"id\" } }]\n",
+    )
+    .await;
+    project.write(
+        "models/numbers.sql",
+        "SELECT * FROM (VALUES (1), (1), (7)) AS t(n)",
+    );
+    let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
+    runner::run(project.path(), &cfg, &dag, None).await.unwrap();
+    let outcomes = checks::run(project.path(), &cfg, &dag).await.unwrap();
+    let rows: Vec<usize> = outcomes.iter().map(|o| o.failing_rows).collect();
+    assert_eq!(rows, [0, 1, 1, 1]);
+}
+
 #[tokio::test]
 async fn passes_on_clean_source_and_model() {
     let project = TempProject::new();
@@ -216,7 +235,7 @@ fn rel(table: &str, column: &str) -> Check {
 fn compiles_relationships_to_sql() {
     assert_eq!(
         case("o", "cid", rel("c", "id")).sql(),
-        r#"SELECT "cid", COUNT(*) AS n FROM "o" WHERE "cid" IS NOT NULL AND CAST("cid" AS VARCHAR) NOT IN (SELECT CAST("id" AS VARCHAR) FROM "c" WHERE "id" IS NOT NULL) GROUP BY "cid""#
+        r#"SELECT "cid", COUNT(*) FROM "o" WHERE "cid" IS NOT NULL AND CAST("cid" AS VARCHAR) NOT IN (SELECT CAST("id" AS VARCHAR) FROM "c" WHERE "id" IS NOT NULL) GROUP BY "cid""#
     );
     assert_eq!(case("o", "cid", rel("c", "id")).kind(), "relationships");
 }

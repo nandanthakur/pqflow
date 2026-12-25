@@ -12,6 +12,7 @@ mod merge;
 mod partitions;
 mod publishing;
 mod stages;
+mod testing;
 mod write;
 
 pub use crate::dag::render_dag;
@@ -26,8 +27,9 @@ use crate::outputs::Output;
 use crate::publish;
 use crate::remote_output::Stop;
 use crate::report::ModelStats;
-use crate::results::{ModelResult, ModelStatus};
+use crate::results::{ModelResult, ModelStatus, TestResult};
 use crate::runner::stages::Run;
+use crate::runner::testing::Gate;
 use crate::snapshot;
 use crate::sources::source_locations;
 use crate::state::State;
@@ -61,6 +63,9 @@ pub struct RunOptions<'a> {
     pub now: Option<i64>,
     /// Print each built model's executed plan with its metrics after it writes.
     pub analyze: bool,
+    /// Run the tests of the selected models, and neither publish nor build on a model
+    /// that fails one.
+    pub test: bool,
     /// Fail a write to a remote directory output at this point, for tests that
     /// look at the store as a crash there would leave it. Not reachable from
     /// the config, the command line or the environment.
@@ -143,26 +148,28 @@ pub async fn run_with(
     dag: &Dag,
     options: &RunOptions<'_>,
 ) -> Result<Vec<ModelStats>> {
-    run_recorded(project, cfg, dag, options, &mut Vec::new()).await
+    run_recorded(project, cfg, dag, options, &mut Vec::new(), &mut Vec::new()).await
 }
 
 /// `run_with`, also recording each selected model's outcome in `records`, in
-/// run order, whether the run succeeds or fails.
+/// run order, and that of each test in `tests`, whether the run succeeds or fails.
 pub async fn run_recorded(
     project: &Path,
     cfg: &Config,
     dag: &Dag,
     options: &RunOptions<'_>,
     records: &mut Vec<ModelResult>,
+    tests: &mut Vec<TestResult>,
 ) -> Result<Vec<ModelStats>> {
     records.clear();
+    tests.clear();
     records.extend(
         dag.models()
             .iter()
             .filter(|m| options.selects(&m.name))
             .map(|m| ModelResult::not_run(&m.name)),
     );
-    run_stages(project, cfg, dag, options, records).await
+    run_stages(project, cfg, dag, options, records, tests).await
 }
 
 fn record_failure(
@@ -203,6 +210,7 @@ async fn run_stages(
     dag: &Dag,
     options: &RunOptions<'_>,
     records: &mut [ModelResult],
+    tests: &mut Vec<TestResult>,
 ) -> Result<Vec<ModelStats>> {
     cluster::check_supported(cfg)?;
     check_outputs_apart_from_sources(project, cfg, dag)?;
@@ -214,9 +222,15 @@ async fn run_stages(
     }
     snapshot::check_run_local(cfg, &root, selected())?;
     publish::check_supported(selected())?;
-    let mut run = Run::start(project, cfg, dag, options, records).await?;
-    for models in dag.stages() {
-        run.stage(models).await?;
+    let gate = match options.test {
+        true => Some(Gate::new(project, cfg, dag, options, tests)?),
+        false => None,
+    };
+    let mut run = Run::start(project, cfg, dag, options, records, gate).await?;
+    for (number, models) in dag.stages().into_iter().enumerate() {
+        if let Err(e) = run.stage(number, models).await {
+            return Err(run.stopped(e));
+        }
     }
     run.finish()
 }

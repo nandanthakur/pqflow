@@ -122,7 +122,7 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
         stop,
         ..
     } = replace;
-    let write = OutputWrite::begin(ctx, model, out, root, run_id, Some(commits), *stop).await?;
+    let mut write = OutputWrite::begin(ctx, model, out, root, run_id, Some(commits), *stop).await?;
     let output = &write.output;
     let df = match job {
         Some(job) => ctx.read_table(job.rows().await?)?,
@@ -144,11 +144,11 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
     match strategy(model, has_rows, full_refresh) {
         Strategy::Refresh(tiers) => {
             check_append_schema(ctx, output, &df).await?;
-            refresh_partitions(ctx, df, &write, tiers, refresh).await
+            refresh_partitions(ctx, df, &mut write, tiers, refresh).await
         }
         Strategy::Lookback(days) => {
             check_append_schema(ctx, output, &df).await?;
-            rewrite_window(ctx, df, &write, days, plans).await
+            rewrite_window(ctx, df, &mut write, days, plans).await
         }
         Strategy::Append(updated_at) => {
             let watermark = output.max_value(ctx, updated_at).await?;

@@ -246,6 +246,15 @@ impl State {
             .is_some_and(|e| !e.vars.is_empty() && e.vars != canonical_vars(model))
     }
 
+    /// Make `vars_changed` true for `name` until it is built again: a model it reads
+    /// was built with new values, and the run may end before this one is.
+    pub(crate) fn mark_vars_changed(&mut self, name: &str) {
+        if let Some(entry) = self.models.get_mut(name) {
+            // No variable has an empty name, so this equals no set of values.
+            entry.vars.insert(String::new(), String::new());
+        }
+    }
+
     /// When each partition of `model` was last refreshed. Empty when the
     /// model has no entry or was changed since, so every partition is due.
     pub fn refreshed(&self, model: &Model) -> BTreeMap<String, i64> {
@@ -351,11 +360,21 @@ fn sql_hash(model: &Model) -> String {
 /// The text hashed for the Parquet options of M25, as `ParquetWrite`'s derived
 /// `Debug` printed it before later options existed; `None` when none is set.
 fn legacy_parquet_text(parquet: &ParquetWrite) -> Option<String> {
+    let ParquetWrite {
+        compression,
+        max_row_group_size,
+        bloom_filter_columns,
+        statistics,
+        // Later than M25: `fingerprint` hashes them.
+        max_page_rows: _,
+        writer_version: _,
+        encodings: _,
+    } = parquet;
     let set = (
-        &parquet.compression,
-        &parquet.max_row_group_size,
-        &parquet.bloom_filter_columns,
-        &parquet.statistics,
+        compression,
+        max_row_group_size,
+        bloom_filter_columns,
+        statistics,
     );
     (set != (&None, &None, &None, &None)).then(|| {
         format!(
@@ -368,42 +387,83 @@ fn legacy_parquet_text(parquet: &ParquetWrite) -> Option<String> {
 
 /// A stable text for the parts of a model's definition that decide its output.
 /// A hash that differs between Rust versions only causes one rebuild.
+///
+/// The patterns name every field, without `..`, so a new setting doesn't compile until
+/// it is hashed here or left out with a reason. Hash it only when it is set: a changed
+/// hash rebuilds every model that has it.
 fn fingerprint(model: &Model) -> String {
+    let Model {
+        sql,
+        partition_by,
+        materialization,
+        lookback_days,
+        refresh,
+        target_rows_per_file,
+        parquet,
+        sort_by,
+        unique_key,
+        needed_vars,
+        // The key the fingerprint is saved under.
+        name: _,
+        // They follow from the SQL. What the tables hold is compared by `Inputs`.
+        deps: _,
+        sources: _,
+        // This model's part of `needed_vars`.
+        variables: _,
+        vars: _,
+        // Whether an append with new columns fails or adds them. One that failed has no
+        // entry, so it runs again, and what a finished one wrote is right with either.
+        on_schema_change: _,
+        // How the model is run, not what it writes.
+        memory_limit: _,
+        cluster: _,
+        // Copies of the output, apart from it. `State::published` tracks the second one.
+        keep_snapshots: _,
+        publish: _,
+        // Already merged into the settings above.
+        header: _,
+    } = model;
+    let ParquetWrite {
+        max_page_rows,
+        writer_version,
+        encodings,
+        // `legacy_parquet_text` hashes them.
+        compression: _,
+        max_row_group_size: _,
+        bloom_filter_columns: _,
+        statistics: _,
+    } = parquet;
     let mut hasher = DefaultHasher::new();
     let definition = (
-        &model.sql,
-        &model.partition_by,
-        &model.materialization,
-        &model.lookback_days,
-        &model.refresh,
-        &model.target_rows_per_file,
+        sql,
+        partition_by,
+        materialization,
+        lookback_days,
+        refresh,
+        target_rows_per_file,
     );
     format!("{definition:?}").hash(&mut hasher);
     // Only when set, so models without these keep their fingerprint.
-    if let Some(text) = legacy_parquet_text(&model.parquet) {
+    if let Some(text) = legacy_parquet_text(parquet) {
         text.hash(&mut hasher);
     }
-    let later = (
-        &model.parquet.max_page_rows,
-        &model.parquet.writer_version,
-        &model.parquet.encodings,
-    );
+    let later = (max_page_rows, writer_version, encodings);
     if later != (&None, &None, &None) {
         format!("{later:?}").hash(&mut hasher);
     }
     // Rebuilds once a table whose files don't record their partition types. An
     // incremental model runs every time anyway, and a new fingerprint would
     // make `refresh` forget its times.
-    if !model.partition_by.is_empty() && model.materialization == Materialization::Table {
+    if !partition_by.is_empty() && *materialization == Materialization::Table {
         "partition types".hash(&mut hasher);
     }
-    if !model.sort_by.is_empty() {
-        format!("{:?}", model.sort_by).hash(&mut hasher);
+    if !sort_by.is_empty() {
+        format!("{sort_by:?}").hash(&mut hasher);
     }
-    if !model.unique_key.is_empty() {
-        format!("{:?}", model.unique_key).hash(&mut hasher);
+    if !unique_key.is_empty() {
+        format!("{unique_key:?}").hash(&mut hasher);
     }
-    if !model.needed_vars.is_empty() {
+    if !needed_vars.is_empty() {
         format!("{:?}", canonical_vars(model)).hash(&mut hasher);
     }
     format!("{:016x}", hasher.finish())

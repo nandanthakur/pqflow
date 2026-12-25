@@ -1,0 +1,44 @@
+name: substrait-tests
+
+# `pqflow compile --substrait`, the one optional feature that isn't a source or in cluster-tests.
+#
+# As in database-tests, main runs this only when the dependencies change, and weekly: a merge has
+# usually been tested in its pull request, and those runs save the caches pull requests read.
+
+on:
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - src/**
+      - tests/**
+      - .github/workflows/substrait-tests.yml
+  push:
+    branches: [main]
+    paths: [Cargo.toml, Cargo.lock, .github/workflows/substrait-tests.yml]
+  schedule:
+    - cron: "30 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  substrait:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The build of the `substrait` crate runs protoc, on files that import Google's.
+      - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+      - run: cargo clippy --all-targets --features substrait --locked -- -D warnings
+      # All the tests: the feature also makes serde_json keep the order of keys.
+      - run: cargo test --features substrait --locked

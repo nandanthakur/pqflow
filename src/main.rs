@@ -4,9 +4,11 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use pqflow::{
-    catalog, checks, compact, compile, dag::Selector, data_tests, gen, inspect, load_project,
-    load_project_with, metrics, query::Reader, results, runner, snapshot, test_select, unit_tests,
-    vars,
+    catalog, checks, compact, compile,
+    dag::{Dag, Selector},
+    data_tests, gen, inspect, load_project, load_project_with, metrics,
+    query::Reader,
+    results, runner, snapshot, test_select, unit_tests, vars,
 };
 use results::{Results, TestResult, TestStatus};
 use std::path::{Path, PathBuf};
@@ -57,6 +59,10 @@ enum Cmd {
         /// so unchanged ones keep their files)
         #[arg(long)]
         include_frozen: bool,
+        /// Run the tests of the selected models too: a model that fails one is not
+        /// published, and the models that read it are not built
+        #[arg(long)]
+        test: bool,
         /// Most models to build at the same time (default: one per CPU)
         #[arg(short, long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
         jobs: Option<u16>,
@@ -181,7 +187,7 @@ fn freshness_result(o: &checks::FreshnessOutcome) -> TestResult {
 fn column_result(o: &checks::Outcome) -> TestResult {
     TestResult {
         kind: "column".to_string(),
-        name: format!("{}.{} {}", o.case.table, o.case.column, o.case.kind()),
+        name: o.case.name(),
         status: TestStatus::from_passed(o.passed()),
         failing_rows: Some(o.failing_rows as u64),
         error: None,
@@ -198,6 +204,26 @@ fn sql_result(o: &data_tests::Outcome) -> TestResult {
     }
 }
 
+/// The SQL tests `pqflow run` runs: none without `--test`.
+fn tests_of_run(project: &Path, test: bool) -> Result<Vec<data_tests::SqlTest>> {
+    match test {
+        true => data_tests::load(project),
+        false => Ok(Vec::new()),
+    }
+}
+
+/// Warn about each `--vars` key that no model and none of `sql_tests` uses.
+fn warn_unused_vars(vars: &[String], dag: &Dag, sql_tests: &[data_tests::SqlTest]) {
+    let in_a_test = |arg: &str| {
+        let key = arg.split_once('=').map_or(arg, |(key, _)| key);
+        sql_tests
+            .iter()
+            .any(|t| t.variables.iter().any(|v| v == key))
+    };
+    let model_vars: Vec<String> = vars.iter().filter(|a| !in_a_test(a)).cloned().collect();
+    vars::warn_unused(&model_vars, dag, None);
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -211,6 +237,7 @@ async fn main() -> Result<()> {
             analyze,
             full,
             include_frozen,
+            test,
             jobs,
             watch,
             results,
@@ -223,14 +250,15 @@ async fn main() -> Result<()> {
                     vars::resolve(&vars::from_config(&cfg.vars)?, &vars)?;
                 }
                 if let Ok((_, dag)) = load_project_with(project, &vars) {
-                    vars::warn_unused(&vars, &dag, None);
+                    warn_unused_vars(&vars, &dag, &tests_of_run(project, test)?);
                 }
-                return pqflow::watch::watch_with(project, jobs, &vars).await;
+                return pqflow::watch::watch_with(project, jobs, test, &vars).await;
             }
             let started = (SystemTime::now(), Instant::now());
             let (cfg, dag) = load_project_with(project, &vars)?;
-            vars::warn_unused(&vars, &dag, None);
+            warn_unused_vars(&vars, &dag, &tests_of_run(project, test)?);
             let mut records = Vec::new();
+            let mut tests = Vec::new();
             let result = async {
                 let selected = select.map(|s| dag.select(&s)).transpose()?;
                 let options = runner::RunOptions {
@@ -243,14 +271,17 @@ async fn main() -> Result<()> {
                     include_frozen,
                     now: None,
                     analyze,
+                    test,
                     stop: None,
                 };
-                runner::run_recorded(project, &cfg, &dag, &options, &mut records).await?;
+                runner::run_recorded(project, &cfg, &dag, &options, &mut records, &mut tests)
+                    .await?;
                 Ok(())
             }
             .await;
             finish(results.as_deref(), result, |error| {
-                Results::run(started.0, started.1.elapsed(), error, records)
+                let tests = test.then_some(tests);
+                Results::run(started.0, started.1.elapsed(), error, records, tests)
             })
         }
         Cmd::Query { sql, as_of, vars } => {
@@ -318,17 +349,7 @@ async fn main() -> Result<()> {
                 true => Vec::new(),
                 false => data_tests::load(project)?,
             };
-            let model_vars: Vec<String> = vars
-                .iter()
-                .filter(|arg| {
-                    let key = arg.split_once('=').map_or(arg.as_str(), |(key, _)| key);
-                    !sql_tests
-                        .iter()
-                        .any(|t| t.variables.iter().any(|v| v == key))
-                })
-                .cloned()
-                .collect();
-            vars::warn_unused(&model_vars, &dag, None);
+            warn_unused_vars(&vars, &dag, &sql_tests);
             let mut tests = Vec::new();
             let result = async {
                 let Some(selector) = select else {
@@ -355,7 +376,7 @@ async fn main() -> Result<()> {
 async fn run_tests(
     project: &Path,
     cfg: &pqflow::config::Config,
-    dag: &pqflow::dag::Dag,
+    dag: &Dag,
     unit: bool,
     sql_tests: Vec<data_tests::SqlTest>,
     tests: &mut Vec<TestResult>,
