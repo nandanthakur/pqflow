@@ -64,6 +64,7 @@ mod publish;
 mod refresh;
 mod remote_arrow;
 mod remote_outputs;
+mod remote_requests;
 mod remote_state;
 mod results;
 mod run;

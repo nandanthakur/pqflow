@@ -20,6 +20,17 @@ pub(super) struct ToPublish<'a> {
     pub(super) since: Option<ScalarValue>,
 }
 
+/// Whether the model's table holds its current output, as far as the state knows.
+pub(super) async fn is_published(ctx: &SessionContext, output: &Output<'_>, state: &State) -> bool {
+    let model = output.model;
+    let Some(publish) = &model.publish else {
+        return false;
+    };
+    state::output_id(ctx, &output.location)
+        .await
+        .is_some_and(|id| state.is_published(&model.name, &publish.record(model, id)))
+}
+
 /// The watermark of an output a merge is about to update, when that output is
 /// what the model's table holds: the table then only needs the rows from it on.
 pub(super) async fn published_watermark(
@@ -28,16 +39,15 @@ pub(super) async fn published_watermark(
     state: &State,
 ) -> Result<Option<ScalarValue>> {
     let model = output.model;
-    let (Some(publish), Materialization::Incremental { updated_at }) =
+    let (Some(_), Materialization::Incremental { updated_at }) =
         (&model.publish, &model.materialization)
     else {
         return Ok(None);
     };
-    if model.unique_key.is_empty() || !output.has_rows(ctx).await? {
-        return Ok(None);
-    }
-    let current = state::output_id(ctx, &output.location).await;
-    if !current.is_some_and(|id| state.is_published(&model.name, &publish.record(model, id))) {
+    if model.unique_key.is_empty()
+        || !output.has_rows(ctx).await?
+        || !is_published(ctx, output, state).await
+    {
         return Ok(None);
     }
     output.max_value(ctx, updated_at).await.map(Some)

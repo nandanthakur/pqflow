@@ -8,6 +8,7 @@ use crate::web;
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::execution::object_store::ObjectStoreUrl;
 use datafusion::prelude::SessionContext;
+use futures::TryStreamExt;
 use object_store::path::{Path as ObjectPath, PathPart};
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt};
 use std::collections::BTreeMap;
@@ -562,8 +563,7 @@ fn resolve_path(path: &Path) -> PathBuf {
     resolved
 }
 
-/// Every object strictly under `prefix/`, with its size. Walks one level at a
-/// time with delimiter listings, so `foo` never matches `foobar/...`.
+/// Every object strictly under `prefix/`, at any depth, with its size.
 async fn list_under(
     store: &Arc<dyn ObjectStore>,
     prefix: &ObjectPath,
@@ -575,22 +575,19 @@ async fn list_under(
         .collect())
 }
 
-/// Like `list_under`, with each object's full metadata.
+/// Like `list_under`, with each object's full metadata. One listing for all the
+/// folders: a request for each would be slow for an output with many partitions.
+/// The store matches whole path segments, so `foo` never matches `foobar/...`, and
+/// promises no order.
 pub(crate) async fn list_meta(
     store: &Arc<dyn ObjectStore>,
     prefix: &ObjectPath,
 ) -> Result<Vec<ObjectMeta>> {
-    let mut objects = Vec::new();
-    let mut todo = vec![prefix.clone()];
-    while let Some(dir) = todo.pop() {
-        let listing = store
-            .list_with_delimiter(Some(&dir))
-            .await
-            .with_context(|| format!("listing {dir}"))?;
-        objects.extend(listing.objects);
-        todo.extend(listing.common_prefixes);
-    }
-    Ok(objects)
+    store
+        .list(Some(prefix))
+        .try_collect()
+        .await
+        .with_context(|| format!("listing {prefix}"))
 }
 
 fn modified(path: &Path) -> Result<SystemTime> {

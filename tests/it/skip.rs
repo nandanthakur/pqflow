@@ -1,4 +1,4 @@
-use crate::common::TempProject;
+use crate::common::{write_events, Row, TempProject};
 use pqflow::runner::{self, RunOptions};
 use pqflow::state::{State, STATE_FILE};
 use pqflow::watch::{step, Snapshot};
@@ -422,4 +422,89 @@ async fn full_refresh_restarts_incremental_models_even_when_up_to_date() {
     // What reads it is rebuilt too; table models that read only sources are not.
     let ran: BTreeSet<_> = stats.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(ran, ["recent", "recent_n"].into());
+}
+
+const APPEND: &str = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n\
+                      SELECT id, ts, CAST(ts AS DATE) AS day FROM events WHERE country <> $skip";
+const LOOKBACK: &str = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n\
+                        -- pqflow: partition_by=day\n-- pqflow: lookback=3 days\n\
+                        SELECT id, ts, CAST(ts AS DATE) AS day FROM events WHERE country <> $skip";
+const EVENTS: [Row; 3] = [(1, 1, "SE"), (2, 2, "NO"), (3, 3, "SE")];
+
+/// `inc` was built from EVENTS; the tables `direct` and, through a view, `via` read it.
+async fn incremental(inc: &str) -> TempProject {
+    let project = TempProject::new();
+    write_events(&project, &EVENTS).await;
+    incremental_config(&project, "none");
+    project.write("models/inc.sql", inc);
+    project.write(
+        "models/direct.sql",
+        "-- pqflow: keep_snapshots=5\nSELECT COUNT(*) AS n FROM inc",
+    );
+    project.write(
+        "models/v.sql",
+        "-- pqflow: materialized=view\nSELECT * FROM inc",
+    );
+    project.write("models/via.sql", "SELECT COUNT(*) AS n FROM v");
+    let all = names(&["inc", "direct", "via"]);
+    assert_eq!(built(&project, &skipping()).await.unwrap(), all);
+    project
+}
+
+fn incremental_config(project: &TempProject, skip: &str) {
+    project.write(
+        "pqflow.toml",
+        &format!(
+            "output_dir = \"out\"\n[sources]\nevents = \"data/events.parquet\"\n\
+             [vars]\nskip = \"{skip}\"\n"
+        ),
+    );
+}
+
+#[tokio::test]
+async fn an_incremental_run_that_adds_nothing_skips_its_readers() {
+    for inc in [APPEND, LOOKBACK] {
+        let project = incremental(inc).await;
+        // The same rows in a new file.
+        write_events(&project, &EVENTS).await;
+        let again = built(&project, &skipping()).await.unwrap();
+        assert_eq!(again, names(&["inc"]), "{inc}");
+        assert!(!project.path().join("out/.snapshots/direct").exists());
+        // Nothing was left out: the readers are up to date.
+        assert!(built(&project, &skipping()).await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_incremental_run_that_changes_rows_rebuilds_its_readers() {
+    let all = names(&["inc", "direct", "via"]);
+    let added = [EVENTS[0], EVENTS[1], EVENTS[2], (4, 4, "SE")];
+    let changed = [EVENTS[0], (9, 2, "NO"), EVENTS[2]];
+    let removed = [EVENTS[0], EVENTS[2]];
+    for (inc, rows) in [
+        (APPEND, added.as_slice()),
+        (LOOKBACK, added.as_slice()),
+        (LOOKBACK, changed.as_slice()),
+        (LOOKBACK, removed.as_slice()),
+    ] {
+        let project = incremental(inc).await;
+        write_events(&project, rows).await;
+        let again = built(&project, &skipping()).await.unwrap();
+        assert_eq!(again, all, "{inc} {rows:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_incremental_model_that_starts_again_rebuilds_its_readers() {
+    let all = names(&["inc", "direct", "via"]);
+    for inc in [APPEND, LOOKBACK] {
+        let project = incremental(inc).await;
+        let restart = RunOptions {
+            full_refresh: true,
+            ..skipping()
+        };
+        assert_eq!(built(&project, &restart).await.unwrap(), all, "{inc}");
+        incremental_config(&project, "NO");
+        assert_eq!(built(&project, &skipping()).await.unwrap(), all, "{inc}");
+    }
 }

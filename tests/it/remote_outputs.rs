@@ -482,3 +482,22 @@ async fn an_append_finds_the_rows_in_a_single_escaped_partition() {
     remote.run().await;
     remote.assert_settled(&[3, 4]).await;
 }
+
+/// The same rows delivered again: `total` has nothing new to read.
+#[tokio::test]
+async fn a_run_that_adds_nothing_skips_the_reader_of_a_remote_output() {
+    let skipping = || RunOptions {
+        skip_up_to_date: true,
+        ..RunOptions::default()
+    };
+    for model in [APPEND, LOOKBACK] {
+        let remote = Remote::new(model);
+        let rows = [(1, 1, "SE"), (2, 2, "NO")];
+        remote.events(&rows).await;
+        assert_eq!(remote.try_run(skipping()).await.unwrap().len(), 2);
+        remote.events(&rows).await;
+        let stats = remote.try_run(skipping()).await.unwrap();
+        let names: Vec<&str> = stats.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["m"], "{model}");
+    }
+}

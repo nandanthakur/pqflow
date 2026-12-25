@@ -503,6 +503,32 @@ mod server {
         assert_eq!(db.table("moved_a").await, db.table("moved_b").await);
     }
 
+    /// Reading back a partitioned output also plans its SELECT, so what that reads,
+    /// here through a view, has to be there although every model is skipped.
+    #[tokio::test]
+    #[ignore = "needs Postgres: scripts/db-test.sh"]
+    async fn a_skipped_partitioned_model_is_published_with_its_rows() {
+        let settings = "partition_by = [\"n\"]\n";
+        let (p, db) = start("parted_a", settings, "SELECT id, n FROM v").await;
+        db.exec("DROP TABLE IF EXISTS bi.parted_b").await;
+        p.write("models/up.sql", "SELECT * FROM t");
+        p.write(
+            "models/v.sql",
+            "-- pqflow: materialized=view\nSELECT * FROM up",
+        );
+        run(&p, &[]);
+        config(
+            &p,
+            &format!("[models.m]\n{settings}{}", publish_to("bi.parted_b")),
+        );
+        let o = run(&p, &[]);
+        assert!(
+            o.contains("- m") && o.contains("published 2 rows to bi.parted_b"),
+            "{o}"
+        );
+        assert_eq!(db.table("parted_b").await, ["(1,10)", "(2,20)"]);
+    }
+
     #[tokio::test]
     #[ignore = "needs Postgres: scripts/db-test.sh"]
     async fn adds_a_column_and_refuses_a_removed_or_retyped_one() {

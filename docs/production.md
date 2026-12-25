@@ -78,8 +78,10 @@ Things to know before you choose:
   `--full-refresh`), or use `lookback` or `refresh` when rows change after they are first
   written ([incremental models](models.md#incremental-models)).
 - **A `refresh` model is never skipped**, because its partitions come due as time passes.
-  A model downstream of it is skipped when the refresh rewrote nothing and its own inputs
-  are unchanged, and rebuilt when a partition changed. Put `refresh` on the fact tables that need it, and keep what reads them cheap.
+  Put `refresh` on the fact tables that need it, and keep what reads them cheap.
+- **A model downstream of an incremental one is rebuilt only when rows changed.** A run that
+  appended no rows, or rewrote no partition with `lookback` or `refresh`, leaves its readers
+  up to date. A `unique_key` model rewrites its output whenever it runs, so its readers are rebuilt too.
 - **Every write is Parquet.** Set `sort_by` to the columns queries filter or join on most,
   and `bloom_filter_columns` to high-cardinality lookup keys
   ([sorted outputs](outputs.md#sorted-outputs-sort_by),
@@ -305,7 +307,8 @@ that share a table overwrite each other's rows.
 - **Watch the file count.** `pqflow compact` merges small files; `target_rows_per_file` caps
   file size on every write.
 - **Snapshots use disk.** `keep_snapshots = 2` keeps two extra copies of every table that is
-  replaced whole, and with a `refresh` model upstream those tables are replaced only when a partition changed.
+  replaced whole, and downstream of an incremental model
+  (without `unique_key`) those tables are replaced only when its rows changed.
 
 ### When one machine isn't enough
 
