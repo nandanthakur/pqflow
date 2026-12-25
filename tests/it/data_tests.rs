@@ -171,6 +171,37 @@ fn unit_runs_no_sql_tests_and_other_files_are_ignored() {
 }
 
 #[test]
+fn a_test_in_a_subfolder_is_an_error_at_any_depth() {
+    for folder in ["data_tests/more", "data_tests/more/orders"] {
+        let p = built(&[("passes", "SELECT * FROM m WHERE id < 1")]);
+        std::fs::create_dir_all(p.path().join(folder)).unwrap();
+        p.write(&format!("{folder}/high.sql"), "SELECT * FROM m");
+        let (ok, stdout, stderr) = cli(&p, &["test"]);
+        assert!(!ok, "{stdout}");
+        assert!(
+            stderr.contains(&format!(
+                "{folder}/high.sql is not read: move it into data_tests/ \
+                 (pqflow doesn't read subfolders)"
+            )),
+            "{stderr}"
+        );
+        // The other commands don't read the tests.
+        assert!(cli(&p, &["run"]).0);
+        assert!(cli(&p, &["test", "--unit"]).0);
+    }
+}
+
+#[test]
+fn a_subfolder_of_data_tests_without_sql_files_is_allowed() {
+    let p = built(&[("passes", "SELECT * FROM m WHERE id < 1")]);
+    std::fs::create_dir(p.path().join("data_tests/docs")).unwrap();
+    p.write("data_tests/docs/notes.md", "not a test");
+    let (ok, stdout, stderr) = cli(&p, &["test"]);
+    assert!(ok, "{stdout}{stderr}");
+    assert!(stdout.contains("all 1 tests passed"), "{stdout}");
+}
+
+#[test]
 fn results_list_sql_tests_with_their_rows_or_error() {
     let p = built(&[
         ("broken", "SELECT * FROM nowhere"),

@@ -238,7 +238,8 @@ detected at all. S3 only does conditional writes when asked: set `AWS_CONDITIONA
   - turn on object versioning for the output bucket, which is your rollback (snapshots and
     `rollback` are unsupported);
   - never delete `.pqflow-state.toml`, which says which files are the output; to rebuild
-    everything use `pqflow run --full`;
+    everything use `pqflow run --full --full-refresh` (`--full` alone still adds to
+    incremental models);
   - keep runs from overlapping with the scheduler: there is no lock, and the state file is
     the only place an overlap is noticed.
 
@@ -271,7 +272,7 @@ that share a table overwrite each other's rows.
 
 | You need to… | Run | What happens |
 |--------------|-----|--------------|
-| rebuild one model and what depends on it | `pqflow run --select model+ --full` | only those models, ignoring the run state |
+| rebuild one model and what depends on it | `pqflow run --select model+ --full` | only those models, ignoring the run state; incremental ones still add to their output |
 | restart incremental models after changing their SQL | `pqflow run --full-refresh` | each incremental model is rebuilt whole (a `refresh` model refreshes every partition that isn't frozen) |
 | reprocess a different date range | `pqflow run --vars start_date=2026-06-01` | an incremental model whose values changed is rebuilt whole (local `output_dir` only) |
 | … on a `refresh` model | add `--include-frozen` | without it, only partitions due under the tiers see the new value; frozen ones keep the old rows |
@@ -395,7 +396,8 @@ to rebuild it, or, if the change only adds columns, set
 `on_schema_change = "append_new_columns"` ([adding columns](models.md#adding-columns-on_schema_change)).
 
 **The state file is unreadable.** `pqflow run` stops before building anything. Run
-`pqflow run --full`, which rebuilds every model and writes a new state file.
+`pqflow run --full`, which runs every model and writes a new state file. Incremental models keep
+their rows and add the new ones.
 
 ## 13. Upgrade pqflow
 

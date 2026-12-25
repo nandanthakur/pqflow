@@ -196,6 +196,29 @@ fn a_model_reading_only_the_database_is_never_skipped() {
     );
 }
 
+/// Such a model has no entry in the run state, but its old rows stay all the same.
+#[test]
+fn changed_incremental_sql_over_the_database_warns_once() {
+    let model = |id: &str| {
+        format!(
+            "-- pqflow: materialized=incremental\n-- pqflow: updated_at=placed\n\
+             SELECT {id}, CAST(placed AS TIMESTAMP) AS placed FROM shop"
+        )
+    };
+    let warns = |p: &TempProject| {
+        let o = run(p);
+        assert!(o.status.success(), "{}", text(&o));
+        text(&o).contains("warning: the SQL of model 'm' has changed")
+    };
+    let p = project(&model("id"));
+    sqlite(&p, ORDERS);
+    assert!(!warns(&p));
+    assert!(!warns(&p));
+    p.write("models/m.sql", &model("id * 100 AS id"));
+    assert!(warns(&p));
+    assert!(!warns(&p));
+}
+
 #[test]
 fn catalog_lists_the_source_without_the_connection() {
     let p = project("SELECT id, CAST(amount AS DECIMAL(10, 2)) AS amount FROM shop");

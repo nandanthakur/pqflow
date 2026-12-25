@@ -105,6 +105,7 @@ fn successful_run_writes_built_models() {
         assert_eq!(m["bytes"], std::fs::metadata(&file).unwrap().len());
         assert!(m["elapsed_ms"].is_u64());
         assert!(m["error"].is_null());
+        assert_eq!(m.get("warning"), Some(&Value::Null));
     }
     let v = model(&doc, "v");
     assert_eq!(v["status"], "built");
@@ -124,7 +125,7 @@ fn second_run_reports_skipped_models() {
     for name in ["a", "b"] {
         let m = model(&doc, name);
         assert_eq!(m["status"], "skipped");
-        for key in ["rows", "bytes", "elapsed_ms", "error"] {
+        for key in ["rows", "bytes", "elapsed_ms", "error", "warning"] {
             assert!(m[key].is_null(), "{name}.{key}");
         }
     }

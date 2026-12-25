@@ -53,7 +53,8 @@ Freshness checks are always errors.
 ### Tests written in SQL
 A rule about several columns or tables goes in `data_tests/<name>.sql`: one SELECT that
 returns the rows that break it. `pqflow test` runs every file in that folder after the column
-checks, and a test passes when it returns no rows.
+checks, and a test passes when it returns no rows. Subfolders aren't read: a `.sql` file in one is
+an error, so no test is left out unnoticed.
 
 ```sql
 -- pqflow: severity=warn

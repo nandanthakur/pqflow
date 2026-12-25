@@ -431,7 +431,7 @@ async fn a_model_reading_a_web_source_is_never_skipped() {
     }
     // A model with an input that can't be measured is not recorded in the state.
     let state = std::fs::read_to_string(project.path().join("out").join(STATE_FILE));
-    assert!(!state.is_ok_and(|s| s.contains("big")));
+    assert!(!state.is_ok_and(|s| s.contains("[models.big")));
 }
 
 #[test]

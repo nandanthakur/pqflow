@@ -5,6 +5,7 @@ pub use crate::settings::SortKey;
 
 use crate::config::vars::Values;
 use crate::config::{ClusterRule, MemoryLimit, ModelSettings, OnSchemaChange, Publish};
+use crate::files::sql_files;
 use crate::settings::{
     cluster, keep_snapshots, lookback_days, materialization, memory_limit, merge, parse_header,
     publish, refresh_tiers, sort_by, unique_key, Materialization, ParquetWrite, Tier,
@@ -117,22 +118,16 @@ pub struct Dag {
 impl Dag {
     /// Read every `models/*.sql` under `project` and order them.
     pub fn load(project: &Path, sources: &BTreeSet<String>) -> Result<Self> {
-        let dir = project.join("models");
-        let entries =
-            std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?;
         let mut sql = BTreeMap::new();
-        for entry in entries {
-            let path = entry?.path();
-            if path.extension().is_some_and(|e| e == "sql") {
-                let name = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .with_context(|| format!("model file name {} is not UTF-8", path.display()))?
-                    .to_string();
-                let text = std::fs::read_to_string(&path)
-                    .with_context(|| format!("reading {}", path.display()))?;
-                sql.insert(name, text);
-            }
+        for path in sql_files(project, "models")? {
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .with_context(|| format!("model file name {} is not UTF-8", path.display()))?
+                .to_string();
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            sql.insert(name, text);
         }
         Self::from_sql(sql, sources)
     }

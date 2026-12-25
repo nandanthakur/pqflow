@@ -14,6 +14,7 @@ use crate::location::{Location, Scheme};
 use crate::output_paths::model_output;
 use crate::publish::Published;
 use crate::settings::{Materialization, ParquetWrite};
+use crate::sql::without_layout;
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::prelude::SessionContext;
 use object_store::path::Path as ObjectPath;
@@ -113,6 +114,11 @@ pub struct State {
     /// says what a database holds: rebuilding a model does not change that.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     published: BTreeMap<String, Published>,
+    /// A hash of the SQL each model was last built with. Apart from `models`
+    /// because it says what wrote an output's rows: an incremental model keeps
+    /// them through `forget`, `--full` and a source that can't be measured.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sql: BTreeMap<String, String>,
 }
 
 impl Default for State {
@@ -122,6 +128,7 @@ impl Default for State {
             models: BTreeMap::new(),
             outputs: BTreeMap::new(),
             published: BTreeMap::new(),
+            sql: BTreeMap::new(),
         }
     }
 }
@@ -146,7 +153,7 @@ impl State {
     /// `parse`, with an error that names the file `shown` and how to recover.
     fn parse_file(text: &str, shown: &str) -> Result<Self> {
         Self::parse(text).with_context(|| {
-            format!("{shown} cannot be used; run `pqflow run --full` once to rebuild everything")
+            format!("{shown} cannot be used; run `pqflow run --full` once to replace it")
         })
     }
 
@@ -227,9 +234,23 @@ impl State {
         self.models.remove(name);
     }
 
+    /// True if `model` was last built with other SQL than it has now, comments
+    /// and spacing aside. One built before the SQL was kept is not changed.
+    pub(crate) fn sql_changed(&self, model: &Model) -> bool {
+        self.sql
+            .get(&model.name)
+            .is_some_and(|hash| *hash != sql_hash(model))
+    }
+
+    /// Remember that the output of `model` is built with its SQL.
+    pub(crate) fn record_sql(&mut self, model: &Model) {
+        self.sql.insert(model.name.clone(), sql_hash(model));
+    }
+
     /// Drop the entries of models that no longer exist.
     pub fn retain_models(&mut self, dag: &Dag) {
         self.models.retain(|name, _| dag.get(name).is_some());
+        self.sql.retain(|name, _| dag.get(name).is_some());
         self.published
             .retain(|name, _| dag.get(name).is_some_and(|m| m.publish.is_some()));
     }
@@ -257,9 +278,9 @@ impl State {
         self.outputs.clone_from(&from.outputs);
     }
 
-    /// This state without its entries, so every model is built, but with the
-    /// object lists.
-    fn lists_only(self) -> Self {
+    /// This state without its entries, so every model is built, but with what
+    /// says how the outputs are now.
+    fn without_entries(self) -> Self {
         Self {
             models: BTreeMap::new(),
             ..self
@@ -273,6 +294,15 @@ fn canonical_vars(model: &Model) -> BTreeMap<String, String> {
         .iter()
         .map(|(k, v)| (k.clone(), v.canonical()))
         .collect()
+}
+
+/// SQL that doesn't tokenize is hashed as it is written; the DAG has parsed it before.
+fn sql_hash(model: &Model) -> String {
+    let mut hasher = DefaultHasher::new();
+    without_layout(&model.sql)
+        .unwrap_or_else(|_| model.sql.clone())
+        .hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
 }
 
 /// The text hashed for the Parquet options of M25, as `ParquetWrite`'s derived
@@ -379,8 +409,9 @@ pub struct StateFile {
 
 impl StateFile {
     /// Open the state file in `root`. With `read` its contents are loaded;
-    /// without it (`--full`) only a remote state's object lists are, and one
-    /// that can't be parsed is taken as empty, so the first save replaces it.
+    /// without it (`--full`) only what doesn't make a model up to date is: the
+    /// SQL hashes, and a remote state's object lists and publishes. A state that
+    /// can't be parsed is then taken as empty, so the first save replaces it.
     pub async fn open(ctx: &SessionContext, root: &Location, read: bool) -> Result<(Self, State)> {
         let location = root.join(STATE_FILE);
         let mut file = Self {
@@ -394,7 +425,10 @@ impl StateFile {
             let state = if read {
                 State::load(path)?
             } else {
-                State::default()
+                State {
+                    sql: State::load(path).unwrap_or_default().sql,
+                    ..State::default()
+                }
             };
             return Ok((file, state));
         }
@@ -419,7 +453,7 @@ impl StateFile {
             Some(text) => text
                 .ok()
                 .and_then(|text| State::parse(&text).ok())
-                .map(State::lists_only)
+                .map(State::without_entries)
                 .unwrap_or_default(),
         };
         Ok((file, state))
@@ -743,6 +777,34 @@ mod tests {
             fingerprint(&model("m", "SELECT 1 FROM orders")),
             "17ab1b1ccb4d8310"
         );
+    }
+
+    /// Another hash would warn about every incremental model once.
+    #[test]
+    fn the_sql_hash_stays_the_same() {
+        assert_eq!(
+            sql_hash(&model("m", "SELECT 1 FROM orders")),
+            "81cfdc2e53dae077"
+        );
+    }
+
+    /// A database source has no state entry, and a build that starts or fails forgets it.
+    #[test]
+    fn the_sql_is_kept_when_the_entry_is_not() {
+        let mut state = State::default();
+        let old = model("m", "SELECT 1 FROM orders");
+        let new = model("m", "SELECT 2 FROM orders");
+        assert!(!state.sql_changed(&old), "never built");
+        let unmeasured = Inputs {
+            remote: true,
+            ..Inputs::default()
+        };
+        state.record(&old, unmeasured, Map::new());
+        state.record_sql(&old);
+        state.forget("m");
+        assert!(state.models.is_empty());
+        assert!(state.sql_changed(&new));
+        assert!(!state.sql_changed(&old));
     }
 
     /// The fingerprint hashes `Debug` text, so renaming a type, variant or

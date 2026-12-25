@@ -9,7 +9,7 @@ Every command and flag. The [README](../README.md) has the short list.
 | `pqflow run -s <selector>` | Builds part of the graph ([selectors](running.md#run-part-of-the-graph)) |
 | `pqflow run -j <N>` | Builds at most N models at once (default: one per CPU) |
 | `pqflow run --watch` | Rebuilds what changes until you press Ctrl-C |
-| `pqflow run --full` | Rebuilds every selected model, even one that is up to date |
+| `pqflow run --full` | Runs every selected model, even one that is up to date; incremental models still add to their output |
 | `pqflow run --full-refresh` | Rebuilds incremental models from scratch (`refresh` models: refreshes every partition that is not frozen) |
 | `pqflow run --include-frozen` | Also rebuilds the frozen partitions of `refresh` models ([tiered refresh](models.md#tiered-refresh-refresh)) |
 | `pqflow run --vars key=value` | Sets a model variable `$key`; repeatable. Also on `compile`, `query` and `test` ([variables](models.md#variables)) |

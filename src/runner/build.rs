@@ -67,6 +67,8 @@ pub(super) struct Built {
     pub(super) refreshed: BTreeMap<String, i64>,
     /// An incremental run that left the files of an existing output as they were.
     pub(super) unchanged: bool,
+    /// The output still holds rows this run didn't compute again.
+    pub(super) keeps_rows: bool,
 }
 
 /// Build one stage's models, at most `options.max_jobs()` at a time, and
@@ -181,9 +183,15 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
     let mut refresh_counts = None;
     let mut refreshed = BTreeMap::new();
     let mut unchanged = false;
+    let mut keeps_rows = false;
     let (rows_written, total_rows) = match written {
         Written::Rebuilt(rows) => (rows, None),
+        Written::Merged(rows) => {
+            keeps_rows = true;
+            (rows, None)
+        }
         Written::Appended(rows) => {
+            keeps_rows = true;
             unchanged = rows == 0;
             (rows, Some(output.count(ctx).await?))
         }
@@ -191,8 +199,10 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
             rows,
             rewrote,
             partitions,
+            older,
         } => {
             unchanged = rewrote == 0;
+            keeps_rows = older;
             partitions_rewritten = Some((rewrote, partitions));
             (rows, Some(rows_in(ctx, &output, partitions).await?))
         }
@@ -203,7 +213,9 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
             partitions,
             refreshed: times,
             had_output,
+            frozen,
         } => {
+            keeps_rows = frozen;
             unchanged = had_output && rewrote == 0;
             refresh_counts = Some((checked, rewrote));
             refreshed = times;
@@ -231,6 +243,7 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
         stats,
         refreshed,
         unchanged,
+        keeps_rows,
     })
 }
 

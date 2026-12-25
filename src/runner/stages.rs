@@ -254,6 +254,8 @@ impl<'a> Run<'a> {
         let restart = self.note_changed_values(model) && is_incremental(model);
         if !restart && self.is_up_to_date(&inputs, &output).await? {
             self.skip(model);
+            // State from before the SQL was kept learns it here.
+            self.state.record_sql(model);
             if model.publish.is_some() && !is_published(&self.ctx, &output, &self.state).await {
                 // A publish takes an output that is not registered for an empty one.
                 self.register(model).await?;
@@ -410,6 +412,11 @@ impl<'a> Run<'a> {
             let name = &model.stats.name;
             if let (Some(defined), Some(inputs)) = (self.dag.get(name), stage.inputs.remove(name)) {
                 self.state.record(defined, inputs, model.refreshed);
+                if model.keeps_rows && self.state.sql_changed(defined) {
+                    warn_of_old_rows(self.records, defined);
+                }
+                // Recorded here, so a change is warned about once.
+                self.state.record_sql(defined);
             }
             // A model that changed nothing leaves its readers' inputs as they were.
             if !model.unchanged {
@@ -450,6 +457,24 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         self.save().await
+    }
+}
+
+/// Say that `model` still has rows its SQL as it was before wrote.
+fn warn_of_old_rows(records: &mut [ModelResult], model: &Model) {
+    // `--full-refresh` leaves the frozen partitions of a `refresh` model alone.
+    let (rows, flag) = match model.refresh {
+        Some(_) => ("frozen partitions", "--include-frozen"),
+        None => ("existing rows", "--full-refresh"),
+    };
+    let name = &model.name;
+    let warning = format!(
+        "the SQL of model '{name}' has changed, but its {rows} were written by the old SQL; \
+         run `pqflow run --select {name} {flag}` to rebuild them"
+    );
+    eprintln!("warning: {warning}");
+    if let Some(r) = records.iter_mut().find(|r| r.name == *name) {
+        r.warning = Some(warning);
     }
 }
 

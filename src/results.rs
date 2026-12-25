@@ -28,6 +28,8 @@ pub struct ModelResult {
     pub bytes: Option<u64>,
     pub elapsed_ms: Option<u64>,
     pub error: Option<String>,
+    /// What the run printed about a model it built, such as rows its old SQL wrote.
+    pub warning: Option<String>,
 }
 
 impl ModelResult {
@@ -39,6 +41,7 @@ impl ModelResult {
             bytes: None,
             elapsed_ms: None,
             error: None,
+            warning: None,
         }
     }
 }
