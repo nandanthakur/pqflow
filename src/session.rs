@@ -107,6 +107,16 @@ pub(crate) fn model_context(
     Ok(SessionContext::new_with_state(state))
 }
 
+/// What the memory pool refused, if that is why `e` failed.
+pub(crate) fn exhausted(e: &anyhow::Error) -> Option<&str> {
+    e.chain().find_map(
+        |cause| match cause.downcast_ref::<DataFusionError>()?.find_root() {
+            DataFusionError::ResourcesExhausted(message) => Some(message.as_str()),
+            _ => None,
+        },
+    )
+}
+
 /// Say which model and limit a `ResourcesExhausted` failure hit, and what to
 /// set when it was the open files of a partitioned write.
 pub(crate) fn name_limit(
@@ -114,14 +124,7 @@ pub(crate) fn name_limit(
     model: &Model,
     run_limit: Option<&MemoryLimit>,
 ) -> anyhow::Error {
-    let exhausted =
-        e.chain().find_map(
-            |cause| match cause.downcast_ref::<DataFusionError>()?.find_root() {
-                DataFusionError::ResourcesExhausted(message) => Some(message),
-                _ => None,
-            },
-        );
-    let Some(message) = exhausted else {
+    let Some(message) = exhausted(&e) else {
         return e;
     };
     // The pool names the operator it refused. Row groups are buffered per open

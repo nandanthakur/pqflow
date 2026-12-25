@@ -281,6 +281,33 @@ async fn a_partitioned_write_over_the_limit_suggests_smaller_row_groups() {
     run(&p).await.unwrap();
 }
 
+/// A whole build of these 60 partitions does not fit (see above), so a run that
+/// changes them all must not have them all open at once either.
+#[tokio::test]
+async fn a_lookback_over_many_partitions_fits_where_a_whole_build_does_not() {
+    let model = |rows: u32| {
+        format!(
+            "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n\
+             -- pqflow: partition_by=day\n-- pqflow: lookback=90 days\n\
+             SELECT id, payload, TIMESTAMP '2026-01-01' AS ts, \
+             DATE '2026-01-01' + CAST(id % 60 AS INT) AS day FROM events WHERE id <= {rows}"
+        )
+    };
+    let p = project("", "[models.m]\nmemory_limit = \"8MB\"\n");
+    write_big_events(&p, 60_000).await;
+    p.write("models/m.sql", &model(60_000));
+    let err = format!("{:#}", run(&p).await.unwrap_err());
+    assert!(err.contains("exceeded its memory_limit"), "{err}");
+
+    p.write("models/m.sql", &model(60));
+    run(&p).await.unwrap();
+    p.write("models/m.sql", &model(60_000));
+    let (cfg, dag) = load_project(p.path()).unwrap();
+    let stats = runner::run_with(p.path(), &cfg, &dag, &RunOptions::default()).await;
+    let line = stats.unwrap()[0].line(0);
+    assert!(line.contains("rewrote 60 of 60 partitions"), "{line}");
+}
+
 /// The join fails, not the write, so smaller row groups would not help.
 #[tokio::test]
 async fn a_partitioned_model_whose_query_hits_the_limit_gets_no_row_group_hint() {

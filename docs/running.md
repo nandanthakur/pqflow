@@ -197,8 +197,9 @@ append), its size on disk across every file, and the time spent planning and wri
 DataFusion's metrics per operator (output rows, elapsed compute, spill, `bytes_scanned`,
 `row_groups_pruned_statistics`, page pruning). Each block starts with
 `── analyze: <model> · <label> ──`. The label is `write` for a single write,
-`pass k of N` for a `target_rows_per_file` write, `partition <column>=<day>` for each
-partition a `lookback` or `refresh` run replaces, and `select` for the SELECT those models
+`pass k of N` for a `target_rows_per_file` write, `partition <column>=<day>` or
+`<n> partitions <column>=<day> to <column>=<day>` for each write of a `lookback` or `refresh`
+run, which replaces one or several partitions, and `select` for the SELECT those models
 run first (and `target_rows_per_file` runs to number its rows); a partition that was kept
 prints nothing. The SELECT runs once, and the plan shown is the one that wrote the output, so
 a run with `--analyze` writes the same files as one without. Views and models skipped as up

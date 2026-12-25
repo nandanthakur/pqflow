@@ -13,6 +13,7 @@ use anyhow::Result;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::catalog::streaming::StreamingTable;
+use datafusion::common::utils::memory::get_record_batch_memory_size;
 use datafusion::datasource::MemTable;
 use datafusion::execution::memory_pool::MemoryLimit;
 use datafusion::execution::{SendableRecordBatchStream, SpillFile, TaskContext};
@@ -31,6 +32,11 @@ use tokio::task::JoinSet;
 /// Run `df` once and read its rows back from the cache. The executed plan is
 /// kept under the label `select`.
 pub(crate) async fn cache_rows(df: DataFrame, plans: &Plans) -> Result<DataFrame> {
+    Ok(cache_rows_sized(df, plans).await?.0)
+}
+
+/// `cache_rows`, with about how many bytes the rows take in memory.
+pub(crate) async fn cache_rows_sized(df: DataFrame, plans: &Plans) -> Result<(DataFrame, usize)> {
     let task_ctx = Arc::new(df.task_ctx());
     let context = SessionContext::new_with_state(df.clone().into_parts().0);
     let plan = df.create_physical_plan().await?;
@@ -38,25 +44,29 @@ pub(crate) async fn cache_rows(df: DataFrame, plans: &Plans) -> Result<DataFrame
         task_ctx.memory_pool().memory_limit(),
         MemoryLimit::Finite(_)
     );
-    let rows = if limited {
-        context.read_table(Arc::new(spill(&plan, task_ctx).await?))?
+    let (rows, bytes) = if limited {
+        let (table, bytes) = spill(&plan, task_ctx).await?;
+        (context.read_table(Arc::new(table))?, bytes)
     } else {
         let partitions = collect_partitioned(plan.clone(), task_ctx).await?;
-        context.read_table(Arc::new(MemTable::try_new(plan.schema(), partitions)?))?
+        let batches = partitions.iter().flatten();
+        let bytes = batches.map(get_record_batch_memory_size).sum();
+        let table = MemTable::try_new(plan.schema(), partitions)?;
+        (context.read_table(Arc::new(table))?, bytes)
     };
     plans.push("select", &plan);
-    Ok(rows)
+    Ok((rows, bytes))
 }
 
-/// Run `plan` into one temporary file per partition. The table owns the
-/// files: they are deleted with it, or here if a partition fails.
+/// Run `plan` into one temporary file per partition; also the bytes written. The
+/// table owns the files: they are deleted with it, or here if a partition fails.
 async fn spill(
     plan: &Arc<dyn ExecutionPlan>,
     task_ctx: Arc<TaskContext>,
-) -> Result<StreamingTable> {
+) -> Result<(StreamingTable, usize)> {
     let schema = plan.schema();
     let metrics = SpillMetrics::new(&ExecutionPlanMetricsSet::new(), 0);
-    let manager = SpillManager::new(task_ctx.runtime_env(), metrics, schema.clone());
+    let manager = SpillManager::new(task_ctx.runtime_env(), metrics.clone(), schema.clone());
     // All at once: a repartition buffers the rows of a partition nobody reads.
     let mut writes = JoinSet::new();
     for partition in 0..plan.output_partitioning().partition_count() {
@@ -70,7 +80,8 @@ async fn spill(
             file: written??,
         }));
     }
-    Ok(StreamingTable::try_new(schema, partitions)?)
+    let table = StreamingTable::try_new(schema, partitions)?;
+    Ok((table, metrics.spilled_bytes.value()))
 }
 
 /// `None` when there are no rows.
@@ -145,8 +156,9 @@ mod tests {
         let ctx = limited();
         let sql = "SELECT value AS id, 'x' AS text FROM generate_series(1, 20000)";
         let df = ctx.sql(sql).await.unwrap();
-        let rows = cache_rows(df, &Plans::default()).await.unwrap();
+        let (rows, bytes) = cache_rows_sized(df, &Plans::default()).await.unwrap();
         assert!(on_disk(&ctx) > 0);
+        assert!(bytes > 20_000 * 8, "{bytes}");
         for _ in 0..2 {
             assert_eq!(rows.clone().count().await.unwrap(), 20_000);
         }
@@ -178,8 +190,9 @@ mod tests {
     async fn without_a_limit_nothing_is_written() {
         let ctx = SessionContext::new();
         let df = ctx.sql("SELECT 1 AS id").await.unwrap();
-        let rows = cache_rows(df, &Plans::default()).await.unwrap();
+        let (rows, bytes) = cache_rows_sized(df, &Plans::default()).await.unwrap();
         assert_eq!(on_disk(&ctx), 0);
+        assert!(bytes >= 8, "{bytes}");
         assert_eq!(rows.count().await.unwrap(), 1);
     }
 }

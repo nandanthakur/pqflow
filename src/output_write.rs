@@ -11,7 +11,7 @@ use crate::outputs::Output;
 use crate::parquet_write::{write_empty, write_staged, Plans};
 use crate::remote_output::{is_stop, Commits, Stop, Write};
 use crate::snapshot;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use datafusion::prelude::*;
 
 /// One model's write, from before anything changes.
@@ -135,20 +135,35 @@ impl<'a> OutputWrite<'a> {
         }
     }
 
-    /// Put the staged files in place of the partition directory `dir`. The new
-    /// files are moved in before the old ones are deleted. In remote storage
-    /// nothing changes until `commit_partitions`.
-    pub(crate) async fn replace_partition(&self, dir: &str) -> Result<()> {
+    /// Remove what a failed write staged for the partition directory `dir`.
+    pub(crate) async fn unstage_partition(&self, dir: &str) -> Result<()> {
+        self.staging.join(dir).remove(self.ctx).await
+    }
+
+    /// Put the staged files in place of the partition directories `dirs`, one
+    /// after the other. The new files are moved in before the old ones are
+    /// deleted. In remote storage nothing changes until `commit_partitions`.
+    pub(crate) async fn replace_partitions(&self, dirs: &[String]) -> Result<()> {
         if self.remote.is_some() {
             return Ok(());
         }
         let (ctx, out) = (self.ctx, &self.output.location);
-        let old_files = out.join(dir).files(ctx).await?;
-        self.staging.move_into(ctx, out).await?;
-        for file in &old_files {
-            file.remove(ctx).await?;
+        for dir in dirs {
+            let replaced = async {
+                let to = out.join(dir);
+                let old_files = to.files(ctx).await?;
+                self.staging.join(dir).move_into(ctx, &to).await?;
+                for file in &old_files {
+                    file.remove(ctx).await?;
+                }
+                anyhow::Ok(())
+            };
+            replaced
+                .await
+                .with_context(|| format!("replacing partition {dir}"))?;
         }
-        Ok(())
+        // Clears the staging directory, which is empty now.
+        self.staging.move_into(ctx, out).await
     }
 
     /// Remove the partition directory `dir`, in remote storage at `commit_partitions`.

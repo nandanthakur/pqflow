@@ -48,6 +48,7 @@ mod location;
 mod lock;
 mod lookback;
 mod lost_answers;
+mod many_partitions;
 mod memory_limit;
 mod merge;
 mod metrics;
