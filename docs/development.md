@@ -63,10 +63,14 @@ The three object storages share one test body, `tests/common/remote.rs`, and
 `scripts/create-azurite-container.sh` makes Azurite's container. Substrait is the one optional
 feature CI doesn't build: run `cargo test --features substrait` after changing `src/compile.rs`.
 
-CI tests every pull request in `factory-checks` (no features), `database-tests` (the image's
+CI tests a pull request in `factory-checks` (no features), `database-tests` (the image's
 features with `cassandra`, `flight_sql` and `odbc`, then Oracle and DuckDB), `storage-tests` and
-`cluster-tests`. On `main`, `database-tests` and `storage-tests` run only when the dependencies
-change, and weekly, and a newer merge cancels the tests of the one before.
+`cluster-tests`, each only when a file under its `paths` changes, so a new file such a workflow
+needs has to match them. `docs-checks` always runs: it is `scripts/docs-test.sh`, which checks the
+links between the documents in a second, and all that a change to them starts. On `main`,
+`database-tests` and `storage-tests` run only when the dependencies change, and weekly, and a newer
+merge cancels the tests of the one before. `codeql-rust` and `codeql-actions` scan the
+Rust code and the workflows for security problems when those change, and weekly.
 
 [`examples/production/`](../examples/production/) is run by `tests/it/examples.rs`, so a change that
 breaks it fails `cargo test`.

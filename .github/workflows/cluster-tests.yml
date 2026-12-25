@@ -7,8 +7,18 @@ name: cluster-tests
 
 on:
   pull_request:
+    paths: &paths
+      - Cargo.toml
+      - Cargo.lock
+      - src/**
+      - tests/**
+      - examples/production/**
+      - "!**.md"
+      - scripts/cluster-test.sh
+      - .github/workflows/cluster-tests.yml
   push:
     branches: [main]
+    paths: *paths
 
 # A new push to a pull request, or a newer merge to main, cancels the run it replaces.
 concurrency:

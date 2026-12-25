@@ -26,6 +26,7 @@ mod dag;
 mod data_tests;
 mod db_source_load;
 mod decimal;
+mod doc_links;
 mod docs;
 mod duckdb_sources;
 mod empty_outputs;

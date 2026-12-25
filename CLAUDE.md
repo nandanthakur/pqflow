@@ -46,7 +46,7 @@ Reading and testing:
 - `sql.rs` — quoting and placeholders; `files.rs` — times and sizes of local files; `gen.rs` — sample data
 
 Outside `src/`:
-- `README.md` — quick start and an index of `docs/`. A feature is documented in its topic page there, not in the README; `tests/it/docs.rs` checks the links
+- `README.md` — quick start and an index of `docs/`. A feature is documented in its topic page there, not in the README; `tests/it/doc_links.rs` checks the links (`scripts/docs-test.sh`, in a second)
 - `examples/production/` — the project `docs/production.md` describes; `tests/it/examples.rs` runs it
 - `tests/it/` — one test program with a module per feature (a new file gets a `mod` line in `main.rs`; its `//!` says what needs a program of its own), helpers in `tests/common/`; `scripts/` + `docker-compose.yml` run the tests that need servers (`docs/development.md`)
 - `Dockerfile`, `.github/workflows/image.yml`, `deploy/` — image, registries and recipes (`docs/deploying.md`)

@@ -1,0 +1,37 @@
+name: codeql-actions
+
+# CodeQL's security scan of the workflows, with GitHub's standard queries.
+# The repository's own CodeQL setup is off: it scans on every change, the documents included, and
+# GitHub refuses the results of a workflow while it is on.
+
+on:
+  pull_request:
+    paths: &paths
+      - .github/workflows/**
+  push:
+    branches: [main]
+    paths: *paths
+  # New queries find problems in code that hasn't changed.
+  schedule:
+    - cron: "30 5 * * 1"
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  codeql-actions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: actions
+          build-mode: none
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:actions

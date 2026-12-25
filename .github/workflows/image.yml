@@ -38,9 +38,20 @@ on:
       - models/**
       - data_tests/**
       - .github/workflows/image.yml
+  # Tags ignore `paths`.
   push:
     branches: [main]
     tags: ["v*"]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - Cargo.toml
+      - Cargo.lock
+      - src/**
+      - pqflow.toml
+      - models/**
+      - data_tests/**
+      - .github/workflows/image.yml
 
 # GitHub doesn't accept expressions in `permissions`, so these apply to pull
 # requests too; every step that uses them is guarded by the push event.
@@ -50,7 +61,7 @@ permissions:
   id-token: write
 
 # A new push to a pull request cancels the run it replaces. Runs on main all finish, so that every
-# merge has its image.
+# merge that changes the image has one.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true

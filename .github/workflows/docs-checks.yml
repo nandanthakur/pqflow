@@ -1,0 +1,23 @@
+name: docs-checks
+
+# The links between the documents (tests/it/doc_links.rs), without building pqflow. It takes
+# seconds, so it runs on every change: moving any file can break a link.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  links:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/docs-test.sh
