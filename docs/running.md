@@ -32,8 +32,10 @@ tests of the selected models as it builds them ([test during the run](testing.md
 After a run, pqflow writes `.pqflow-state.toml` into `output_dir`. The next `pqflow run`
 skips a model (printing `- name  up to date`) when all of this still holds:
 
-- its SQL and settings (`partition_by`, `materialized` with `updated_at`, `lookback`,
-  `refresh`, `target_rows_per_file`) are the same;
+- its SQL, the variable values it uses and the settings that decide its output are the same:
+  `partition_by`, `materialized` with `updated_at`, `lookback`, `refresh`, `target_rows_per_file`,
+  `sort_by`, `unique_key` and the [Parquet write options](outputs.md#parquet-write-options).
+  Changing `on_schema_change`, `memory_limit`, `keep_snapshots`, `cluster` or `publish` rebuilds nothing;
 - every source it reads has the same path in `pqflow.toml` and the same files, each
   with the same modification time and size (a remote source's objects are listed, and their
   ETags are compared too);
@@ -55,8 +57,8 @@ one hash per source or model, not a list, so a source of thousands of files does
 A model that fails loses its entry, so it runs again next time. `--select` only considers
 the selected models and leaves the other entries in the file as they are.
 
-Upgrading to a pqflow that adds a setting to the fingerprint (as `refresh` did) rebuilds
-each model once, because its stored fingerprint no longer matches. A state file with lists of
+A setting that a newer pqflow adds counts only once a model sets it, so upgrading doesn't rebuild
+the models that don't use it. A state file with lists of
 files (version 1) is still read, and rebuilds nothing; the next save writes version 2.
 
 `pqflow run --full` ignores the state: every selected model runs and the file is
@@ -192,7 +194,7 @@ the same changes run again at the next poll.
 A failing run prints its error and keeps watching, so you can fix the SQL and save
 again. Remote sources, Google Sheets and `data_tests/` aren't watched; with `--test`, the test files are
 read again on each rebuild. `--watch` works with `--jobs`, `--vars` and `--test`, but not with
-`--select`, `--full`, `--full-refresh`, `--explain` or `--analyze`.
+`--select`, `--full`, `--full-refresh`, `--include-frozen`, `--explain`, `--analyze` or `--results`.
 
 ## Run stats and query plans
 Each model line shows the rows this run wrote (`+146 of 1,146 rows` for an incremental

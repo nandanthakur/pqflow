@@ -146,7 +146,7 @@ committed to the repository, or a read-only role on staging storage.
 ## 5. Separate dev, staging and prod
 
 Keep one `pqflow.toml` and supply what differs per environment as environment variables:
-`output_dir`, each source path, and `memory_limit` accept `${NAME}` and `${NAME:-default}`
+`output_dir`, each source path or connection, and `memory_limit` accept `${NAME}` and `${NAME:-default}`
 (see [environment variables](configuration.md#environment-variables)). Unset variables without a default fail the run
 before anything is written.
 
@@ -189,8 +189,8 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
   fails too (models that never started are `not_run`), not at all when `pqflow.toml` doesn't
   load; the path must be local ([results file](running.md#results-file)).
 - **Never let two runs overlap.** A local `output_dir` is locked on one machine
-  (`<output_dir>/.pqflow.lock`): a second `pqflow run`, `compact` or `rollback` fails at
-  after a retry of about 250 ms instead of waiting for the first to finish. A remote `output_dir` has no lock. Keep
+  (`<output_dir>/.pqflow.lock`): a second `pqflow run`, `compact` or `rollback` fails
+  after retrying for about 250 ms instead of waiting for the first to finish. A remote `output_dir` has no lock. Keep
   `concurrencyPolicy: Forbid` on a Kubernetes CronJob, and a schedule interval longer than
   the longest run.
 - **Run `test` after every `run`**, even when the run succeeded: the tests are what catch
@@ -282,7 +282,7 @@ that share a table overwrite each other's rows.
 |--------------|-----|--------------|
 | rebuild one model and what depends on it | `pqflow run --select model+ --full` | only those models, ignoring the run state; incremental ones still add to their output |
 | restart incremental models after changing their SQL | `pqflow run --full-refresh` | each incremental model is rebuilt whole (a `refresh` model refreshes every partition that isn't frozen) |
-| reprocess a different date range | `pqflow run --vars start_date=2026-06-01` | an incremental model whose values changed is rebuilt whole (local `output_dir` only) |
+| reprocess a different date range | `pqflow run --vars start_date=2026-06-01` | an incremental model whose values changed is rebuilt whole |
 | … on a `refresh` model | add `--include-frozen` | without it, only partitions due under the tiers see the new value; frozen ones keep the old rows |
 | pick up corrections to old partitions of a `refresh` model | `pqflow run --include-frozen` | frozen partitions are compared and rewritten if they changed |
 
@@ -417,8 +417,8 @@ their rows and add the new ones.
 ## 13. Upgrade pqflow
 
 1. In a pull request, change the version in your Dockerfile's `FROM` line (and in CI).
-2. Read the release notes for settings that joined the run-state fingerprint: those rebuild
-   every model once on the first run after the upgrade, so expect a longer run.
+2. Read the release notes for changes that rebuild models once on the first run after the
+   upgrade, and expect a longer run. A new setting isn't one: it rebuilds only the models that set it.
 3. Run `pqflow compact` once after upgrading from a version that wrote text as a view type or
    timestamps in seconds: it makes old incremental files readable by other tools, and an
    incremental model with a timestamp in seconds can't append until it's done

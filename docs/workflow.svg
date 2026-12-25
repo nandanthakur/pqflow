@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1010 700" width="1010" height="700" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1010 744" width="1010" height="744" role="img" aria-labelledby="title desc">
   <title id="title">How pqflow works</title>
-  <desc id="desc">You write sources (files, Google Sheets or database tables, local or remote), one SQL SELECT per model, and pqflow.toml with settings and tests. pqflow plans: it builds the dependency graph, protects source files, locks a local output folder and skips unchanged models. It runs the rest stage by stage with DataFusion, or on a Ballista cluster for large models, and writes each output to a staging area before swapping it in. You get Parquet tables, the run state, optional snapshots, and optionally a Postgres table. pqflow dag, compile and catalog describe the project; test, query and metric read the outputs; inspect, compact and rollback maintain them. run --watch repeats the run when a file changes.</desc>
+  <desc id="desc">You write sources (files, Google Sheets or database tables, local or remote), one SQL SELECT per model, pqflow.toml with settings, column checks, unit tests and metrics, and data tests in SQL. pqflow plans: it builds the dependency graph, protects source files, locks a local output folder, opens only the sources the models read and skips unchanged models. It runs the rest stage by stage with DataFusion, or on a Ballista cluster for large models, and writes each output to a staging area before swapping it in. With run --test it also runs the tests of each model, and neither publishes a model that fails one nor builds what reads it. You get Parquet tables, the run state, optional snapshots, and optionally a Postgres table. pqflow dag, compile and catalog describe the project; test, query and metric read the outputs; inspect, compact and rollback maintain them. run --watch repeats the run when a file changes.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#59636e"/>
@@ -28,7 +28,7 @@
     </style>
   </defs>
 
-  <rect x="1" y="1" width="1008" height="698" rx="14" fill="#ffffff" stroke="#d0d7de"/>
+  <rect x="1" y="1" width="1008" height="742" rx="14" fill="#ffffff" stroke="#d0d7de"/>
   <text x="30" y="42" class="title">How pqflow works</text>
 
   <text x="30" y="76" class="step">1 · YOU WRITE</text>
@@ -48,13 +48,15 @@
   <text x="44" y="246" class="mono">models/*.sql</text>
   <text x="44" y="264" class="muted">one SELECT each</text>
 
-  <rect x="30" y="284" width="200" height="84" rx="10" class="in"/>
+  <rect x="30" y="284" width="200" height="128" rx="10" class="in"/>
   <text x="44" y="308" class="head">Settings and tests</text>
   <text x="44" y="330" class="mono">pqflow.toml</text>
-  <text x="44" y="350" class="mono">data_tests/*.sql</text>
+  <text x="44" y="348" class="muted">sources, settings, metrics,</text>
+  <text x="44" y="364" class="muted">column checks, unit tests</text>
+  <text x="44" y="388" class="mono">data_tests/*.sql</text>
 
   <!-- 2. plan -->
-  <rect x="285" y="88" width="200" height="280" rx="10" class="plan"/>
+  <rect x="285" y="88" width="200" height="324" rx="10" class="plan"/>
   <text x="299" y="112" class="head">Work out what to build</text>
   <text x="299" y="142" class="body">• read each model's SQL to</text>
   <text x="310" y="160" class="body">find what it depends on</text>
@@ -63,11 +65,13 @@
   <text x="299" y="234" class="body">• refuse to overwrite a</text>
   <text x="310" y="252" class="body">source</text>
   <text x="299" y="280" class="body">• lock a local output folder</text>
-  <text x="299" y="308" class="body">• skip models whose SQL</text>
-  <text x="310" y="326" class="body">and inputs are unchanged</text>
+  <text x="299" y="308" class="body">• open only the sources</text>
+  <text x="310" y="326" class="body">those models read</text>
+  <text x="299" y="354" class="body">• skip models whose SQL</text>
+  <text x="310" y="372" class="body">and inputs are unchanged</text>
 
   <!-- 3. run -->
-  <rect x="540" y="88" width="200" height="280" rx="10" class="run"/>
+  <rect x="540" y="88" width="200" height="324" rx="10" class="run"/>
   <text x="554" y="112" class="head">Build stage by stage</text>
   <text x="554" y="142" class="body">• DataFusion runs the SQL,</text>
   <text x="565" y="160" class="body">within memory_limit</text>
@@ -79,6 +83,9 @@
   <text x="554" y="298" class="body">• stage, then swap in, so</text>
   <text x="565" y="316" class="body">a failure keeps the old</text>
   <text x="565" y="334" class="body">output</text>
+  <text x="554" y="362" class="body">• with --test, hold back a</text>
+  <text x="565" y="380" class="body">model that fails its tests</text>
+  <text x="565" y="398" class="body">and what reads it</text>
 
   <!-- 4. outputs -->
   <rect x="795" y="88" width="185" height="196" rx="10" class="out"/>
@@ -92,66 +99,68 @@
   <text x="809" y="266" class="mono">.snapshots/</text>
   <text x="894" y="266" class="muted">optional</text>
 
-  <rect x="795" y="294" width="185" height="74" rx="10" class="out"/>
+  <rect x="795" y="294" width="185" height="118" rx="10" class="out"/>
   <text x="809" y="318" class="head">Postgres table</text>
   <text x="809" y="338" class="muted">optional: publish copies</text>
-  <text x="809" y="354" class="muted">a model there too</text>
+  <text x="809" y="354" class="muted">a model there too;</text>
+  <text x="809" y="374" class="muted">with --test, only once</text>
+  <text x="809" y="390" class="muted">its tests pass</text>
 
   <!-- main flow -->
   <path d="M232 228 H281" class="flow" marker-end="url(#arrow)"/>
   <path d="M487 228 H536" class="flow" marker-end="url(#arrow)"/>
   <path d="M742 186 H791" class="flow" marker-end="url(#arrow)"/>
-  <path d="M742 331 H791" class="flow" marker-end="url(#arrow)"/>
+  <path d="M742 353 H791" class="flow" marker-end="url(#arrow)"/>
 
   <!-- watch loop -->
-  <path d="M640 368 V404 H130 V372" class="loop" marker-end="url(#arrow-watch)"/>
-  <text x="150" y="426" class="watch">pqflow run --watch: when a file changes, rebuild what depends on it</text>
+  <path d="M640 412 V448 H130 V416" class="loop" marker-end="url(#arrow-watch)"/>
+  <text x="150" y="470" class="watch">pqflow run --watch: when a file changes, rebuild what depends on it</text>
 
   <!-- commands -->
-  <text x="30" y="470" class="step">DESCRIBE THE PROJECT</text>
-  <text x="355" y="470" class="step">USE THE TABLES</text>
-  <text x="680" y="470" class="step">LOOK AFTER THEM</text>
+  <text x="30" y="514" class="step">DESCRIBE THE PROJECT</text>
+  <text x="355" y="514" class="step">USE THE TABLES</text>
+  <text x="680" y="514" class="step">LOOK AFTER THEM</text>
 
-  <rect x="30" y="482" width="300" height="94" rx="10" class="pill"/>
-  <text x="44" y="506" class="cmd">pqflow dag</text>
-  <text x="172" y="506" class="muted">run order</text>
-  <text x="44" y="532" class="cmd">pqflow compile</text>
-  <text x="172" y="532" class="muted">query plans</text>
-  <text x="44" y="558" class="cmd">pqflow catalog</text>
-  <text x="172" y="558" class="muted">JSON, column lineage</text>
+  <rect x="30" y="526" width="300" height="94" rx="10" class="pill"/>
+  <text x="44" y="550" class="cmd">pqflow dag</text>
+  <text x="172" y="550" class="muted">run order</text>
+  <text x="44" y="576" class="cmd">pqflow compile</text>
+  <text x="172" y="576" class="muted">query plans</text>
+  <text x="44" y="602" class="cmd">pqflow catalog</text>
+  <text x="172" y="602" class="muted">JSON, column lineage</text>
 
-  <rect x="355" y="482" width="300" height="94" rx="10" class="pill"/>
-  <text x="369" y="506" class="cmd">pqflow test</text>
-  <text x="497" y="506" class="muted">data and unit tests</text>
-  <text x="369" y="532" class="cmd">pqflow query</text>
-  <text x="497" y="532" class="muted">any SQL</text>
-  <text x="369" y="558" class="cmd">pqflow metric</text>
-  <text x="497" y="558" class="muted">named aggregates</text>
+  <rect x="355" y="526" width="300" height="94" rx="10" class="pill"/>
+  <text x="369" y="550" class="cmd">pqflow test</text>
+  <text x="497" y="550" class="muted">data and unit tests</text>
+  <text x="369" y="576" class="cmd">pqflow query</text>
+  <text x="497" y="576" class="muted">any SQL</text>
+  <text x="369" y="602" class="cmd">pqflow metric</text>
+  <text x="497" y="602" class="muted">named aggregates</text>
 
-  <rect x="680" y="482" width="300" height="94" rx="10" class="pill"/>
-  <text x="694" y="506" class="cmd">pqflow inspect</text>
-  <text x="830" y="506" class="muted">file layout, advice</text>
-  <text x="694" y="532" class="cmd">pqflow compact</text>
-  <text x="830" y="532" class="muted">merge small files</text>
-  <text x="694" y="558" class="cmd">pqflow rollback</text>
-  <text x="830" y="558" class="muted">restore a snapshot</text>
+  <rect x="680" y="526" width="300" height="94" rx="10" class="pill"/>
+  <text x="694" y="550" class="cmd">pqflow inspect</text>
+  <text x="830" y="550" class="muted">file layout, advice</text>
+  <text x="694" y="576" class="cmd">pqflow compact</text>
+  <text x="830" y="576" class="muted">merge small files</text>
+  <text x="694" y="602" class="cmd">pqflow rollback</text>
+  <text x="830" y="602" class="muted">restore a snapshot</text>
 
   <!-- example -->
-  <text x="30" y="612" class="step">THE SAMPLE PROJECT</text>
+  <text x="30" y="656" class="step">THE SAMPLE PROJECT</text>
 
-  <rect x="30" y="624" width="110" height="28" rx="8" class="in"/>
-  <text x="44" y="642" class="mono">orders</text>
-  <rect x="30" y="660" width="110" height="28" rx="8" class="in"/>
-  <text x="44" y="678" class="mono">customers</text>
-  <rect x="220" y="624" width="130" height="28" rx="8" class="out"/>
-  <text x="234" y="642" class="mono">stg_orders</text>
-  <rect x="450" y="642" width="160" height="28" rx="8" class="out"/>
-  <text x="464" y="660" class="mono">customer_revenue</text>
-  <rect x="690" y="642" width="150" height="28" rx="8" class="out"/>
-  <text x="704" y="660" class="mono">top_customers</text>
+  <rect x="30" y="668" width="110" height="28" rx="8" class="in"/>
+  <text x="44" y="686" class="mono">orders</text>
+  <rect x="30" y="704" width="110" height="28" rx="8" class="in"/>
+  <text x="44" y="722" class="mono">customers</text>
+  <rect x="220" y="668" width="130" height="28" rx="8" class="out"/>
+  <text x="234" y="686" class="mono">stg_orders</text>
+  <rect x="450" y="686" width="160" height="28" rx="8" class="out"/>
+  <text x="464" y="704" class="mono">customer_revenue</text>
+  <rect x="690" y="686" width="150" height="28" rx="8" class="out"/>
+  <text x="704" y="704" class="mono">top_customers</text>
 
-  <path d="M142 638 H216" class="flow" marker-end="url(#arrow)"/>
-  <path d="M352 638 H400 V650 H446" class="flow" marker-end="url(#arrow)"/>
-  <path d="M142 674 H400 V662 H446" class="flow" marker-end="url(#arrow)"/>
-  <path d="M612 656 H686" class="flow" marker-end="url(#arrow)"/>
+  <path d="M142 682 H216" class="flow" marker-end="url(#arrow)"/>
+  <path d="M352 682 H400 V694 H446" class="flow" marker-end="url(#arrow)"/>
+  <path d="M142 718 H400 V706 H446" class="flow" marker-end="url(#arrow)"/>
+  <path d="M612 700 H686" class="flow" marker-end="url(#arrow)"/>
 </svg>

@@ -96,8 +96,7 @@ with a `206` response). A model that reads a web source is **never skipped**, be
 is no listing to compare. `freshness` uses the server's `Last-Modified` header; a server
 that sends none fails the check with `server gave no date`. `pqflow test --unit` never
 contacts a web source: its column types come from the TOML values, as for a source with no
-files. `pqflow catalog` and `pqflow query` read it over the network. Excel files aren't
-supported yet.
+files. `pqflow catalog` and `pqflow query` read it over the network.
 
 ### Excel workbooks
 A source can be one sheet of an Excel (`.xlsx`, `.xls`, `.xlsb`) or OpenDocument (`.ods`)

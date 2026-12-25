@@ -7,7 +7,7 @@ pqflow is a dbt-style transformation runner written in Rust on
 and pqflow works out the order, runs the models and writes the results as Parquet. It
 runs as a single binary: no database server, warehouse, JVM or Python needed.
 
-![How pqflow works: you write sources, SQL models and pqflow.toml; pqflow plans the run order, runs the models stage by stage and writes Parquet tables, which its other commands test, query and maintain](docs/workflow.svg)
+![How pqflow works: you write sources, SQL models and pqflow.toml; pqflow plans the run order, runs the models stage by stage, tests them if asked and writes Parquet tables, which its other commands test, query and maintain](docs/workflow.svg)
 
 ## Quick start
 You need a [Rust toolchain](https://rustup.rs). Then, from the repository root:
@@ -94,11 +94,11 @@ below are the reference.
 |-------|--------------|
 | [Commands](docs/commands.md) | every command and flag |
 | [Configuration](docs/configuration.md) | `pqflow.toml`, every model setting, environment variables |
-| [Sources and storage](docs/sources.md) | Parquet, CSV, JSON, Arrow, Excel, Google Sheets and database sources; S3, Google Cloud and Azure storage |
+| [Sources and storage](docs/sources.md) | Parquet, CSV, JSON, Arrow, Excel, `https://`, Google Sheets and database sources; S3, Google Cloud and Azure storage |
 | [Models](docs/models.md) | partitioned output, incremental models, `lookback`, tiered refresh, views, variables |
 | [Running models](docs/running.md) | selecting models, skipping unchanged ones, parallel runs, memory limits, Ballista clusters, watch mode, run results |
 | [Outputs](docs/outputs.md) | safe writes, snapshots and rollback, compaction, sorting, Parquet options, publishing to Postgres |
-| [Testing](docs/testing.md) | column checks, SQL tests, source freshness, unit tests |
+| [Testing](docs/testing.md) | column checks, SQL tests, source freshness, unit tests, testing during the run |
 | [Metrics, catalog and plans](docs/metrics-and-catalog.md) | named aggregates, the project as JSON with column lineage, query plans |
 | [Deploying](docs/deploying.md) | container image, Kubernetes, AWS, Azure and Google Cloud |
 | [Running in production](docs/production.md) | a guide by workflow, with [an example project](examples/production/) |
