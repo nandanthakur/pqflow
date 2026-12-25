@@ -76,7 +76,10 @@ impl Remote {
     async fn ids(&self, model: &str) -> String {
         let (cfg, dag) = load_project(self.project.path()).unwrap();
         let mut reader = Reader::new(self.project.path(), &cfg, &dag);
-        let ctx = reader.context(&BTreeSet::new()).await.unwrap();
+        let ctx = reader
+            .context(&BTreeSet::from([model.to_string()]))
+            .await
+            .unwrap();
         let sql = format!("SELECT id FROM {model} ORDER BY id");
         let rows = ctx.sql(&sql).await.unwrap().collect().await;
         pretty_format_batches(&rows.unwrap()).unwrap().to_string()

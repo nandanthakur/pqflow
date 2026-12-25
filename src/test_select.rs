@@ -2,7 +2,7 @@
 //! taken out before anything runs, so nothing they read is opened.
 
 use crate::config::Config;
-use crate::dag::{Dag, Model};
+use crate::dag::{models_read, Dag};
 use crate::data_tests::SqlTest;
 use crate::state::reads;
 use std::collections::BTreeSet;
@@ -50,20 +50,4 @@ pub fn is_empty(cfg: &Config, sql_tests: &[SqlTest], unit: bool) -> bool {
 fn reads_any(dag: &Dag, tables: &BTreeSet<String>, selected: &BTreeSet<String>) -> bool {
     let models = models_read(dag, tables);
     models.iter().any(|m| selected.contains(&m.name))
-}
-
-/// The models that reading `tables` reads, in run order: those named and, for a view,
-/// what is behind it.
-pub(crate) fn models_read<'a>(dag: &'a Dag, tables: &BTreeSet<String>) -> Vec<&'a Model> {
-    let mut seen = BTreeSet::new();
-    let mut todo: Vec<&str> = tables.iter().map(String::as_str).collect();
-    while let Some(table) = todo.pop() {
-        if let Some(model) = dag.get(table).filter(|_| seen.insert(table.to_string())) {
-            if !model.has_output() {
-                todo.extend(model.deps.iter().map(String::as_str));
-            }
-        }
-    }
-    let models = dag.models().iter();
-    models.filter(|m| seen.contains(&m.name)).collect()
 }
