@@ -21,6 +21,7 @@ pub mod gen;
 pub mod google_sheets;
 pub mod inspect;
 pub mod lineage;
+mod local_output;
 pub mod location;
 pub mod lock;
 pub mod metrics;

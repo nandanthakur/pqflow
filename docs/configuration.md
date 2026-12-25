@@ -56,7 +56,8 @@ model = "stg_orders"
 ```
 
 A source is a path string or a table with `path` and the optional keys `freshness`, `format`,
-`has_header` and `delimiter`; no other key is allowed. A table with `type = "google_sheet"` is
+`compression` (CSV and JSON), `has_header` (CSV and Excel), `delimiter` (CSV) and `sheet` (Excel);
+no other key is allowed ([formats](sources.md#sources-and-formats)). A table with `type = "google_sheet"` is
 a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url` and `sheet`; one with `type =
 "postgres"`, `"mysql"`, `"sqlite"`, `"duckdb"`, `"clickhouse"`, `"mssql"`, `"oracle"`, `"flight_sql"`, `"odbc"`, `"mongodb"` or `"cassandra"` is a [database table](sources.md#databases) and takes only `type`,
 `connection` and `table`, with `columns` for [MongoDB](sources.md#mongodb). `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
@@ -86,7 +87,7 @@ a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url` and `she
 | `publish` | `{ type = "postgres", connection, table }` ([publishing](outputs.md#publishing-to-postgres)); not in a model header | none |
 
 ## Environment variables
-`output_dir`, each source `path` (short or table form) and `connection`, the top-level
+`output_dir`, each source `path` (short or table form), `url` and `connection`, the top-level
 `memory_limit` and each `[models.<name>]` `memory_limit` and `publish` connection, and the `[cluster]` `scheduler` expand environment variables, so one `pqflow.toml` can serve
 every environment:
 
@@ -102,7 +103,7 @@ orders = "${PQFLOW_SOURCE_ROOT}/orders/"
   text up to the first `}`.
 - `$$` is a literal `$`; a `$` followed by anything else stays as written.
 - A value is inserted as text and never expanded again, and it can't change other keys.
-- An `output_dir` or source path that ends up empty fails loading.
+- An `output_dir`, source `path`, `url` or `connection`, or `scheduler` that ends up empty fails loading.
 - Nothing else expands: model SQL, `[vars]` (use `--vars`), tests, unit tests, metrics and
   `-- pqflow:` headers keep `$` and `${` as written.
 - Variables are read when the process starts, so `run --watch` does not pick up a changed one.

@@ -8,6 +8,7 @@
 
 use crate::config::Config;
 use crate::dag::{Dag, Model};
+use crate::local_output;
 use crate::location::Location;
 use crate::lock;
 use crate::output_paths::{model_output, output_root, staging_output};
@@ -197,6 +198,19 @@ fn entries(dir: &Location, name: &str) -> Vec<(String, Location)> {
         .collect()
 }
 
+/// Move `from` to `to` in a snapshot, whose directory is made just before: one left empty
+/// by a run that was killed would pass for a snapshot.
+pub(crate) async fn move_to_keep(
+    ctx: &SessionContext,
+    from: &Location,
+    to: &Location,
+) -> Result<()> {
+    if let Some(dir) = local_path(to)?.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    from.rename_to(ctx, to).await
+}
+
 /// Move each `(from, to)` pair back, `to` to `from`.
 async fn put_back(ctx: &SessionContext, moved: &[(Location, Location)]) -> Result<()> {
     for (from, to) in moved.iter().rev() {
@@ -217,25 +231,21 @@ pub(crate) async fn replace(
     staging: &Location,
     (run_id, keep): (&str, u32),
 ) -> Result<()> {
-    let out = if directory {
-        root.join(name)
-    } else {
-        root.join(&format!("{name}.parquet"))
-    };
     let old = entries(root, name);
     if keep == 0 || old.is_empty() {
-        return swap_layout(ctx, root, name, directory, staging, &out).await;
+        return swap_layout(ctx, root, name, directory, staging, None).await;
     }
     let dest = snapshot_dir(root, name, run_id);
     if dest.exists(ctx).await? {
         bail!("model '{name}': snapshot {dest} already exists");
     }
-    std::fs::create_dir_all(local_path(&dest)?)
-        .with_context(|| format!("creating {dest} for model '{name}'"))?;
     let mut moved = Vec::new();
-    for (entry, from) in old {
+    // A directory in place of a directory: `swap_layout` moves the old one, so that a
+    // run killed in between leaves an output.
+    let swapped = |entry: &str| directory && entry == name;
+    for (entry, from) in old.into_iter().filter(|(entry, _)| !swapped(entry)) {
         let to = dest.join(&entry);
-        if let Err(e) = from.rename_to(ctx, &to).await {
+        if let Err(e) = move_to_keep(ctx, &from, &to).await {
             let e = e.context(format!(
                 "moving the output of model '{name}' into a snapshot"
             ));
@@ -243,7 +253,8 @@ pub(crate) async fn replace(
         }
         moved.push((from, to));
     }
-    if let Err(e) = swap_layout(ctx, root, name, directory, staging, &out).await {
+    let kept = dest.join(name);
+    if let Err(e) = swap_layout(ctx, root, name, directory, staging, Some(&kept)).await {
         let e = e.context(format!("replacing the output of model '{name}'"));
         return Err(undo(ctx, &moved, &dest, e).await);
     }
@@ -308,7 +319,7 @@ pub async fn rollback(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Re
     let directory = entry == name;
     let ctx = session()?;
     let staging = staging_output(&root, name);
-    staging.remove(&ctx).await?;
+    local_output::recover(&ctx, &root, name).await?;
     stored
         .rename_to(&ctx, &staging)
         .await

@@ -45,10 +45,13 @@ pqflow catalog
 
 ```json
 {
+  "vars": [{ "name": "country", "default": "US" }],
   "sources": [
     {
       "name": "orders",
-      "location": "data/orders.parquet",
+      "format": "parquet",
+      "compression": "none",
+      "location": "./data/orders.parquet",
       "exists": true,
       "columns": [{ "name": "order_id", "type": "Int64", "nullable": true }],
       "tests": [{ "column": "order_id", "checks": [{ "kind": "unique" }] }],
@@ -59,6 +62,7 @@ pqflow catalog
     {
       "name": "top_customers",
       "sql": "SELECT ...",
+      "variables": [],
       "reads": { "models": ["stg_orders"], "sources": [] },
       "settings": {
         "materialized": "table",
@@ -66,9 +70,20 @@ pqflow catalog
         "updated_at": null,
         "lookback": null,
         "refresh": null,
-        "target_rows_per_file": null
+        "target_rows_per_file": null,
+        "compression": null,
+        "max_row_group_size": null,
+        "bloom_filter_columns": null,
+        "statistics": null,
+        "max_page_rows": null,
+        "writer_version": null,
+        "encodings": null,
+        "sort_by": null,
+        "unique_key": null,
+        "cluster": null,
+        "publish": null
       },
-      "output": "target/pqflow/top_customers.parquet",
+      "output": "./target/pqflow/top_customers.parquet",
       "built": true,
       "columns": [
         {
@@ -98,11 +113,15 @@ pqflow catalog
       "dimensions": ["country"],
       "sql": "SELECT SUM(revenue) AS \"revenue\" FROM \"customer_revenue\""
     }
-  ]
+  ],
+  "data_tests": []
 }
 ```
 
 - `sources` and `models` are sorted by name; the output is the same on every run.
+- `vars` lists the `[vars]` defaults, and `variables` the `$key`s a model or SQL test uses.
+- A database source has its `type` and `table` instead of `compression`, `location` and `exists`,
+  which would show its connection. An Excel source also has its `sheet`, if one is set.
 - `data_tests` lists each `data_tests/<name>.sql` sorted by name, with its `sql`, `severity`,
   `reads` and `variables`; `reason` says why a file can't run, else null.
 - `metrics` lists each `[metrics.<name>]` sorted by name. `sql` is the ungrouped SQL that
@@ -123,8 +142,10 @@ pqflow catalog
 - `settings.lookback` is a number of days. `settings.refresh` is `null`, or the tiers in
   order as `{ "within_days": 3, "every_days": null }` (`null` means every run). `settings.sort_by` is
   `null` or `{ "column": ..., "direction": "ASC" | "DESC" }` entries. `settings.unique_key` is `null` or the key columns. `settings.publish` is `null` or
-  `{ "type": "postgres", "table": ... }`, never the connection. `tests` lists the checks from `pqflow.toml`
-  (`not_null`, `unique`, `accepted_values` with its `values`); they are not run.
+  `{ "type": "postgres", "table": ... }`, never the connection. The Parquet write options include the
+  top-level defaults. `tests` lists the checks from `pqflow.toml`
+  (`not_null`, `unique`, `accepted_values` with its `values`, `relationships` with its `table` and
+  `column`), each with its `severity` if it is `warn`; they are not run.
 - A source that doesn't exist has `exists: false`, `columns: null` and no `reason`.
   Any other failure (a model that doesn't plan, a source that can't be read) leaves
   `columns` as `null` and puts the error on one line in `reason`; the command still

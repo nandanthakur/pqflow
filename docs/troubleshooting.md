@@ -49,9 +49,9 @@ file's column text, or cast the column where that file is made. A repeated CSV h
 **A CSV source's columns are `column_1`, `column_2`.** The first line was read as data. Either
 the file has no header line (set `has_header = false` to say so), or the header is missing.
 
-**`source 'x': has_header only applies to csv sources`** (or `delimiter ...`). These keys are
-CSV-only; remove them, or set `format = "csv"` if the file is CSV. A `delimiter` must be one
-ASCII character.
+**`source 'x': has_header only applies to csv and excel sources, but this one is parquet`** (or
+`delimiter ... csv sources`, `sheet ... excel sources`). Remove the key, or set `format` if the
+file's name doesn't say what it is. A `delimiter` must be one ASCII character.
 
 **`registering source 'x'`, caused by `Error during planning: source 'x' holds files of more than one compression, such as <folder>/a.csv (none) and <folder>/b.csv.gz (gzip); set compression = "none", "gzip", "bzip2", "xz" or "zstd" to read one kind`.** A folder
 mixes plain and compressed files (or two codecs). Set `compression` on the source to read one

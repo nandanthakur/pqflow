@@ -1,8 +1,8 @@
 use crate::common::TempProject;
 use datafusion::arrow::array::Int64Array;
 use datafusion::prelude::*;
-use pqflow::load_project;
 use pqflow::runner::{self, RunOptions};
+use pqflow::{compact, load_project, snapshot};
 use std::path::Path;
 
 const INCREMENTAL: &str = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n";
@@ -322,4 +322,199 @@ async fn stale_staging_is_removed_and_never_read_as_output() {
         assert!(!out.join(".m.staging").exists());
         assert_eq!(ids(&out.join(output)).await, [1, 2, 3]);
     }
+}
+
+/// Run with the partition folder `country` of `out/m` read-only.
+#[cfg(unix)]
+async fn run_with_locked(project: &TempProject, country: &str) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let folder = format!("country={country}");
+    let out = project.path().join("out");
+    mode(&out.join("m").join(&folder), 0o555);
+    let result = run(project, false).await;
+    // A replaced output may have moved the folder.
+    for place in ["m", ".m.old", ".m.staging"] {
+        let path = out.join(place).join(&folder);
+        if path.exists() {
+            mode(&path, 0o755);
+        }
+    }
+    result
+}
+
+/// The rows of `GOOD` and a newer one for each of its two countries. Both are equally
+/// new, so once one of them is in the output, no run asks for the other again.
+const MORE: [Row; 5] = [
+    GOOD[0],
+    GOOD[1],
+    GOOD[2],
+    (4, 4, "40", "SE"),
+    (5, 4, "50", "DK"),
+];
+
+/// A model partitioned by country whose append of two rows failed after moving in
+/// the files of at most one country, because `locked` was read-only.
+#[cfg(unix)]
+async fn half_appended(top: &str, locked: &str) -> TempProject {
+    let sql = format!("{INCREMENTAL}-- pqflow: partition_by=country\n{APPEND_MODEL}");
+    let project = project(&sql, &GOOD).await;
+    project.write(
+        "pqflow.toml",
+        &format!("output_dir = \"out\"\n{top}\n[sources]\nsrc = \"data/src.parquet\"\n"),
+    );
+    project.write("models/reader.sql", "SELECT id FROM m");
+    run(&project, false).await.unwrap();
+    write_src(&project, &MORE).await;
+    let err = failure(&run_with_locked(&project, locked).await.unwrap_err());
+    assert!(err.contains("country="), "{err}");
+    project
+}
+
+// Which country is moved first depends on the disk, so each is locked once.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_append_that_fails_halfway_is_finished_by_the_next_run() {
+    for locked in ["SE", "DK"] {
+        let project = half_appended("", locked).await;
+        let (cfg, dag) = load_project(project.path()).unwrap();
+        let options = RunOptions {
+            skip_up_to_date: true,
+            ..RunOptions::default()
+        };
+        runner::run_with(project.path(), &cfg, &dag, &options)
+            .await
+            .unwrap();
+
+        let out = project.path().join("out");
+        assert_eq!(ids(&out.join("m")).await, [1, 2, 3, 4, 5], "{locked}");
+        assert_eq!(ids(&out.join("reader.parquet")).await, [1, 2, 3, 4, 5]);
+        assert!(!out.join(".m.append").exists());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_half_finished_append_is_dropped_with_the_output_it_belongs_to() {
+    for locked in ["SE", "DK"] {
+        let project = half_appended("", locked).await;
+        let out = project.path().join("out");
+        std::fs::remove_dir_all(out.join("m")).unwrap();
+        run(&project, false).await.unwrap();
+        assert_eq!(ids(&out.join("m")).await, [1, 2, 3, 4, 5], "{locked}");
+
+        let project = half_appended("", locked).await;
+        let model = std::fs::read_to_string(project.path().join("models/m.sql")).unwrap();
+        let view = format!("-- pqflow: materialized=view\n{APPEND_MODEL}");
+        project.write("models/m.sql", &view);
+        run(&project, false).await.unwrap();
+        assert!(!project.path().join("out/.m.append").exists());
+        project.write("models/m.sql", &model);
+        run(&project, false).await.unwrap();
+        let m = project.path().join("out/m");
+        assert_eq!(ids(&m).await, [1, 2, 3, 4, 5], "{locked}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_rollback_finishes_a_half_finished_append_in_the_output_it_replaces() {
+    for locked in ["SE", "DK"] {
+        let project = half_appended("keep_snapshots = 2", locked).await;
+        run(&project, true).await.unwrap();
+        // That finished the append, so the snapshot has rows 1 to 5. The next one fails too.
+        let mut rows = MORE.to_vec();
+        rows.extend([(6, 6, "60", "SE"), (7, 6, "70", "DK")]);
+        write_src(&project, &rows).await;
+        run_with_locked(&project, locked).await.unwrap_err();
+
+        let (cfg, dag) = load_project(project.path()).unwrap();
+        snapshot::rollback(project.path(), &cfg, &dag, "m")
+            .await
+            .unwrap();
+        let out = project.path().join("out");
+        assert_eq!(ids(&out.join("m")).await, [1, 2, 3, 4, 5], "{locked}");
+        let replaced = std::fs::read_dir(out.join(".snapshots/m")).unwrap();
+        let replaced = replaced.map(|e| e.unwrap().path()).max().unwrap();
+        assert_eq!(ids(&replaced.join("m")).await, [1, 2, 3, 4, 5, 6, 7]);
+
+        run(&project, false).await.unwrap();
+        assert_eq!(ids(&out.join("m")).await, [1, 2, 3, 4, 5, 6, 7]);
+    }
+}
+
+/// A `unique_key` model whose source has only a newer row left, so rows 1 to 3 are
+/// nowhere but in its output.
+async fn merged(top: &str) -> TempProject {
+    let sql = format!(
+        "{INCREMENTAL}-- pqflow: unique_key=id\n-- pqflow: partition_by=country\n{APPEND_MODEL}"
+    );
+    let project = project(&sql, &GOOD).await;
+    project.write(
+        "pqflow.toml",
+        &format!("output_dir = \"out\"\n{top}\n[sources]\nsrc = \"data/src.parquet\"\n"),
+    );
+    run(&project, false).await.unwrap();
+    write_src(&project, &[(4, 4, "40", "SE")]).await;
+    project
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_old_output_that_cannot_be_deleted_is_replaced_without_losing_rows() {
+    for locked in ["SE", "DK"] {
+        let project = merged("").await;
+        let m = project.path().join("out/m");
+        run_with_locked(&project, locked).await.unwrap();
+        assert_eq!(ids(&m).await, [1, 2, 3, 4], "{locked}");
+
+        run(&project, false).await.unwrap();
+        assert_eq!(ids(&m).await, [1, 2, 3, 4], "{locked}");
+        assert!(!project.path().join("out/.m.old").exists());
+        assert!(!project.path().join("out/.m.staging").exists());
+    }
+}
+
+/// Leaves the output as a run does that is killed between moving the old folder
+/// away and the new one in.
+fn kill_between_the_moves(project: &TempProject) {
+    let out = project.path().join("out");
+    std::fs::rename(out.join("m"), out.join(".m.old")).unwrap();
+    std::fs::create_dir(out.join(".m.staging")).unwrap();
+    std::fs::write(out.join(".m.staging/new.parquet"), b"not parquet").unwrap();
+}
+
+#[tokio::test]
+async fn a_folder_swap_that_was_killed_is_undone_by_the_next_command() {
+    for top in ["", "keep_snapshots = 2"] {
+        let project = merged(top).await;
+        kill_between_the_moves(&project);
+        run(&project, false).await.unwrap();
+        let out = project.path().join("out");
+        assert_eq!(ids(&out.join("m")).await, [1, 2, 3, 4]);
+        assert!(!out.join(".m.old").exists());
+
+        kill_between_the_moves(&project);
+        let (cfg, dag) = load_project(project.path()).unwrap();
+        compact::compact(project.path(), &cfg, &dag, Some("m"))
+            .await
+            .unwrap();
+        assert_eq!(ids(&out.join("m")).await, [1, 2, 3, 4]);
+        assert!(!out.join(".m.old").exists());
+    }
+}
+
+#[tokio::test]
+async fn an_old_folder_left_after_a_swap_is_not_put_back() {
+    let project = merged("").await;
+    let out = project.path().join("out");
+    run(&project, false).await.unwrap();
+    std::fs::create_dir(out.join(".m.old")).unwrap();
+    std::fs::write(out.join(".m.old/old.parquet"), b"not parquet").unwrap();
+    run(&project, false).await.unwrap();
+    assert_eq!(ids(&out.join("m")).await, [1, 2, 3, 4]);
+    assert!(!out.join(".m.old").exists());
 }
