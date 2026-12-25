@@ -11,7 +11,7 @@ use object_store::path::Path as ObjectPath;
 use object_store::ObjectStoreExt;
 
 /// What is fetched from the end of a remote file first; most footers fit.
-const FIRST_READ_BYTES: u64 = 64 * 1024;
+pub(crate) const FIRST_READ_BYTES: u32 = 64 * 1024;
 
 /// The footer of one file of `size` bytes, and its page index if asked for.
 pub(crate) async fn read_footer(
@@ -31,7 +31,7 @@ pub(crate) async fn read_footer(
             let (store, _) = file.store(ctx)?;
             // As listed, so a partition value is already percent-encoded.
             let key = ObjectPath::parse(key)?;
-            let mut tail = FIRST_READ_BYTES.min(size);
+            let mut tail = u64::from(FIRST_READ_BYTES).min(size);
             loop {
                 let bytes = store.get_range(&key, size - tail..size).await?;
                 match reader.try_parse_sized(&bytes, size) {
