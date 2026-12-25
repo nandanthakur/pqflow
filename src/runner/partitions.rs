@@ -38,11 +38,10 @@ impl RefreshRun {
     /// belongs to the first tier that reaches it, and is frozen beyond the
     /// last. A date newer than `newest` is new, which is always due.
     fn is_due(&self, tiers: &[Tier], newest: Day, day: Day) -> bool {
-        let age = i64::from(newest) - i64::from(day);
-        if age < 0 {
+        if day > newest {
             return true;
         }
-        let Some(tier) = tiers.iter().find(|t| i64::from(t.within_days) >= age) else {
+        let Some(tier) = tier_of(tiers, newest, day) else {
             return self.include_frozen;
         };
         let Some(last) = self.last.get(&day_text(day)) else {
@@ -56,6 +55,12 @@ impl RefreshRun {
             }
         }
     }
+}
+
+/// The tier `day` is in; `None` when it is older than the last, so frozen.
+fn tier_of(tiers: &[Tier], newest: Day, day: Day) -> Option<&Tier> {
+    let age = i64::from(newest) - i64::from(day);
+    tiers.iter().find(|t| i64::from(t.within_days) >= age)
 }
 
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -103,6 +108,7 @@ pub(super) async fn rewrite_window(
         .await
         .with_context(|| format!("running model '{name}'"))?;
     check_no_null_days(&rows, model, "lookback").await?;
+    let older = existing.first().is_some_and(|oldest| *oldest < start);
     let produced = distinct_days(rows.clone().select(vec![ident(column)])?).await?;
 
     let window_days: BTreeSet<Day> = existing
@@ -124,6 +130,7 @@ pub(super) async fn rewrite_window(
         rows,
         rewrote,
         partitions: existing.len() as u64,
+        older,
     })
 }
 
@@ -152,6 +159,11 @@ pub(super) async fn refresh_partitions(
         }
         None => (BTreeSet::new(), Vec::new()),
     };
+    let frozen = existing.last().is_some_and(|newest| {
+        not_due
+            .iter()
+            .any(|d| tier_of(tiers, *newest, *d).is_none())
+    });
     // Days the output lacks are due unless they are older than the last tier.
     let reach = match (existing.last(), refresh.include_frozen) {
         (Some(newest), false) => {
@@ -200,6 +212,7 @@ pub(super) async fn refresh_partitions(
         partitions: existing.len() as u64,
         refreshed,
         had_output: true,
+        frozen,
     })
 }
 

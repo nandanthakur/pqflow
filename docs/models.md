@@ -71,6 +71,18 @@ By default this is append-only, like dbt's basic incremental mode:
   fails before writing anything, naming the column, if they don't. To let a model grow
   new columns instead, see `on_schema_change` below.
 
+When the SQL has changed since the model's last run and older rows stay, the run says so once and
+goes on:
+
+```
+warning: the SQL of model 'fct' has changed, but its existing rows were written by the old SQL; run `pqflow run --select fct --full-refresh` to rebuild them
+```
+
+It is also in the [results file](running.md#results-file). `lookback` models warn when they have
+partitions older than the window, and `refresh` models when they have frozen partitions; for those
+the command to run has `--include-frozen`. Changed comments, spacing and settings don't
+warn, and neither does a change to a view or table the model reads.
+
 A model can't be both a view and incremental.
 
 ### Adding columns: `on_schema_change`

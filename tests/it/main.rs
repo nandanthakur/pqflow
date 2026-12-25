@@ -14,6 +14,7 @@ mod analyze;
 mod azure;
 mod cassandra_sources;
 mod catalog;
+mod changed_sql;
 mod checks;
 mod cluster;
 mod cluster_rules;

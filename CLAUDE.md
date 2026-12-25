@@ -54,7 +54,7 @@ Outside `src/`:
 ## Commands
 - Build: `cargo build` (the first build takes about 4 minutes because DataFusion is large; later builds are fast)
 - Sample data: `cargo run -- gen-data`
-- Run pipeline: `cargo run -- run` (skips models whose state is unchanged; `--full` rebuilds all and resets the state; `--full-refresh` rebuilds incremental models, `--explain` prints physical plans, `--analyze` prints each built model's executed plan with metrics, `-j N` limits parallel models, `--watch` reruns on change, `--results FILE` writes a JSON account of every model); part of it with `--select model`, `model+`, `+model` or `+model+`
+- Run pipeline: `cargo run -- run` (skips models whose state is unchanged; `--full` runs all and resets the state, but incremental models still append; `--full-refresh` rebuilds incremental models, `--explain` prints physical plans, `--analyze` prints each built model's executed plan with metrics, `-j N` limits parallel models, `--watch` reruns on change, `--results FILE` writes a JSON account of every model); part of it with `--select model`, `model+`, `+model` or `+model+`
 - Query: `cargo run -- query "SELECT * FROM top_customers LIMIT 10"`
 - Compact outputs: `cargo run -- compact [model]`
 - Inspect an output: `cargo run -- inspect <model> [--json]`
