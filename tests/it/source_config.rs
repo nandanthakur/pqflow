@@ -272,7 +272,7 @@ async fn the_run_state_saves_the_same_text_for_each_kind_of_file() {
         .unwrap();
     for (name, source) in sources.iter_mut() {
         let files = source.as_table_mut().unwrap().remove("files").unwrap();
-        assert_eq!(files.as_table().unwrap().len(), 1, "{name}");
+        assert_eq!(files.as_str().unwrap().len(), 16, "{name}");
     }
     let expected: toml::Table = r#"[book]
 path = "data/book.xlsx"

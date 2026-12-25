@@ -408,7 +408,10 @@ their rows and add the new ones.
    timestamps in seconds: it makes old incremental files readable by other tools, and an
    incremental model with a timestamp in seconds can't append until it's done
    ([column types](outputs.md#column-types-other-tools-can-read)).
-4. Let CI run the unit tests, then run the new image against staging and its data tests
+4. Know that going back can need a step: once a pqflow that keeps hashes of file lists has
+   saved the run state (`version = 2`), an older one stops with
+   `.pqflow-state.toml cannot be used` until you run `pqflow run --full` once with it.
+5. Let CI run the unit tests, then run the new image against staging and its data tests
    before prod.
 
 ## Checklist

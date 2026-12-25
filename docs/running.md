@@ -48,12 +48,14 @@ partition. A `unique_key` model rewrites its whole output, so its readers are al
 after it runs. The file also keeps, for each `refresh` model, when
 each of its partitions was last refreshed (a `refreshed` table of date to unix seconds), and a
 hash of the SQL each model was last built with, for the
-[warning about changed SQL](models.md#incremental-models).
+[warning about changed SQL](models.md#incremental-models). Of the files a model read it keeps
+one hash per source or model, not a list, so a source of thousands of files doesn't make it large.
 A model that fails loses its entry, so it runs again next time. `--select` only considers
 the selected models and leaves the other entries in the file as they are.
 
 Upgrading to a pqflow that adds a setting to the fingerprint (as `refresh` did) rebuilds
-each model once, because its stored fingerprint no longer matches.
+each model once, because its stored fingerprint no longer matches. A state file with lists of
+files (version 1) is still read, and rebuilds nothing; the next save writes version 2.
 
 `pqflow run --full` ignores the state: every selected model runs and the file is
 replaced with this run's entries. Tables are rebuilt, but an incremental model still adds to the
