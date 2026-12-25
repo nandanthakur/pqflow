@@ -1,0 +1,41 @@
+name: codeql-rust
+
+# CodeQL's security scan of the Rust code, with GitHub's standard queries. It takes about 20 minutes,
+# so it is apart from codeql-actions, which takes one.
+# The repository's own CodeQL setup is off: it scans on every change, the documents included, and
+# GitHub refuses the results of a workflow while it is on.
+
+on:
+  pull_request:
+    paths: &paths
+      - "**.rs"
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/codeql-rust.yml
+  push:
+    branches: [main]
+    paths: *paths
+  # New queries find problems in code that hasn't changed.
+  schedule:
+    - cron: "0 5 * * 1"
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: rust
+          build-mode: none
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:rust

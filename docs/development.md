@@ -69,7 +69,8 @@ features with `cassandra`, `flight_sql` and `odbc`, then Oracle and DuckDB), `st
 needs has to match them. `docs-checks` always runs: it is `scripts/docs-test.sh`, which checks the
 links between the documents in a second, and all that a change to them starts. On `main`,
 `database-tests` and `storage-tests` run only when the dependencies change, and weekly, and a newer
-merge cancels the tests of the one before.
+merge cancels the tests of the one before. `codeql-rust` and `codeql-actions` scan the
+Rust code and the workflows for security problems when those change, and weekly.
 
 [`examples/production/`](../examples/production/) is run by `tests/it/examples.rs`, so a change that
 breaks it fails `cargo test`.
