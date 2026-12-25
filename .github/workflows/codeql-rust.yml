@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  analyze:
+  codeql-rust:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
