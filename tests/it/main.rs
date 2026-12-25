@@ -94,3 +94,8 @@ mod unit_tests;
 mod vars;
 mod views;
 mod watch;
+
+#[test]
+fn fails_to_try_the_rule_for_main() {
+    panic!("a throwaway test: issue 185");
+}
