@@ -1,10 +1,12 @@
 //! Writing a model's output: rows are staged first, then added to the output or put in
 //! place of all of it or of single partitions.
 //!
-//! Local files are moved into place, and the files of a directory in remote storage are
-//! uploaded and listed in the run state (`remote_output`). Callers don't see which.
+//! Local files are moved into place (`local_output`), and the files of a directory in
+//! remote storage are uploaded and listed in the run state (`remote_output`). Callers
+//! don't see which.
 
 use crate::dag::Model;
+use crate::local_output;
 use crate::location::Location;
 use crate::output_paths::staging_output;
 use crate::outputs::Output;
@@ -31,7 +33,7 @@ pub(crate) struct OutputWrite<'a> {
 }
 
 impl<'a> OutputWrite<'a> {
-    /// Clear what an interrupted run left behind. `commits` may be `None` for
+    /// Clear or finish what an interrupted run left behind. `commits` may be `None` for
     /// a local `root`; `stop` is a test's crash (`RunOptions::stop`).
     pub(crate) async fn begin(
         ctx: &'a SessionContext,
@@ -43,7 +45,7 @@ impl<'a> OutputWrite<'a> {
         stop: Option<Stop>,
     ) -> Result<Self> {
         let staging = staging_output(root, &model.name);
-        staging.remove(ctx).await?;
+        local_output::recover(ctx, root, &model.name).await?;
         let remote = match commits {
             Some(commits) if out.scheme().is_some() && model.writes_directory() => {
                 let staging = staging.clone();
@@ -119,9 +121,8 @@ impl<'a> OutputWrite<'a> {
         match &self.remote {
             Some(write) => write.commit(&self.stage_in, |_| false).await,
             None => {
-                self.stage_in
-                    .move_into(self.ctx, &self.output.location)
-                    .await
+                let name = &self.output.model.name;
+                local_output::append(self.ctx, self.root, name, &self.stage_in).await
             }
         }
     }

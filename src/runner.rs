@@ -22,7 +22,7 @@ use crate::cluster;
 use crate::config::Config;
 use crate::dag::{Dag, Model};
 use crate::lock;
-use crate::output_paths::{output_root, staging_output};
+use crate::output_paths::{output_root, pending_append, replaced_output, staging_output};
 use crate::outputs::Output;
 use crate::publish;
 use crate::remote_output::Stop;
@@ -100,7 +100,7 @@ pub async fn run(
 }
 
 /// Refuse to run when `output_dir`, or anything a run writes or removes for
-/// any model (both output layouts, the staging path and the snapshots), overlaps a source.
+/// any model (both output layouts, the staging paths and the snapshots), overlaps a source.
 /// Compares paths only; nothing is read, created or deleted. Every model path
 /// lies under `output_dir`, so the models are checked first to name the more
 /// specific one; `output_dir` is reported when only it overlaps.
@@ -113,6 +113,8 @@ fn check_outputs_apart_from_sources(project: &Path, cfg: &Config, dag: &Dag) -> 
             ("output", root.join(&format!("{name}.parquet"))),
             ("output", root.join(name)),
             ("staging", staging_output(&root, name)),
+            ("staging", pending_append(&root, name)),
+            ("staging", replaced_output(&root, name)),
         ];
         for (kind, path) in paths {
             targets.push((format!("model '{name}' {kind}"), path));

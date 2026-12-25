@@ -5,6 +5,7 @@
 
 use crate::config::Config;
 use crate::dag::Model;
+use crate::local_output;
 use crate::location::Location;
 use crate::output_paths::{model_output, output_url};
 use crate::output_types::{read_output, register_output};
@@ -223,28 +224,33 @@ impl<'a> Output<'a> {
 }
 
 /// A finished rebuild replaces the previous output, so stale partitions are
-/// never read. The staged output is moved to `out`, the path of its layout: a
+/// never read. The staged output is moved to the path of its layout: a
 /// directory when `directory`, a `.parquet` file otherwise. Then the other
-/// layout is removed, so a layout switch leaves no second copy. Touches only
-/// those two paths.
+/// layout is removed, so a layout switch leaves no second copy. A directory that a
+/// directory replaces is moved to `keep`, if given.
 pub(crate) async fn swap_layout(
     ctx: &SessionContext,
     root: &Location,
     name: &str,
     directory: bool,
     staging: &Location,
-    out: &Location,
+    keep: Option<&Location>,
 ) -> Result<()> {
-    // `rename_to` clears `out` first, so without this nothing would be left.
+    let (dir, file) = (root.join(name), root.join(&format!("{name}.parquet")));
+    // Without this there would be no output left.
     if !staging.exists(ctx).await? {
         bail!("nothing was written to {staging}");
     }
-    staging.rename_to(ctx, out).await?;
-    if directory {
-        root.join(&format!("{name}.parquet")).remove(ctx).await
-    } else {
-        root.join(name).remove(ctx).await
+    if !directory {
+        staging.rename_to(ctx, &file).await?;
+        return dir.remove(ctx).await;
     }
+    if dir.exists(ctx).await? {
+        local_output::replace(ctx, root, name, staging, keep).await?;
+    } else {
+        staging.rename_to(ctx, &dir).await?;
+    }
+    file.remove(ctx).await
 }
 
 /// Plan a view's SQL and register it by name; it is read, not stored, so every

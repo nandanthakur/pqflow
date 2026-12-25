@@ -28,6 +28,16 @@ pub(crate) fn staging_output(root: &Location, name: &str) -> Location {
     root.join(&format!(".{name}.staging"))
 }
 
+/// The files of an append to a local output that are not all moved in (`local_output`).
+pub(crate) fn pending_append(root: &Location, name: &str) -> Location {
+    root.join(&format!(".{name}.append"))
+}
+
+/// A local output that is being replaced (`local_output`).
+pub(crate) fn replaced_output(root: &Location, name: &str) -> Location {
+    root.join(&format!(".{name}.old"))
+}
+
 /// The URL DataFusion reads or writes a model's output at. Directory outputs
 /// end in `/`: on object stores DataFusion cannot check whether a path is a
 /// directory, so without it the path is taken for a single file.

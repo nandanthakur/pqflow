@@ -16,8 +16,19 @@ How outputs are written, kept, tuned and copied elsewhere.
 ## Output safety
 A model is written to `<output_dir>/.<name>.staging` first and moved into place only
 after the write succeeds, so a model that fails (a bad cast, say) keeps its previous
-output, and a failed append adds no files. Leftover staging from an interrupted run is
-removed the next time that model runs.
+output. Leftover staging from an interrupted run is removed the next time that model runs.
+
+Moving a directory output into place takes more than one step on a local disk. A run that
+fails or is killed between them loses no rows:
+
+- **An append** first renames its complete files to `.<name>.append`, then moves them in one by
+  one. If that stops halfway, the output has some of the new rows until the model's next run
+  moves in the rest. An append that fails before that adds no files.
+- **A replacement** keeps the old directory as `.<name>.old` until the new one is in place. If the
+  run is killed in between, there is no output until the model's next run puts the old one back.
+
+`pqflow compact` and `pqflow rollback` finish or undo these too, before they change the model.
+Don't delete the two paths yourself: they can hold rows that are nowhere else.
 
 A SELECT that returns no rows leaves an empty table with the model's columns, so models,
 tests and queries that read it still work. For a directory output that is one Parquet file

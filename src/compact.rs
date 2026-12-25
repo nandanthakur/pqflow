@@ -6,6 +6,7 @@
 
 use crate::config::Config;
 use crate::dag::{Dag, Model};
+use crate::local_output;
 use crate::location::Location;
 use crate::lock;
 use crate::output_paths::{model_output, output_root};
@@ -110,6 +111,10 @@ async fn compact_model(
     }
     if !model.writes_directory() {
         return Ok(skipped("single-file table"));
+    }
+    // First, or an output that a killed run moved away would pass for one never built.
+    if root.local_path().is_some() {
+        local_output::recover(ctx, root, &name).await?;
     }
     if !out.exists(ctx).await? {
         if named {

@@ -6,7 +6,7 @@ use crate::cluster::{query_failure, Job};
 use crate::config::MemoryLimit;
 use crate::dag::Model;
 use crate::location::Location;
-use crate::output_paths::staging_output;
+use crate::output_paths::{pending_append, replaced_output, staging_output};
 use crate::outputs::{register_view, Output};
 use crate::remote_output::Commits;
 use crate::report::ModelStats;
@@ -33,6 +33,10 @@ pub(super) async fn build_view(
     register_view(ctx, model).await?;
     let name = &model.name;
     staging_output(root, name).remove(ctx).await?;
+    if root.local_path().is_some() {
+        pending_append(root, name).remove(ctx).await?;
+        replaced_output(root, name).remove(ctx).await?;
+    }
     root.join(name).remove(ctx).await?;
     let file = root.join(&format!("{name}.parquet"));
     file.remove(ctx).await?;
