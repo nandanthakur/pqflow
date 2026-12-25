@@ -113,6 +113,27 @@ async fn new_model_picks_it() {
     assert_eq!(changes_since(&project, &before), models(&["countries"]));
 }
 
+/// The project doesn't load while a subfolder of models/ holds SQL, so what was
+/// edited in the meantime has to run once it is gone.
+#[tokio::test]
+async fn removing_a_model_from_a_subfolder_reruns_everything() {
+    let project = project().await;
+    let (before, _) = step(project.path(), &Snapshot::new(), 0).await;
+    let folder = project.path().join("models/staging");
+    std::fs::create_dir(&folder).unwrap();
+    project.write("models/staging/stray.sql", "SELECT 1 AS x");
+    let (broken, result) = step(project.path(), &before, 0).await;
+    let err = result.expect("the new file is noticed").unwrap_err();
+    assert!(
+        err.to_string().contains("models/staging/stray.sql"),
+        "{err}"
+    );
+
+    std::fs::remove_file(folder.join("stray.sql")).unwrap();
+    let (_, result) = step(project.path(), &broken, 0).await;
+    assert_eq!(ran(result).len(), 3);
+}
+
 #[tokio::test]
 async fn deleted_model_reruns_everything() {
     let project = project().await;

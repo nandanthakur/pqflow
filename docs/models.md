@@ -2,6 +2,9 @@
 
 How a model is built: whole, partitioned, incrementally or as a view.
 
+Every model is a `.sql` file directly in `models/`. pqflow doesn't read subfolders, and one that
+holds a `.sql` file is an error naming the file.
+
 - [Partitioned output](#partitioned-output)
 - [Incremental models](#incremental-models)
   - [Adding columns: `on_schema_change`](#adding-columns-on_schema_change)

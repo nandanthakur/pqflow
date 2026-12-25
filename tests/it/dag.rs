@@ -133,6 +133,38 @@ fn loads_only_sql_files_from_models_dir() {
     assert_eq!(order(&dag), ["a", "b"]);
 }
 
+/// A project with model `a` and the file `path`, whose folder is made first.
+fn with_file(path: &str) -> TempProject {
+    let project = TempProject::new();
+    project.write("models/a.sql", "SELECT 1 AS x");
+    let folder = project.path().join(path);
+    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    project.write(path, "SELECT 2 AS x");
+    project
+}
+
+#[test]
+fn a_model_in_a_subfolder_is_an_error_at_any_depth() {
+    for path in [
+        "models/staging/stg_orders.sql",
+        "models/staging/web/stg_orders.sql",
+    ] {
+        let project = with_file(path);
+        let err = Dag::load(project.path(), &sources(&[])).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("{path} is not read: move it into models/ (pqflow doesn't read subfolders)")
+        );
+    }
+}
+
+#[test]
+fn a_subfolder_of_models_without_sql_files_is_allowed() {
+    let project = with_file("models/docs/notes.md");
+    let dag = Dag::load(project.path(), &sources(&[])).unwrap();
+    assert_eq!(order(&dag), ["a"]);
+}
+
 mod selection {
     use super::*;
     use pqflow::dag::Selector;

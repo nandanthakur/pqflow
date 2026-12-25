@@ -43,7 +43,7 @@ Outputs:
 Reading and testing:
 - `query.rs` (and `Reader`, the context other commands read in), `metrics.rs`, `compile.rs` (plans; Substrait with feature `substrait`), `catalog.rs`, `lineage.rs` — what those commands print
 - `checks.rs` (column checks, freshness), `data_tests.rs` (SQL tests), `unit_tests.rs`
-- `sql.rs` — quoting and placeholders; `files.rs` — times and sizes of local files; `gen.rs` — sample data
+- `sql.rs` — quoting and placeholders; `files.rs` — times and sizes of local files, and the `.sql` files of a folder; `gen.rs` — sample data
 
 Outside `src/`:
 - `README.md` — quick start and an index of `docs/`. A feature is documented in its topic page there, not in the README; `tests/it/doc_links.rs` checks the links (`scripts/docs-test.sh`, in a second)
