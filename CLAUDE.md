@@ -70,6 +70,7 @@ Outside `src/`:
 - Cluster tests: `scripts/cluster-test.sh` (MinIO running, `ballista-scheduler` and `ballista-executor` 56.0.0 installed)
 - Database servers: `docker compose up -d --wait clickhouse && scripts/db-test.sh clickhouse` (or `postgres`, `mysql`, `mssql`, `mongodb`, `cassandra`, `oracle`; no name means all but `oracle`, which needs Oracle Instant Client); SQLite: `cargo test --features sqlite`; DuckDB: `cargo test --features duckdb` (its first build compiles DuckDB); Flight SQL: `cargo test --features flight_sql flight_sources::` (a server in the test); ODBC: `scripts/odbc-test.sh` (needs unixODBC and its SQLite driver)
 - Google Sheets reader: `cargo test --features google-sheets` (a local fake API; `-- --ignored` reads a real sheet from `PQFLOW_TEST_SHEET_URL`)
+- Timings: `scripts/bench.sh` prints a table, to compare before and after a change to how outputs are read or written
 - Before you call a task done: `cargo fmt && cargo clippy -- -D warnings && cargo test`
 
 ## Conventions

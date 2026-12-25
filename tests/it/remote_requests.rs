@@ -3,7 +3,7 @@
 //! store that counts.
 
 use crate::common::fake_store::FakeStore;
-use crate::common::{self, TempProject};
+use crate::common::TempProject;
 use datafusion::prelude::*;
 use object_store::path::Path as ObjectPath;
 use object_store::ObjectStoreExt;
@@ -19,6 +19,23 @@ struct Remote {
     project: TempProject,
     store: Arc<FakeStore>,
     bucket: String,
+}
+
+/// Ten events a day for `days` days, whose ids are 1, 2, 3, ... Of a file with one row the
+/// footer would answer `SUM(id)`, and no run would read the rows.
+async fn write_events(project: &TempProject, days: u32) {
+    let path = project.path().join("data/events.parquet");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let sql = format!(
+        "COPY (SELECT value AS id, \
+         CAST(DATE '2026-01-01' + CAST((value - 1) / 10 AS INT) AS TIMESTAMP) AS ts \
+         FROM range(1, {})) TO '{}' STORED AS PARQUET",
+        days * 10 + 1,
+        path.display()
+    );
+    let ctx = SessionContext::new();
+    ctx.sql(&sql).await.unwrap().collect().await.unwrap();
 }
 
 impl Remote {
@@ -41,8 +58,7 @@ impl Remote {
              SELECT id, ts, CAST(ts AS DATE) AS day FROM events",
         );
         project.write("models/mart.sql", "SELECT SUM(id) AS s FROM fct");
-        let rows: Vec<common::Row> = (1..=days).map(|d| (i64::from(d), d, "SE")).collect();
-        common::write_events(&project, &rows).await;
+        write_events(&project, days).await;
         Self {
             project,
             store,
@@ -123,7 +139,7 @@ async fn a_built_model_reads_a_skipped_one() {
         .project
         .write("models/mart.sql", "SELECT SUM(id) * 10 AS s FROM fct");
     assert_eq!(remote.run(None).await, ["mart"]);
-    assert_eq!(remote.number("mart").await, 60);
+    assert_eq!(remote.number("mart").await, 4650);
 }
 
 #[tokio::test]
@@ -137,11 +153,11 @@ async fn a_built_model_reads_a_skipped_one_through_views() {
     remote.run(None).await;
     project.write("models/via.sql", "SELECT SUM(id) * 10 AS s FROM v2");
     assert_eq!(remote.run(None).await, ["via"]);
-    assert_eq!(remote.number("via").await, 60);
+    assert_eq!(remote.number("via").await, 4650);
 
     project.write("models/via.sql", "SELECT SUM(id) * 100 AS s FROM v2");
     assert_eq!(remote.run(Some("via")).await, ["via"]);
-    assert_eq!(remote.number("via").await, 600);
+    assert_eq!(remote.number("via").await, 46500);
 }
 
 #[tokio::test]
@@ -152,7 +168,7 @@ async fn a_selected_model_reads_one_that_is_not_selected() {
         .project
         .write("models/mart.sql", "SELECT SUM(id) * 10 AS s FROM fct");
     assert_eq!(remote.run(Some("mart")).await, ["mart"]);
-    assert_eq!(remote.number("mart").await, 60);
+    assert_eq!(remote.number("mart").await, 4650);
 }
 
 #[tokio::test]
@@ -179,4 +195,26 @@ async fn a_folder_is_listed_without_one_whose_name_starts_the_same() {
             "s3://requests-names/foo/deep/er/b"
         ]
     );
+}
+
+/// All the requests of a run after a day was added, then of one with nothing to do.
+async fn requests_for_a_new_day(days: u32) -> (u32, u32) {
+    let remote = Remote::new(days).await;
+    remote.run(None).await;
+    write_events(&remote.project, days + 1).await;
+    remote.store.take_requests();
+    assert_eq!(remote.run(None).await, ["fct", "mart"]);
+    let new_day = remote.store.take_requests();
+    assert!(remote.run(None).await.is_empty());
+    (new_day, remote.store.take_requests())
+}
+
+/// The two reads are of the file's footer, when the output is opened, and of the rows `mart`
+/// sums.
+#[tokio::test]
+async fn a_new_day_costs_at_most_two_reads_of_each_partition() {
+    let (few, nothing_with_few) = requests_for_a_new_day(30).await;
+    let (many, nothing_with_many) = requests_for_a_new_day(300).await;
+    assert!(many - few <= 2 * 270, "{few} requests, then {many}");
+    assert_eq!(nothing_with_few, nothing_with_many);
 }

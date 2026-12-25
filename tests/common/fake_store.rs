@@ -1,7 +1,9 @@
 //! A store in front of another (in memory unless given one) that counts the requests
-//! it gets, and can refuse a large copy as S3 does and fail in the middle of an upload.
+//! it gets, and can take its time to answer, refuse a large copy as S3 does and fail in
+//! the middle of an upload.
 
 use futures::stream::BoxStream;
+use futures::StreamExt;
 use object_store::memory::InMemory;
 use object_store::path::Path as ObjectPath;
 use object_store::{
@@ -14,6 +16,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
@@ -26,10 +29,27 @@ pub struct FakeStore {
     inner: Arc<dyn ObjectStore>,
     lists: AtomicU32,
     gets: AtomicU32,
+    /// Requests of every kind, the ones of uploads in parts too.
+    requests: Arc<Requests>,
     /// The bytes of the largest object it copies.
     largest_copy: AtomicU64,
     copies: AtomicU32,
     uploads: Arc<Uploads>,
+}
+
+#[derive(Debug)]
+struct Requests {
+    count: AtomicU32,
+    delay: Duration,
+}
+
+impl Requests {
+    async fn answer(&self) {
+        self.count.fetch_add(1, Ordering::Relaxed);
+        if !self.delay.is_zero() {
+            tokio::time::sleep(self.delay).await;
+        }
+    }
 }
 
 /// The uploads in parts.
@@ -50,7 +70,18 @@ impl Default for FakeStore {
 
 impl FakeStore {
     pub fn over(inner: Arc<dyn ObjectStore>) -> Self {
+        Self::new(inner, Duration::ZERO)
+    }
+
+    /// In memory, and every request takes `delay`.
+    pub fn slow(delay: Duration) -> Self {
+        Self::new(Arc::new(InMemory::new()), delay)
+    }
+
+    fn new(inner: Arc<dyn ObjectStore>, delay: Duration) -> Self {
+        let count = AtomicU32::new(0);
         Self {
+            requests: Arc::new(Requests { count, delay }),
             inner,
             lists: AtomicU32::new(0),
             gets: AtomicU32::new(0),
@@ -69,6 +100,11 @@ impl FakeStore {
     pub fn take(&self) -> (u32, u32) {
         let take = |count: &AtomicU32| count.swap(0, Ordering::Relaxed);
         (take(&self.lists), take(&self.gets))
+    }
+
+    /// All the requests since the last call.
+    pub fn take_requests(&self) -> u32 {
+        self.requests.count.swap(0, Ordering::Relaxed)
     }
 
     /// From now on, refuse to copy an object of more than `bytes`.
@@ -123,7 +159,10 @@ impl ObjectStore for FakeStore {
         'b: 'r,
         Self: 'r,
     {
-        self.inner.put_opts(to, payload, options)
+        Box::pin(async move {
+            self.requests.answer().await;
+            self.inner.put_opts(to, payload, options).await
+        })
     }
 
     fn put_multipart_opts<'a, 'b, 'r>(
@@ -137,10 +176,16 @@ impl ObjectStore for FakeStore {
         Self: 'r,
     {
         Box::pin(async move {
+            self.requests.answer().await;
             let inner = self.inner.put_multipart_opts(to, options).await?;
             self.uploads.unfinished.fetch_add(1, Ordering::Relaxed);
             let all = self.uploads.clone();
-            Ok(Box::new(FakeUpload { inner, all }) as Box<dyn MultipartUpload>)
+            let requests = self.requests.clone();
+            Ok(Box::new(FakeUpload {
+                inner,
+                all,
+                requests,
+            }) as Box<dyn MultipartUpload>)
         })
     }
 
@@ -157,19 +202,37 @@ impl ObjectStore for FakeStore {
         if !options.head {
             self.gets.fetch_add(1, Ordering::Relaxed);
         }
-        self.inner.get_opts(from, options)
+        Box::pin(async move {
+            self.requests.answer().await;
+            self.inner.get_opts(from, options).await
+        })
     }
 
     fn delete_stream(
         &self,
         paths: BoxStream<'static, Result<ObjectPath>>,
     ) -> BoxStream<'static, Result<ObjectPath>> {
-        self.inner.delete_stream(paths)
+        // One request for each object, as pqflow deletes them one at a time.
+        let requests = self.requests.clone();
+        let paths = paths.then(move |path| {
+            let requests = requests.clone();
+            async move {
+                requests.answer().await;
+                path
+            }
+        });
+        self.inner.delete_stream(paths.boxed())
     }
 
     fn list(&self, prefix: Option<&ObjectPath>) -> BoxStream<'static, Result<ObjectMeta>> {
         self.lists.fetch_add(1, Ordering::Relaxed);
-        self.inner.list(prefix)
+        let requests = self.requests.clone();
+        let objects = self.inner.list(prefix);
+        let answer = async move {
+            requests.answer().await;
+            objects
+        };
+        futures::stream::once(answer).flatten().boxed()
     }
 
     fn list_with_delimiter<'a, 'b, 'r>(
@@ -182,7 +245,10 @@ impl ObjectStore for FakeStore {
         Self: 'r,
     {
         self.lists.fetch_add(1, Ordering::Relaxed);
-        self.inner.list_with_delimiter(prefix)
+        Box::pin(async move {
+            self.requests.answer().await;
+            self.inner.list_with_delimiter(prefix).await
+        })
     }
 
     fn copy_opts<'a, 'b, 'c, 'r>(
@@ -198,6 +264,7 @@ impl ObjectStore for FakeStore {
         Self: 'r,
     {
         Box::pin(async move {
+            self.requests.answer().await;
             let size = self.inner.head(from).await?.size;
             if size > self.largest_copy.load(Ordering::Relaxed) {
                 return Err(refusal(TOO_LARGE));
@@ -212,6 +279,7 @@ impl ObjectStore for FakeStore {
 struct FakeUpload {
     inner: Box<dyn MultipartUpload>,
     all: Arc<Uploads>,
+    requests: Arc<Requests>,
 }
 
 impl MultipartUpload for FakeUpload {
@@ -222,7 +290,11 @@ impl MultipartUpload for FakeUpload {
         if sent >= self.all.limit.load(Ordering::Relaxed) {
             return Box::pin(async { Err(refusal("the connection was lost")) });
         }
-        self.inner.put_part(data)
+        let (requests, part) = (self.requests.clone(), self.inner.put_part(data));
+        Box::pin(async move {
+            requests.answer().await;
+            part.await
+        })
     }
 
     fn complete<'a, 'r>(&'a mut self) -> Answer<'r, PutResult>
@@ -231,7 +303,10 @@ impl MultipartUpload for FakeUpload {
         Self: 'r,
     {
         self.all.unfinished.fetch_sub(1, Ordering::Relaxed);
-        self.inner.complete()
+        Box::pin(async move {
+            self.requests.answer().await;
+            self.inner.complete().await
+        })
     }
 
     fn abort<'a, 'r>(&'a mut self) -> Answer<'r, ()>
@@ -240,6 +315,9 @@ impl MultipartUpload for FakeUpload {
         Self: 'r,
     {
         self.all.unfinished.fetch_sub(1, Ordering::Relaxed);
-        self.inner.abort()
+        Box::pin(async move {
+            self.requests.answer().await;
+            self.inner.abort().await
+        })
     }
 }
