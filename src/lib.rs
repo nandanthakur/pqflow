@@ -29,6 +29,7 @@ mod output_write;
 mod outputs;
 mod parquet_footer;
 mod parquet_write;
+mod partition_case;
 mod partition_types;
 pub mod publish;
 pub mod query;

@@ -43,6 +43,13 @@ Older versions of pqflow read every partition column back as text. After upgradi
 - An incremental model that stored such a column as text fails with `changed type`: run it
   with `--full-refresh`, or cast the column to `VARCHAR` in its SQL.
 
+Two values that differ only by case, such as `a` and `A`, need two directories. Remote storage
+and case-sensitive disks have both. On a disk that ignores case, the default on macOS and
+Windows, the run fails, names the two values and keeps the old output; this includes an append
+of `A` to an output that has `a`. Give them one case in the model's SQL, as with `lower(v)`
+(and rebuild an incremental model with `--full-refresh`). Older versions lost rows there or
+read both values as one: `pqflow run --full` rebuilds such an output or fails with this error.
+
 ## Incremental models
 An incremental model appends new rows instead of rebuilding everything:
 
