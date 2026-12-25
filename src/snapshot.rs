@@ -429,7 +429,7 @@ pub async fn query_as_of(
     run_id: &str,
     sql: &str,
 ) -> Result<()> {
-    let tables = tables_of_query(cfg, sql)?;
+    let tables = tables_of_query(cfg, dag, sql)?;
     let ctx = context_as_of_for(project, cfg, dag, run_id, &tables).await?;
     crate::vars::plan_query(&ctx, sql, &cfg.resolved_vars)
         .await?
