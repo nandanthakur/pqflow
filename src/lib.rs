@@ -47,6 +47,7 @@ mod source_columns;
 mod sources;
 mod sql;
 pub mod state;
+pub mod test_select;
 pub mod unit_tests;
 pub mod vars;
 pub mod watch;

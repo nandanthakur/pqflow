@@ -19,6 +19,7 @@ Every command and flag. The [README](../README.md) has the short list.
 | `pqflow inspect <model> [--json]` | Shows how a built output is laid out and which settings its numbers point to ([inspect](outputs.md#inspect-an-output)) |
 | `pqflow compact [model]` | Rewrites directory outputs into fewer files ([compaction](outputs.md#compaction)) |
 | `pqflow test [--unit] [--vars key=value]` | Runs the model unit tests, column checks and source freshness limits from `pqflow.toml`; `--unit` runs only the unit tests ([data tests](testing.md#data-tests), [unit tests](testing.md#unit-tests)) |
+| `pqflow test -s <selector>` | Runs only the tests of part of the graph ([selectors](testing.md#test-part-of-the-graph)) |
 | `pqflow test --results <file>` | Also writes a JSON account of every test's outcome to a local file; works with `--unit` ([results file](running.md#results-file)) |
 | `pqflow query [--vars key=value] "<sql>"` | Runs any SQL against sources and built models |
 | `pqflow query --as-of <run-id> "<sql>"` | Same, with models read from their snapshot of that run ([snapshots](outputs.md#snapshots-and-rollback)) |

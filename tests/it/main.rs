@@ -86,6 +86,7 @@ mod source_columns;
 mod source_config;
 mod sqlite_sources;
 mod substrait;
+mod test_select;
 mod unit_tests;
 mod vars;
 mod views;

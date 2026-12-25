@@ -197,6 +197,15 @@ impl Sources {
     pub fn sheet(&self, name: &str) -> Option<&SheetSource> {
         self.get(name)?.sheet()
     }
+
+    /// Drop the `freshness` limit of every source that `keep` refuses.
+    pub(crate) fn retain_freshness(&mut self, keep: impl Fn(&str) -> bool) {
+        for (name, source) in &mut self.all {
+            if let Source::File(file) = source {
+                file.freshness = file.freshness.take().filter(|_| keep(name));
+            }
+        }
+    }
 }
 
 /// A Google Sheet source: one tab of a spreadsheet. `url` is only read for its

@@ -5,6 +5,7 @@ Checks on the data, and tests of the SQL.
 - [Data tests](#data-tests)
   - [Tests written in SQL](#tests-written-in-sql)
 - [Unit tests](#unit-tests)
+- [Test part of the graph](#test-part-of-the-graph)
 
 ## Data tests
 Declare column checks per table (a model or a source) in `pqflow.toml`:
@@ -130,3 +131,22 @@ that loads the project, naming the test.
 
 A failure lists the expected rows not produced and the produced rows not expected (with
 `ordered = true`, the first differing row), or the error that stopped the case.
+
+## Test part of the graph
+`pqflow test --select` (`-s`) runs only the tests of some models. It takes the same
+[selectors](running.md#run-part-of-the-graph) as `run`, so `pqflow run -s stg_orders+` and
+`pqflow test -s stg_orders+` go together.
+
+| Test | Runs when |
+|------|-----------|
+| unit test | its model is selected |
+| column checks on a model | the model is selected |
+| SQL test | it reads a selected model, directly or through views |
+| column checks and `freshness` of a source | a selected model reads the source, directly or through views |
+
+`--unit --select` runs only the unit tests of the selected models. An unknown model is an error, as in `run`.
+If the selected models have no tests, pqflow prints `no tests selected` and exits 0. Only the
+sources that the tests need are opened, and `--results` lists only the tests that ran.
+
+A SQL test that also reads a model that isn't built fails, as it does without `--select`. One that
+can't be parsed is reported with every selection, because pqflow can't tell what it reads.

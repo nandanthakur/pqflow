@@ -25,6 +25,7 @@ Models outside the selection aren't rebuilt; their last outputs are read instead
 of them hasn't been built yet, pqflow stops before running anything and suggests `+model`.
 Only the [sources the selected models read](sources.md#which-sources-a-command-opens) are
 opened, so a missing source stops a run only when one of those models reads it.
+`pqflow test` takes the same selectors ([testing part of the graph](testing.md#test-part-of-the-graph)).
 
 ## Skipping up-to-date models
 After a run, pqflow writes `.pqflow-state.toml` into `output_dir`. The next `pqflow run`
@@ -236,7 +237,7 @@ too) and `bytes` are set for a built table only (a view is `built` with both nul
 failed one, `warning` for a model whose [old rows were written by other
 SQL](models.md#incremental-models). A model that built but couldn't be [published](outputs.md#publishing-to-postgres) is `failed`
 with all of them set, or without `rows` and `bytes` if it was up to date. Two models in one stage can both fail with `-j 2`.
-A selection that matches nothing writes `models: []`.
+A selection that matches nothing writes `models: []`, or `tests: []` for `pqflow test`.
 
 A `tests` entry has `kind` (`unit`, `freshness`, `column` or `sql`), `name`, `status` (`passed` or
 `failed`), `failing_rows` and `error`. The name is the unit test's name, the source's name,
