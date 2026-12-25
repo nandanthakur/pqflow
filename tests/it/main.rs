@@ -58,6 +58,7 @@ mod odbc_sources;
 mod parallel;
 mod parquet_options;
 mod partition;
+mod partition_case;
 mod partition_names;
 mod partition_types;
 mod portable_types;

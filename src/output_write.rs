@@ -9,6 +9,7 @@ use crate::location::Location;
 use crate::output_paths::staging_output;
 use crate::outputs::Output;
 use crate::parquet_write::{write_empty, write_staged, Plans};
+use crate::partition_case::check_appended;
 use crate::remote_output::{is_stop, Commits, Stop, Write};
 use crate::snapshot;
 use anyhow::Result;
@@ -84,6 +85,13 @@ impl<'a> OutputWrite<'a> {
         if rows == 0 && model.writes_directory() {
             write_empty(df, model, &self.staging).await?;
         }
+        Ok(rows)
+    }
+
+    /// `stage` for rows that `append` adds to the output.
+    pub(crate) async fn stage_append(&self, df: DataFrame, plans: &Plans) -> Result<u64> {
+        let rows = self.stage(df, plans, "write").await?;
+        check_appended(self.ctx, &self.output, &self.staging).await?;
         Ok(rows)
     }
 
