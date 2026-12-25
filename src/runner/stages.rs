@@ -13,7 +13,7 @@ use crate::report::{skipped_line, summary, ModelStats};
 use crate::results::{ModelResult, ModelStatus};
 use crate::runner::build::{build_stage, build_view, Build};
 use crate::runner::partitions::RefreshRun;
-use crate::runner::publishing::{publish_stage, published_watermark, ToPublish};
+use crate::runner::publishing::{is_published, publish_stage, published_watermark, ToPublish};
 use crate::runner::write::ReplaceRun;
 use crate::runner::{check_upstream_built, record_built, record_failure, RunOptions};
 use crate::settings::Materialization;
@@ -53,6 +53,10 @@ pub(super) struct Run<'a> {
     /// The models with an output whose variable values changed since their
     /// last build, or that read one that did.
     values_changed: BTreeSet<String>,
+    /// The skipped and unselected models whose outputs are not registered yet.
+    /// Registering one reads the footer of each of its files, so it waits until
+    /// something in this run reads the model (`register_read`).
+    unread: BTreeSet<&'a str>,
     /// Unselected views that do not plan; an error only if a selected model reads one.
     broken_views: BTreeMap<String, anyhow::Error>,
     /// Why each failed publish failed.
@@ -121,6 +125,7 @@ impl<'a> Run<'a> {
             skipped: 0,
             rebuilt: BTreeSet::new(),
             values_changed: BTreeSet::new(),
+            unread: BTreeSet::new(),
             broken_views: BTreeMap::new(),
             unpublished: Vec::new(),
         })
@@ -169,7 +174,7 @@ impl<'a> Run<'a> {
         Ok(self.stats)
     }
 
-    /// Register what is not built in this stage, and collect what is.
+    /// Register the views and what they read, and collect what this stage builds.
     async fn prepare(&mut self, models: Vec<&'a Model>) -> Result<Stage<'a>> {
         let mut stage = Stage::default();
         for model in models {
@@ -189,15 +194,34 @@ impl<'a> Run<'a> {
         Ok(stage)
     }
 
-    async fn register_unselected(&mut self, model: &Model) -> Result<()> {
-        if !model.has_output() {
-            if let Err(e) = register_view(&self.ctx, model).await {
-                self.broken_views.insert(model.name.clone(), e);
-            }
+    async fn register_unselected(&mut self, model: &'a Model) -> Result<()> {
+        if model.has_output() {
+            self.unread.insert(&model.name);
             return Ok(());
         }
-        let sorted = self.state.built_as_defined(model);
-        self.output(model)?.register(&self.ctx, sorted).await
+        self.register_read(model).await?;
+        if let Err(e) = register_view(&self.ctx, model).await {
+            self.broken_views.insert(model.name.clone(), e);
+        }
+        Ok(())
+    }
+
+    /// Register the `unread` outputs that `model` reads, through views too. What
+    /// plans the model's SQL needs them.
+    async fn register_read(&mut self, model: &Model) -> Result<()> {
+        for table in state::reads(self.dag, model).tables.into_values() {
+            self.register(table).await?;
+        }
+        Ok(())
+    }
+
+    /// Register the output of `model` if it is one of `unread`.
+    async fn register(&mut self, model: &Model) -> Result<()> {
+        if self.unread.remove(model.name.as_str()) {
+            let sorted = self.state.built_as_defined(model);
+            self.output(model)?.register(&self.ctx, sorted).await?;
+        }
+        Ok(())
     }
 
     /// The model's output as the stages so far have left it.
@@ -207,6 +231,7 @@ impl<'a> Run<'a> {
 
     async fn prepare_view(&mut self, model: &'a Model, stage: &mut Stage<'a>) -> Result<()> {
         self.check_views_read(model)?;
+        self.register_read(model).await?;
         self.explain(model).await?;
         let stats = build_view(&self.ctx, &self.root, model).await?;
         println!("{}", stats.line(self.name_width));
@@ -228,14 +253,20 @@ impl<'a> Run<'a> {
         // An incremental model starts again when a variable it uses has a new value.
         let restart = self.note_changed_values(model) && is_incremental(model);
         if !restart && self.is_up_to_date(&inputs, &output).await? {
-            self.skip(&output).await?;
-            stage.publish.push(ToPublish {
-                model,
-                out: Some(output.location),
-                since: None,
-            });
+            self.skip(model);
+            if model.publish.is_some() && !is_published(&self.ctx, &output, &self.state).await {
+                // A publish takes an output that is not registered for an empty one.
+                self.register(model).await?;
+                self.register_read(model).await?;
+                stage.publish.push(ToPublish {
+                    model,
+                    out: Some(output.location),
+                    since: None,
+                });
+            }
             return Ok(());
         }
+        self.register_read(model).await?;
         self.explain(model).await?;
         let job = self.cluster_job(model).await?;
         let since = match self.options.full_refresh || restart {
@@ -306,15 +337,13 @@ impl<'a> Run<'a> {
             && output.is_built(&self.ctx).await?)
     }
 
-    async fn skip(&mut self, output: &Output<'_>) -> Result<()> {
-        let model = output.model;
+    fn skip(&mut self, model: &'a Model) {
         println!("{}", skipped_line(&model.name, self.name_width));
-        output.register(&self.ctx, true).await?;
+        self.unread.insert(&model.name);
         self.skipped += 1;
         if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
             r.status = ModelStatus::Skipped;
         }
-        Ok(())
     }
 
     async fn explain(&self, model: &Model) -> Result<()> {
@@ -382,7 +411,7 @@ impl<'a> Run<'a> {
             if let (Some(defined), Some(inputs)) = (self.dag.get(name), stage.inputs.remove(name)) {
                 self.state.record(defined, inputs, model.refreshed);
             }
-            // A refresh model that rewrote nothing leaves its readers' inputs as they were.
+            // A model that changed nothing leaves its readers' inputs as they were.
             if !model.unchanged {
                 self.rebuilt.insert(name.clone());
             }

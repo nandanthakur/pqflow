@@ -65,7 +65,7 @@ pub(super) struct Built {
     pub(super) stats: ModelStats,
     /// When each partition of a `refresh` model was last refreshed.
     pub(super) refreshed: BTreeMap<String, i64>,
-    /// A `refresh` run that rewrote no partition of an existing output.
+    /// An incremental run that left the files of an existing output as they were.
     pub(super) unchanged: bool,
 }
 
@@ -183,12 +183,16 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
     let mut unchanged = false;
     let (rows_written, total_rows) = match written {
         Written::Rebuilt(rows) => (rows, None),
-        Written::Appended(rows) => (rows, Some(output.count(ctx).await?)),
+        Written::Appended(rows) => {
+            unchanged = rows == 0;
+            (rows, Some(output.count(ctx).await?))
+        }
         Written::Rewrote {
             rows,
             rewrote,
             partitions,
         } => {
+            unchanged = rewrote == 0;
             partitions_rewritten = Some((rewrote, partitions));
             (rows, Some(rows_in(ctx, &output, partitions).await?))
         }

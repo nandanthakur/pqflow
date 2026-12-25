@@ -16,6 +16,8 @@ anyhow = "1"
 # Same version DataFusion 56 uses, with S3, Google Cloud Storage and Azure support turned on;
 # `http` also reads HTTP(S) sources.
 object_store = { version = "0.14.2", features = ["aws", "gcp", "azure", "http"] }
+# Collecting object listings, which are streams; DataFusion uses it too.
+futures = "0.3"
 # Optional: `pqflow compile --substrait` (cargo build --features substrait).
 datafusion-substrait = { version = "56.0.0", optional = true }
 # Excel and OpenDocument sources.
@@ -33,7 +35,6 @@ clickhouse = { version = "0.15", default-features = false, features = ["rustls-t
 arrow-flight = { version = "60", features = ["flight-sql", "tls-aws-lc", "tls-native-roots"], optional = true }
 tonic = { version = "0.14", optional = true }
 base64 = { version = "0.22", optional = true }
-futures = { version = "0.3", optional = true }
 prost = { version = "0.14", optional = true }
 # ODBC sources; needs unixODBC to build and run. datafusion-table-providers' reader drops errors that come after the first rows.
 arrow-odbc = { version = "26", optional = true }
@@ -61,17 +62,17 @@ clickhouse = ["database-server", "dep:clickhouse"]
 postgres = ["database-server", "datafusion-table-providers/postgres"]
 mysql = ["database-server", "datafusion-table-providers/mysql"]
 mssql = ["database-server", "datafusion-table-providers/mssql"]
-flight_sql = ["database-table", "dep:arrow-flight", "dep:tonic", "dep:base64", "dep:futures", "dep:prost"]
+flight_sql = ["database-table", "dep:arrow-flight", "dep:tonic", "dep:base64", "dep:prost"]
 odbc = ["database-table", "dep:arrow-odbc"]
 oracle = ["database-table", "dep:oracle"]
 mongodb = ["database-scan", "dep:mongodb", "dep:bson"]
-cassandra = ["database-scan", "datafusion-table-providers/cassandra", "dep:scylla", "dep:rustls", "dep:rustls-native-certs", "dep:futures"]
+cassandra = ["database-scan", "datafusion-table-providers/cassandra", "dep:scylla", "dep:rustls", "dep:rustls-native-certs"]
 # What those that take SQL share (src/database/server.rs), all that pqflow writes a SELECT for
 # (src/database/table.rs), and all that pqflow writes a query for (src/database/scan.rs); on their
 # own they add no source type.
 database-server = ["database-table"]
 database-table = ["database-scan"]
-database-scan = ["dep:futures"]
+database-scan = []
 
 [profile.dev]
 # DataFusion is heavy; keep debug builds fast-ish
