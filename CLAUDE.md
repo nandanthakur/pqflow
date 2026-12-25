@@ -35,7 +35,7 @@ Running models:
 
 Outputs:
 - `parquet_write.rs` — the only Parquet writer; `write_checks.rs` — column checks before a write
-- `outputs.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `output_paths.rs` — where they are; `location.rs` — local and remote paths
+- `outputs.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `output_paths.rs` — where they are; `location.rs` — local and remote paths; `object_copy.rs` — copying an object, in parts when S3 finds it too large
 - `partition_case.rs` — partitions a disk that ignores case takes for one
 - `output_types.rs`, `partition_types.rs` — the types files are written and read with; `parquet_footer.rs` — reading a footer
 - `remote_output.rs` — directory outputs in remote storage; `snapshot.rs` — snapshots, rollback, `--as-of`
@@ -43,7 +43,7 @@ Outputs:
 
 Reading and testing:
 - `query.rs` (and `Reader`, the context other commands read in), `metrics.rs`, `compile.rs` (plans; Substrait with feature `substrait`), `catalog.rs`, `lineage.rs` — what those commands print
-- `checks.rs` (column checks, freshness), `data_tests.rs` (SQL tests), `unit_tests.rs`
+- `checks.rs` (column checks, freshness), `data_tests.rs` (SQL tests), `unit_tests.rs`, `test_select.rs` (`test --select`)
 - `sql.rs` — quoting and placeholders; `files.rs` — times and sizes of local files, and the `.sql` files of a folder; `gen.rs` — sample data
 
 Outside `src/`:
@@ -65,7 +65,7 @@ Outside `src/`:
 - Plans: `cargo run -- compile`; Substrait files: `cargo run --features substrait -- compile --substrait`
 - Variables: `cargo run -- run --vars country=DE` (also `compile`, `query`, `test`)
 - Unit tests: `cargo run -- test --unit` (no data files needed); `test --results FILE` writes a JSON account of every test
-- Data tests: `cargo run -- test` (column checks need `run` first; source freshness checks need no `run`)
+- Data tests: `cargo run -- test` (column checks need `run` first; source freshness checks need no `run`); the tests of some models with `--select`, which takes what `run --select` takes
 - Object storage tests: `scripts/storage-test.sh` starts the emulators and runs all three; with them running, `scripts/s3-test.sh` (MinIO), `scripts/gcs-test.sh` (fake-gcs-server) or `scripts/azure-test.sh` (Azurite) runs one
 - Cluster tests: `scripts/cluster-test.sh` (MinIO running, `ballista-scheduler` and `ballista-executor` 56.0.0 installed)
 - Database servers: `docker compose up -d --wait clickhouse && scripts/db-test.sh clickhouse` (or `postgres`, `mysql`, `mssql`, `mongodb`, `cassandra`, `oracle`; no name means all but `oracle`, which needs Oracle Instant Client); SQLite: `cargo test --features sqlite`; DuckDB: `cargo test --features duckdb` (its first build compiles DuckDB); Flight SQL: `cargo test --features flight_sql flight_sources::` (a server in the test); ODBC: `scripts/odbc-test.sh` (needs unixODBC and its SQLite driver)

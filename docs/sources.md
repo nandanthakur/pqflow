@@ -21,6 +21,7 @@ no source; a view opens the sources behind it.
 | `run` | the selected models |
 | `query`, `metric` | the SQL, or the metric's table |
 | `test` | the column checks (`relationships` targets too), then the tests written in SQL; each source once |
+| `test --select` | the same, for the tests of the selected models |
 | `test --unit` | nothing: the `given` rows replace them |
 | `compile` | every model |
 | `catalog` | it describes every source; one it can't open gets a `reason` instead of columns |

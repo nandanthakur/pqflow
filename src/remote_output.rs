@@ -8,6 +8,7 @@
 
 use crate::dag::Model;
 use crate::location::Location;
+use crate::object_copy;
 use crate::output_paths::output_url;
 use crate::output_types::mixed_text_schema;
 use crate::partition_types::{self, OutputFile};
@@ -246,8 +247,7 @@ impl<'a> Write<'a> {
             };
             let (store, from) = object(self.ctx, from, path)?;
             let (_, to) = object(self.ctx, self.out, &target)?;
-            store
-                .copy(&from, &to)
+            object_copy::copy(&store, &from, &to)
                 .await
                 .with_context(|| format!("uploading the output of model '{}'", self.model.name))?;
             kept.push(target);

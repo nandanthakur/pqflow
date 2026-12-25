@@ -5,7 +5,8 @@ use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use pqflow::{
     catalog, checks, compact, compile, dag::Selector, data_tests, gen, inspect, load_project,
-    load_project_with, metrics, query::Reader, results, runner, snapshot, unit_tests, vars,
+    load_project_with, metrics, query::Reader, results, runner, snapshot, test_select, unit_tests,
+    vars,
 };
 use results::{Results, TestResult, TestStatus};
 use std::path::{Path, PathBuf};
@@ -118,6 +119,11 @@ enum Cmd {
         /// Run only the `[unit_tests.<name>]` cases
         #[arg(long)]
         unit: bool,
+        /// Run only the tests of part of the DAG: `model`, `model+` (and everything
+        /// downstream), `+model` (and everything upstream) or `+model+`.
+        /// The tests of the sources those models read run too.
+        #[arg(short, long, value_name = "SELECTOR")]
+        select: Option<Selector>,
         /// Set a model variable `$key`, repeatable; typed by its `[vars]` default
         #[arg(long = "vars", value_name = "KEY=VALUE")]
         vars: Vec<String>,
@@ -302,6 +308,7 @@ async fn main() -> Result<()> {
         }
         Cmd::Test {
             unit,
+            select,
             vars,
             results,
         } => {
@@ -323,7 +330,19 @@ async fn main() -> Result<()> {
                 .collect();
             vars::warn_unused(&model_vars, &dag, None);
             let mut tests = Vec::new();
-            let result = run_tests(project, &cfg, &dag, unit, sql_tests, &mut tests).await;
+            let result = async {
+                let Some(selector) = select else {
+                    return run_tests(project, &cfg, &dag, unit, sql_tests, &mut tests).await;
+                };
+                let selected = dag.select(&selector)?;
+                let (cfg, sql_tests) = test_select::narrow(cfg, sql_tests, &dag, &selected);
+                if test_select::is_empty(&cfg, &sql_tests, unit) {
+                    println!("no tests selected");
+                    return Ok(());
+                }
+                run_tests(project, &cfg, &dag, unit, sql_tests, &mut tests).await
+            }
+            .await;
             finish(results.as_deref(), result, |error| {
                 Results::test(started.0, started.1.elapsed(), error, tests)
             })

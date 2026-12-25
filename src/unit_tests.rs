@@ -9,7 +9,7 @@
 
 use crate::compile;
 use crate::config::{Config, Source, UnitTest};
-use crate::dag::{Dag, Model};
+use crate::dag::{Dag, Model, Selector};
 use crate::location::Location;
 use crate::session::session;
 use crate::sources::{base_context, register_file};
@@ -110,11 +110,22 @@ enum Known {
 }
 
 /// The schema of every table a test reads, from source files and from planning
-/// the models in run order. Nothing is registered in the cases' sessions.
+/// the models in run order; only the tested models and what is upstream of them are
+/// looked at. Nothing is registered in the cases' sessions.
 async fn schemas(project: &Path, cfg: &Config, dag: &Dag) -> Result<HashMap<String, Known>> {
     let ctx = base_context(project, cfg)?;
+    let mut needed = BTreeSet::new();
+    for tested in cfg.unit_tests.values().filter_map(|t| t.model.as_ref()) {
+        needed.extend(dag.select(&Selector {
+            name: tested.clone(),
+            upstream: true,
+            downstream: false,
+        })?);
+    }
+    let models = || dag.models().iter().filter(|m| needed.contains(&m.name));
+    let sources: BTreeSet<&String> = models().flat_map(|m| &m.sources).collect();
     let mut known = HashMap::new();
-    for (name, source) in cfg.sources.iter() {
+    for (name, source) in cfg.sources.iter().filter(|(n, _)| sources.contains(n)) {
         let Source::File(file) = source else {
             known.insert(name.clone(), Known::Nothing);
             continue;
@@ -145,7 +156,7 @@ async fn schemas(project: &Path, cfg: &Config, dag: &Dag) -> Result<HashMap<Stri
             },
         );
     }
-    for model in dag.models() {
+    for model in models() {
         // A model that does not plan is typed from the TOML values instead.
         let entry = match compile::plan(&ctx, model).await {
             Ok(_) => match ctx.table(model.name.as_str()).await {
