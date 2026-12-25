@@ -210,11 +210,15 @@ impl<'a> Write<'a> {
         &self.list
     }
 
-    /// Put the staged objects in place of the recorded ones that `replaced`
+    /// Put the objects under `staged` in place of the recorded ones that `replaced`
     /// picks: upload them under new names, save the state naming them (the
     /// output changes here, all at once), then delete the replaced objects and
-    /// the staging. An object that was never recorded is not pqflow's and stays.
-    pub(crate) async fn commit(&self, replaced: impl Fn(&str) -> bool) -> Result<()> {
+    /// all of the staging. An object that was never recorded is not pqflow's and stays.
+    pub(crate) async fn commit(
+        &self,
+        staged: &Location,
+        replaced: impl Fn(&str) -> bool,
+    ) -> Result<()> {
         let (mut old, mut kept): (Vec<String>, Vec<String>) =
             self.list.iter().cloned().partition(|path| replaced(path));
         // An older pqflow gave the files of all partitions one name, and a
@@ -230,9 +234,9 @@ impl<'a> Write<'a> {
             .partition(|path| going.contains(file_name(path)));
         kept = stay;
 
-        let mut uploads = paths(objects(self.ctx, &self.staging).await?)
+        let mut uploads = paths(objects(self.ctx, staged).await?)
             .into_iter()
-            .map(|path| (&self.staging, path))
+            .map(|path| (staged, path))
             .collect::<Vec<_>>();
         uploads.extend(renamed.iter().map(|path| (self.out, path.clone())));
         old.extend(renamed);
@@ -266,8 +270,8 @@ impl<'a> Write<'a> {
 
     /// `commit` in place of the whole output. `root` may hold the model's
     /// other layout, a single file, which goes too.
-    pub(crate) async fn replace(&self, root: &Location) -> Result<()> {
-        self.commit(|_| true).await?;
+    pub(crate) async fn replace(&self, staged: &Location, root: &Location) -> Result<()> {
+        self.commit(staged, |_| true).await?;
         root.join(&format!("{}.parquet", self.model.name))
             .remove(self.ctx)
             .await

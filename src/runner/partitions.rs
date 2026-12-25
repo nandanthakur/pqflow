@@ -80,8 +80,8 @@ const OPEN_COLUMN_BYTES: usize = 256 << 10;
 
 /// The SELECT's rows inside a lookback window, computed once, and the
 /// partitions of the output before the run.
-struct Window<'a> {
-    write: &'a OutputWrite<'a>,
+struct Window<'w, 'a> {
+    write: &'w mut OutputWrite<'a>,
     /// The SELECT's rows dated inside the window (and any with a NULL date).
     rows: DataFrame,
     existing: BTreeSet<Day>,
@@ -91,7 +91,7 @@ struct Window<'a> {
     row_bytes: usize,
     /// The memory a write of several partitions is planned to use.
     budget: usize,
-    plans: &'a Plans,
+    plans: &'w Plans,
     /// The output before the run.
     output: DataFrame,
 }
@@ -101,7 +101,7 @@ struct Window<'a> {
 pub(super) async fn rewrite_window(
     ctx: &SessionContext,
     df: DataFrame,
-    write: &OutputWrite<'_>,
+    write: &mut OutputWrite<'_>,
     days: u32,
     plans: &Plans,
 ) -> Result<Written> {
@@ -126,7 +126,8 @@ pub(super) async fn rewrite_window(
         .chain(produced.keys())
         .copied()
         .collect();
-    let window = Window {
+    let output = write.output.read(ctx).await?;
+    let mut window = Window {
         write,
         rows,
         existing,
@@ -134,7 +135,7 @@ pub(super) async fn rewrite_window(
         produced,
         budget: batch_budget(ctx),
         plans,
-        output: write.output.read(ctx).await?,
+        output,
     };
     let (rows, rewrote, existing) = window.rewrite_days(window_days).await?;
     Ok(Written::Rewrote {
@@ -153,7 +154,7 @@ pub(super) async fn rewrite_window(
 pub(super) async fn refresh_partitions(
     ctx: &SessionContext,
     df: DataFrame,
-    write: &OutputWrite<'_>,
+    write: &mut OutputWrite<'_>,
     tiers: &[Tier],
     refresh: &RefreshRun,
 ) -> Result<Written> {
@@ -202,7 +203,8 @@ pub(super) async fn refresh_partitions(
         .chain(produced.keys())
         .copied()
         .collect();
-    let window = Window {
+    let output = write.output.read(ctx).await?;
+    let mut window = Window {
         write,
         rows,
         existing,
@@ -210,7 +212,7 @@ pub(super) async fn refresh_partitions(
         produced,
         budget: batch_budget(ctx),
         plans,
-        output: write.output.read(ctx).await?,
+        output,
     };
     let (rows, rewrote, existing) = window.rewrite_days(due.clone()).await?;
     // Every due partition that is still there was just checked; the others
@@ -251,10 +253,10 @@ pub(super) async fn existing_days(
     .with_context(|| format!("reading the partitions of model '{}'", model.name))
 }
 
-impl Window<'_> {
+impl Window<'_, '_> {
     /// Rewrite each of `days`; returns the rows written, the partitions
     /// changed and the partitions the output has afterwards.
-    async fn rewrite_days(&self, days: BTreeSet<Day>) -> Result<(u64, u64, BTreeSet<Day>)> {
+    async fn rewrite_days(&mut self, days: BTreeSet<Day>) -> Result<(u64, u64, BTreeSet<Day>)> {
         let name = &self.write.output.model.name;
         let unchanged = self
             .unchanged_days(&days)
@@ -354,7 +356,7 @@ impl Window<'_> {
     /// Replace each partition of `days` with the SELECT's rows for that day, and
     /// return the rows written. Every write reads all the cached rows, so it
     /// takes as many days as its memory allows.
-    async fn write_partitions(&self, days: &[Day]) -> Result<u64> {
+    async fn write_partitions(&mut self, days: &[Day]) -> Result<u64> {
         let name = &self.write.output.model.name;
         let mut budget = self.budget;
         let mut left = days;
@@ -376,8 +378,8 @@ impl Window<'_> {
                 // The estimate was too low, or other models took the memory. One
                 // day at a time needs the least.
                 Err(e) if batch.len() > 1 && exhausted(&e).is_some() => {
-                    for dir in &dirs {
-                        self.write.unstage_partition(dir).await?;
+                    if self.write.restage() {
+                        (left, rows) = (days, 0);
                     }
                     budget = 0;
                     continue;
@@ -483,9 +485,12 @@ pub(super) fn day_text(day: Day) -> String {
 mod tests {
     use super::*;
     use crate::dag::Dag;
-    use crate::location::Location;
+    use crate::location::{register_object_stores, use_store, Location, Scheme};
+    use crate::remote_output::Commits;
+    use crate::state::StateFile;
     use datafusion::execution::memory_pool::GreedyMemoryPool;
     use datafusion::execution::runtime_env::RuntimeEnvBuilder;
+    use object_store::memory::InMemory;
     use std::sync::Arc;
 
     const DAYS: usize = 40;
@@ -497,13 +502,16 @@ mod tests {
         SessionContext::new_with_config_rt(config, runtime.build_arc().unwrap())
     }
 
-    /// Write 40 new days of 30,000 rows with this `pool` and `budget`; the labels of
-    /// the writes that succeeded.
-    async fn labels(name: &str, pool: usize, budget: usize) -> Vec<String> {
+    /// 30,000 rows over 40 days, as many each day.
+    const EVEN: &str = "value % 40";
+    /// 30,000 rows over 40 days, of which the first 20 have one row each.
+    const LATE: &str = "CASE WHEN value <= 20 THEN value - 1 ELSE 20 + value % 20 END";
+
+    /// Write the rows of `days` as new partitions under `root` with this `pool` and
+    /// `budget`; the labels of the writes that succeeded.
+    async fn write(root: &Location, days: &str, pool: usize, budget: usize) -> Vec<String> {
         let ctx = context(pool);
-        let dir = std::env::temp_dir().join(format!("pqflow-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        register_object_stores(&ctx, [root]).unwrap();
         let sql = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=id\n\
                    -- pqflow: partition_by=day\n-- pqflow: lookback=90 days\nSELECT 1 AS id";
         let models = BTreeMap::from([("m".to_string(), sql.to_string())]);
@@ -512,23 +520,24 @@ mod tests {
             .with_settings(&BTreeMap::new())
             .unwrap();
         let model = dag.get("m").unwrap();
-        let root = Location::parse(&dir, "out").unwrap();
         let out = root.join("m");
-        let write = OutputWrite::begin(&ctx, model, &out, &root, "run", None, None)
+        let (file, state) = StateFile::open(&ctx, root, true).await.unwrap();
+        let commits = Commits::new(file, state);
+        let mut write = OutputWrite::begin(&ctx, model, &out, root, "1", Some(&commits), None)
             .await
             .unwrap();
         let rows = ctx
             .sql(&format!(
                 "SELECT value AS id, md5(CAST(value AS VARCHAR)) AS text, \
-                 DATE '2026-01-01' + CAST(value % {DAYS} AS INT) AS day \
+                 DATE '2026-01-01' + CAST({days} AS INT) AS day \
                  FROM generate_series(1, 30000)"
             ))
             .await
             .unwrap();
         let (rows, bytes) = cache_rows_sized(rows, &Plans::default()).await.unwrap();
         let plans = Plans::new(true);
-        let window = Window {
-            write: &write,
+        let mut window = Window {
+            write: &mut write,
             output: rows.clone(),
             produced: rows_per_day(&rows, "day").await.unwrap(),
             rows,
@@ -539,10 +548,22 @@ mod tests {
         };
         let days: Vec<Day> = window.produced.keys().copied().collect();
         assert_eq!(window.write_partitions(&days).await.unwrap(), 30_000);
-        let read = write.output.read(&ctx).await.unwrap();
+        let dirs: Vec<String> = days.iter().map(|day| window.dir(*day)).collect();
+        write.commit_partitions(&dirs).await.unwrap();
+        let read = write.current().await.read(&ctx).await.unwrap();
         assert_eq!(read.count().await.unwrap(), 30_000);
-        std::fs::remove_dir_all(&dir).unwrap();
         plans.take().into_iter().map(|(label, _)| label).collect()
+    }
+
+    /// `write` of `EVEN` days to a folder of its own.
+    async fn labels(name: &str, pool: usize, budget: usize) -> Vec<String> {
+        let dir = std::env::temp_dir().join(format!("pqflow-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = Location::parse(&dir, "out").unwrap();
+        let labels = write(&root, EVEN, pool, budget).await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        labels
     }
 
     #[tokio::test]
@@ -559,5 +580,15 @@ mod tests {
         let labels = labels("exhausted", 4 << 20, usize::MAX).await;
         assert_eq!(labels.len(), DAYS, "{labels:?}");
         assert_eq!(labels[0], "partition day=2026-01-01");
+    }
+    /// In remote storage no partition is in place before all of them are.
+    #[tokio::test]
+    async fn a_remote_write_that_runs_out_of_memory_stages_the_days_before_again() {
+        use_store(Scheme::S3, "exhausted", Arc::new(InMemory::new()));
+        let root = Location::parse(std::path::Path::new("."), "s3://exhausted/out").unwrap();
+        let labels = write(&root, LATE, 512 << 10, 16 << 20).await;
+        assert_eq!(labels[0], "21 partitions day=2026-01-01 to day=2026-01-21");
+        assert_eq!(labels[1], "partition day=2026-01-01");
+        assert_eq!(labels.len(), 1 + DAYS, "{labels:?}");
     }
 }
