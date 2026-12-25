@@ -2,139 +2,22 @@
 //! skipped one alone must not cost more with more partitions. Against an in-memory
 //! store that counts.
 
+use crate::common::fake_store::FakeStore;
 use crate::common::{self, TempProject};
 use datafusion::prelude::*;
-use futures::stream::BoxStream;
-use object_store::memory::InMemory;
 use object_store::path::Path as ObjectPath;
-use object_store::{
-    CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
-    ObjectStoreExt, PutMultipartOptions, PutOptions, PutPayload, PutResult, Result,
-};
+use object_store::ObjectStoreExt;
 use pqflow::location::{register_object_stores, use_store, Location, Scheme};
 use pqflow::runner::{self, RunOptions};
 use pqflow::{dag::Selector, load_project};
-use std::fmt;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
-
-type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
-
-/// An in-memory store that counts the listings and the reads it is asked for.
-#[derive(Debug, Default)]
-struct Counting {
-    inner: InMemory,
-    lists: AtomicU32,
-    gets: AtomicU32,
-}
-
-impl Counting {
-    /// The (lists, gets) since the last call.
-    fn take(&self) -> (u32, u32) {
-        let take = |count: &AtomicU32| count.swap(0, Ordering::Relaxed);
-        (take(&self.lists), take(&self.gets))
-    }
-}
-
-impl fmt::Display for Counting {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "counting")
-    }
-}
-
-// Written out as `#[async_trait]` expands it: that crate is not a dependency.
-impl ObjectStore for Counting {
-    fn put_opts<'a, 'b, 'r>(
-        &'a self,
-        to: &'b ObjectPath,
-        payload: PutPayload,
-        options: PutOptions,
-    ) -> Answer<'r, PutResult>
-    where
-        'a: 'r,
-        'b: 'r,
-        Self: 'r,
-    {
-        self.inner.put_opts(to, payload, options)
-    }
-
-    fn put_multipart_opts<'a, 'b, 'r>(
-        &'a self,
-        to: &'b ObjectPath,
-        options: PutMultipartOptions,
-    ) -> Answer<'r, Box<dyn MultipartUpload>>
-    where
-        'a: 'r,
-        'b: 'r,
-        Self: 'r,
-    {
-        self.inner.put_multipart_opts(to, options)
-    }
-
-    fn get_opts<'a, 'b, 'r>(
-        &'a self,
-        from: &'b ObjectPath,
-        options: GetOptions,
-    ) -> Answer<'r, GetResult>
-    where
-        'a: 'r,
-        'b: 'r,
-        Self: 'r,
-    {
-        if !options.head {
-            self.gets.fetch_add(1, Ordering::Relaxed);
-        }
-        self.inner.get_opts(from, options)
-    }
-
-    fn delete_stream(
-        &self,
-        paths: BoxStream<'static, Result<ObjectPath>>,
-    ) -> BoxStream<'static, Result<ObjectPath>> {
-        self.inner.delete_stream(paths)
-    }
-
-    fn list(&self, prefix: Option<&ObjectPath>) -> BoxStream<'static, Result<ObjectMeta>> {
-        self.lists.fetch_add(1, Ordering::Relaxed);
-        self.inner.list(prefix)
-    }
-
-    fn list_with_delimiter<'a, 'b, 'r>(
-        &'a self,
-        prefix: Option<&'b ObjectPath>,
-    ) -> Answer<'r, ListResult>
-    where
-        'a: 'r,
-        'b: 'r,
-        Self: 'r,
-    {
-        self.lists.fetch_add(1, Ordering::Relaxed);
-        self.inner.list_with_delimiter(prefix)
-    }
-
-    fn copy_opts<'a, 'b, 'c, 'r>(
-        &'a self,
-        from: &'b ObjectPath,
-        to: &'c ObjectPath,
-        options: CopyOptions,
-    ) -> Answer<'r, ()>
-    where
-        'a: 'r,
-        'b: 'r,
-        'c: 'r,
-        Self: 'r,
-    {
-        self.inner.copy_opts(from, to, options)
-    }
-}
 
 /// `fct`, partitioned by day, with `days` partitions; `mart` reads it, `via` reads it
 /// through a view.
 struct Remote {
     project: TempProject,
-    store: Arc<Counting>,
+    store: Arc<FakeStore>,
     bucket: String,
 }
 
@@ -142,7 +25,7 @@ impl Remote {
     async fn new(days: u32) -> Self {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let bucket = format!("requests-{}", COUNTER.fetch_add(1, Ordering::Relaxed));
-        let store = Arc::new(Counting::default());
+        let store = Arc::new(FakeStore::default());
         use_store(Scheme::S3, &bucket, store.clone());
         let project = TempProject::new();
         project.write(
@@ -274,7 +157,7 @@ async fn a_selected_model_reads_one_that_is_not_selected() {
 
 #[tokio::test]
 async fn a_folder_is_listed_without_one_whose_name_starts_the_same() {
-    let store = Arc::new(Counting::default());
+    let store = Arc::new(FakeStore::default());
     use_store(Scheme::S3, "requests-names", store.clone());
     for key in ["foo/a", "foo/deep/er/b", "foobar/c", "foo.parquet"] {
         store

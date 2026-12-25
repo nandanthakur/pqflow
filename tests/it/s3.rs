@@ -1,7 +1,10 @@
 //! S3 integration tests against MinIO. They need a running server, so they
 //! are ignored by default: `docker compose up -d`, then `scripts/s3-test.sh`.
 
+use crate::common::fake_store::FakeStore;
 use crate::common::{remote, TempProject};
+use datafusion::execution::object_store::ObjectStoreUrl;
+use datafusion::prelude::SessionContext;
 use object_store::aws::{AmazonS3, AmazonS3Builder};
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt};
@@ -492,4 +495,26 @@ async fn replaces_a_directory_output_all_at_once_on_s3() {
 #[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
 async fn reads_arrow_sources_on_s3() {
     remote::reads_arrow_sources(&s3_remote()).await;
+}
+
+/// MinIO copies an object of any size, so the refusal is made up; the upload is real.
+#[tokio::test]
+#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+async fn sends_an_object_too_large_to_copy_in_parts_on_s3() {
+    let bucket = Bucket::new();
+    let bytes: Vec<u8> = (0..5_000_000u32).flat_map(u32::to_le_bytes).collect();
+    let key = bucket.key("from");
+    bucket.store.put(&key, bytes.clone().into()).await.unwrap();
+    let store = FakeStore::over(Arc::new(bucket.store.clone()));
+    store.refuse_copies_over(1_000_000);
+    let ctx = SessionContext::new();
+    let url = ObjectStoreUrl::parse(format!("s3://{}", bucket.name)).unwrap();
+    ctx.register_object_store(url.as_ref(), Arc::new(store));
+    let at = |key| Location::parse(".".as_ref(), &bucket.url(key)).unwrap();
+
+    at("from").rename_to(&ctx, &at("to")).await.unwrap();
+
+    let moved = bucket.store.get(&bucket.key("to")).await.unwrap();
+    assert!(moved.bytes().await.unwrap() == bytes);
+    assert!(!bucket.exists("from").await);
 }

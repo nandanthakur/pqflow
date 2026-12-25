@@ -43,6 +43,7 @@ mod header_keys;
 mod https;
 mod incremental;
 mod inspect;
+mod large_copies;
 mod lineage;
 mod location;
 mod lock;

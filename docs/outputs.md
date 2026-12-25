@@ -48,6 +48,17 @@ neither read nor deleted. The first run on an output that an older pqflow wrote 
 - An incremental model adds a few objects per run, and reading it costs one listing per run
   recorded. `pqflow compact` brings that back to one.
 
+**Files over 5 GB on S3.** Every remote file is written to a staging path and then copied into
+place. The store does that by itself, but S3 refuses to copy more than 5 GB in one request, so
+pqflow then reads the file back and uploads it again in parts. The model takes longer, the data
+crosses the network twice more, and about 64 MB of memory is used on top of the model's own. To avoid it,
+keep files smaller with `target_rows_per_file` (directory outputs) or `partition_by`.
+
+- One file can't be larger than about 100 GB on S3: it is uploaded in parts of 10 MB, and S3
+  takes 10,000 of them.
+- A run that is killed during an upload can leave its parts in the bucket, which S3 bills but
+  doesn't list. A lifecycle rule that aborts incomplete multipart uploads removes them.
+
 `pqflow compact` writes to the same staging directory and replaces the old files only
 after the new ones are written, so a failed compaction leaves the output as it was.
 

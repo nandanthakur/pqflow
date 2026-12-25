@@ -23,6 +23,7 @@ pub mod lineage;
 pub mod location;
 pub mod lock;
 pub mod metrics;
+mod object_copy;
 mod output_paths;
 mod output_types;
 mod output_write;

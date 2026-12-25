@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod fake_store;
 pub mod remote;
 pub mod workbook;
 
