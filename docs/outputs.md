@@ -45,6 +45,8 @@ lists the objects each one consists of, and pqflow reads only those:
    including every partition a `lookback` or `refresh` run replaces.
 3. It deletes the objects the list no longer names.
 
+Within steps 1 and 3 a model makes up to 16 requests at the same time.
+
 A run that dies before step 2 leaves the old rows, and one that dies after it the new ones;
 the model's next run deletes what was left behind. Files you put in the folder yourself are
 neither read nor deleted. The first run on an output that an older pqflow wrote lists every
@@ -62,7 +64,8 @@ neither read nor deleted. The first run on an output that an older pqflow wrote 
 **Files over 5 GB on S3.** Every remote file is written to a staging path and then copied into
 place. The store does that by itself, but S3 refuses to copy more than 5 GB in one request, so
 pqflow then reads the file back and uploads it again in parts. The model takes longer, the data
-crosses the network twice more, and about 64 MB of memory is used on top of the model's own. To avoid it,
+crosses the network twice more, and about 64 MB of memory is used on top of the model's own,
+however many such files it has: they are sent one after the other. To avoid it,
 keep files smaller with `target_rows_per_file` (directory outputs) or `partition_by`.
 
 - One file can't be larger than about 100 GB on S3: it is uploaded in parts of 10 MB, and S3

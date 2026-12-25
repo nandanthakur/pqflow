@@ -351,12 +351,12 @@ impl Location {
                         .await
                         .with_context(|| format!("deleting {self}"))?;
                 }
-                for (object, _) in list_under(&store, &key).await? {
-                    store
-                        .delete(&object)
-                        .await
-                        .with_context(|| format!("deleting {object} in {self}"))?;
-                }
+                let objects = list_under(&store, &key).await?;
+                let deletes = objects.iter().map(async |(object, _)| {
+                    let deleted = store.delete(object).await;
+                    deleted.with_context(|| format!("deleting {object} in {self}"))
+                });
+                object_copy::at_once(deletes.collect()).await?;
                 Ok(())
             }
         }
