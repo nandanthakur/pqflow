@@ -242,6 +242,10 @@ For a private certificate authority add `&sslrootcert=/path/to/ca.pem`.
   `WHERE` is evaluated by DataFusion, because SQLite's casts, date handling and case-insensitive
   `LIKE` would return other rows. A filter therefore reads the whole table.
 - A SQLite file inside `output_dir`, or inside a model's output, fails the run before anything is written.
+- **Only read files from people you trust.** pqflow is built with SQLite 3.50, and in versions before
+  3.54 a crafted database file with its `-wal` file can make a query return leftover memory of the
+  process ([RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459)). The library
+  pqflow reads SQLite with doesn't take a newer one yet.
 
 #### DuckDB
 - `connection` is a local path, as for SQLite; a URL is an error. The file must exist, and one

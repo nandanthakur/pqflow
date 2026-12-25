@@ -64,7 +64,7 @@ pub struct Model {
     pub needed_vars: Values,
     /// Settings from the model's `-- pqflow:` header, kept so config
     /// settings can be merged in later.
-    header: ModelSettings,
+    pub(crate) header: ModelSettings,
 }
 
 impl Model {
