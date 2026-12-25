@@ -7,6 +7,7 @@ use crate::dag::{Model, SortKey};
 use crate::location::Location;
 use crate::output_paths::output_url;
 use crate::output_types::portable_types;
+use crate::partition_case::check_staged;
 use crate::partition_types;
 use crate::row_cache::cache_rows;
 use crate::sql::quote_ident;
@@ -58,7 +59,8 @@ impl Plans {
 }
 
 /// What `DataFrame::write_parquet` does, keeping the executed plan: a COPY of
-/// `df` to `url`, with `single_file_output` set only when given.
+/// `df` to `url`, with `single_file_output` set only when given. Returns the rows
+/// written and that plan.
 async fn copy_parquet(
     df: DataFrame,
     url: &str,
@@ -67,7 +69,7 @@ async fn copy_parquet(
     parquet: TableParquetOptions,
     plans: &Plans,
     label: &str,
-) -> Result<u64> {
+) -> Result<(u64, Arc<dyn ExecutionPlan>)> {
     let (state, plan) = df.into_parts();
     let mut sink = HashMap::new();
     if let Some(single) = single_file {
@@ -81,7 +83,7 @@ async fn copy_parquet(
     let physical = df.create_physical_plan().await?;
     let batches = collect(physical.clone(), task_ctx).await?;
     plans.push(label, &physical);
-    Ok(written_rows(&batches))
+    Ok((written_rows(&batches), physical))
 }
 
 /// The Parquet options of `df`'s files: the model's settings, and the types of
@@ -158,7 +160,10 @@ pub(crate) async fn write_staged(
     };
     let Some(target) = model.target_rows_per_file else {
         let (single, partition_by) = layout();
-        return copy_parquet(df, &url, single, partition_by, parquet, plans, label).await;
+        let (rows, write) =
+            copy_parquet(df, &url, single, partition_by, parquet, plans, label).await?;
+        check_staged(model, staging, &write)?;
+        return Ok(rows);
     };
     // `with_column` would replace a model column of this name, and it would
     // then be dropped from the output.
@@ -217,7 +222,7 @@ pub(crate) async fn write_staged(
         } else {
             format!("{label} · pass {} of {passes}", k + 1)
         };
-        rows += copy_parquet(
+        let (written, write) = copy_parquet(
             pass,
             &url,
             single,
@@ -227,6 +232,8 @@ pub(crate) async fn write_staged(
             &pass_label,
         )
         .await?;
+        check_staged(model, staging, &write)?;
+        rows += written;
     }
     Ok(rows)
 }

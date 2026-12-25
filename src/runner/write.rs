@@ -148,7 +148,7 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
             let watermark = output.max_value(ctx, updated_at).await?;
             check_append_schema(ctx, output, &df).await?;
             let df = df.filter(newer_than(updated_at, watermark, false))?;
-            let rows = staged(&write, write.stage(df, plans, "write").await).await?;
+            let rows = staged(&write, write.stage_append(df, plans).await).await?;
             write.append().await?;
             Ok(Written::Appended(rows))
         }
