@@ -74,6 +74,12 @@ required to merge must report on every pull request. `docs-checks` always runs t
 weekly, and a newer merge cancels the tests of the one before. `codeql-rust` and `codeql-actions` scan the
 Rust code and the workflows for security problems when those change, and weekly.
 
+`scripts/bench.sh` prints how long a few fixed runs take, in a release build: about a minute once it
+is built. Run it before and after a change to how outputs are read or written, on the same machine
+with nothing else running, and compare the medians; if their ranges overlap, the change may be
+noise. CI doesn't run it, because its machines are too uneven. What a run asks of remote storage can
+be counted exactly, so `tests/it/remote_requests.rs` checks that in `cargo test`.
+
 `dependency-checks` looks for known vulnerabilities in the packages of `Cargo.lock` when it changes,
 and weekly, with `cargo deny check advisories`. If it finds one, update the package. If you can't, or
 it doesn't affect pqflow, add it to `deny.toml` with the reason and when the exception can go.

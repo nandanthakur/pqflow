@@ -25,7 +25,8 @@ Models outside the selection aren't rebuilt; their last outputs are read instead
 of them hasn't been built yet, pqflow stops before running anything and suggests `+model`.
 Only the [sources the selected models read](sources.md#which-sources-a-command-opens) are
 opened, so a missing source stops a run only when one of those models reads it.
-`pqflow test` takes the same selectors ([testing part of the graph](testing.md#test-part-of-the-graph)).
+`pqflow test` takes the same selectors ([testing part of the graph](testing.md#test-part-of-the-graph)), and `pqflow run --test` runs the
+tests of the selected models as it builds them ([test during the run](testing.md#test-during-the-run)).
 
 ## Skipping up-to-date models
 After a run, pqflow writes `.pqflow-state.toml` into `output_dir`. The next `pqflow run`
@@ -118,6 +119,7 @@ number above zero and `MB` or `GB` (1024-based), such as `"512MB"` or `"2 GB"`.
 - Models without their own limit run in parallel (`--jobs`) and share the run-wide limit.
 - A model with its own limit gets a separate pool, so the total can exceed the run-wide
   limit while it runs next to other models.
+- Tests that `run --test` runs use the run-wide limit.
 - Only `run` (and `run --watch`) applies the limit; `query`, `test`, `metric`, `catalog`,
   `compile` and `compact` don't.
 
@@ -188,7 +190,8 @@ watch holds none. If another command holds it, the rebuild fails with the lock e
 the same changes run again at the next poll.
 
 A failing run prints its error and keeps watching, so you can fix the SQL and save
-again. Remote sources and Google Sheets aren't watched. `--watch` works with `--jobs`, but not with
+again. Remote sources, Google Sheets and `data_tests/` aren't watched; with `--test`, the test files are
+read again on each rebuild. `--watch` works with `--jobs`, `--vars` and `--test`, but not with
 `--select`, `--full`, `--full-refresh`, `--explain` or `--analyze`.
 
 ## Run stats and query plans
@@ -227,20 +230,22 @@ failed.
 | `success` | boolean | Whether the command exited 0 |
 | `error` | string or null | The error text when it failed |
 | `models` | array | `run` only: one entry per selected model, in run order |
-| `tests` | array | `test` only: unit tests, then freshness checks, column checks and SQL tests |
+| `tests` | array | `test`: unit tests, then freshness checks, column checks and SQL tests. `run --test`: column checks and SQL tests, in the order they ran |
 
 A `models` entry has `name`, `status`, `rows`, `bytes`, `elapsed_ms`, `error` and `warning`. `status` is
-`built`, `skipped` (up to date), `failed` or `not_run` (never started, because an earlier
+`built`, `skipped` (up to date), `failed`, `tests_failed` or `not_run` (never started, because an earlier
 model failed or the run stopped first). `rows` (the rows the output holds after the run, so an incremental append counts old rows
 too) and `bytes` are set for a built table only (a view is `built` with both null),
 `elapsed_ms` for a built model and for a failed one that was being built, `error` for a
 failed one, `warning` for a model whose [old rows were written by other
 SQL](models.md#incremental-models). A model that built but couldn't be [published](outputs.md#publishing-to-postgres) is `failed`
-with all of them set, or without `rows` and `bytes` if it was up to date. Two models in one stage can both fail with `-j 2`.
+with all of them set, or without `rows` and `bytes` if it was up to date. `run --test` makes a model
+that was built or skipped `tests_failed`, with the tests in `error`; the models it keeps from being built
+are `not_run` with the reason in `error`, and one it keeps from being published has it in `warning`. Two models in one stage can both fail with `-j 2`.
 A selection that matches nothing writes `models: []`, or `tests: []` for `pqflow test`.
 
-A `tests` entry has `kind` (`unit`, `freshness`, `column` or `sql`), `name`, `status` (`passed` or
-`failed`), `failing_rows` and `error`. The name is the unit test's name, the source's name,
+A `tests` entry has `kind` (`unit`, `freshness`, `column` or `sql`), `name`, `status` (`passed`,
+`failed` or, in `run --test` only, `not_run` when a model it reads isn't built), `failing_rows` and `error`. The name is the unit test's name, the source's name,
 `<table>.<column> <check>` for a column check, or the file name without `.sql` for a SQL test.
 `failing_rows` is set for column checks and SQL tests that ran; `error` holds a failed unit
 test's detail, a failed freshness check's detail (`missing at <path>`) or why a SQL test

@@ -27,7 +27,7 @@ Sources:
 - `database.rs` + `database/` — what a database type is and the list of them; one file per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `mongodb`, `cassandra`, a feature each), `scan` (what DataFusion sees and which filters are pushed down), `join_keys` (sends the keys of a join to Postgres and MySQL), `table` (the SELECT, filters and casts of those pqflow writes a SELECT for), `server` (what those that take SQL share), `connection` (the URLs)
 
 Running models:
-- `runner.rs` + `runner/` — `stages` (the loop, in crash-safe order), `build`, `write` (picks how), `merge` (`unique_key`), `partitions` (`lookback`, `refresh`), `publishing`
+- `runner.rs` + `runner/` — `stages` (the loop, in crash-safe order), `build`, `write` (picks how), `merge` (`unique_key`), `partitions` (`lookback`, `refresh`), `publishing`, `testing` (`run --test`)
 - `session.rs` — DataFusion sessions and memory limits; `row_cache.rs` — rows computed once, read several times
 - `cluster.rs` + `cluster/remote.rs` — SELECTs on Ballista (feature `cluster`)
 - `state.rs` — the run state and what makes a model up to date; `lock.rs` — one writer per local `output_dir`
@@ -56,7 +56,7 @@ Outside `src/`:
 ## Commands
 - Build: `cargo build` (the first build takes about 4 minutes because DataFusion is large; later builds are fast)
 - Sample data: `cargo run -- gen-data`
-- Run pipeline: `cargo run -- run` (skips models whose state is unchanged; `--full` runs all and resets the state, but incremental models still append; `--full-refresh` rebuilds incremental models, `--explain` prints physical plans, `--analyze` prints each built model's executed plan with metrics, `-j N` limits parallel models, `--watch` reruns on change, `--results FILE` writes a JSON account of every model); part of it with `--select model`, `model+`, `+model` or `+model+`
+- Run pipeline: `cargo run -- run` (skips models whose state is unchanged; `--full` runs all and resets the state, but incremental models still append; `--full-refresh` rebuilds incremental models, `--explain` prints physical plans, `--analyze` prints each built model's executed plan with metrics, `-j N` limits parallel models, `--watch` reruns on change, `--test` keeps a model that fails its tests from being published or read, `--results FILE` writes a JSON account of every model); part of it with `--select model`, `model+`, `+model` or `+model+`
 - Query: `cargo run -- query "SELECT * FROM top_customers LIMIT 10"`
 - Compact outputs: `cargo run -- compact [model]`
 - Inspect an output: `cargo run -- inspect <model> [--json]`
@@ -71,6 +71,7 @@ Outside `src/`:
 - Cluster tests: `scripts/cluster-test.sh` (MinIO running, `ballista-scheduler` and `ballista-executor` 56.0.0 installed)
 - Database servers: `docker compose up -d --wait clickhouse && scripts/db-test.sh clickhouse` (or `postgres`, `mysql`, `mssql`, `mongodb`, `cassandra`, `oracle`; no name means all but `oracle`, which needs Oracle Instant Client); SQLite: `cargo test --features sqlite`; DuckDB: `cargo test --features duckdb` (its first build compiles DuckDB); Flight SQL: `cargo test --features flight_sql flight_sources::` (a server in the test); ODBC: `scripts/odbc-test.sh` (needs unixODBC and its SQLite driver)
 - Google Sheets reader: `cargo test --features google-sheets` (a local fake API; `-- --ignored` reads a real sheet from `PQFLOW_TEST_SHEET_URL`)
+- Timings: `scripts/bench.sh` prints a table, to compare before and after a change to how outputs are read or written
 - Before you call a task done: `cargo fmt && cargo clippy -- -D warnings && cargo test`
 
 ## Conventions

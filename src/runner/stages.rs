@@ -14,6 +14,7 @@ use crate::results::{ModelResult, ModelStatus};
 use crate::runner::build::{build_stage, build_view, Build};
 use crate::runner::partitions::RefreshRun;
 use crate::runner::publishing::{is_published, publish_stage, published_watermark, ToPublish};
+use crate::runner::testing::{Gate, Outcome, Planned};
 use crate::runner::write::ReplaceRun;
 use crate::runner::{check_upstream_built, record_built, record_failure, RunOptions};
 use crate::settings::Materialization;
@@ -59,8 +60,12 @@ pub(super) struct Run<'a> {
     unread: BTreeSet<&'a str>,
     /// Unselected views that do not plan; an error only if a selected model reads one.
     broken_views: BTreeMap<String, anyhow::Error>,
+    /// The models to publish once the tests that can hold them back have run.
+    waiting: Vec<ToPublish<'a>>,
     /// Why each failed publish failed.
     unpublished: Vec<String>,
+    /// Set by `--test`.
+    gate: Option<Gate<'a>>,
 }
 
 /// What is left to do for a stage once its models are registered or skipped.
@@ -83,6 +88,7 @@ impl<'a> Run<'a> {
         dag: &'a Dag,
         options: &'a RunOptions<'a>,
         records: &'a mut [ModelResult],
+        gate: Option<Gate<'a>>,
     ) -> Result<Self> {
         let run_id = snapshot::new_run_id();
         println!("run id: {run_id}");
@@ -127,26 +133,27 @@ impl<'a> Run<'a> {
             values_changed: BTreeSet::new(),
             unread: BTreeSet::new(),
             broken_views: BTreeMap::new(),
+            waiting: Vec::new(),
             unpublished: Vec::new(),
+            gate,
         })
     }
 
     /// Run the models of one stage, which don't read each other.
-    pub(super) async fn stage(&mut self, models: Vec<&'a Model>) -> Result<()> {
+    pub(super) async fn stage(&mut self, number: usize, models: Vec<&'a Model>) -> Result<()> {
         let mut stage = self.prepare(models).await?;
         self.forget_before_build(&stage).await?;
         let failure = self.build(&mut stage).await;
         let mut saved = self.save_if_changed().await;
-        // After the save, so a publish that is cut short never costs a build.
+        // After the save, so a test or a publish that is cut short never costs a build.
         if saved.is_ok() {
-            self.publish(stage.publish).await;
+            let publishes = stage.publish.into_iter();
+            self.waiting
+                .extend(publishes.filter(|p| p.model.publish.is_some()));
+            self.test(number).await;
+            self.publish(number).await;
             saved = self.save_if_changed().await;
         }
-        // Said here too: a failed build ends the run before the summary.
-        let failure = failure.map(|e| match self.unpublished.is_empty() {
-            true => e,
-            false => e.context(self.unpublished.join("\n")),
-        });
         match (failure, saved) {
             (Some(e), Ok(())) => Err(e),
             (Some(e), Err(save)) => {
@@ -156,20 +163,38 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Print the summary. Fails when a model was not published.
+    /// The error of a run that `e` ended, with what else went wrong before it.
+    pub(super) fn stopped(mut self, e: anyhow::Error) -> anyhow::Error {
+        for left in std::mem::take(&mut self.waiting) {
+            self.not_published(left.model, "the run ended before its tests did");
+        }
+        let tests = self.gate.as_ref().and_then(Gate::failure);
+        let earlier: Vec<String> = tests.into_iter().chain(self.unpublished).collect();
+        match earlier.is_empty() {
+            true => e,
+            false => e.context(earlier.join("\n")),
+        }
+    }
+
+    /// Print the summary. Fails when a test failed or a model was not published.
     pub(super) fn finish(mut self) -> Result<Vec<ModelStats>> {
         // Stats in run order, whatever order the models finished in.
         let order = |name: &str| self.dag.models().iter().position(|m| m.name == name);
         self.stats.sort_by_key(|s| order(&s.name));
+        if let Some(gate) = &self.gate {
+            println!("{}", gate.summary());
+        }
         println!(
             "{}",
             summary(&self.stats, self.skipped, self.started.elapsed())
         );
+        let mut problems: Vec<String> = self.gate.iter().filter_map(Gate::failure).collect();
         if !self.unpublished.is_empty() {
-            bail!(
-                "{}\nthe models are built; the next run publishes them again",
-                self.unpublished.join("\n")
-            );
+            problems.append(&mut self.unpublished);
+            problems.push("the models are built; the next run publishes them again".to_string());
+        }
+        if !problems.is_empty() {
+            bail!("{}", problems.join("\n"));
         }
         Ok(self.stats)
     }
@@ -179,6 +204,9 @@ impl<'a> Run<'a> {
         let mut stage = Stage::default();
         for model in models {
             let selected = self.options.selects(&model.name);
+            if selected && self.is_held(model) {
+                continue;
+            }
             let prepared = match (selected, model.has_output()) {
                 (true, true) => self.prepare_output(model, &mut stage).await,
                 (true, false) => self.prepare_view(model, &mut stage).await,
@@ -192,6 +220,26 @@ impl<'a> Run<'a> {
             }
         }
         Ok(stage)
+    }
+
+    /// Whether a failed test keeps `model` from being built. Says so if it does.
+    fn is_held(&mut self, model: &Model) -> bool {
+        let Some(gate) = &mut self.gate else {
+            return false;
+        };
+        let Some(why) = gate.held(&model.name).map(str::to_string) else {
+            return false;
+        };
+        gate.not_built(&model.name);
+        println!(
+            "- {:<width$}  not built: {why}",
+            model.name,
+            width = self.name_width
+        );
+        if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
+            r.error = Some(why);
+        }
+        true
     }
 
     async fn register_unselected(&mut self, model: &'a Model) -> Result<()> {
@@ -417,6 +465,9 @@ impl<'a> Run<'a> {
                 }
                 // Recorded here, so a change is warned about once.
                 self.state.record_sql(defined);
+                if self.values_changed.contains(name) {
+                    self.mark_readers(name);
+                }
             }
             // A model that changed nothing leaves its readers' inputs as they were.
             if !model.unchanged {
@@ -427,6 +478,9 @@ impl<'a> Run<'a> {
         // A model that did not finish loses its entry, so it is rebuilt next time.
         for name in stage.inputs.keys() {
             self.state.forget(name);
+            if let Some(gate) = &mut self.gate {
+                gate.not_built(name);
+            }
         }
         stage
             .publish
@@ -434,7 +488,69 @@ impl<'a> Run<'a> {
         failure
     }
 
-    async fn publish(&mut self, models: Vec<ToPublish<'_>>) {
+    /// Have the state remember that the models reading `name` need its new values too,
+    /// for when they are not built in this run.
+    fn mark_readers(&mut self, name: &str) {
+        for model in self.dag.models() {
+            if state::reads(self.dag, model).tables.contains_key(name) {
+                self.state.mark_vars_changed(&model.name);
+            }
+        }
+    }
+
+    /// Run the tests that waited for stage `number`, one at a time: they share the
+    /// memory limit of the run.
+    async fn test(&mut self, number: usize) {
+        let due = self.gate.as_mut().map(|g| g.due(number));
+        for planned in due.into_iter().flatten() {
+            let outcome = match self.run_test(&planned).await {
+                Ok(outcome) => outcome,
+                Err(e) => Outcome::CannotRun(format!("{e:#}")),
+            };
+            if let Some(gate) = &mut self.gate {
+                gate.record(planned, outcome, self.records);
+            }
+        }
+    }
+
+    /// Open and register what the test reads, then run it.
+    async fn run_test(&mut self, planned: &Planned<'a>) -> Result<Outcome> {
+        let gate = self.gate.as_ref();
+        if let Some(model) = gate.and_then(|g| g.first_not_built(&planned.reads)) {
+            let why = format!("reads '{}', which was not built", model.name);
+            return Ok(Outcome::Blocked(why));
+        }
+        for &model in &planned.reads {
+            let unselected = model.has_output() && !self.options.selects(&model.name);
+            if unselected && !self.output(model)?.is_built(&self.ctx).await? {
+                return Ok(Outcome::Unbuilt(format!(
+                    "reads '{}', which is not selected and has not been built",
+                    model.name
+                )));
+            }
+        }
+        let tables = planned.test.tables();
+        sources::open(&self.ctx, self.project, self.cfg, self.dag, &tables).await?;
+        for &model in &planned.reads {
+            if model.has_output() {
+                self.register(model).await?;
+            } else if !self.ctx.table_exist(model.name.as_str())? {
+                // Unselected, and it reads a source that only the test needs.
+                register_view(&self.ctx, model).await?;
+            }
+        }
+        let rows = planned.test.failing_rows(&self.ctx, self.cfg, self.dag);
+        Ok(Outcome::Rows(rows.await?))
+    }
+
+    /// Publish the models that no test after stage `number` can hold back.
+    async fn publish(&mut self, number: usize) {
+        let gate = self.gate.as_ref();
+        let (ready, waiting) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|p| gate.is_none_or(|g| g.is_settled(&p.model.name, number)));
+        self.waiting = waiting;
+        let models = self.without_held(ready);
         let failures = publish_stage(
             &self.ctx,
             models,
@@ -444,6 +560,37 @@ impl<'a> Run<'a> {
         )
         .await;
         self.unpublished.extend(failures);
+    }
+
+    fn without_held(&mut self, models: Vec<ToPublish<'a>>) -> Vec<ToPublish<'a>> {
+        let mut free = Vec::new();
+        for publish in models {
+            let gate = self.gate.as_ref();
+            let name = &publish.model.name;
+            // One that failed its own tests has them as its error.
+            let failed = gate.is_some_and(|g| g.failed_its_tests(name));
+            match gate.and_then(|g| g.held(name)).map(str::to_string) {
+                Some(why) if !failed => self.not_published(publish.model, &why),
+                Some(_) => {}
+                None => free.push(publish),
+            }
+        }
+        free
+    }
+
+    fn not_published(&mut self, model: &Model, why: &str) {
+        let warning = format!("not published: {why}");
+        println!(
+            "- {:<width$}  {warning}",
+            model.name,
+            width = self.name_width
+        );
+        if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
+            r.warning = Some(match r.warning.take() {
+                Some(earlier) => format!("{earlier}; {warning}"),
+                None => warning,
+            });
+        }
     }
 
     async fn save(&mut self) -> Result<()> {

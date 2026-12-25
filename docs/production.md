@@ -125,6 +125,11 @@ country code, a source that stopped arriving.
 `pqflow test` runs the unit tests, the freshness checks, the column checks and the SQL tests, and exits
 non-zero when any of them fails ([data tests](testing.md#data-tests)).
 
+`pqflow run --test` runs the column checks and SQL tests of the models while it builds them, and keeps a
+model that fails out of Postgres and out of the models that read it
+([test during the run](testing.md#test-during-the-run)). Use it when somebody reads a published table: a
+separate `pqflow test` finds the bad rows only after they are there.
+
 ## 4. Check every pull request
 
 Run `pqflow test --unit` on every pull request. It reads no data and needs no credentials,
@@ -190,6 +195,9 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
   the longest run.
 - **Run `test` after every `run`**, even when the run succeeded: the tests are what catch
   wrong data in a source.
+- **Schedule `pqflow run --test && pqflow test` when you publish to Postgres.** The first stops bad rows
+  before they are published. The second adds what `--test` leaves out: `freshness`, checks on sources and
+  unit tests. It runs the model tests a second time.
 - **Go easy on a source database.** A model that reads one is rebuilt on every run, and every
   command that reads its source connects to it. Schedule runs outside busy hours,
   point the connection at a read replica if you have one, and land big tables in a `stg_` model
@@ -369,6 +377,13 @@ staging location first, and models downstream of it didn't run. Read the error, 
 the model, fix the SQL or data, and run again. The models that succeeded are skipped next
 time.
 
+**A model failed its tests in `run --test`.** The output names the test and prints its query. The model's
+table still has its old rows, and the models that read it still have their old output. Its own
+Parquet output is the new, bad one: `pqflow query "<the printed query>"` shows the rows. Fix the source, the SQL or the
+test, and run again with `--test`: only what changed is rebuilt, and what was held back is built and
+published once the tests pass. If the rows are right after all, `pqflow run` without `--test`
+publishes them.
+
 **A bad output was published.**
 - Local `output_dir` with `keep_snapshots`: `pqflow rollback <model>` restores the previous
   output. Models downstream rebuild from it on the next run. Use
@@ -423,6 +438,7 @@ their rows and add the new ones.
 - [ ] One `pqflow.toml`, with per-environment paths and limits supplied as environment variables
 - [ ] Your own image, `FROM` a pinned pqflow version, tagged with the commit SHA
 - [ ] `pqflow run && pqflow test` on a schedule that can't overlap, with an alert on failure
+- [ ] `pqflow run --test` in that schedule if anyone reads a published table
 - [ ] Local or remote `output_dir` chosen knowing what each gives up; versioning on a remote output bucket
 - [ ] `memory_limit` below the container's memory
 - [ ] A workload identity with read-only sources and read-write only on the output prefix; no keys in config

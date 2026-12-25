@@ -19,6 +19,7 @@ no source; a view opens the sources behind it.
 | Command | Opens the sources read by |
 |---------|---------------------------|
 | `run` | the selected models |
+| `run --test` | the selected models, then each of their tests when it runs |
 | `query`, `metric` | the SQL, or the metric's table |
 | `test` | the column checks (`relationships` targets too), then the tests written in SQL; each source once |
 | `test --select` | the same, for the tests of the selected models |
