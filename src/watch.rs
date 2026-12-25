@@ -5,8 +5,8 @@
 
 use crate::config::Config;
 use crate::dag::{Dag, Selector};
-use crate::files::record;
 pub use crate::files::Snapshot;
+use crate::files::{record, sql_files_below};
 use crate::location::Location;
 use crate::lock::LockHeld;
 use crate::report::ModelStats;
@@ -23,7 +23,8 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Changes {
     Nothing,
-    /// pqflow.toml changed or a model was deleted: rerun every model.
+    /// pqflow.toml changed, a model was deleted or SQL left a subfolder of
+    /// `models/`: rerun every model.
     Everything,
     /// These models and everything downstream of them.
     Models(BTreeSet<String>),
@@ -48,17 +49,12 @@ fn source_paths(project: &Path, cfg: &Config) -> BTreeMap<String, PathBuf> {
         .collect()
 }
 
-/// pqflow.toml, every `models/*.sql` and every local source in `cfg`.
+/// pqflow.toml, every `.sql` file under `models/` and every local source in `cfg`.
 pub fn snapshot(project: &Path, cfg: Option<&Config>) -> Snapshot {
     let mut snapshot = Snapshot::new();
     record(&config_path(project), &mut snapshot);
-    let sql_files = std::fs::read_dir(models_dir(project))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "sql"));
-    for path in sql_files {
+    // Subfolders too: SQL in one stops the project from loading until it is moved.
+    for path in sql_files_below(&models_dir(project)).unwrap_or_default() {
         record(&path, &mut snapshot);
     }
     for path in cfg
@@ -103,8 +99,12 @@ pub fn changes(
     let models = models_dir(project);
     let mut picked = BTreeSet::new();
     for path in &changed {
-        if path.parent() != Some(models.as_path()) {
+        if !path.starts_with(&models) || path.extension().is_none_or(|e| e != "sql") {
             continue;
+        }
+        if path.parent() != Some(models.as_path()) {
+            // Moved out of a subfolder: the project didn't load while it was there.
+            return Changes::Everything;
         }
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         if dag.get(&name).is_none() {

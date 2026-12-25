@@ -7,6 +7,7 @@
 use crate::checks::ensure_readable;
 use crate::config::{Config, Severity};
 use crate::dag::{table_refs, Dag};
+use crate::files::sql_files;
 use crate::query::Reader;
 use crate::settings::header_lines;
 use crate::vars;
@@ -97,19 +98,11 @@ fn severity(sql: &str) -> Result<Severity> {
 
 /// Every `data_tests/*.sql` under `project`, by name; none without the folder.
 pub fn load(project: &Path) -> Result<Vec<SqlTest>> {
-    let dir = project.join(DIR);
-    if !dir.exists() {
+    if !project.join(DIR).exists() {
         return Ok(Vec::new());
     }
-    let entries = std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?;
     let mut tests = Vec::new();
-    for entry in entries {
-        let path = entry
-            .with_context(|| format!("reading {}", dir.display()))?
-            .path();
-        if path.extension().is_none_or(|e| e != "sql") {
-            continue;
-        }
+    for path in sql_files(project, DIR)? {
         let name = path
             .file_stem()
             .and_then(|s| s.to_str())

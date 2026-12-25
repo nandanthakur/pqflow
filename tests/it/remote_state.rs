@@ -557,3 +557,45 @@ async fn refresh_times_are_kept_in_the_remote_state() {
     let line = refresh_line(&project, T0 + 7 * DAY).await;
     assert!(line.contains("checked 6, rewrote 1, 5 unchanged"), "{line}");
 }
+
+/// A remote output forgets a model's entry before it builds, and `--full` forgets them
+/// all; neither may lose what SQL the rows were written by.
+#[tokio::test]
+async fn changed_incremental_sql_warns_on_a_remote_output() {
+    let store = memory();
+    let (project, _) = remote_project(&store).await;
+    let model = |columns: &str| {
+        format!(
+            "-- pqflow: materialized=incremental\n-- pqflow: updated_at=order_ts\n\
+             SELECT {columns}, order_ts FROM orders"
+        )
+    };
+    let warned = async |options: &RunOptions<'_>| {
+        let (cfg, dag) = load_project(project.path()).unwrap();
+        let mut records = Vec::new();
+        runner::run_recorded(project.path(), &cfg, &dag, options, &mut records)
+            .await
+            .unwrap();
+        let recent = records.into_iter().find(|r| r.name == "recent").unwrap();
+        recent.warning.is_some()
+    };
+    let full = RunOptions {
+        reset_state: true,
+        ..RunOptions::default()
+    };
+
+    project.write("models/recent.sql", &model("amount"));
+    assert!(!warned(&skipping()).await);
+    project.write(
+        "models/recent.sql",
+        &model("CAST(amount * 2 AS DECIMAL(10, 2)) AS amount"),
+    );
+    assert!(warned(&skipping()).await);
+    assert!(!warned(&skipping()).await);
+    project.write(
+        "models/recent.sql",
+        &model("CAST(amount * 3 AS DECIMAL(10, 2)) AS amount"),
+    );
+    assert!(warned(&full).await);
+    assert!(!warned(&full).await);
+}

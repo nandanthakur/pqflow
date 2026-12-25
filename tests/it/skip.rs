@@ -6,6 +6,7 @@ use pqflow::{gen, load_project};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::UNIX_EPOCH;
 
 const TOML: &str = r#"
 output_dir = "out"
@@ -36,6 +37,34 @@ fn skipping() -> RunOptions<'static> {
         skip_up_to_date: true,
         ..RunOptions::default()
     }
+}
+
+/// The state as version 1 kept it: a list of files where version 2 has a hash.
+fn as_version_1(project: &TempProject) -> String {
+    let files = |path: &str| {
+        let path = project.path().join(path);
+        let meta = std::fs::metadata(&path).unwrap();
+        let modified = meta.modified().unwrap().duration_since(UNIX_EPOCH).unwrap();
+        let mut stamp = toml::Table::new();
+        stamp.insert("secs".into(), (modified.as_secs() as i64).into());
+        stamp.insert("nanos".into(), i64::from(modified.subsec_nanos()).into());
+        stamp.insert("size".into(), (meta.len() as i64).into());
+        let list = toml::Table::from_iter([(path.to_str().unwrap().to_string(), stamp.into())]);
+        toml::Value::Table(list)
+    };
+    let text = std::fs::read_to_string(state_file(project)).unwrap();
+    let mut state: toml::Table = text.parse().unwrap();
+    state["version"] = 1.into();
+    for (_, model) in state["models"].as_table_mut().unwrap() {
+        let inputs = model["inputs"].as_table_mut().unwrap();
+        for (name, source) in inputs["sources"].as_table_mut().unwrap() {
+            source["files"] = files(&format!("data/{name}.parquet"));
+        }
+        for (name, model) in inputs["models"].as_table_mut().unwrap() {
+            *model = files(&format!("out/{name}.parquet"));
+        }
+    }
+    toml::to_string(&state).unwrap()
 }
 
 /// The tables built by a run, not counting views.
@@ -94,6 +123,51 @@ async fn unchanged_models_are_skipped() {
         .unwrap();
     let rows = ctx.sql("SELECT * FROM summary").await.unwrap();
     assert_eq!(rows.count().await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_state_from_version_1_keeps_every_model_up_to_date() {
+    let p = project().await;
+    built(&p, &skipping()).await.unwrap();
+    let saved = std::fs::read_to_string(state_file(&p)).unwrap();
+    let old = as_version_1(&p);
+    assert!(old.contains("nanos"), "{old}");
+    std::fs::write(state_file(&p), &old).unwrap();
+    assert_eq!(built(&p, &skipping()).await.unwrap(), names(&[]));
+
+    // The next save writes the new form of every entry.
+    let sql = std::fs::read_to_string(p.path().join("models/summary.sql")).unwrap();
+    p.write("models/summary.sql", "SELECT MAX(n) AS n FROM by_country");
+    assert_eq!(built(&p, &skipping()).await.unwrap(), names(&["summary"]));
+    let new = std::fs::read_to_string(state_file(&p)).unwrap();
+    assert!(!new.contains("nanos"), "{new}");
+    p.write("models/summary.sql", &sql);
+    assert_eq!(built(&p, &skipping()).await.unwrap(), names(&["summary"]));
+    assert_eq!(std::fs::read_to_string(state_file(&p)).unwrap(), saved);
+}
+
+#[tokio::test]
+async fn models_built_from_two_versions_of_a_source_are_each_compared_with_their_own() {
+    let p = project().await;
+    p.write("models/small.sql", "SELECT * FROM orders WHERE amount < 9");
+    built(&p, &skipping()).await.unwrap();
+    let orders = p.path().join("data/orders.parquet");
+    let first = p.path().join("first.parquet");
+    std::fs::rename(&orders, &first).unwrap();
+    std::fs::copy(p.path().join("data/customers.parquet"), &orders).unwrap();
+    p.write("models/small.sql", "SELECT COUNT(*) AS n FROM orders");
+    let small = names(&["small"]);
+    let one = RunOptions {
+        selected: Some(&small),
+        ..skipping()
+    };
+    assert_eq!(built(&p, &one).await.unwrap(), small);
+
+    // `big_orders` still goes with the first version, `small` with the second.
+    let second = p.path().join("second.parquet");
+    std::fs::rename(&orders, &second).unwrap();
+    std::fs::rename(&first, &orders).unwrap();
+    assert_eq!(built(&p, &skipping()).await.unwrap(), small);
 }
 
 #[tokio::test]

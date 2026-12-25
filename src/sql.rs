@@ -7,6 +7,7 @@ use datafusion::prelude::{ident, lit, Expr};
 use datafusion::sql::sqlparser::ast::{Expr as SqlExpr, Value as SqlValue, Visit, Visitor};
 use datafusion::sql::sqlparser::dialect::GenericDialect;
 use datafusion::sql::sqlparser::parser::Parser;
+use datafusion::sql::sqlparser::tokenizer::{Token, Tokenizer};
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
@@ -76,6 +77,17 @@ pub fn placeholders(sql: &str) -> Result<Vec<String>> {
     Ok(found.named.into_iter().collect())
 }
 
+/// The tokens of a SQL text, one per line: two texts that differ only in comments and
+/// spacing give the same.
+pub(crate) fn without_layout(sql: &str) -> Result<String> {
+    let tokens = Tokenizer::new(&GenericDialect {}, sql).tokenize()?;
+    let kept = tokens
+        .iter()
+        .filter(|t| !matches!(t, Token::Whitespace(_)))
+        .map(Token::to_string);
+    Ok(kept.collect::<Vec<_>>().join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,5 +105,18 @@ mod tests {
             e.contains("positional placeholders are not supported"),
             "{e}"
         );
+    }
+    #[test]
+    fn layout_is_comments_and_spacing_but_not_what_a_string_holds() {
+        let plain = without_layout("SELECT a, 'x  y' FROM t").unwrap();
+        let laid_out = "-- why\nSELECT a /* b */,\n  'x  y'\nFROM t -- end";
+        assert_eq!(without_layout(laid_out).unwrap(), plain);
+        for other in [
+            "SELECT a, 'x y' FROM t",
+            "SELECT a, 'x  y' FROM u",
+            "SELECT a, \"x  y\" FROM t",
+        ] {
+            assert_ne!(without_layout(other).unwrap(), plain, "{other}");
+        }
     }
 }

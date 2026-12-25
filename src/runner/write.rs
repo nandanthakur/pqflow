@@ -31,12 +31,16 @@ use std::collections::{BTreeMap, BTreeSet};
 /// What a model run wrote.
 pub(super) enum Written {
     Rebuilt(u64),
+    /// The whole output, with the rows a `unique_key` run did not replace.
+    Merged(u64),
     Appended(u64),
     /// A lookback run: rows written, partitions changed, partitions in the output.
     Rewrote {
         rows: u64,
         rewrote: u64,
         partitions: u64,
+        /// The output has partitions older than the window.
+        older: bool,
     },
     /// A refresh run: rows written, partitions checked and changed, partitions
     /// in the output, and when each partition was last refreshed.
@@ -48,6 +52,8 @@ pub(super) enum Written {
         refreshed: BTreeMap<String, i64>,
         /// The output had files before this run.
         had_output: bool,
+        /// The output has frozen partitions, which this run left alone.
+        frozen: bool,
     },
 }
 
@@ -157,7 +163,10 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
             existing,
         } => {
             let df = merged_rows(ctx, output, df, updated_at, existing, plans).await?;
-            replace_whole(df, &write, replace.keep, plans).await
+            match replace_whole(df, &write, replace.keep, plans).await? {
+                Written::Rebuilt(rows) if existing => Ok(Written::Merged(rows)),
+                written => Ok(written),
+            }
         }
         Strategy::Rebuild => {
             if let Some(setting) = date_setting(model) {
@@ -221,5 +230,6 @@ async fn first_refresh(
         partitions,
         refreshed: days.iter().map(|d| (day_text(*d), now)).collect(),
         had_output: false,
+        frozen: false,
     })
 }

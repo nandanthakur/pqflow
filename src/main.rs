@@ -47,8 +47,9 @@ enum Cmd {
         /// Print each built model's executed plan with its metrics after it writes
         #[arg(long)]
         analyze: bool,
-        /// Rebuild every selected model, even one whose inputs are unchanged
-        /// since its last run, and start the run state over
+        /// Run every selected model, even one whose inputs are unchanged since
+        /// its last run, and start the run state over. Incremental models still
+        /// add to their output: --full-refresh rebuilds them
         #[arg(long)]
         full: bool,
         /// Also rebuild frozen partitions of `refresh` models (compared first,

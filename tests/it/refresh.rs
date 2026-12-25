@@ -558,7 +558,7 @@ async fn a_failed_model_loses_its_refresh_times() {
     );
     assert!(run(&project, &at(T0 + DAY)).await.is_err());
     let text = std::fs::read_to_string(project.path().join("out/.pqflow-state.toml")).unwrap();
-    assert!(!text.contains("events_clean"), "{text}");
+    assert!(!text.contains("[models.events_clean"), "{text}");
 }
 
 #[tokio::test]

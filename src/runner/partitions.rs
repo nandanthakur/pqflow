@@ -5,14 +5,16 @@ use crate::output_types::portable_types;
 use crate::output_write::OutputWrite;
 use crate::outputs::Output;
 use crate::parquet_write::Plans;
-use crate::row_cache::cache_rows;
+use crate::row_cache::cache_rows_sized;
 use crate::runner::write::Written;
+use crate::session::exhausted;
 use crate::settings::{Every, Tier};
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::array::AsArray;
-use datafusion::arrow::datatypes::{DataType, Date32Type};
+use datafusion::arrow::datatypes::{DataType, Date32Type, Int64Type};
 use datafusion::common::ScalarValue;
-use datafusion::functions_aggregate::expr_fn::sum;
+use datafusion::execution::memory_pool::MemoryLimit;
+use datafusion::functions_aggregate::expr_fn::{count, sum};
 use datafusion::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,11 +40,10 @@ impl RefreshRun {
     /// belongs to the first tier that reaches it, and is frozen beyond the
     /// last. A date newer than `newest` is new, which is always due.
     fn is_due(&self, tiers: &[Tier], newest: Day, day: Day) -> bool {
-        let age = i64::from(newest) - i64::from(day);
-        if age < 0 {
+        if day > newest {
             return true;
         }
-        let Some(tier) = tiers.iter().find(|t| i64::from(t.within_days) >= age) else {
+        let Some(tier) = tier_of(tiers, newest, day) else {
             return self.include_frozen;
         };
         let Some(last) = self.last.get(&day_text(day)) else {
@@ -58,16 +59,24 @@ impl RefreshRun {
     }
 }
 
+/// The tier `day` is in; `None` when it is older than the last, so frozen.
+fn tier_of(tiers: &[Tier], newest: Day, day: Day) -> Option<&Tier> {
+    let age = i64::from(newest) - i64::from(day);
+    tiers.iter().find(|t| i64::from(t.within_days) >= age)
+}
+
 const SECONDS_PER_DAY: i64 = 86_400;
 
 /// A date partition value: days since the epoch, as in Arrow's `Date32`.
 pub(super) type Day = i32;
 
-/// What a lookback run did to one changed partition.
-enum Partition {
-    Removed,
-    Replaced(u64),
-}
+/// The most memory a write of several partitions is planned to use, and the share
+/// of a `memory_limit` it may be: the model's query and other models need the rest.
+const BATCH_BYTES: usize = 64 << 20;
+const BATCH_SHARE: usize = 16;
+
+/// About what the Parquet writer holds for one column of an open file.
+const OPEN_COLUMN_BYTES: usize = 256 << 10;
 
 /// The SELECT's rows inside a lookback window, computed once, and the
 /// partitions of the output before the run.
@@ -76,7 +85,12 @@ struct Window<'a> {
     /// The SELECT's rows dated inside the window (and any with a NULL date).
     rows: DataFrame,
     existing: BTreeSet<Day>,
-    produced: BTreeSet<Day>,
+    /// The days of `rows`, with how many each has.
+    produced: BTreeMap<Day, usize>,
+    /// About how much memory one of `rows` takes.
+    row_bytes: usize,
+    /// The memory a write of several partitions is planned to use.
+    budget: usize,
     plans: &'a Plans,
     /// The output before the run.
     output: DataFrame,
@@ -99,23 +113,26 @@ pub(super) async fn rewrite_window(
         .last()
         .map_or(Day::MIN, |newest| newest.saturating_sub(days as Day));
     let in_window = ident(column).gt_eq(lit(ScalarValue::Date32(Some(start))));
-    let rows = cache_rows(df.filter(in_window.or(ident(column).is_null()))?, plans)
+    let (rows, bytes) = cache_rows_sized(df.filter(in_window.or(ident(column).is_null()))?, plans)
         .await
         .with_context(|| format!("running model '{name}'"))?;
     check_no_null_days(&rows, model, "lookback").await?;
-    let produced = distinct_days(rows.clone().select(vec![ident(column)])?).await?;
+    let older = existing.first().is_some_and(|oldest| *oldest < start);
+    let produced = rows_per_day(&rows, column).await?;
 
     let window_days: BTreeSet<Day> = existing
         .iter()
         .filter(|day| **day >= start)
-        .chain(&produced)
+        .chain(produced.keys())
         .copied()
         .collect();
     let window = Window {
         write,
         rows,
         existing,
+        row_bytes: bytes / produced.values().sum::<usize>().max(1),
         produced,
+        budget: batch_budget(ctx),
         plans,
         output: write.output.read(ctx).await?,
     };
@@ -124,6 +141,7 @@ pub(super) async fn rewrite_window(
         rows,
         rewrote,
         partitions: existing.len() as u64,
+        older,
     })
 }
 
@@ -152,6 +170,11 @@ pub(super) async fn refresh_partitions(
         }
         None => (BTreeSet::new(), Vec::new()),
     };
+    let frozen = existing.last().is_some_and(|newest| {
+        not_due
+            .iter()
+            .any(|d| tier_of(tiers, *newest, *d).is_none())
+    });
     // Days the output lacks are due unless they are older than the last tier.
     let reach = match (existing.last(), refresh.include_frozen) {
         (Some(newest), false) => {
@@ -168,18 +191,24 @@ pub(super) async fn refresh_partitions(
     if let Some(reach) = reach {
         wanted = wanted.and(ident(column).gt_eq(date(reach)));
     }
-    let rows = cache_rows(df.filter(wanted.or(ident(column).is_null()))?, plans)
+    let (rows, bytes) = cache_rows_sized(df.filter(wanted.or(ident(column).is_null()))?, plans)
         .await
         .with_context(|| format!("running model '{name}'"))?;
     check_no_null_days(&rows, model, "refresh").await?;
-    let produced = distinct_days(rows.clone().select(vec![ident(column)])?).await?;
+    let produced = rows_per_day(&rows, column).await?;
 
-    let due: BTreeSet<Day> = due_existing.iter().chain(&produced).copied().collect();
+    let due: BTreeSet<Day> = due_existing
+        .iter()
+        .chain(produced.keys())
+        .copied()
+        .collect();
     let window = Window {
         write,
         rows,
         existing,
+        row_bytes: bytes / produced.values().sum::<usize>().max(1),
         produced,
+        budget: batch_budget(ctx),
         plans,
         output: write.output.read(ctx).await?,
     };
@@ -200,6 +229,7 @@ pub(super) async fn refresh_partitions(
         partitions: existing.len() as u64,
         refreshed,
         had_output: true,
+        frozen,
     })
 }
 
@@ -225,34 +255,37 @@ impl Window<'_> {
     /// Rewrite each of `days`; returns the rows written, the partitions
     /// changed and the partitions the output has afterwards.
     async fn rewrite_days(&self, days: BTreeSet<Day>) -> Result<(u64, u64, BTreeSet<Day>)> {
-        let model = self.write.output.model;
-        let (name, column) = (&model.name, &model.partition_by[0]);
+        let name = &self.write.output.model.name;
         let unchanged = self
             .unchanged_days(&days)
             .await
             .with_context(|| format!("comparing the partitions of model '{name}'"))?;
-        let mut existing = self.existing.clone();
-        let mut rows_written = 0;
-        let mut changed = Vec::new();
-        for day in days.difference(&unchanged).copied() {
-            let dir = format!("{column}={}", day_text(day));
-            let partition = self
-                .rewrite_partition(day, &dir)
+        let changed: Vec<Day> = days.difference(&unchanged).copied().collect();
+        let (written, removed): (Vec<Day>, Vec<Day>) = changed
+            .iter()
+            .partition(|day| self.produced.contains_key(day));
+        let rows_written = self.write_partitions(&written).await?;
+        for day in &removed {
+            let dir = self.dir(*day);
+            self.write
+                .remove_partition(&dir)
                 .await
-                .with_context(|| format!("rewriting partition {dir} of model '{name}'"))?;
-            match partition {
-                Partition::Removed => {
-                    existing.remove(&day);
-                }
-                Partition::Replaced(written) => {
-                    existing.insert(day);
-                    rows_written += written;
-                }
-            }
-            changed.push(dir);
+                .with_context(|| format!("removing partition {dir} of model '{name}'"))?;
         }
-        self.write.commit_partitions(&changed).await?;
+        let dirs: Vec<String> = changed.iter().map(|day| self.dir(*day)).collect();
+        self.write.commit_partitions(&dirs).await?;
+        let mut existing = self.existing.clone();
+        existing.extend(written);
+        for day in &removed {
+            existing.remove(day);
+        }
         Ok((rows_written, changed.len() as u64, existing))
+    }
+
+    /// The partition directory of `day`.
+    fn dir(&self, day: Day) -> String {
+        let column = &self.write.output.model.partition_by[0];
+        format!("{column}={}", day_text(day))
     }
 
     /// The `days` whose rows in the output are the ones the SELECT returned,
@@ -263,7 +296,7 @@ impl Window<'_> {
         let column = &self.write.output.model.partition_by[0];
         let both: BTreeSet<Day> = days
             .iter()
-            .filter(|day| self.existing.contains(day) && self.produced.contains(day))
+            .filter(|day| self.existing.contains(day) && self.produced.contains_key(day))
             .copied()
             .collect();
         let new = portable_types(self.rows.clone())?;
@@ -318,30 +351,70 @@ impl Window<'_> {
         Ok(both.difference(&changed).copied().collect())
     }
 
-    /// Replace one partition, the directory `dir`, with the SELECT's rows for
-    /// that day. The rows are staged first, so a failed write leaves the old
-    /// partition as it was.
-    async fn rewrite_partition(&self, day: Day, dir: &str) -> Result<Partition> {
-        let write = self.write;
-        if !self.produced.contains(&day) {
-            write.remove_partition(dir).await?;
-            return Ok(Partition::Removed);
+    /// Replace each partition of `days` with the SELECT's rows for that day, and
+    /// return the rows written. Every write reads all the cached rows, so it
+    /// takes as many days as its memory allows.
+    async fn write_partitions(&self, days: &[Day]) -> Result<u64> {
+        let name = &self.write.output.model.name;
+        let mut budget = self.budget;
+        let mut left = days;
+        let mut rows = 0;
+        while !left.is_empty() {
+            let (batch, rest) = left.split_at(self.batch(left, budget));
+            let dirs: Vec<String> = batch.iter().map(|day| self.dir(*day)).collect();
+            let label = match dirs.as_slice() {
+                [first, .., last] => format!("{} partitions {first} to {last}", dirs.len()),
+                _ => format!("partition {}", dirs.concat()),
+            };
+            let replaced = async {
+                let staged = self.stage(batch, &label).await?;
+                self.write.replace_partitions(&dirs).await?;
+                anyhow::Ok(staged)
+            };
+            match replaced.await {
+                Ok(staged) => rows += staged,
+                // The estimate was too low, or other models took the memory. One
+                // day at a time needs the least.
+                Err(e) if batch.len() > 1 && exhausted(&e).is_some() => {
+                    for dir in &dirs {
+                        self.write.unstage_partition(dir).await?;
+                    }
+                    budget = 0;
+                    continue;
+                }
+                Err(e) => {
+                    let e = e.context(format!("rewriting {label} of model '{name}'"));
+                    return Err(self.write.discard(e).await);
+                }
+            }
+            left = rest;
         }
-        let column = &write.output.model.partition_by[0];
+        Ok(rows)
+    }
+
+    /// Stage the SELECT's rows for `days`, a file (or more) for each.
+    async fn stage(&self, days: &[Day], label: &str) -> Result<u64> {
+        let column = &self.write.output.model.partition_by[0];
+        let dates = days.iter().map(|d| lit(ScalarValue::Date32(Some(*d))));
         let rows = self
             .rows
             .clone()
-            .filter(ident(column).eq(lit(ScalarValue::Date32(Some(day)))))?;
-        let replaced = async {
-            let label = format!("partition {dir}");
-            let written = write.stage(rows, self.plans, &label).await?;
-            write.replace_partition(dir).await?;
-            Ok(written)
-        };
-        match replaced.await {
-            Ok(written) => Ok(Partition::Replaced(written)),
-            Err(e) => Err(write.discard(e).await),
-        }
+            .filter(ident(column).in_list(dates.collect(), false))?;
+        self.write.stage(rows, self.plans, label).await
+    }
+
+    /// How many of the first `days` one write can take within `budget` bytes, at
+    /// least one. A write keeps a file open for each day, with buffers for every
+    /// column, until it has read all the rows.
+    fn batch(&self, days: &[Day], budget: usize) -> usize {
+        let open_file = self.rows.schema().fields().len() * OPEN_COLUMN_BYTES;
+        let mut needed = 0;
+        let fitting = days.iter().take_while(|day| {
+            let rows = self.produced.get(day).copied().unwrap_or(0);
+            needed += open_file + rows * self.row_bytes;
+            needed <= budget
+        });
+        fitting.count().max(1)
     }
 }
 
@@ -359,6 +432,31 @@ pub(super) async fn check_no_null_days(df: &DataFrame, model: &Model, setting: &
         bail!("model '{name}' produced a NULL {column}, but {setting} needs a date in every row");
     }
     Ok(())
+}
+
+/// How many of `rows` each date in `column` has.
+async fn rows_per_day(rows: &DataFrame, column: &str) -> Result<BTreeMap<Day, usize>> {
+    let counts = rows
+        .clone()
+        .aggregate(vec![ident(column)], vec![count(lit(1i64)).alias("n")])?;
+    let mut days = BTreeMap::new();
+    for batch in counts.collect().await? {
+        let dates = batch.column(0).as_primitive::<Date32Type>().iter();
+        let counts = batch.column(1).as_primitive::<Int64Type>().values();
+        for (day, rows) in dates.zip(counts) {
+            if let Some(day) = day {
+                days.insert(day, usize::try_from(*rows)?);
+            }
+        }
+    }
+    Ok(days)
+}
+
+fn batch_budget(ctx: &SessionContext) -> usize {
+    match ctx.runtime_env().memory_pool.memory_limit() {
+        MemoryLimit::Finite(limit) => BATCH_BYTES.min(limit / BATCH_SHARE),
+        _ => BATCH_BYTES,
+    }
 }
 
 /// The distinct non-NULL dates in a single date column.
@@ -379,4 +477,87 @@ async fn distinct_days(df: DataFrame) -> Result<BTreeSet<Day>> {
 /// `2026-01-31`, the text of a partition directory name.
 pub(super) fn day_text(day: Day) -> String {
     Date32Type::to_naive_date_opt(day).map_or_else(|| day.to_string(), |d| d.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dag::Dag;
+    use crate::location::Location;
+    use datafusion::execution::memory_pool::GreedyMemoryPool;
+    use datafusion::execution::runtime_env::RuntimeEnvBuilder;
+    use std::sync::Arc;
+
+    const DAYS: usize = 40;
+
+    fn context(pool: usize) -> SessionContext {
+        let pool = Arc::new(GreedyMemoryPool::new(pool));
+        let runtime = RuntimeEnvBuilder::new().with_memory_pool(pool);
+        let config = SessionConfig::new().with_target_partitions(1);
+        SessionContext::new_with_config_rt(config, runtime.build_arc().unwrap())
+    }
+
+    /// Write 40 new days of 30,000 rows with this `pool` and `budget`; the labels of
+    /// the writes that succeeded.
+    async fn labels(name: &str, pool: usize, budget: usize) -> Vec<String> {
+        let ctx = context(pool);
+        let dir = std::env::temp_dir().join(format!("pqflow-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sql = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=id\n\
+                   -- pqflow: partition_by=day\n-- pqflow: lookback=90 days\nSELECT 1 AS id";
+        let models = BTreeMap::from([("m".to_string(), sql.to_string())]);
+        let dag = Dag::from_sql(models, &BTreeSet::new())
+            .unwrap()
+            .with_settings(&BTreeMap::new())
+            .unwrap();
+        let model = dag.get("m").unwrap();
+        let root = Location::parse(&dir, "out").unwrap();
+        let out = root.join("m");
+        let write = OutputWrite::begin(&ctx, model, &out, &root, "run", None, None)
+            .await
+            .unwrap();
+        let rows = ctx
+            .sql(&format!(
+                "SELECT value AS id, md5(CAST(value AS VARCHAR)) AS text, \
+                 DATE '2026-01-01' + CAST(value % {DAYS} AS INT) AS day \
+                 FROM generate_series(1, 30000)"
+            ))
+            .await
+            .unwrap();
+        let (rows, bytes) = cache_rows_sized(rows, &Plans::default()).await.unwrap();
+        let plans = Plans::new(true);
+        let window = Window {
+            write: &write,
+            output: rows.clone(),
+            produced: rows_per_day(&rows, "day").await.unwrap(),
+            rows,
+            existing: BTreeSet::new(),
+            row_bytes: bytes / 30_000,
+            budget,
+            plans: &plans,
+        };
+        let days: Vec<Day> = window.produced.keys().copied().collect();
+        assert_eq!(window.write_partitions(&days).await.unwrap(), 30_000);
+        let read = write.output.read(&ctx).await.unwrap();
+        assert_eq!(read.count().await.unwrap(), 30_000);
+        std::fs::remove_dir_all(&dir).unwrap();
+        plans.take().into_iter().map(|(label, _)| label).collect()
+    }
+
+    #[tokio::test]
+    async fn a_write_takes_as_many_days_as_the_budget_allows() {
+        let all = labels("whole", 1 << 30, usize::MAX).await;
+        assert_eq!(all, ["40 partitions day=2026-01-01 to day=2026-02-09"]);
+        assert_eq!(labels("single", 1 << 30, 0).await.len(), DAYS);
+        let some = labels("batches", 1 << 30, 10 << 20).await.len();
+        assert!((2..DAYS).contains(&some), "{some}");
+    }
+
+    #[tokio::test]
+    async fn a_write_that_runs_out_of_memory_goes_on_a_day_at_a_time() {
+        let labels = labels("exhausted", 4 << 20, usize::MAX).await;
+        assert_eq!(labels.len(), DAYS, "{labels:?}");
+        assert_eq!(labels[0], "partition day=2026-01-01");
+    }
 }

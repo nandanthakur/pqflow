@@ -1,7 +1,9 @@
 //! What `pqflow run` remembers between runs, so it can skip a model whose
 //! definition and inputs have not changed. The state is a TOML file in a local
 //! `output_dir`, or an object at the root of a remote one; modification time
-//! and size (and the ETag, for an object) are the change signals.
+//! and size (and the ETag, for an object) are the change signals. Whether they
+//! changed is all that is ever asked, so a list of files is kept as its hash:
+//! a source of thousands of files adds one line to each model that reads it.
 //!
 //! A model's fingerprint covers its SQL and the settings that decide its output. A
 //! setting added later is hashed only when it is set, so an upgrade doesn't rebuild
@@ -14,6 +16,7 @@ use crate::location::{Location, Scheme};
 use crate::output_paths::model_output;
 use crate::publish::Published;
 use crate::settings::{Materialization, ParquetWrite};
+use crate::sql::without_layout;
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::prelude::SessionContext;
 use object_store::path::Path as ObjectPath;
@@ -32,24 +35,60 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// `<name>.parquet`, `<name>/` or `.<name>.staging`.
 pub const STATE_FILE: &str = ".pqflow-state.toml";
 
-const VERSION: i64 = 1;
+/// Version 2 keeps a hash where version 1 had the list of files.
+const VERSION: i64 = 2;
+
+/// The oldest version that can be read.
+const OLDEST_VERSION: i64 = 1;
 
 /// Where a save is written before it replaces the state file.
 const TEMP_FILE: &str = ".pqflow-state.toml.tmp";
 
 /// Modification time and size of a file, plus the ETag of an object.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct Stamp {
     secs: u64,
     nanos: u32,
     size: u64,
     /// Only for an object in remote storage, and only when the store gives one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     etag: Option<String>,
 }
 
 /// Every file under a path, by path text.
 type Files = BTreeMap<String, Stamp>;
+
+/// A hash of `Files`: another one means that a file was added, changed or removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SavedFiles")]
+struct FilesHash(String);
+
+impl FilesHash {
+    /// A hash that differs between Rust versions only causes one rebuild.
+    fn of(files: &Files) -> Self {
+        let mut hasher = DefaultHasher::new();
+        format!("{files:?}").hash(&mut hasher);
+        Self(format!("{:016x}", hasher.finish()))
+    }
+}
+
+/// The files of an input as a state file has them.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedFiles {
+    Hash(String),
+    /// Written by version 1.
+    List(Files),
+}
+
+impl From<SavedFiles> for FilesHash {
+    fn from(saved: SavedFiles) -> Self {
+        match saved {
+            SavedFiles::Hash(hash) => Self(hash),
+            SavedFiles::List(files) => Self::of(&files),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct SourceInput {
@@ -68,7 +107,7 @@ struct SourceInput {
     has_header: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delimiter: Option<u8>,
-    files: Files,
+    files: FilesHash,
 }
 
 /// What a model read: its sources (through views too) and the outputs of the
@@ -78,7 +117,7 @@ pub struct Inputs {
     #[serde(default)]
     sources: BTreeMap<String, SourceInput>,
     #[serde(default)]
-    models: BTreeMap<String, Files>,
+    models: BTreeMap<String, FilesHash>,
     /// An input could not be measured (a remote listing failed): never up to date.
     #[serde(skip)]
     remote: bool,
@@ -113,6 +152,11 @@ pub struct State {
     /// says what a database holds: rebuilding a model does not change that.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     published: BTreeMap<String, Published>,
+    /// A hash of the SQL each model was last built with. Apart from `models`
+    /// because it says what wrote an output's rows: an incremental model keeps
+    /// them through `forget`, `--full` and a source that can't be measured.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sql: BTreeMap<String, String>,
 }
 
 impl Default for State {
@@ -122,6 +166,7 @@ impl Default for State {
             models: BTreeMap::new(),
             outputs: BTreeMap::new(),
             published: BTreeMap::new(),
+            sql: BTreeMap::new(),
         }
     }
 }
@@ -146,15 +191,20 @@ impl State {
     /// `parse`, with an error that names the file `shown` and how to recover.
     fn parse_file(text: &str, shown: &str) -> Result<Self> {
         Self::parse(text).with_context(|| {
-            format!("{shown} cannot be used; run `pqflow run --full` once to rebuild everything")
+            format!("{shown} cannot be used; run `pqflow run --full` once to replace it")
         })
     }
 
     fn parse(text: &str) -> Result<Self> {
         let table: toml::Table = text.parse()?;
         match table.get("version").and_then(toml::Value::as_integer) {
-            Some(VERSION) => Ok(table.try_into()?),
-            Some(other) => bail!("it has version {other}, but this pqflow reads version {VERSION}"),
+            Some(OLDEST_VERSION..=VERSION) => Ok(Self {
+                version: VERSION,
+                ..table.try_into()?
+            }),
+            Some(other) => bail!(
+                "it has version {other}, but this pqflow reads versions {OLDEST_VERSION} to {VERSION}"
+            ),
             None => bail!("it has no version"),
         }
     }
@@ -227,9 +277,23 @@ impl State {
         self.models.remove(name);
     }
 
+    /// True if `model` was last built with other SQL than it has now, comments
+    /// and spacing aside. One built before the SQL was kept is not changed.
+    pub(crate) fn sql_changed(&self, model: &Model) -> bool {
+        self.sql
+            .get(&model.name)
+            .is_some_and(|hash| *hash != sql_hash(model))
+    }
+
+    /// Remember that the output of `model` is built with its SQL.
+    pub(crate) fn record_sql(&mut self, model: &Model) {
+        self.sql.insert(model.name.clone(), sql_hash(model));
+    }
+
     /// Drop the entries of models that no longer exist.
     pub fn retain_models(&mut self, dag: &Dag) {
         self.models.retain(|name, _| dag.get(name).is_some());
+        self.sql.retain(|name, _| dag.get(name).is_some());
         self.published
             .retain(|name, _| dag.get(name).is_some_and(|m| m.publish.is_some()));
     }
@@ -257,9 +321,9 @@ impl State {
         self.outputs.clone_from(&from.outputs);
     }
 
-    /// This state without its entries, so every model is built, but with the
-    /// object lists.
-    fn lists_only(self) -> Self {
+    /// This state without its entries, so every model is built, but with what
+    /// says how the outputs are now.
+    fn without_entries(self) -> Self {
         Self {
             models: BTreeMap::new(),
             ..self
@@ -273,6 +337,15 @@ fn canonical_vars(model: &Model) -> BTreeMap<String, String> {
         .iter()
         .map(|(k, v)| (k.clone(), v.canonical()))
         .collect()
+}
+
+/// SQL that doesn't tokenize is hashed as it is written; the DAG has parsed it before.
+fn sql_hash(model: &Model) -> String {
+    let mut hasher = DefaultHasher::new();
+    without_layout(&model.sql)
+        .unwrap_or_else(|_| model.sql.clone())
+        .hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
 }
 
 /// The text hashed for the Parquet options of M25, as `ParquetWrite`'s derived
@@ -379,8 +452,9 @@ pub struct StateFile {
 
 impl StateFile {
     /// Open the state file in `root`. With `read` its contents are loaded;
-    /// without it (`--full`) only a remote state's object lists are, and one
-    /// that can't be parsed is taken as empty, so the first save replaces it.
+    /// without it (`--full`) only what doesn't make a model up to date is: the
+    /// SQL hashes, and a remote state's object lists and publishes. A state that
+    /// can't be parsed is then taken as empty, so the first save replaces it.
     pub async fn open(ctx: &SessionContext, root: &Location, read: bool) -> Result<(Self, State)> {
         let location = root.join(STATE_FILE);
         let mut file = Self {
@@ -394,7 +468,10 @@ impl StateFile {
             let state = if read {
                 State::load(path)?
             } else {
-                State::default()
+                State {
+                    sql: State::load(path).unwrap_or_default().sql,
+                    ..State::default()
+                }
             };
             return Ok((file, state));
         }
@@ -419,7 +496,7 @@ impl StateFile {
             Some(text) => text
                 .ok()
                 .and_then(|text| State::parse(&text).ok())
-                .map(State::lists_only)
+                .map(State::without_entries)
                 .unwrap_or_default(),
         };
         Ok((file, state))
@@ -632,7 +709,7 @@ pub async fn measure(
                     sheet: file.sheet.clone(),
                     has_header: (!file.has_header).then_some(false),
                     delimiter: Some(file.delimiter).filter(|d| *d != b','),
-                    files,
+                    files: FilesHash::of(&files),
                 };
                 inputs.sources.insert(name.to_string(), input);
             }
@@ -642,7 +719,9 @@ pub async fn measure(
     for (name, table) in tables {
         match stamps_of(ctx, &model_output(project, cfg, table)?).await {
             Some(files) => {
-                inputs.models.insert(name.to_string(), files);
+                inputs
+                    .models
+                    .insert(name.to_string(), FilesHash::of(&files));
             }
             None => inputs.remote = true,
         }
@@ -668,9 +747,7 @@ async fn configured_compression(
 /// Identifies an output's files as they are now: it changes with any rebuild,
 /// rollback or compaction. `None` when they cannot be listed.
 pub(crate) async fn output_id(ctx: &SessionContext, output: &Location) -> Option<String> {
-    let mut hasher = DefaultHasher::new();
-    format!("{:?}", stamps_of(ctx, output).await?).hash(&mut hasher);
-    Some(format!("{:016x}", hasher.finish()))
+    Some(FilesHash::of(&stamps_of(ctx, output).await?).0)
 }
 
 /// The stamp of every file under `location`; `None` when a remote listing
@@ -743,6 +820,34 @@ mod tests {
             fingerprint(&model("m", "SELECT 1 FROM orders")),
             "17ab1b1ccb4d8310"
         );
+    }
+
+    /// Another hash would warn about every incremental model once.
+    #[test]
+    fn the_sql_hash_stays_the_same() {
+        assert_eq!(
+            sql_hash(&model("m", "SELECT 1 FROM orders")),
+            "81cfdc2e53dae077"
+        );
+    }
+
+    /// A database source has no state entry, and a build that starts or fails forgets it.
+    #[test]
+    fn the_sql_is_kept_when_the_entry_is_not() {
+        let mut state = State::default();
+        let old = model("m", "SELECT 1 FROM orders");
+        let new = model("m", "SELECT 2 FROM orders");
+        assert!(!state.sql_changed(&old), "never built");
+        let unmeasured = Inputs {
+            remote: true,
+            ..Inputs::default()
+        };
+        state.record(&old, unmeasured, Map::new());
+        state.record_sql(&old);
+        state.forget("m");
+        assert!(state.models.is_empty());
+        assert!(state.sql_changed(&new));
+        assert!(!state.sql_changed(&old));
     }
 
     /// The fingerprint hashes `Debug` text, so renaming a type, variant or
@@ -878,12 +983,7 @@ mod tests {
     }
 
     fn inputs(path: &str, size: u64) -> Inputs {
-        let stamp = Stamp {
-            secs: 1,
-            nanos: 2,
-            size,
-            etag: None,
-        };
+        let files = Files::from([("data/orders.parquet".to_string(), stamp(size))]);
         Inputs {
             sources: Map::from([(
                 "orders".to_string(),
@@ -894,7 +994,7 @@ mod tests {
                     sheet: None,
                     has_header: None,
                     delimiter: None,
-                    files: Map::from([("data/orders.parquet".to_string(), stamp)]),
+                    files: FilesHash::of(&files),
                 },
             )]),
             ..Inputs::default()
@@ -1012,6 +1112,65 @@ mod tests {
         assert!(!dir.join(TEMP_FILE).exists(), "temp file left behind");
     }
 
+    fn stamp(size: u64) -> Stamp {
+        Stamp {
+            secs: 1,
+            nanos: 2,
+            size,
+            etag: None,
+        }
+    }
+
+    /// Another hash would rebuild every model once.
+    #[test]
+    fn the_hash_of_a_file_list_stays_the_same() {
+        let mut files = Files::from([("data/a.parquet".to_string(), stamp(3))]);
+        assert_eq!(FilesHash::of(&files).0, "d102e825efdd36b4");
+        let tagged = Stamp {
+            etag: Some("\"abc\"".into()),
+            ..stamp(4)
+        };
+        files.insert("s3://bucket/b.parquet".to_string(), tagged);
+        assert_eq!(FilesHash::of(&files).0, "0861876830d21592");
+    }
+
+    #[test]
+    fn reads_the_file_lists_of_version_1_and_saves_their_hashes() {
+        let text = r#"version = 1
+[models.a]
+fingerprint = "x"
+[models.a.inputs.sources.orders]
+path = "o.parquet"
+format = "parquet"
+[models.a.inputs.sources.orders.files."data/o.parquet"]
+secs = 1
+nanos = 2
+size = 3
+[models.a.inputs.models.b."s3://bucket/b.parquet"]
+secs = 1
+nanos = 2
+size = 4
+etag = "\"abc\""
+[models.a.inputs.models.empty]
+"#;
+        let state = State::parse(text).unwrap();
+        let inputs = &state.models["a"].inputs;
+        let orders = Files::from([("data/o.parquet".to_string(), stamp(3))]);
+        assert_eq!(inputs.sources["orders"].files, FilesHash::of(&orders));
+        let tagged = Stamp {
+            etag: Some("\"abc\"".into()),
+            ..stamp(4)
+        };
+        let b = Files::from([("s3://bucket/b.parquet".to_string(), tagged)]);
+        assert_eq!(inputs.models["b"], FilesHash::of(&b));
+        assert_eq!(inputs.models["empty"], FilesHash::of(&Files::new()));
+
+        let saved = toml::to_string(&state).unwrap();
+        assert!(saved.starts_with("version = 2\n"), "{saved}");
+        assert!(!saved.contains("secs"), "{saved}");
+        assert_eq!(State::parse(&saved).unwrap(), state);
+    }
+
     #[test]
     fn a_failed_save_keeps_the_previous_file() {
         let dir = scratch("failed-save");
@@ -1036,26 +1195,6 @@ mod tests {
         state.save(&path).unwrap();
         assert_eq!(State::load(&path).unwrap(), state);
         assert!(!dir.join(TEMP_FILE).exists());
-    }
-
-    #[test]
-    fn a_stamp_without_an_etag_serializes_and_parses_as_before() {
-        let stamp = Stamp {
-            secs: 1,
-            nanos: 2,
-            size: 3,
-            etag: None,
-        };
-        let text = toml::to_string(&stamp).unwrap();
-        assert_eq!(text, "secs = 1\nnanos = 2\nsize = 3\n");
-        assert_eq!(toml::from_str::<Stamp>(&text).unwrap(), stamp);
-        let tagged = Stamp {
-            etag: Some("\"abc\"".into()),
-            ..stamp
-        };
-        let text = toml::to_string(&tagged).unwrap();
-        assert!(text.contains("etag"), "{text}");
-        assert_eq!(toml::from_str::<Stamp>(&text).unwrap(), tagged);
     }
 
     /// An in-memory bucket registered on a context, and the state file in it.

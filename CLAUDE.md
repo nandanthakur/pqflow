@@ -44,7 +44,7 @@ Outputs:
 Reading and testing:
 - `query.rs` (and `Reader`, the context other commands read in), `metrics.rs`, `compile.rs` (plans; Substrait with feature `substrait`), `catalog.rs`, `lineage.rs` — what those commands print
 - `checks.rs` (column checks, freshness), `data_tests.rs` (SQL tests), `unit_tests.rs`
-- `sql.rs` — quoting and placeholders; `files.rs` — times and sizes of local files; `gen.rs` — sample data
+- `sql.rs` — quoting and placeholders; `files.rs` — times and sizes of local files, and the `.sql` files of a folder; `gen.rs` — sample data
 
 Outside `src/`:
 - `README.md` — quick start and an index of `docs/`. A feature is documented in its topic page there, not in the README; `tests/it/doc_links.rs` checks the links (`scripts/docs-test.sh`, in a second)
@@ -55,7 +55,7 @@ Outside `src/`:
 ## Commands
 - Build: `cargo build` (the first build takes about 4 minutes because DataFusion is large; later builds are fast)
 - Sample data: `cargo run -- gen-data`
-- Run pipeline: `cargo run -- run` (skips models whose state is unchanged; `--full` rebuilds all and resets the state; `--full-refresh` rebuilds incremental models, `--explain` prints physical plans, `--analyze` prints each built model's executed plan with metrics, `-j N` limits parallel models, `--watch` reruns on change, `--results FILE` writes a JSON account of every model); part of it with `--select model`, `model+`, `+model` or `+model+`
+- Run pipeline: `cargo run -- run` (skips models whose state is unchanged; `--full` runs all and resets the state, but incremental models still append; `--full-refresh` rebuilds incremental models, `--explain` prints physical plans, `--analyze` prints each built model's executed plan with metrics, `-j N` limits parallel models, `--watch` reruns on change, `--results FILE` writes a JSON account of every model); part of it with `--select model`, `model+`, `+model` or `+model+`
 - Query: `cargo run -- query "SELECT * FROM top_customers LIMIT 10"`
 - Compact outputs: `cargo run -- compact [model]`
 - Inspect an output: `cargo run -- inspect <model> [--json]`

@@ -46,16 +46,21 @@ partitions come due as time passes. A model downstream of an incremental model i
 when a run of that model changed nothing, and rebuilt when it added rows or changed a
 partition. A `unique_key` model rewrites its whole output, so its readers are always rebuilt
 after it runs. The file also keeps, for each `refresh` model, when
-each of its partitions was last refreshed (a `refreshed` table of date to unix seconds).
+each of its partitions was last refreshed (a `refreshed` table of date to unix seconds), and a
+hash of the SQL each model was last built with, for the
+[warning about changed SQL](models.md#incremental-models). Of the files a model read it keeps
+one hash per source or model, not a list, so a source of thousands of files doesn't make it large.
 A model that fails loses its entry, so it runs again next time. `--select` only considers
 the selected models and leaves the other entries in the file as they are.
 
 Upgrading to a pqflow that adds a setting to the fingerprint (as `refresh` did) rebuilds
-each model once, because its stored fingerprint no longer matches.
+each model once, because its stored fingerprint no longer matches. A state file with lists of
+files (version 1) is still read, and rebuilds nothing; the next save writes version 2.
 
-`pqflow run --full` ignores the state: every selected model is rebuilt and the file is
-replaced with this run's entries. If the state file can't be parsed (or comes from another
-version), `pqflow run` stops before building anything; `--full` rebuilds everything and fixes
+`pqflow run --full` ignores the state: every selected model runs and the file is
+replaced with this run's entries. Tables are rebuilt, but an incremental model still adds to the
+output it has; `--full-refresh` rebuilds it. If the state file can't be parsed (or comes from another
+version), `pqflow run` stops before building anything; `--full` runs everything and fixes
 it. So does deleting the file of a local `output_dir`.
 
 Good to know:
@@ -194,8 +199,9 @@ append), its size on disk across every file, and the time spent planning and wri
 DataFusion's metrics per operator (output rows, elapsed compute, spill, `bytes_scanned`,
 `row_groups_pruned_statistics`, page pruning). Each block starts with
 `── analyze: <model> · <label> ──`. The label is `write` for a single write,
-`pass k of N` for a `target_rows_per_file` write, `partition <column>=<day>` for each
-partition a `lookback` or `refresh` run replaces, and `select` for the SELECT those models
+`pass k of N` for a `target_rows_per_file` write, `partition <column>=<day>` or
+`<n> partitions <column>=<day> to <column>=<day>` for each write of a `lookback` or `refresh`
+run, which replaces one or several partitions, and `select` for the SELECT those models
 run first (and `target_rows_per_file` runs to number its rows); a partition that was kept
 prints nothing. The SELECT runs once, and the plan shown is the one that wrote the output, so
 a run with `--analyze` writes the same files as one without. Views and models skipped as up
@@ -222,12 +228,13 @@ failed.
 | `models` | array | `run` only: one entry per selected model, in run order |
 | `tests` | array | `test` only: unit tests, then freshness checks, column checks and SQL tests |
 
-A `models` entry has `name`, `status`, `rows`, `bytes`, `elapsed_ms` and `error`. `status` is
+A `models` entry has `name`, `status`, `rows`, `bytes`, `elapsed_ms`, `error` and `warning`. `status` is
 `built`, `skipped` (up to date), `failed` or `not_run` (never started, because an earlier
 model failed or the run stopped first). `rows` (the rows the output holds after the run, so an incremental append counts old rows
 too) and `bytes` are set for a built table only (a view is `built` with both null),
 `elapsed_ms` for a built model and for a failed one that was being built, `error` for a
-failed one. A model that built but couldn't be [published](outputs.md#publishing-to-postgres) is `failed`
+failed one, `warning` for a model whose [old rows were written by other
+SQL](models.md#incremental-models). A model that built but couldn't be [published](outputs.md#publishing-to-postgres) is `failed`
 with all of them set, or without `rows` and `bytes` if it was up to date. Two models in one stage can both fail with `-j 2`.
 A selection that matches nothing writes `models: []`.
 

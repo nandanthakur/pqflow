@@ -2,6 +2,9 @@
 
 How a model is built: whole, partitioned, incrementally or as a view.
 
+Every model is a `.sql` file directly in `models/`. pqflow doesn't read subfolders, and one that
+holds a `.sql` file is an error naming the file.
+
 - [Partitioned output](#partitioned-output)
 - [Incremental models](#incremental-models)
   - [Adding columns: `on_schema_change`](#adding-columns-on_schema_change)
@@ -78,6 +81,18 @@ By default this is append-only, like dbt's basic incremental mode:
   names and types as the existing output (order and nullability don't matter) and
   fails before writing anything, naming the column, if they don't. To let a model grow
   new columns instead, see `on_schema_change` below.
+
+When the SQL has changed since the model's last run and older rows stay, the run says so once and
+goes on:
+
+```
+warning: the SQL of model 'fct' has changed, but its existing rows were written by the old SQL; run `pqflow run --select fct --full-refresh` to rebuild them
+```
+
+It is also in the [results file](running.md#results-file). `lookback` models warn when they have
+partitions older than the window, and `refresh` models when they have frozen partitions; for those
+the command to run has `--include-frozen`. Changed comments, spacing and settings don't
+warn, and neither does a change to a view or table the model reads.
 
 A model can't be both a view and incremental.
 
@@ -170,10 +185,11 @@ the newest `updated_at` therefore land exactly once. The run line reports it as
 `rewrote 2 of 7 partitions`: partitions written or removed, out of all partitions in the
 output. The first run and `--full-refresh` build everything as usual.
 
-A partition is replaced by staging the new files, moving them in and then deleting the old
-ones, so a failed write keeps the old partition (the run fails and names it; partitions
-already replaced stay replaced). If the SELECT itself fails, nothing is written. `updated_at` is
-still required but a lookback run does not filter on it.
+Partitions are written several at a time, as many as memory allows. Each is replaced by staging
+the new files, moving them in and then deleting the old ones, so a failed write keeps the old
+partitions (the run fails and names them; partitions already replaced stay replaced). If the
+SELECT itself fails, nothing is written. `updated_at` is still required but a lookback run does
+not filter on it.
 
 Limitations of `lookback`:
 - rows dated before the window (and changes to them) are not picked up until a
