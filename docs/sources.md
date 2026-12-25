@@ -14,7 +14,8 @@ What a model can read, and where files can live.
 ## Which sources a command opens
 A command opens only the sources it reads, so one that is missing or unreachable stops only the
 commands that need it. A model that has been built is read from its output, so reading it opens
-no source; a view opens the sources behind it.
+no source; a view opens the sources behind it. `query`, `metric` and `test` read only the outputs
+they need in the same way.
 
 | Command | Opens the sources read by |
 |---------|---------------------------|
@@ -27,8 +28,9 @@ no source; a view opens the sources behind it.
 | `compile` | every model |
 | `catalog` | it describes every source; one it can't open gets a `reason` instead of columns |
 
-`query "SHOW TABLES"` lists the sources, so it opens all of them but the Google Sheets. A
-[`freshness`](testing.md#data-tests) check looks at the files of its source without opening it.
+`query "SHOW TABLES"` lists the sources and the built models, so it opens all of them but the
+Google Sheets. A [`freshness`](testing.md#data-tests) check looks at the files of its source without
+opening it.
 
 ## Sources and formats
 A source can be Parquet, CSV, JSON (one object per line), Arrow (the IPC file format) or an

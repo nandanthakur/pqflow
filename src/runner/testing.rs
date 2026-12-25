@@ -9,11 +9,10 @@
 
 use crate::checks::{self, ensure_readable, Case};
 use crate::config::{Config, Severity};
-use crate::dag::{Dag, Model};
+use crate::dag::{models_read, Dag, Model};
 use crate::data_tests::{self, SqlTest};
 use crate::results::{ModelResult, ModelStatus, TestResult, TestStatus};
 use crate::runner::RunOptions;
-use crate::test_select::models_read;
 use anyhow::{bail, Result};
 use datafusion::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};

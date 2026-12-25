@@ -1,6 +1,7 @@
 //! How many requests a run makes to remote storage: listing an output and leaving a
-//! skipped one alone must not cost more with more partitions. And how much it reads to
-//! get a footer. Against an in-memory store that counts.
+//! skipped one alone must not cost more with more partitions, and neither must reading
+//! another model. And how much it reads to get a footer. Against an in-memory store that
+//! counts.
 
 use crate::common::fake_store::FakeStore;
 use crate::common::TempProject;
@@ -9,7 +10,7 @@ use object_store::path::Path as ObjectPath;
 use object_store::ObjectStoreExt;
 use pqflow::location::{register_object_stores, use_store, Location, Scheme};
 use pqflow::runner::{self, RunOptions};
-use pqflow::{dag::Selector, load_project};
+use pqflow::{checks, dag::Selector, load_project};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -129,6 +130,40 @@ async fn an_unselected_output_that_nothing_reads_is_not_opened() {
     assert!(remote.run(Some("other")).await.is_empty());
     let gets = remote.store.take().1;
     assert!(gets < 30, "{gets} reads");
+}
+
+/// The requests of querying `tiny`, the same through a view, and testing it, next to a
+/// `fct` of `days` partitions.
+async fn requests_for_a_small_model(days: u32) -> [u32; 3] {
+    let remote = Remote::new(days).await;
+    let project = &remote.project;
+    project.write("models/tiny.sql", "SELECT 1 AS id");
+    let view = "-- pqflow: materialized=view\nSELECT id FROM tiny";
+    project.write("models/v.sql", view);
+    let toml = std::fs::read_to_string(project.path().join("pqflow.toml")).unwrap();
+    let toml = format!("{toml}[tests.v]\nid = [\"unique\"]\n");
+    project.write("pqflow.toml", &toml);
+    remote.run(None).await;
+    remote.store.take_requests();
+    let (cfg, dag) = load_project(project.path()).unwrap();
+    let mut requests = [0; 3];
+    for (i, table) in ["tiny", "v"].iter().enumerate() {
+        let sql = format!("SELECT * FROM {table}");
+        let done = runner::query(project.path(), &cfg, &dag, &sql).await;
+        done.unwrap();
+        requests[i] = remote.store.take_requests();
+    }
+    let outcomes = checks::run(project.path(), &cfg, &dag).await.unwrap();
+    assert!(outcomes.iter().all(|o| o.passed()) && outcomes.len() == 1);
+    requests[2] = remote.store.take_requests();
+    requests
+}
+
+#[tokio::test]
+async fn reading_a_model_takes_as_many_requests_with_more_partitions_in_another() {
+    let few = requests_for_a_small_model(3).await;
+    let many = requests_for_a_small_model(30).await;
+    assert_eq!(few, many);
 }
 
 #[tokio::test]

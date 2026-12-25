@@ -434,6 +434,22 @@ pub(crate) fn statement_refs(statement: &Statement) -> Result<BTreeSet<String>> 
     Ok(tables.iter().map(|t| t.table().to_string()).collect())
 }
 
+/// The models that reading `tables` reads, in run order: those named and, for a view,
+/// what is behind it.
+pub(crate) fn models_read<'a>(dag: &'a Dag, tables: &BTreeSet<String>) -> Vec<&'a Model> {
+    let mut seen = BTreeSet::new();
+    let mut todo: Vec<&str> = tables.iter().map(String::as_str).collect();
+    while let Some(table) = todo.pop() {
+        if let Some(model) = dag.get(table).filter(|_| seen.insert(table.to_string())) {
+            if !model.has_output() {
+                todo.extend(model.deps.iter().map(String::as_str));
+            }
+        }
+    }
+    let models = dag.models().iter();
+    models.filter(|m| seen.contains(&m.name)).collect()
+}
+
 /// One line per model in run order: `name  <- dep, dep (source)`.
 pub fn render_dag(dag: &Dag) -> String {
     let width = name_width(dag);
