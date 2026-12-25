@@ -34,6 +34,10 @@ the previous output, so stale partitions don't linger. Partition columns appear 
 keep the type the model gave them: dates, whole numbers and booleans, else text. The
 directory names hold only text, so each Parquet file records the types in its metadata.
 
+A partition column's name is part of a path, so it can't contain letters outside ASCII,
+control characters or any of ``" # % * / < = > ? [ \ ] ^ ` { | } ~``. Such a model is refused
+when the project loads: rename the column in its SQL. The values may contain any of them.
+
 Older versions of pqflow read every partition column back as text. After upgrading:
 
 - A partitioned table is rebuilt once. An incremental model's output reads as text until a

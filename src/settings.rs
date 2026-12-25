@@ -5,8 +5,8 @@
 //! or `pqflow.toml`. The rules that involve several settings: a view can't set what
 //! only matters for a written output; `lookback`, `refresh` and `unique_key` need an
 //! incremental model and exclude each other; `refresh` needs one partition column and
-//! tiers of rising age. Parquet settings start from the session's options and change
-//! only what is set.
+//! tiers of rising age. A partition column's name must read back from a path. Parquet
+//! settings start from the session's options and change only what is set.
 
 pub(crate) use crate::config::header_lines;
 pub use crate::config::{header_keys, parse_header};
@@ -23,6 +23,7 @@ use datafusion::common::parquet_config::{
 };
 use datafusion::logical_expr::SortExpr;
 use datafusion::prelude::ident;
+use object_store::path::PathPart;
 use std::collections::BTreeMap;
 
 /// One `sort_by` entry.
@@ -106,6 +107,31 @@ pub fn materialization(name: &str, settings: &ModelSettings) -> Result<Materiali
         (Some(Materialized::View), None) => Ok(Materialization::View),
         (_, None) => Ok(Materialization::Table),
     }
+}
+
+/// The model's `partition_by` columns. A name is refused when it would not read back
+/// from its directories: DataFusion escapes some characters in `<column>=<value>` when
+/// it writes and unescapes only the value when it reads, and it ends the name at the
+/// first `=`. It skips a directory of any other column, so every row would be missing.
+pub fn partition_by(name: &str, settings: &ModelSettings) -> Result<Vec<String>> {
+    let columns = settings.partition_by.clone().unwrap_or_default();
+    for column in &columns {
+        if let Some(c) = column.chars().find(|c| *c == '=' || is_escaped(*c)) {
+            bail!(
+                "model '{name}' has partition_by '{column}', but a partition column's name can't \
+                 contain {c:?}: it becomes a directory name, which would not read back; rename \
+                 the column in the model's SQL"
+            );
+        }
+    }
+    Ok(columns)
+}
+
+/// Whether `c` is escaped in the name of a partition directory.
+fn is_escaped(c: char) -> bool {
+    // With the `=` that follows a name, so that `.` is not taken for a path of its own.
+    let text = format!("{c}=");
+    PathPart::from(text.as_str()).as_ref() != text
 }
 
 /// `3 days` or `1 day`: a whole number of days above zero that fits an `i32`
