@@ -246,6 +246,15 @@ impl State {
             .is_some_and(|e| !e.vars.is_empty() && e.vars != canonical_vars(model))
     }
 
+    /// Make `vars_changed` true for `name` until it is built again: a model it reads
+    /// was built with new values, and the run may end before this one is.
+    pub(crate) fn mark_vars_changed(&mut self, name: &str) {
+        if let Some(entry) = self.models.get_mut(name) {
+            // No variable has an empty name, so this equals no set of values.
+            entry.vars.insert(String::new(), String::new());
+        }
+    }
+
     /// When each partition of `model` was last refreshed. Empty when the
     /// model has no entry or was changed since, so every partition is due.
     pub fn refreshed(&self, model: &Model) -> BTreeMap<String, i64> {

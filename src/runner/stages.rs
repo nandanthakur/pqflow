@@ -417,6 +417,9 @@ impl<'a> Run<'a> {
                 }
                 // Recorded here, so a change is warned about once.
                 self.state.record_sql(defined);
+                if self.values_changed.contains(name) {
+                    self.mark_readers(name);
+                }
             }
             // A model that changed nothing leaves its readers' inputs as they were.
             if !model.unchanged {
@@ -432,6 +435,16 @@ impl<'a> Run<'a> {
             .publish
             .retain(|p| !stage.inputs.contains_key(&p.model.name));
         failure
+    }
+
+    /// Have the state remember that the models reading `name` need its new values too,
+    /// for when they are not built in this run.
+    fn mark_readers(&mut self, name: &str) {
+        for model in self.dag.models() {
+            if state::reads(self.dag, model).tables.contains_key(name) {
+                self.state.mark_vars_changed(&model.name);
+            }
+        }
     }
 
     async fn publish(&mut self, models: Vec<ToPublish<'_>>) {

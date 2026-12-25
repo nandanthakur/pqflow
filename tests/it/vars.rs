@@ -290,6 +290,41 @@ async fn an_incremental_model_downstream_of_a_rebuilt_table_restarts() {
     assert_eq!(output_ids(&p, "inc").await, [1, 2, 3, 4]);
 }
 
+/// The table and its reader are built by different runs, as when the first one fails or
+/// selects only the table.
+#[tokio::test]
+async fn an_incremental_model_restarts_in_the_run_after_the_table_it_reads() {
+    let p = project("min_id = 3").await;
+    p.write(
+        "models/t.sql",
+        "SELECT id, ts FROM events WHERE id >= $min_id",
+    );
+    p.write(
+        "models/v.sql",
+        "-- pqflow: materialized=view\nSELECT id, ts FROM t",
+    );
+    p.write(
+        "models/inc.sql",
+        &format!("{INCREMENTAL}SELECT id, ts FROM v"),
+    );
+    built(&p, &[]).await.unwrap();
+
+    let (cfg, dag) = load_project_with(p.path(), &args(&["min_id=1"])).unwrap();
+    let only_t = names(&["t"]);
+    let options = RunOptions {
+        selected: Some(&only_t),
+        skip_up_to_date: true,
+        ..RunOptions::default()
+    };
+    runner::run_with(p.path(), &cfg, &dag, &options)
+        .await
+        .unwrap();
+    assert_eq!(built(&p, &["min_id=1"]).await.unwrap(), names(&["inc"]));
+    assert_eq!(output_ids(&p, "inc").await, [1, 2, 3, 4]);
+    // Once is enough.
+    assert_eq!(built(&p, &["min_id=1"]).await.unwrap(), names(&[]));
+}
+
 #[tokio::test]
 async fn a_toml_date_is_rejected_and_names_the_key() {
     let p = project("start = 2026-01-01").await;
