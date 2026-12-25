@@ -14,7 +14,9 @@ use pqflow::location::{register_object_stores, use_store, Location, Scheme};
 use pqflow::query::Reader;
 use pqflow::runner::{self, RunOptions};
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::Arc;
+use std::time::Duration;
 
 const MB: usize = 1024 * 1024;
 
@@ -27,7 +29,11 @@ struct Remote {
 
 impl Remote {
     async fn new(name: &str) -> Self {
-        let store = Arc::new(FakeStore::default());
+        Self::on(FakeStore::default(), name).await
+    }
+
+    async fn on(store: FakeStore, name: &str) -> Self {
+        let store = Arc::new(store);
         let bucket = format!("large-copies-{name}");
         use_store(Scheme::S3, &bucket, store.clone());
         let project = TempProject::new();
@@ -100,6 +106,31 @@ async fn outputs_with_files_too_large_to_copy_are_built() {
     assert_eq!(remote.store.unfinished_uploads(), 0);
     let keys = remote.keys().await;
     assert!(!keys.iter().any(|key| key.contains("staging")), "{keys:?}");
+}
+
+/// Each of them holds eight parts in memory. The store still copies the others by itself.
+#[tokio::test]
+async fn files_too_large_to_copy_are_sent_one_after_the_other() {
+    let remote = Remote::on(FakeStore::slow(Duration::from_millis(2)), "in-turn").await;
+    let rows = |ids: Range<i64>, country| ids.map(move |id| (id, 1, country));
+    let events: Vec<_> = rows(1..2, "SE")
+        .chain(rows(2..3, "DK"))
+        .chain(rows(1000..3000, "NO"))
+        .chain(rows(3000..5000, "FI"))
+        .chain(rows(5000..7000, "IS"))
+        .collect();
+    write_events(&remote.project, &events).await;
+    remote.store.refuse_copies_over(4000);
+
+    remote.run("parts").await.unwrap();
+
+    assert_eq!(remote.store.take_copies(), 2);
+    assert_eq!(remote.store.take_uploads_at_once(), 1);
+    assert_eq!(remote.store.unfinished_uploads(), 0);
+    let ids = remote.ids("parts").await;
+    let expected = events.iter().map(|(id, ..)| format!("| {id} "));
+    assert!(expected.into_iter().all(|id| ids.contains(&id)));
+    assert_eq!(ids.lines().count(), events.len() + 4);
 }
 
 #[tokio::test]

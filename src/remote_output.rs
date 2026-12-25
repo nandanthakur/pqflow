@@ -4,7 +4,8 @@
 //! readers read only those, and the state save is the moment the output
 //! changes. A replacement uploads the new objects under fresh names, saves the
 //! state naming them, then deletes the old ones, so a run that dies in between
-//! leaves the old rows or the new rows, never a mix.
+//! leaves the old rows or the new rows, never a mix. The uploads overlap, and so
+//! do the deletes, but each of the three steps ends before the next begins.
 
 use crate::dag::Model;
 use crate::location::Location;
@@ -178,11 +179,11 @@ impl<'a> Write<'a> {
             Some(list) => {
                 let (listed, others): (Vec<_>, Vec<_>) =
                     there.into_iter().partition(|(path, _)| list.contains(path));
-                for (path, _) in others.iter().filter(|(path, _)| is_pqflow_object(path)) {
-                    delete(ctx, out, path).await.with_context(|| {
-                        format!("removing a leftover of model '{}'", model.name)
-                    })?;
-                }
+                let leftovers = others.iter().filter(|(path, _)| is_pqflow_object(path));
+                let deletes = leftovers.map(|(path, _)| delete(ctx, out, path));
+                object_copy::at_once(deletes.collect())
+                    .await
+                    .with_context(|| format!("removing a leftover of model '{}'", model.name))?;
                 paths(listed)
             }
             None => {
@@ -243,28 +244,33 @@ impl<'a> Write<'a> {
         if uploads.is_empty() && old.is_empty() {
             return Ok(());
         }
+        let mut copies = Vec::with_capacity(uploads.len());
         for (n, (from, path)) in uploads.iter().enumerate() {
             let name = object_name(self.run_id, n + 1);
             let target = match path.rsplit_once('/') {
                 Some((directory, _)) => format!("{directory}/{name}"),
                 None => name,
             };
-            let (store, from) = object(self.ctx, from, path)?;
+            let (_, from) = object(self.ctx, from, path)?;
             let (_, to) = object(self.ctx, self.out, &target)?;
-            object_copy::copy(&store, &from, &to)
-                .await
-                .with_context(|| format!("uploading the output of model '{}'", self.model.name))?;
+            copies.push((from, to));
             kept.push(target);
         }
+        let (store, _) = self.out.store(self.ctx)?;
+        object_copy::copy_all(&store, &copies)
+            .await
+            .with_context(|| format!("uploading the output of model '{}'", self.model.name))?;
         stop_at(self.stop, Stop::AfterUpload)?;
         kept.sort();
         self.commits.set(self.ctx, &self.model.name, kept).await?;
         stop_at(self.stop, Stop::AfterStateSave)?;
-        for (deleted, path) in old.iter().enumerate() {
-            stop_at(self.stop, Stop::AfterDeletes(deleted))?;
-            delete(self.ctx, self.out, path).await?;
-        }
-        stop_at(self.stop, Stop::AfterDeletes(old.len()))?;
+        let count = match self.stop {
+            Some(Stop::AfterDeletes(n)) => n.min(old.len()),
+            _ => old.len(),
+        };
+        let deletes = old.iter().map(|path| delete(self.ctx, self.out, path));
+        object_copy::at_once(deletes.take(count).collect()).await?;
+        stop_at(self.stop, Stop::AfterDeletes(count))?;
         self.staging.remove(self.ctx).await
     }
 

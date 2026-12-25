@@ -1,17 +1,21 @@
 //! How many requests a run makes to remote storage: listing an output and leaving a
-//! skipped one alone must not cost more with more partitions. And how much it reads to
-//! get a footer. Against an in-memory store that counts.
+//! skipped one alone must not cost more with more partitions. How many copies and deletes
+//! it makes at once, and how much it reads to get a footer. Against an in-memory store that
+//! counts.
 
 use crate::common::fake_store::FakeStore;
 use crate::common::TempProject;
 use datafusion::prelude::*;
+use futures::TryStreamExt;
 use object_store::path::Path as ObjectPath;
-use object_store::ObjectStoreExt;
+use object_store::{ObjectStore, ObjectStoreExt};
 use pqflow::location::{register_object_stores, use_store, Location, Scheme};
+use pqflow::remote_output::Stop;
 use pqflow::runner::{self, RunOptions};
 use pqflow::{dag::Selector, load_project};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// `fct`, partitioned by day, with `days` partitions; `mart` reads it, `via` reads it
 /// through a view.
@@ -40,9 +44,13 @@ async fn write_events(project: &TempProject, days: u32) {
 
 impl Remote {
     async fn new(days: u32) -> Self {
+        Self::on(FakeStore::default(), days).await
+    }
+
+    async fn on(store: FakeStore, days: u32) -> Self {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let bucket = format!("requests-{}", COUNTER.fetch_add(1, Ordering::Relaxed));
-        let store = Arc::new(FakeStore::default());
+        let store = Arc::new(store);
         use_store(Scheme::S3, &bucket, store.clone());
         let project = TempProject::new();
         project.write(
@@ -217,6 +225,37 @@ async fn a_new_day_costs_at_most_two_reads_of_each_partition() {
     let (many, nothing_with_many) = requests_for_a_new_day(300).await;
     assert!(many - few <= 2 * 270, "{few} requests, then {many}");
     assert_eq!(nothing_with_few, nothing_with_many);
+}
+
+/// The deletes of the first build are of its staged files. The second one stops before it
+/// gets to those, so its deletes are of the objects it replaces.
+#[tokio::test]
+async fn sixteen_objects_are_copied_or_deleted_at_a_time() {
+    let remote = Remote::on(FakeStore::slow(Duration::from_millis(2)), 40).await;
+    remote.run(Some("fct")).await;
+    assert_eq!(remote.store.take_copies_at_once(), 16);
+    assert_eq!(remote.store.take_deletes_at_once(), 16);
+
+    let (cfg, dag) = load_project(remote.project.path()).unwrap();
+    let selected = dag.select(&"fct".parse().unwrap()).unwrap();
+    let options = RunOptions {
+        selected: Some(&selected),
+        full_refresh: true,
+        stop: Some(Stop::AfterDeletes(30)),
+        ..RunOptions::default()
+    };
+    let stopped = runner::run_with(remote.project.path(), &cfg, &dag, &options).await;
+    assert!(format!("{:#}", stopped.unwrap_err()).contains("stopped"));
+    assert_eq!(remote.store.take_copies_at_once(), 16);
+    assert_eq!(remote.store.take_deletes_at_once(), 16);
+    let output = ObjectPath::from("out/fct");
+    let left: Vec<_> = remote
+        .store
+        .list(Some(&output))
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(left.len(), 40 + 10);
 }
 
 /// What counting the rows of a remote source reads, which its footer is enough for.

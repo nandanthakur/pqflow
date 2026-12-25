@@ -1,6 +1,6 @@
 //! A store in front of another (in memory unless given one) that counts the requests
-//! it gets, and can take its time to answer, refuse a large copy as S3 does and fail in
-//! the middle of an upload.
+//! it gets and how many of them it gets at once, and can take its time to answer, refuse
+//! a large copy as S3 does and fail in the middle of an upload.
 
 use futures::stream::BoxStream;
 use futures::StreamExt;
@@ -36,7 +36,38 @@ pub struct FakeStore {
     /// The bytes of the largest object it copies.
     largest_copy: AtomicU64,
     copies: AtomicU32,
+    copying: Overlap,
+    deleting: Arc<Overlap>,
     uploads: Arc<Uploads>,
+}
+
+/// How many of one kind of request are being answered, and the most there were.
+#[derive(Debug, Default)]
+struct Overlap {
+    now: AtomicU32,
+    most: AtomicU32,
+}
+
+impl Overlap {
+    fn start(&self) {
+        let now = self.now.fetch_add(1, Ordering::Relaxed) + 1;
+        self.most.fetch_max(now, Ordering::Relaxed);
+    }
+
+    fn end(&self) {
+        self.now.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    async fn during<T>(&self, answer: impl Future<Output = T>) -> T {
+        self.start();
+        let answer = answer.await;
+        self.end();
+        answer
+    }
+
+    fn take_most(&self) -> u32 {
+        self.most.swap(0, Ordering::Relaxed)
+    }
 }
 
 #[derive(Debug)]
@@ -57,7 +88,7 @@ impl Requests {
 /// The uploads in parts.
 #[derive(Debug)]
 struct Uploads {
-    unfinished: AtomicU32,
+    unfinished: Overlap,
     largest_part: AtomicUsize,
     parts: AtomicU32,
     /// How many parts arrive; the ones after them fail.
@@ -90,8 +121,10 @@ impl FakeStore {
             bytes: AtomicU64::new(0),
             largest_copy: AtomicU64::new(u64::MAX),
             copies: AtomicU32::new(0),
+            copying: Overlap::default(),
+            deleting: Arc::default(),
             uploads: Arc::new(Uploads {
-                unfinished: AtomicU32::new(0),
+                unfinished: Overlap::default(),
                 largest_part: AtomicUsize::new(0),
                 parts: AtomicU32::new(0),
                 limit: AtomicU32::new(u32::MAX),
@@ -131,9 +164,24 @@ impl FakeStore {
         self.copies.swap(0, Ordering::Relaxed)
     }
 
+    /// The most copies it was asked for at the same time since the last call.
+    pub fn take_copies_at_once(&self) -> u32 {
+        self.copying.take_most()
+    }
+
+    /// The most deletes it was asked for at the same time since the last call.
+    pub fn take_deletes_at_once(&self) -> u32 {
+        self.deleting.take_most()
+    }
+
+    /// The most uploads that were unfinished at the same time since the last call.
+    pub fn take_uploads_at_once(&self) -> u32 {
+        self.uploads.unfinished.take_most()
+    }
+
     /// Uploads that were started, and neither completed nor aborted.
     pub fn unfinished_uploads(&self) -> u32 {
-        self.uploads.unfinished.load(Ordering::Relaxed)
+        self.uploads.unfinished.now.load(Ordering::Relaxed)
     }
 
     pub fn largest_part(&self) -> usize {
@@ -186,7 +234,7 @@ impl ObjectStore for FakeStore {
         Box::pin(async move {
             self.requests.answer().await;
             let inner = self.inner.put_multipart_opts(to, options).await?;
-            self.uploads.unfinished.fetch_add(1, Ordering::Relaxed);
+            self.uploads.unfinished.start();
             let all = self.uploads.clone();
             let requests = self.requests.clone();
             Ok(Box::new(FakeUpload {
@@ -226,12 +274,12 @@ impl ObjectStore for FakeStore {
         &self,
         paths: BoxStream<'static, Result<ObjectPath>>,
     ) -> BoxStream<'static, Result<ObjectPath>> {
-        // One request for each object, as pqflow deletes them one at a time.
-        let requests = self.requests.clone();
+        // One request for each object, as pqflow asks for each delete by itself.
+        let (requests, deleting) = (self.requests.clone(), self.deleting.clone());
         let paths = paths.then(move |path| {
-            let requests = requests.clone();
+            let (requests, deleting) = (requests.clone(), deleting.clone());
             async move {
-                requests.answer().await;
+                deleting.during(requests.answer()).await;
                 path
             }
         });
@@ -278,7 +326,7 @@ impl ObjectStore for FakeStore {
         Self: 'r,
     {
         Box::pin(async move {
-            self.requests.answer().await;
+            self.copying.during(self.requests.answer()).await;
             let size = self.inner.head(from).await?.size;
             if size > self.largest_copy.load(Ordering::Relaxed) {
                 return Err(refusal(TOO_LARGE));
@@ -316,7 +364,7 @@ impl MultipartUpload for FakeUpload {
         'a: 'r,
         Self: 'r,
     {
-        self.all.unfinished.fetch_sub(1, Ordering::Relaxed);
+        self.all.unfinished.end();
         Box::pin(async move {
             self.requests.answer().await;
             self.inner.complete().await
@@ -328,7 +376,7 @@ impl MultipartUpload for FakeUpload {
         'a: 'r,
         Self: 'r,
     {
-        self.all.unfinished.fetch_sub(1, Ordering::Relaxed);
+        self.all.unfinished.end();
         Box::pin(async move {
             self.requests.answer().await;
             self.inner.abort().await
