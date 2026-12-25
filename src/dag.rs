@@ -7,7 +7,7 @@ use crate::config::vars::Values;
 use crate::config::{ClusterRule, MemoryLimit, ModelSettings, OnSchemaChange, Publish};
 use crate::settings::{
     cluster, keep_snapshots, lookback_days, materialization, memory_limit, merge, parse_header,
-    publish, refresh_tiers, sort_by, unique_key, Materialization, ParquetWrite, Tier,
+    partition_by, publish, refresh_tiers, sort_by, unique_key, Materialization, ParquetWrite, Tier,
 };
 use crate::sql::placeholders;
 use anyhow::{bail, Context, Result};
@@ -80,6 +80,7 @@ impl Model {
     fn resolve(self, config: &ModelSettings) -> Result<Self> {
         let settings = merge(&self.name, &self.header, config)?;
         let materialization = materialization(&self.name, &settings)?;
+        let partition_by = partition_by(&self.name, &settings)?;
         let lookback_days = lookback_days(&self.name, &settings)?;
         let refresh = refresh_tiers(&self.name, &settings)?;
         let memory_limit = memory_limit(&self.name, &settings)?;
@@ -90,7 +91,7 @@ impl Model {
         let unique_key = unique_key(&self.name, &settings)?;
         let publish = publish(&self.name, &settings)?;
         Ok(Self {
-            partition_by: settings.partition_by.unwrap_or_default(),
+            partition_by,
             materialization,
             lookback_days,
             refresh,

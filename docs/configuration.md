@@ -64,7 +64,7 @@ a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url` and `she
 
 | Model setting | Values | Default |
 |---------------|--------|---------|
-| `partition_by` | column names | none: one `.parquet` file |
+| `partition_by` | column names ([some characters](models.md#partitioned-output) can't be in them) | none: one `.parquet` file |
 | `materialized` | `table`, `incremental` or `view` | `table` |
 | `updated_at` | the timestamp column incremental runs filter on | required when incremental |
 | `lookback` | `"N days"`: rebuild the newest N days of a date partition | none: plain append |
