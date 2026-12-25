@@ -3,6 +3,7 @@
 
 use crate::config::MemoryLimit;
 use crate::dag::Model;
+use crate::parquet_footer::FIRST_READ_BYTES;
 use anyhow::Result;
 use datafusion::error::DataFusionError;
 use datafusion::execution::cache::cache_manager::CacheManagerConfig;
@@ -33,6 +34,8 @@ pub(crate) fn session_with(limit: Option<&MemoryLimit>) -> Result<SessionContext
     let optimizer = &mut config.options_mut().optimizer;
     optimizer.hash_join_inlist_pushdown_max_distinct_values = JOIN_KEYS;
     optimizer.hash_join_inlist_pushdown_max_size = JOIN_KEYS_SIZE;
+    // DataFusion's own 512 KB is mostly rows, read from every file that is planned.
+    config.options_mut().execution.parquet.metadata_size_hint = Some(FIRST_READ_BYTES as usize);
     if let Some(limit) = limit {
         fit_to_limit(&mut config, limit, 1);
     }

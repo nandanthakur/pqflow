@@ -1,6 +1,6 @@
 //! How many requests a run makes to remote storage: listing an output and leaving a
-//! skipped one alone must not cost more with more partitions. Against an in-memory
-//! store that counts.
+//! skipped one alone must not cost more with more partitions. And how much it reads to
+//! get a footer. Against an in-memory store that counts.
 
 use crate::common::fake_store::FakeStore;
 use crate::common::{self, TempProject};
@@ -179,4 +179,66 @@ async fn a_folder_is_listed_without_one_whose_name_starts_the_same() {
             "s3://requests-names/foo/deep/er/b"
         ]
     );
+}
+
+/// What counting the rows of a remote source reads, which its footer is enough for.
+struct FooterRead {
+    file_size: u64,
+    gets: u32,
+    bytes: u64,
+}
+
+/// Builds a model that counts the 40,000 rows of a source in `bucket`, about 40 bytes each.
+async fn count_a_source(bucket: &str, row_group_rows: u32) -> FooterRead {
+    let store = Arc::new(FakeStore::default());
+    use_store(Scheme::S3, bucket, store.clone());
+    let project = TempProject::new();
+    let local = project.path().join("events.parquet");
+    let copy = format!(
+        "COPY (SELECT value AS id, md5(CAST(value AS VARCHAR)) AS text FROM range(0, 40000)) \
+         TO '{}' STORED AS PARQUET OPTIONS (max_row_group_size {row_group_rows})",
+        local.display()
+    );
+    let ctx = SessionContext::new();
+    ctx.sql(&copy).await.unwrap().collect().await.unwrap();
+    let file = std::fs::read(&local).unwrap();
+    let file_size = file.len() as u64;
+    let key = ObjectPath::from("events.parquet");
+    store.put(&key, file.into()).await.unwrap();
+
+    project.write(
+        "pqflow.toml",
+        &format!("[sources]\nevents = \"s3://{bucket}/events.parquet\"\n"),
+    );
+    project.write("models/total.sql", "SELECT COUNT(*) AS n FROM events");
+    let (cfg, dag) = load_project(project.path()).unwrap();
+    let options = RunOptions::default();
+    let stats = runner::run_with(project.path(), &cfg, &dag, &options).await;
+    assert_eq!(stats.unwrap().len(), 1);
+    let total = project.path().join("target/pqflow/total.parquet");
+    let table = ctx.read_parquet(total.to_str().unwrap(), ParquetReadOptions::default());
+    let batches = table.await.unwrap().collect().await.unwrap();
+    let text = datafusion::arrow::util::display::array_value_to_string(batches[0].column(0), 0);
+    assert_eq!(text.unwrap(), "40000");
+    FooterRead {
+        file_size,
+        gets: store.take().1,
+        bytes: store.take_bytes(),
+    }
+}
+
+#[tokio::test]
+async fn a_footer_is_read_without_most_of_the_rows_before_it() {
+    let read = count_a_source("requests-small-footer", 100_000).await;
+    assert!(read.file_size > 512 * 1024, "{} bytes", read.file_size);
+    assert_eq!(read.gets, 1);
+    assert!(read.bytes <= 64 * 1024, "{} bytes read", read.bytes);
+}
+
+#[tokio::test]
+async fn a_footer_larger_than_the_first_read_takes_two_more() {
+    let read = count_a_source("requests-large-footer", 50).await;
+    assert!(read.bytes > 64 * 1024, "{} bytes read", read.bytes);
+    // The rest of the footer, then the page index before it.
+    assert_eq!(read.gets, 3);
 }

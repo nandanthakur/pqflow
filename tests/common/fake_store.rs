@@ -26,6 +26,8 @@ pub struct FakeStore {
     inner: Arc<dyn ObjectStore>,
     lists: AtomicU32,
     gets: AtomicU32,
+    /// The bytes those gets asked for.
+    bytes: AtomicU64,
     /// The bytes of the largest object it copies.
     largest_copy: AtomicU64,
     copies: AtomicU32,
@@ -54,6 +56,7 @@ impl FakeStore {
             inner,
             lists: AtomicU32::new(0),
             gets: AtomicU32::new(0),
+            bytes: AtomicU64::new(0),
             largest_copy: AtomicU64::new(u64::MAX),
             copies: AtomicU32::new(0),
             uploads: Arc::new(Uploads {
@@ -69,6 +72,11 @@ impl FakeStore {
     pub fn take(&self) -> (u32, u32) {
         let take = |count: &AtomicU32| count.swap(0, Ordering::Relaxed);
         (take(&self.lists), take(&self.gets))
+    }
+
+    /// How many bytes were read since the last call.
+    pub fn take_bytes(&self) -> u64 {
+        self.bytes.swap(0, Ordering::Relaxed)
     }
 
     /// From now on, refuse to copy an object of more than `bytes`.
@@ -154,10 +162,16 @@ impl ObjectStore for FakeStore {
         'b: 'r,
         Self: 'r,
     {
-        if !options.head {
-            self.gets.fetch_add(1, Ordering::Relaxed);
+        if options.head {
+            return self.inner.get_opts(from, options);
         }
-        self.inner.get_opts(from, options)
+        self.gets.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move {
+            let answer = self.inner.get_opts(from, options).await?;
+            let bytes = answer.range.end - answer.range.start;
+            self.bytes.fetch_add(bytes, Ordering::Relaxed);
+            Ok(answer)
+        })
     }
 
     fn delete_stream(
