@@ -16,7 +16,8 @@
 #
 #   dev/run exec CMD...       any command in the container: dev/run exec cargo run -- run
 #   dev/run shell             a shell in it
-#   dev/run jobs [REF]        what CI runs for the changes since REF, or for everything, as JSON
+#   dev/run jobs [REF]        what CI runs for the changes since REF, or for everything, as JSON;
+#                             with `-` for the files in the input
 #   dev/run images            build the images without running anything
 #   dev/run disk              what this setup takes on disk
 #   dev/run clean             remove all of it; the next run builds it again
@@ -325,15 +326,16 @@ wanted() {
 print_jobs() { # [base]
   local names rest group name found jobs=()
   if [[ $# -gt 0 ]]; then
-    names="$(changed_files "$1")"
+    if [[ "$1" == - ]]; then names="$(cat)"; else names="$(changed_files "$1")"; fi
     names="$(affected <<< "$names" | wanted)"
     rest="changed --no-servers $1"
   else
     names="$(printf '%s\n' tests features $SUITES)"
     rest="all --no-servers"
   fi
-  # The check `links` runs `docs` for every change.
-  if grep -qvxE "docs|features|${SUITES// /|}" <<< "$names"; then
+  # The check `links` runs `docs` for every change. A suite alone needs this job as well, for format and
+  # lints.
+  if grep -qvxE 'docs|features' <<< "$names"; then
     jobs+=("{\"name\":\"tests\",\"run\":\"$rest\"}")
   fi
   for group in features "$STORAGE odbc" "$DATABASES" cluster; do

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Check the links between the documents and the structure of the code in seconds: rustc builds these
 # test files, which use the standard library alone, without pqflow or DataFusion. Then test the hook that
-# keeps agents to dev/run and the check that a change comes with its documentation, and lint the scripts.
+# keeps agents to dev/run, what CI runs for a change, and the check that a change comes with its
+# documentation, and lint the scripts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,6 +15,19 @@ for name in doc_links layers structure; do
 done
 python3 .claude/hooks/use-dev-run.py --test
 shellcheck --severity=warning dev/run dev/*.sh scripts/*.sh
+
+jobs() { # file expected
+  local names
+  names="$(dev/run jobs - <<< "$1" | python3 -c 'import json, sys
+print(*(job["name"] for job in json.load(sys.stdin)), sep=", ")')"
+  [[ "$names" == "$2" ]] || { echo "CI would run '$names' for $1, not '$2'" >&2; exit 1; }
+}
+jobs README.md ""
+jobs docs/commands.md "tests"
+jobs tests/it/gcs.rs "tests, gcs"
+jobs src/connectors/database/postgres.rs "tests, features, postgres"
+jobs Dockerfile "features"
+jobs Cargo.lock "tests, features, s3 gcs azure odbc, postgres mysql clickhouse mssql mongodb cassandra oracle, cluster"
 
 needed() { # body file...
   local body="$1"
