@@ -34,15 +34,15 @@ Tests are modules of one program in `tests/it/`, because every test program link
 
 ## Add a database to read
 
-A database type is one file in [`connectors/database/`](https://github.com/nandanthakur/pqflow/tree/main/src/connectors/database), plus a few lines elsewhere: its `mod` line, its entry in `TYPES` and its feature in `Cargo.toml` and `dev/compose.yml`. The file declares a `TYPE` that says what the config needs, and how a table is opened when the feature is on.
+A database type is one file in [`connectors/databases/`](https://github.com/nandanthakur/pqflow/tree/main/src/connectors/databases), plus a few lines elsewhere: its `mod` line, its entry in `TYPES` and its feature in `Cargo.toml` and `dev/compose.yml`. The file declares a `TYPE` that says what the config needs, and how a table is opened when the feature is on.
 
 Which code you share depends on the database:
 
 | The database… | Build on | The feature turns on | Example |
 |---------------|----------|----------------------|---------|
-| is a server that takes SQL | `server::Server` | `database-server` | `postgres.rs` |
-| takes SQL but lists its columns another way | `table::provider` | `database-table` | `flight_sql.rs` |
-| has a query language of its own | `scan::Source` | `database-scan` | `mongodb.rs` |
+| is a server that takes SQL | `shared::server::Server` | `database-server` | `postgres.rs` |
+| takes SQL but lists its columns another way | `shared::select::provider` | `database-table` | `flight_sql.rs` |
+| has a query language of its own | `shared::scan::Source` | `database-scan` | `mongodb.rs` |
 
 Rules every type follows:
 
@@ -53,7 +53,7 @@ Rules every type follows:
 
 Add its section to [`docs/sources.md`](https://github.com/nandanthakur/pqflow/blob/main/docs/sources.md) and its tests to `tests/it/`.
 
-A database to publish to is a file in [`connectors/database_destination/`](https://github.com/nandanthakur/pqflow/tree/main/src/connectors/database_destination). For other types, [Architecture](https://github.com/nandanthakur/pqflow/blob/main/docs/architecture.md#where-new-code-goes) says where new code goes. A type that only your program needs can stay in it: see [Your own sources and destinations](https://github.com/nandanthakur/pqflow/blob/main/docs/connectors.md).
+A database to publish to is a file in [`connectors/databases/destination/`](https://github.com/nandanthakur/pqflow/tree/main/src/connectors/databases/destination). For other types, [Architecture](https://github.com/nandanthakur/pqflow/blob/main/docs/architecture.md#where-new-code-goes) says where new code goes. A type that only your program needs can stay in it: see [Your own sources and destinations](https://github.com/nandanthakur/pqflow/blob/main/docs/connectors.md).
 
 ## Ideas and bugs
 

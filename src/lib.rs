@@ -161,6 +161,6 @@ pub mod internals {
     pub use crate::util::expand;
 
     pub mod database {
-        pub use crate::connectors::database::*;
+        pub use crate::connectors::databases::*;
     }
 }

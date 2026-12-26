@@ -14,7 +14,7 @@ const ISSUES: &str = "https://github.com/nandanthakur/pqflow/issues";
 /// Functions that take a project, its config and its DAG as three arguments.
 const LOOSE_PROJECTS: usize = 36;
 
-/// Databases described in `connectors/database/` and again in `connectors/database_destination/`.
+/// Databases described in `connectors/databases/` and again in `connectors/databases/destination/`.
 const SPLIT_DATABASES: [&str; 8] = [
     "clickhouse",
     "duckdb",
@@ -123,10 +123,8 @@ fn no_more_databases_are_in_two_places() {
     let files: BTreeSet<String> = sources().into_iter().map(|(name, _)| name).collect();
     let both = files
         .iter()
-        .filter_map(|name| name.strip_prefix("connectors/database/"))
-        .filter(|name| files.contains(&format!("connectors/database_destination/{name}")))
-        // Not databases, but what several of them share.
-        .filter(|name| *name != "table.rs")
+        .filter_map(|name| name.strip_prefix("connectors/databases/"))
+        .filter(|name| files.contains(&format!("connectors/databases/destination/{name}")))
         .map(|name| name.trim_end_matches(".rs").to_string())
         .collect();
     same_as_listed(&both, &SPLIT_DATABASES, "SPLIT_DATABASES", 219);

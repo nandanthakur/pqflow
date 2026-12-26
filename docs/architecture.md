@@ -23,8 +23,8 @@ comment at its top (`dev/run exec cargo doc --no-deps --document-private-items`)
 | a command | `main.rs` for its arguments, a method in `interface/project.rs`, the work in `engine/` or, if it changes nothing, `describe/` |
 | a model setting | the list in `project/config/models.rs`, its meaning in `project/settings.rs`, and the table in [Configuration](configuration.md). The compiler asks whether it is part of the fingerprint |
 | a key of `pqflow.toml` | the module of its table in `project/config/` |
-| a database to read | a file in `connectors/database/`, its line in `TYPES`, its feature in `Cargo.toml` and in `dev/compose.yml` |
-| a database to publish to | a file in `connectors/database_destination/` and its line in `TYPES` |
+| a database to read | a file in `connectors/databases/`, its line in `TYPES`, its feature in `Cargo.toml` and in `dev/compose.yml` |
+| a database to publish to | a file in `connectors/databases/destination/` and its line in `TYPES` |
 | another type of source or destination | a file in `connectors/` and its line in `connectors/built_in.rs` |
 | a file format | `project/config/sources/file_format.rs`, `inputs/sources.rs` to read it, `connectors/encoded_file.rs` to publish it |
 | a kind of remote storage | `storage/location.rs` |
@@ -64,8 +64,9 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 
 `connectors/` — the types of source and destination, which know nothing of a project:
 - `built_in.rs` — the list of pqflow's own types: a new one is a file here and a line there
-- `database.rs` + `database/` — what a database type is, and one file per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `mongodb`, `cassandra` with its `tls`, a feature each), `scan` (what DataFusion sees and which filters are pushed down), `join_keys` (sends the keys of a join to Postgres and MySQL), `table` (the SELECT, filters and casts of those pqflow writes a SELECT for), `server` (what those that take SQL share), `connection` (the URLs)
-- `database_source.rs` — the database types as sources; `google_sheet.rs` + `google_sheet/` (`publish`, and with the feature `google-sheets` `client`, the requests, `api`, reading, and `write`); `database_destination.rs` + `database_destination/` (publishing to a database: `table`, what they share, `swap`, for those without a transaction, and one file per type); `file_destination.rs` (publishing to a file) and `http_destination.rs` (over HTTP), which share `encoded_file.rs` (the formats)
+- `databases.rs` + `databases/` — what a database type is, and one file per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `mongodb`, `cassandra` with its `tls`, a feature each), `source` (the types as sources), `destination` + `destination/` (publishing to one, and one file per type)
+- `databases/shared/` — what several databases use: `connection` (the URLs), `scan` (what DataFusion sees and which filters are pushed down), `join_keys` (sends the keys of a join to Postgres and MySQL), `select` (the SELECT, filters and casts of those pqflow writes a SELECT for), `server` (what those that take SQL share), `replace` (what publishing shares), `swap` (publishing without a transaction)
+- `google_sheet.rs` + `google_sheet/` (`publish`, and with the feature `google-sheets` `client`, the requests, `api`, reading, and `write`); `file_destination.rs` (publishing to a file) and `http_destination.rs` (over HTTP), which share `encoded_file.rs` (the formats)
 
 `outputs/` — the Parquet outputs:
 - `output.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `parquet_write.rs` — the only writer of outputs; `write_checks.rs` — column checks before a write
