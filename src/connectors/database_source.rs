@@ -1,6 +1,7 @@
 //! The database types as types of source: what `[sources]` sets for a table of one.
 
-use crate::connectors::database::{open, postgres, Database, DatabaseAt, DatabaseType};
+use crate::connectors::database::{open, Database, DatabaseType};
+use crate::connectors::database_destination;
 use crate::project::connector::{BoxFuture, Opening, Place, Settings, Source, SourceType};
 use crate::util::sql::is_table_name;
 use anyhow::{anyhow, bail, Error, Result};
@@ -78,12 +79,7 @@ impl Source for Database {
     }
 
     fn target(&self) -> Option<String> {
-        match &self.at {
-            DatabaseAt::Server(connection) if *self.kind == postgres::TYPE => {
-                Some(postgres::target(connection, &self.table))
-            }
-            _ => None,
-        }
+        database_destination::target(self)
     }
 }
 

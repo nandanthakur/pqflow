@@ -41,7 +41,7 @@ never a later one, and the modules of a layer don't import each other in a loop;
 - `sources.rs` — opens the sources a command reads; `source_columns.rs` — folders whose files differ; `arrow_source.rs` — remote Arrow files; `excel.rs`
 - `built_in.rs` — the list of pqflow's own types: a new one is a file here and a line there
 - `database.rs` + `database/` — what a database type is, and one file per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `mongodb`, `cassandra`, a feature each), `scan` (what DataFusion sees and which filters are pushed down), `join_keys` (sends the keys of a join to Postgres and MySQL), `table` (the SELECT, filters and casts of those pqflow writes a SELECT for), `server` (what those that take SQL share), `connection` (the URLs)
-- `database_source.rs` — the database types as sources; `google_sheet.rs` + `google_sheet/api.rs` (feature `google-sheets`); `postgres_destination.rs` + `postgres_destination/write.rs` (publishing to Postgres); `file_destination.rs` (publishing to a file)
+- `database_source.rs` — the database types as sources; `google_sheet.rs` + `google_sheet/api.rs` (feature `google-sheets`); `database_destination.rs` + `database_destination/` (publishing to a database: `table`, what they share, and one file per type); `file_destination.rs` (publishing to a file)
 
 `outputs/` — the Parquet outputs:
 - `output.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `parquet_write.rs` — the only writer of outputs; `write_checks.rs` — column checks before a write
