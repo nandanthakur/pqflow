@@ -1,10 +1,9 @@
-//! Every Parquet write of a model's rows.
+//! Every Parquet write of an output. (`connectors::file_destination` writes published files.)
 //!
 //! `write_staged` is the only writer, so every way of building an output gets the
 //! model's Parquet settings, sort order and portable types.
 
 use crate::outputs::executed_plans::Plans;
-use crate::outputs::output_types::portable_types;
 use crate::outputs::partition_case::check_staged;
 use crate::outputs::partition_types;
 use crate::outputs::row_cache::cache_rows;
@@ -12,18 +11,19 @@ use crate::outputs::write_checks::check_bloom_columns;
 use crate::project::dag::{Model, SortKey};
 use crate::project::output_paths::output_url;
 use crate::storage::location::Location;
+use crate::util::column_types::portable_types;
+use crate::util::file_copy::copy_to;
 use crate::util::sql::quote_ident;
 use anyhow::{bail, Result};
-use datafusion::arrow::array::{AsArray, RecordBatch};
-use datafusion::arrow::datatypes::{Int64Type, UInt64Type};
+use datafusion::arrow::array::AsArray;
+use datafusion::arrow::datatypes::Int64Type;
 use datafusion::common::config::{TableParquetOptions, HIVE_DEFAULT_PARTITION_NAME};
 use datafusion::datasource::file_format::format_as_file_type;
 use datafusion::datasource::file_format::parquet::ParquetFormatFactory;
 use datafusion::functions_aggregate::expr_fn::max;
-use datafusion::logical_expr::{LogicalPlanBuilder, SortExpr};
-use datafusion::physical_plan::{collect, ExecutionPlan};
+use datafusion::logical_expr::SortExpr;
+use datafusion::physical_plan::ExecutionPlan;
 use datafusion::prelude::*;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// What `DataFrame::write_parquet` does, keeping the executed plan: a COPY of
@@ -38,20 +38,10 @@ async fn copy_parquet(
     plans: &Plans,
     label: &str,
 ) -> Result<(u64, Arc<dyn ExecutionPlan>)> {
-    let (state, plan) = df.into_parts();
-    let mut sink = HashMap::new();
-    if let Some(single) = single_file {
-        sink.insert("single_file_output".to_string(), single.to_string());
-    }
     let file_type = format_as_file_type(Arc::new(ParquetFormatFactory::new_with_options(parquet)));
-    let copy =
-        LogicalPlanBuilder::copy_to(plan, url.into(), file_type, sink, partition_by)?.build()?;
-    let df = DataFrame::new(state, copy);
-    let task_ctx = Arc::new(df.task_ctx());
-    let physical = df.create_physical_plan().await?;
-    let batches = collect(physical.clone(), task_ctx).await?;
+    let (rows, physical) = copy_to(df, url, file_type, single_file, partition_by).await?;
     plans.push(label, &physical);
-    Ok((written_rows(&batches), physical))
+    Ok((rows, physical))
 }
 
 /// The Parquet options of `df`'s files: the model's settings, and the types of
@@ -224,13 +214,4 @@ pub(crate) fn one_writer(df: DataFrame) -> Result<DataFrame> {
         .options_mut()
         .set("datafusion.execution.minimum_parallel_output_files", "1")?;
     Ok(DataFrame::new(state, plan))
-}
-
-/// `write_parquet` returns one batch with a single `count` column.
-pub(crate) fn written_rows(batches: &[RecordBatch]) -> u64 {
-    batches
-        .iter()
-        .filter_map(|b| b.column(0).as_primitive_opt::<UInt64Type>())
-        .map(|a| a.iter().flatten().sum::<u64>())
-        .sum()
 }

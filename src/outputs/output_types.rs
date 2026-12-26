@@ -7,8 +7,7 @@
 //! text, they try again with a schema merged file by file.
 
 use crate::connectors::source_columns::parquet_file_schemas;
-use crate::util::column_types::{comparable, portable_type};
-use anyhow::Result;
+use crate::util::column_types::comparable;
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::prelude::*;
@@ -93,26 +92,4 @@ fn as_read(t: &DataType) -> DataType {
         DataType::Binary => DataType::BinaryView,
         other => other.clone(),
     }
-}
-
-/// `df` with its columns cast to `portable_type`, or as it is when none changes.
-pub(crate) fn portable_types(df: DataFrame) -> Result<DataFrame> {
-    let mut changed = false;
-    let columns: Vec<Expr> = df
-        .schema()
-        .iter()
-        .map(|(qualifier, field)| {
-            let column = Expr::Column((qualifier, field).into());
-            let portable = portable_type(field.data_type());
-            if portable == *field.data_type() {
-                return column;
-            }
-            changed = true;
-            cast(column, portable).alias(field.name())
-        })
-        .collect();
-    if !changed {
-        return Ok(df);
-    }
-    Ok(df.select(columns)?)
 }
