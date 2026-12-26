@@ -157,7 +157,7 @@ pub async fn step_with(
     cli_vars: &[String],
     events: &Events,
 ) -> (Snapshot, Option<Result<Vec<ModelStats>>>) {
-    let loaded = load_project_with(project, cli_vars);
+    let loaded = load_project_with(project, cli_vars, events);
     let after = snapshot(project, loaded.as_ref().ok().map(|(cfg, _)| cfg));
     if changed_paths(before, &after).is_empty() {
         return (after, None);

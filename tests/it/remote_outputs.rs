@@ -9,6 +9,7 @@ use datafusion::prelude::*;
 use object_store::memory::InMemory;
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt};
+use pqflow::event::Events;
 use pqflow::location::{register_object_stores, use_store, Location, Scheme};
 use pqflow::remote_output::{is_pqflow_object, Stop};
 use pqflow::report::ModelStats;
@@ -243,7 +244,7 @@ async fn every_reader_follows_the_list_after_a_crash() {
     let m = &json["models"][0];
     assert_eq!((&m["name"], &m["built"]), (&"m".into(), &true.into()));
 
-    let outcomes = compact::compact(project, &cfg, &dag, Some("m"))
+    let outcomes = compact::compact(project, &cfg, &dag, Some("m"), &Events::default())
         .await
         .unwrap();
     assert!(outcomes[0].line().contains("4 rows"), "{outcomes:?}");
@@ -303,7 +304,7 @@ async fn objects_pqflow_did_not_write_are_neither_read_nor_deleted() {
         let after = remote.ids().await;
         assert!(after.contains(&4) && after.len() <= 4, "{after:?}\n{model}");
         let (cfg, dag) = load_project(remote.project.path()).unwrap();
-        compact::compact(remote.project.path(), &cfg, &dag, None)
+        compact::compact(remote.project.path(), &cfg, &dag, None, &Events::default())
             .await
             .unwrap();
         assert_eq!(remote.ids().await, after);

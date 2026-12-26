@@ -10,6 +10,7 @@
 //! - `.<name>.old` is the output while the new one takes its place. Alone it is put back;
 //!   next to a new output it is of no use.
 
+use crate::events::event::Events;
 use crate::project::output_paths::{pending_append, replaced_output, staging_output};
 use crate::storage::location::Location;
 use anyhow::{Context, Result};
@@ -77,7 +78,9 @@ pub(crate) async fn replace(
     let Some(keep) = keep else {
         // The new output is in place, so the run goes on; the model's next run tries again.
         if let Err(e) = discard(ctx, &old, staged).await {
-            eprintln!("warning: could not delete the old output of model '{name}': {e:#}");
+            Events::of(ctx).warn(format!(
+                "could not delete the old output of model '{name}': {e:#}"
+            ));
         }
         return Ok(());
     };

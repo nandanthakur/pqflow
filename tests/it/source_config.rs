@@ -8,6 +8,7 @@ use crate::common::{
 };
 use datafusion::prelude::SessionContext;
 use pqflow::config::Config;
+use pqflow::event::Events;
 use pqflow::{load_project, runner};
 
 #[test]
@@ -221,7 +222,7 @@ fn every_mistake_in_a_source_has_its_own_message() {
     for (source, expected) in cases {
         let p = TempProject::new();
         p.write("pqflow.toml", &format!("[sources]\ns = {source}\n"));
-        let error = Config::load(p.path()).expect_err(source);
+        let error = Config::load(p.path(), &Events::default()).expect_err(source);
         assert_eq!(error.root_cause().to_string(), expected, "{source}");
     }
 }

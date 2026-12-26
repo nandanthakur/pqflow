@@ -9,6 +9,7 @@
 //! setting added later is hashed only when it is set, so an upgrade doesn't rebuild
 //! the models that don't use it. The hashes are pinned in this module's tests.
 
+use crate::events::event::Events;
 use crate::project::config::{Compression, Config, FileSource, Source, SourceFormat};
 use crate::project::dag::{reads, Dag, Model, Reads};
 use crate::project::output_paths::model_output;
@@ -589,11 +590,11 @@ impl StateFile {
         }
         if !self.warned {
             self.warned = true;
-            eprintln!(
-                "warning: the store for {} does not support conditional writes; saving the \
+            Events::of(ctx).warn(format!(
+                "the store for {} does not support conditional writes; saving the \
                  run state with a plain put, so overlapping runs are not detected",
                 self.location
-            );
+            ));
         }
         store
             .put(&key, text.into())
@@ -602,7 +603,7 @@ impl StateFile {
         Ok(())
     }
 
-    /// Whether this run printed the warning about a store without conditional puts.
+    /// Whether this run gave the warning about a store without conditional puts.
     pub fn warned(&self) -> bool {
         self.warned
     }

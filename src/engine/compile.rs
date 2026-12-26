@@ -10,6 +10,7 @@
 use crate::connectors::sources::{self, output_context, reads_of};
 use crate::engine::load::load_project_with;
 use crate::engine::query::plan_as_view;
+use crate::events::event::Events;
 use crate::project::dag::Model;
 use crate::project::dag::{name_width, reads_line};
 use crate::project::output_paths::output_root;
@@ -35,7 +36,7 @@ pub async fn compile_with(project: &Path, substrait: bool, cli_vars: &[String]) 
     if substrait && !cfg!(feature = "substrait") {
         bail!("Substrait plans need a build with --features substrait");
     }
-    let (cfg, dag) = load_project_with(project, cli_vars)?;
+    let (cfg, dag) = load_project_with(project, cli_vars, &Events::default())?;
     let out_dir = if substrait {
         let root = output_root(project, &cfg)?;
         let Some(local) = root.local_path() else {

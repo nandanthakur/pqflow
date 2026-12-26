@@ -2,6 +2,7 @@ use crate::common::{ids, write_events, Row, TempProject};
 use datafusion::arrow::array::Int64Array;
 use datafusion::prelude::*;
 use pqflow::as_of;
+use pqflow::event::Events;
 use pqflow::runner::{self, RunOptions};
 use pqflow::snapshot;
 use pqflow::{load_project, state};
@@ -121,7 +122,7 @@ async fn ids_as_of(project: &TempProject, model: &str, run_id: &str) -> Vec<i64>
 
 async fn rollback(project: &TempProject, model: &str) -> anyhow::Result<String> {
     let (cfg, dag) = load_project(project.path())?;
-    snapshot::rollback(project.path(), &cfg, &dag, model).await
+    snapshot::rollback(project.path(), &cfg, &dag, model, &Events::default()).await
 }
 
 async fn as_of_error(project: &TempProject, run_id: &str) -> String {

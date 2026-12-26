@@ -5,6 +5,7 @@ use pqflow::catalog::{catalog, to_json};
 use pqflow::compact::compact;
 use pqflow::config::Config;
 use pqflow::dag::Dag;
+use pqflow::event::Events;
 use pqflow::load_project;
 use pqflow::runner::{self, RunOptions};
 use std::collections::{BTreeMap, BTreeSet};
@@ -476,7 +477,7 @@ async fn compact_keeps_every_row_and_column() {
         assert_eq!(before, ["1,NULL", "2,NULL", "3,30", "4,40"]);
 
         let (cfg, dag) = load_project(project.path()).unwrap();
-        compact(project.path(), &cfg, &dag, Some("m"))
+        compact(project.path(), &cfg, &dag, Some("m"), &Events::default())
             .await
             .unwrap();
         assert_eq!(

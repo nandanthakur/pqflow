@@ -9,6 +9,7 @@ use datafusion::prelude::*;
 use pqflow::catalog::{catalog, to_json};
 use pqflow::config::Config;
 use pqflow::dag::Dag;
+use pqflow::event::Events;
 use pqflow::runner::{self, RunOptions};
 use pqflow::{load_project, load_project_with, snapshot};
 use std::collections::{BTreeMap, BTreeSet};
@@ -523,7 +524,7 @@ async fn keep_snapshots_keeps_the_pre_merge_output_for_rollback() {
     assert_eq!(rows(&project, false).await, ["1|a|one-new", "2|a|two"]);
 
     let (cfg, dag) = load_project(project.path()).unwrap();
-    snapshot::rollback(project.path(), &cfg, &dag, "m")
+    snapshot::rollback(project.path(), &cfg, &dag, "m", &Events::default())
         .await
         .unwrap();
     assert_eq!(rows(&project, false).await, ["1|a|one"]);
@@ -771,7 +772,7 @@ async fn a_changed_variable_rebuilds_the_whole_output_from_the_select() {
         let project = &project;
         async move {
             let vars: Vec<String> = vars.iter().map(|v| v.to_string()).collect();
-            let (cfg, dag) = load_project_with(project.path(), &vars)?;
+            let (cfg, dag) = load_project_with(project.path(), &vars, &Events::default())?;
             let options = RunOptions {
                 skip_up_to_date: true,
                 ..RunOptions::default()

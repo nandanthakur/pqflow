@@ -168,6 +168,20 @@ impl Lines {
                 }
             }
             Event::Compacted(compaction) => compaction.line(),
+            Event::RolledBack {
+                model,
+                snapshot,
+                published,
+            } => {
+                let line = format!("rolled back {model} to snapshot {snapshot}");
+                match published {
+                    Some(table) => format!(
+                        "{line}\nthe published table {table} is not changed; the next \
+                         `pqflow run` publishes {model} again"
+                    ),
+                    None => line,
+                }
+            }
             Event::Watching => "watching for changes (Ctrl-C to stop)".to_string(),
         };
         Some(Line::Out(text))

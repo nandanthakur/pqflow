@@ -6,6 +6,7 @@
 //!
 //! The old output moves only once the new one is staged.
 
+use crate::events::event::{Event, Events};
 use crate::outputs::local_output::{self, move_to_keep};
 use crate::outputs::output::swap_layout;
 use crate::outputs::state::State;
@@ -241,10 +242,16 @@ pub(crate) async fn replace(
         let e = e.context(format!("replacing the output of model '{name}'"));
         return Err(undo(ctx, &moved, &dest, e).await);
     }
-    println!("snapshot {name} -> {}", relative(name, run_id));
+    let events = Events::of(ctx);
+    events.send(Event::SnapshotKept {
+        model: name.to_string(),
+        path: relative(name, run_id),
+    });
     // The new output is in place; a failure to prune is reported, not fatal.
     if let Err(e) = prune(ctx, root, name, keep).await {
-        eprintln!("warning: could not prune the snapshots of model '{name}': {e:#}");
+        events.warn(format!(
+            "could not prune the snapshots of model '{name}': {e:#}"
+        ));
     }
     Ok(())
 }
@@ -280,7 +287,13 @@ async fn prune(ctx: &SessionContext, root: &Location, name: &str, keep: u32) -> 
 /// replaces becomes a snapshot under a new run id when the model keeps any,
 /// and is deleted otherwise. The model's state entry is dropped, so the next
 /// run rebuilds it. Returns the run id of the snapshot restored.
-pub async fn rollback(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Result<String> {
+pub async fn rollback(
+    project: &Path,
+    cfg: &Config,
+    dag: &Dag,
+    name: &str,
+    events: &Events,
+) -> Result<String> {
     check_name("model name", name)?;
     let model = dag
         .get(name)
@@ -290,7 +303,7 @@ pub async fn rollback(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Re
     }
     let root = output_root(project, cfg)?;
     require_local(&root, "roll back")?;
-    let _lock = lock::acquire(&root).await?;
+    let _lock = lock::acquire(&root, events).await?;
     let ids = list(&root, name)?;
     let Some(restored) = ids.last() else {
         bail!("model '{name}' has no snapshots to roll back to");
@@ -301,6 +314,7 @@ pub async fn rollback(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Re
     })?;
     let directory = entry == name;
     let ctx = session()?;
+    events.attach(&ctx);
     let staging = staging_output(&root, name);
     local_output::recover(&ctx, &root, name).await?;
     stored
@@ -336,12 +350,10 @@ pub async fn rollback(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Re
         state.forget(name);
         state.save(&path)?;
     }
-    println!("rolled back {name} to snapshot {restored}");
-    if let Some(publish) = &model.publish {
-        println!(
-            "the published table {} is not changed; the next `pqflow run` publishes {name} again",
-            publish.table
-        );
-    }
+    events.send(Event::RolledBack {
+        model: name.to_string(),
+        snapshot: restored.clone(),
+        published: model.publish.as_ref().map(|p| p.table.clone()),
+    });
     Ok(restored.clone())
 }

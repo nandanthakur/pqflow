@@ -1,6 +1,7 @@
 use crate::common::TempProject;
 use pqflow::checks::{self, FreshnessOutcome};
 use pqflow::config::{Config, Freshness};
+use pqflow::event::Events;
 use pqflow::load_project;
 use std::fs::File;
 use std::time::{Duration, SystemTime};
@@ -25,7 +26,7 @@ fn project(sources: &str, tests: &str) -> TempProject {
 }
 
 async fn freshness(project: &TempProject) -> Vec<FreshnessOutcome> {
-    let cfg = Config::load(project.path()).unwrap();
+    let cfg = Config::load(project.path(), &Events::default()).unwrap();
     checks::run_freshness(project.path(), &cfg, SystemTime::now())
         .await
         .unwrap()
@@ -136,7 +137,10 @@ fn rejects_non_string_values() {
 #[test]
 fn config_load_error_names_the_source() {
     let p = project("c = { path = \"c.parquet\", freshness = \"soon\" }", "");
-    let err = format!("{:#}", Config::load(p.path()).unwrap_err());
+    let err = format!(
+        "{:#}",
+        Config::load(p.path(), &Events::default()).unwrap_err()
+    );
     assert!(err.contains("source 'c'"), "{err}");
 }
 

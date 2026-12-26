@@ -4,6 +4,7 @@ use datafusion::arrow::datatypes::Int64Type;
 use datafusion::prelude::*;
 use pqflow::config::Config;
 use pqflow::dag::Dag;
+use pqflow::event::Events;
 use pqflow::load_project;
 use pqflow::runner::{self, RunOptions};
 use pqflow::{compact::compact, outcomes::Compaction};
@@ -64,7 +65,7 @@ async fn compact_models(
     only: Option<&str>,
 ) -> anyhow::Result<Vec<Compaction>> {
     let (cfg, dag) = load_project(project.path())?;
-    compact(project.path(), &cfg, &dag, only).await
+    compact(project.path(), &cfg, &dag, only, &Events::default()).await
 }
 
 /// Every file under `dir` as (path relative to it, bytes), sorted.

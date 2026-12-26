@@ -4,6 +4,7 @@ use datafusion::arrow::datatypes::Int64Type;
 use datafusion::prelude::*;
 use pqflow::compact::compact;
 use pqflow::dag::SortKey;
+use pqflow::event::Events;
 use pqflow::load_project;
 use pqflow::runner::{self, RunOptions};
 use std::path::{Path, PathBuf};
@@ -324,7 +325,9 @@ async fn compact_keeps_files_sorted() {
     .await;
     run(&p).await.unwrap();
     let (cfg, dag) = load_project(p.path()).unwrap();
-    compact(p.path(), &cfg, &dag, Some("a")).await.unwrap();
+    compact(p.path(), &cfg, &dag, Some("a"), &Events::default())
+        .await
+        .unwrap();
     let found = files(&p.path().join("out/a"));
     assert_eq!(found.len(), 3);
     for f in found {

@@ -4,6 +4,7 @@
 use crate::common::TempProject;
 use datafusion::arrow::util::display::array_value_to_string;
 use object_store::memory::InMemory;
+use pqflow::event::Events;
 use pqflow::location::{use_store, Scheme};
 use pqflow::{compact, load_project, runner};
 use std::path::Path;
@@ -143,6 +144,8 @@ async fn remote_storage_keeps_both_values() {
     set_ids(&p, &[1, 2, 3]);
     run(&p).await.unwrap();
     let (cfg, dag) = load_project(p.path()).unwrap();
-    compact::compact(p.path(), &cfg, &dag, None).await.unwrap();
+    compact::compact(p.path(), &cfg, &dag, None, &Events::default())
+        .await
+        .unwrap();
     assert_eq!(rows(&p).await, ["1|a|x", "2|A|y", "3|b|x"]);
 }

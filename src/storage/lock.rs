@@ -6,6 +6,7 @@
 //! wait. `run --watch` locks for each rebuild and recognises `LockHeld`, so changes
 //! it could not build yet are tried again at the next poll.
 
+use crate::events::event::Events;
 use crate::storage::location::Location;
 use anyhow::{Context, Result};
 use std::fmt;
@@ -59,7 +60,7 @@ pub fn lacks_lock_support(e: &io::Error) -> bool {
 
 /// Take the lock on a local `root`, retrying a held lock for `RETRY_TOTAL` at most. `None` for a remote root,
 /// and for a filesystem without lock support (warned about once per process).
-pub async fn acquire(root: &Location) -> Result<Option<OutputLock>> {
+pub async fn acquire(root: &Location, events: &Events) -> Result<Option<OutputLock>> {
     static WARNED: AtomicBool = AtomicBool::new(false);
     let Some(dir) = root.local_path() else {
         return Ok(None);
@@ -90,10 +91,10 @@ pub async fn acquire(root: &Location) -> Result<Option<OutputLock>> {
         .into()),
         Err(TryLockError::Error(e)) if lacks_lock_support(&e) => {
             if !WARNED.swap(true, Ordering::Relaxed) {
-                eprintln!(
-                    "warning: {} does not support file locks; running without a run lock",
+                events.warn(format!(
+                    "{} does not support file locks; running without a run lock",
                     dir.display()
-                );
+                ));
             }
             Ok(None)
         }

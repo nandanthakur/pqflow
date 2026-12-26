@@ -5,6 +5,7 @@
 //! sorted by `sort_by`.
 
 use crate::connectors::sources::base_context;
+use crate::events::event::{Event, Events};
 use crate::events::outcomes::Compaction;
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::local_output;
@@ -22,13 +23,14 @@ use anyhow::{bail, Context, Result};
 use datafusion::prelude::*;
 use std::path::Path;
 
-/// Compact `only` (a model name), or every model, in DAG order, printing a
-/// line as each finishes. Upstream and downstream models are not touched.
+/// Compact `only` (a model name), or every model, in DAG order, reporting each as it
+/// finishes. Upstream and downstream models are not touched.
 pub async fn compact(
     project: &Path,
     cfg: &Config,
     dag: &Dag,
     only: Option<&str>,
+    events: &Events,
 ) -> Result<Vec<Compaction>> {
     if let Some(name) = only {
         if dag.get(name).is_none() {
@@ -36,8 +38,9 @@ pub async fn compact(
         }
     }
     let root = output_root(project, cfg)?;
-    let _lock = lock::acquire(&root).await?;
+    let _lock = lock::acquire(&root, events).await?;
     let ctx = base_context(project, cfg)?;
+    events.attach(&ctx);
     let commits = match &root {
         Location::Local(_) => None,
         Location::Remote { .. } => {
@@ -57,7 +60,7 @@ pub async fn compact(
         let out = model_output(project, cfg, model)?;
         let outcome =
             compact_model(&ctx, &root, model, &out, only.is_some(), commits.as_ref()).await?;
-        println!("{}", outcome.line());
+        events.send(Event::Compacted(outcome.clone()));
         outcomes.push(outcome);
     }
     Ok(outcomes)

@@ -30,6 +30,7 @@ pub use tests::{Check, Metric, Severity, TestCheck, Tests, UnitTest};
 pub use values::{bad_memory_limit, MemoryLimit, RawLimit, RawRows, RawText};
 
 use crate::database::has_written_password;
+use crate::events::event::Events;
 use anyhow::{Context, Result};
 use expansion::expand_table;
 use models::default_keep_snapshots;
@@ -100,12 +101,13 @@ fn default_output_dir() -> String {
 }
 
 impl Config {
-    pub fn load(project: &Path) -> Result<Self> {
-        Self::load_with(project, |name| match std::env::var(name) {
+    pub fn load(project: &Path, events: &Events) -> Result<Self> {
+        let lookup = |name: &str| match std::env::var(name) {
             Ok(value) => Ok(Some(value)),
             Err(VarError::NotPresent) => Ok(None),
             Err(e) => Err(e),
-        })
+        };
+        Self::load_with(project, lookup, events)
     }
 
     /// `load` with the variable lookup injected. `${NAME}` and `${NAME:-default}`
@@ -114,13 +116,14 @@ impl Config {
     pub fn load_with(
         project: &Path,
         lookup: impl Fn(&str) -> Result<Option<String>, VarError>,
+        events: &Events,
     ) -> Result<Self> {
         let path = project.join("pqflow.toml");
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
         let mut table: toml::Table =
             parse_toml(&text).with_context(|| format!("parsing {}", path.display()))?;
-        warn_written_passwords(&table);
+        warn_written_passwords(&table, events);
         expand_table(&mut table, &lookup).with_context(|| format!("parsing {}", path.display()))?;
         // Through text, not `Value::try_into`, which would turn a TOML date in
         // `[vars]` into a string and hide the error `vars` reports for it.
@@ -134,11 +137,11 @@ impl Config {
             .map_err(anyhow::Error::msg)
             .with_context(|| format!("parsing {}", path.display()))?;
         if cfg.has_legacy_order() {
-            eprintln!(
-                "warning: {}: [models].order is ignored; run order is now inferred from each \
+            events.warn(format!(
+                "{}: [models].order is ignored; run order is now inferred from each \
                  model's SQL. Remove it to silence this warning.",
                 path.display()
-            );
+            ));
         }
         Ok(cfg)
     }
@@ -167,15 +170,15 @@ fn parse_toml(text: &str) -> Result<toml::Table> {
     })
 }
 
-fn warn_written_passwords(table: &toml::Table) {
+fn warn_written_passwords(table: &toml::Table, events: &Events) {
     let sources = table.get("sources").and_then(toml::Value::as_table);
     for (name, source) in sources.into_iter().flatten() {
         let connection = source.get("connection").and_then(toml::Value::as_str);
         if connection.is_some_and(has_written_password) {
-            eprintln!(
-                "warning: source '{name}': the connection has a password written in pqflow.toml; \
+            events.warn(format!(
+                "source '{name}': the connection has a password written in pqflow.toml; \
                  put it in an environment variable and write ${{NAME}} instead"
-            );
+            ));
         }
     }
     let Some(toml::Value::Table(models)) = table.get("models") else {
@@ -187,10 +190,10 @@ fn warn_written_passwords(table: &toml::Table) {
             .and_then(|p| p.get("connection"))
             .and_then(toml::Value::as_str);
         if connection.is_some_and(has_written_password) {
-            eprintln!(
-                "warning: model '{name}': the publish connection has a password written in \
+            events.warn(format!(
+                "model '{name}': the publish connection has a password written in \
                  pqflow.toml; put it in an environment variable and write ${{NAME}} instead"
-            );
+            ));
         }
     }
 }

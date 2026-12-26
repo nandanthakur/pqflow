@@ -1,15 +1,20 @@
 use crate::common::TempProject;
 use pqflow::config::{Check, Config, MemoryLimit, RawLimit, Severity, TestCheck};
+use pqflow::event::Events;
 use std::env::VarError;
 use std::ffi::OsString;
 
 fn load(project: &TempProject, vars: &[(&str, &str)]) -> anyhow::Result<Config> {
-    Config::load_with(project.path(), |name| {
-        Ok(vars
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, v)| v.to_string()))
-    })
+    Config::load_with(
+        project.path(),
+        |name| {
+            Ok(vars
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.to_string()))
+        },
+        &Events::default(),
+    )
 }
 
 fn project(toml: &str) -> TempProject {
@@ -209,8 +214,12 @@ fn empty_memory_limit_goes_to_the_limit_error() {
 #[test]
 fn non_unicode_value_is_not_reported_as_unset() {
     let p = project(&format!("output_dir = \"${{cfg_env_uni}}\"\n{SOURCES}"));
-    let err = Config::load_with(p.path(), |_| Err(VarError::NotUnicode(OsString::from("x"))))
-        .unwrap_err();
+    let err = Config::load_with(
+        p.path(),
+        |_| Err(VarError::NotUnicode(OsString::from("x"))),
+        &Events::default(),
+    )
+    .unwrap_err();
     let message = format!("{err:#}");
     assert!(message.contains("output_dir"), "{message}");
     assert!(message.contains("not valid Unicode"), "{message}");

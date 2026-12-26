@@ -8,7 +8,7 @@ use pqflow::{
     dag::{Dag, Selector},
     data_tests,
     event::Events,
-    gen, inspect, load_project, load_project_with, metrics,
+    gen, inspect, load_project_with, metrics,
     query::Reader,
     report::{Line, Lines},
     results, runner, snapshot, test_select, unit_tests, vars,
@@ -226,7 +226,12 @@ fn tests_of_run(project: &Path, test: bool) -> Result<Vec<data_tests::SqlTest>> 
 }
 
 /// Warn about each `--vars` key that no model and none of `sql_tests` uses.
-fn warn_unused_vars(vars: &[String], dag: &Dag, sql_tests: &[data_tests::SqlTest]) {
+fn warn_unused_vars(
+    vars: &[String],
+    dag: &Dag,
+    sql_tests: &[data_tests::SqlTest],
+    events: &Events,
+) {
     let in_a_test = |arg: &str| {
         let key = arg.split_once('=').map_or(arg, |(key, _)| key);
         sql_tests
@@ -234,15 +239,21 @@ fn warn_unused_vars(vars: &[String], dag: &Dag, sql_tests: &[data_tests::SqlTest
             .any(|t| t.variables.iter().any(|v| v == key))
     };
     let model_vars: Vec<String> = vars.iter().filter(|a| !in_a_test(a)).cloned().collect();
-    vars::warn_unused(&model_vars, dag, None);
+    vars::warn_unused(&model_vars, dag, None, events);
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     let project = cli.project.as_path();
+    let events = printed();
     match cli.cmd {
-        Cmd::GenData { orders, customers } => gen::generate(project, orders, customers).await,
+        Cmd::GenData { orders, customers } => {
+            for file in gen::generate(project, orders, customers).await? {
+                println!("wrote {} ({} rows)", file.path.display(), file.rows);
+            }
+            Ok(())
+        }
         Cmd::Run {
             select,
             full_refresh,
@@ -259,17 +270,17 @@ async fn main() -> Result<()> {
             let jobs = jobs.map_or(0, usize::from);
             if watch {
                 // A broken pqflow.toml is tolerated at start, bad `--vars` are not.
-                if let Ok(cfg) = pqflow::config::Config::load(project) {
+                if let Ok(cfg) = pqflow::config::Config::load(project, &events) {
                     vars::resolve(&vars::from_config(&cfg.vars)?, &vars)?;
                 }
-                if let Ok((_, dag)) = load_project_with(project, &vars) {
-                    warn_unused_vars(&vars, &dag, &tests_of_run(project, test)?);
+                if let Ok((_, dag)) = load_project_with(project, &vars, &events) {
+                    warn_unused_vars(&vars, &dag, &tests_of_run(project, test)?, &events);
                 }
-                return pqflow::watch::watch(project, jobs, test, &vars, &printed()).await;
+                return pqflow::watch::watch(project, jobs, test, &vars, &events).await;
             }
             let started = (SystemTime::now(), Instant::now());
-            let (cfg, dag) = load_project_with(project, &vars)?;
-            warn_unused_vars(&vars, &dag, &tests_of_run(project, test)?);
+            let (cfg, dag) = load_project_with(project, &vars, &events)?;
+            warn_unused_vars(&vars, &dag, &tests_of_run(project, test)?, &events);
             let mut records = Vec::new();
             let mut tests = Vec::new();
             let result = async {
@@ -285,7 +296,7 @@ async fn main() -> Result<()> {
                     now: None,
                     analyze,
                     test,
-                    events: printed(),
+                    events: events.clone(),
                     stop: None,
                 };
                 runner::run_recorded(project, &cfg, &dag, &options, &mut records, &mut tests)
@@ -299,35 +310,35 @@ async fn main() -> Result<()> {
             })
         }
         Cmd::Query { sql, as_of, vars } => {
-            let (cfg, dag) = load_project_with(project, &vars)?;
-            vars::warn_unused(&vars, &dag, Some(&sql));
+            let (cfg, dag) = load_project_with(project, &vars, &events)?;
+            vars::warn_unused(&vars, &dag, Some(&sql), &events);
             match as_of {
                 Some(run_id) => as_of::query_as_of(project, &cfg, &dag, &run_id, &sql).await,
                 None => runner::query(project, &cfg, &dag, &sql).await,
             }
         }
         Cmd::Rollback { model } => {
-            let (cfg, dag) = load_project(project)?;
-            snapshot::rollback(project, &cfg, &dag, &model).await?;
+            let (cfg, dag) = load_project_with(project, &[], &events)?;
+            snapshot::rollback(project, &cfg, &dag, &model, &events).await?;
             Ok(())
         }
         Cmd::Metric { name, by } => {
-            let (cfg, dag) = load_project(project)?;
+            let (cfg, dag) = load_project_with(project, &[], &events)?;
             metrics::run(project, &cfg, &dag, &name, &by).await
         }
         Cmd::Dag => {
-            let (_, dag) = load_project(project)?;
+            let (_, dag) = load_project_with(project, &[], &events)?;
             print!("{}", runner::render_dag(&dag));
             Ok(())
         }
         Cmd::Catalog => {
-            let (cfg, dag) = load_project(project)?;
+            let (cfg, dag) = load_project_with(project, &[], &events)?;
             let catalog = catalog::catalog(project, &cfg, &dag).await?;
             println!("{}", catalog::to_json(&catalog)?);
             Ok(())
         }
         Cmd::Inspect { model, json } => {
-            let (cfg, dag) = load_project(project)?;
+            let (cfg, dag) = load_project_with(project, &[], &events)?;
             let report = inspect::inspect(project, &cfg, &dag, &model).await?;
             if json {
                 println!("{}", inspect::to_json(&report)?);
@@ -337,8 +348,8 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Compile { substrait, vars } => {
-            let (_, dag) = load_project_with(project, &vars)?;
-            vars::warn_unused(&vars, &dag, None);
+            let (_, dag) = load_project_with(project, &vars, &events)?;
+            vars::warn_unused(&vars, &dag, None, &events);
             let report = compile::compile_with(project, substrait, &vars).await?;
             print!("{}", report.text);
             if report.failed > 0 {
@@ -347,8 +358,8 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Compact { model } => {
-            let (cfg, dag) = load_project(project)?;
-            compact::compact(project, &cfg, &dag, model.as_deref()).await?;
+            let (cfg, dag) = load_project_with(project, &[], &events)?;
+            compact::compact(project, &cfg, &dag, model.as_deref(), &events).await?;
             Ok(())
         }
         Cmd::Test {
@@ -358,12 +369,12 @@ async fn main() -> Result<()> {
             results,
         } => {
             let started = (SystemTime::now(), Instant::now());
-            let (cfg, dag) = load_project_with(project, &vars)?;
+            let (cfg, dag) = load_project_with(project, &vars, &events)?;
             let sql_tests = match unit {
                 true => Vec::new(),
                 false => data_tests::load(project)?,
             };
-            warn_unused_vars(&vars, &dag, &sql_tests);
+            warn_unused_vars(&vars, &dag, &sql_tests, &events);
             let mut tests = Vec::new();
             let result = async {
                 let Some(selector) = select else {

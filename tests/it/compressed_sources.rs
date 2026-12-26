@@ -3,6 +3,7 @@ use datafusion::prelude::*;
 use pqflow::catalog::{catalog, to_json};
 use pqflow::checks::{self, FreshnessStatus};
 use pqflow::config::Config;
+use pqflow::event::Events;
 use pqflow::load_project;
 use pqflow::runner::{self, RunOptions};
 use std::fs::File;
@@ -379,7 +380,7 @@ async fn rewriting_a_compressed_file_rebuilds_its_model() {
 async fn freshness_uses_the_newest_compressed_file() {
     let p = project("t = { path = \"data/t.csv.gz\", freshness = \"24h\" }");
     write_file(&p, "data/t.csv.gz", "CSV", "gzip", ROWS).await;
-    let cfg = Config::load(p.path()).unwrap();
+    let cfg = Config::load(p.path(), &Events::default()).unwrap();
     let now = SystemTime::now();
     let status = |now| {
         let (path, cfg) = (p.path().to_path_buf(), &cfg);

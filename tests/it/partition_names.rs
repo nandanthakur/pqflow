@@ -4,6 +4,7 @@
 use crate::common::{self, TempProject};
 use datafusion::arrow::util::display::array_value_to_string;
 use object_store::memory::InMemory;
+use pqflow::event::Events;
 use pqflow::location::{use_store, Scheme};
 use pqflow::runner::{self, RunOptions};
 use pqflow::{compact, load_project};
@@ -190,7 +191,7 @@ async fn every_partition_value_reads_back() {
         for step in ["run", "compact"] {
             if step == "compact" {
                 let (cfg, dag) = load_project(p.path()).unwrap();
-                compact::compact(p.path(), &cfg, &dag, Some("m"))
+                compact::compact(p.path(), &cfg, &dag, Some("m"), &Events::default())
                     .await
                     .unwrap();
             }

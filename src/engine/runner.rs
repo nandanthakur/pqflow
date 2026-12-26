@@ -218,7 +218,7 @@ async fn run_stages(
     cluster::check_supported(cfg)?;
     check_outputs_apart_from_sources(project, cfg, dag)?;
     let root = output_root(project, cfg)?;
-    let _lock = lock::acquire(&root).await?;
+    let _lock = lock::acquire(&root, &options.events).await?;
     let selected = || dag.models().iter().filter(|m| options.selects(&m.name));
     for model in selected() {
         vars::check(dag, model)?;

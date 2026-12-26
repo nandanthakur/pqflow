@@ -75,6 +75,13 @@ pub enum Event {
     },
     /// `compact` is done with a model.
     Compacted(Compaction),
+    /// `rollback` put a model's snapshot in place of its output. The `published` table, if it
+    /// has one, is behind until the next run.
+    RolledBack {
+        model: String,
+        snapshot: String,
+        published: Option<String>,
+    },
     /// A run of `watch` failed; it goes on watching.
     RunFailed { error: String },
     /// `watch` waits for the next change.

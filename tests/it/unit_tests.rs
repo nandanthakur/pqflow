@@ -1,5 +1,6 @@
 use crate::common::TempProject;
 use datafusion::prelude::SessionContext;
+use pqflow::event::Events;
 use pqflow::{load_project, load_project_with, unit_tests};
 use std::path::Path;
 use std::process::{Command, Output};
@@ -24,7 +25,7 @@ async fn run(project: &TempProject) -> Vec<unit_tests::Outcome> {
 }
 
 async fn run_with(project: &TempProject, vars: &[String]) -> Vec<unit_tests::Outcome> {
-    let (cfg, dag) = load_project_with(project.path(), vars).unwrap();
+    let (cfg, dag) = load_project_with(project.path(), vars, &Events::default()).unwrap();
     unit_tests::run(project.path(), &cfg, &dag).await.unwrap()
 }
 

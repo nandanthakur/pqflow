@@ -7,6 +7,7 @@
 //!
 //! The requests for many objects overlap (`at_once`), but not the copies in parts.
 
+use crate::events::event::Events;
 use crate::storage::azure_copy;
 use anyhow::{Context, Result};
 use futures::future::try_join_all;
@@ -43,10 +44,11 @@ pub(crate) async fn at_once<T>(requests: Vec<impl Future<Output = Result<T>>>) -
 pub(crate) async fn copy_all(
     store: &dyn ObjectStore,
     objects: &[(ObjectPath, ObjectPath)],
+    events: &Events,
 ) -> Result<()> {
     let copies = objects
         .iter()
-        .map(|(from, to)| copy_by_store(store, from, to))
+        .map(|(from, to)| copy_by_store(store, from, to, events))
         .collect();
     let copied = at_once(copies).await?;
     for too_large in copied.into_iter().flatten() {
@@ -61,8 +63,9 @@ pub(crate) async fn copy(
     store: &dyn ObjectStore,
     from: &ObjectPath,
     to: &ObjectPath,
+    events: &Events,
 ) -> Result<()> {
-    match copy_by_store(store, from, to).await? {
+    match copy_by_store(store, from, to, events).await? {
         Some(too_large) => too_large.send(store).await,
         None => Ok(()),
     }
@@ -89,11 +92,12 @@ async fn copy_by_store<'a>(
     store: &dyn ObjectStore,
     from: &'a ObjectPath,
     to: &'a ObjectPath,
+    events: &Events,
 ) -> Result<Option<TooLarge<'a>>> {
     let refusal = match azure_copy::noted(store.copy(from, to)).await {
         (Ok(()), None) => return Ok(None),
         (Ok(()), Some(accepted)) => {
-            azure_copy::finish(store, from, to, accepted).await?;
+            azure_copy::finish(store, from, to, accepted, events).await?;
             return Ok(None);
         }
         (Err(refusal), _) => refusal,

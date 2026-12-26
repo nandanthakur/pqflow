@@ -1,6 +1,7 @@
 use crate::common::TempProject;
 use pqflow::checks::{self, Case, Outcome};
 use pqflow::config::{Check, Config, Severity};
+use pqflow::event::Events;
 use pqflow::{dag::Dag, gen, runner};
 
 fn case(table: &str, column: &str, check: Check) -> Case {
@@ -23,7 +24,7 @@ async fn built(tests_toml: &str) -> (TempProject, Config, Dag) {
         &format!("output_dir = \"out\"\n[sources]\n{tests_toml}"),
     );
     project.write("models/dirty.sql", DIRTY);
-    let cfg = Config::load(project.path()).unwrap();
+    let cfg = Config::load(project.path(), &Events::default()).unwrap();
     let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
     runner::run(project.path(), &cfg, &dag, None).await.unwrap();
     (project, cfg, dag)
@@ -180,7 +181,7 @@ async fn passes_on_clean_source_and_model() {
         "models/by_country.sql",
         "SELECT country, COUNT(*) AS n FROM customers GROUP BY country",
     );
-    let cfg = Config::load(project.path()).unwrap();
+    let cfg = Config::load(project.path(), &Events::default()).unwrap();
     let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
     runner::run(project.path(), &cfg, &dag, None).await.unwrap();
 
@@ -207,7 +208,7 @@ async fn rejects_unbuilt_model() {
         "output_dir = \"out\"\n[sources]\n[tests.dirty]\nid = [\"unique\"]\n",
     );
     project.write("models/dirty.sql", DIRTY);
-    let cfg = Config::load(project.path()).unwrap();
+    let cfg = Config::load(project.path(), &Events::default()).unwrap();
     let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
 
     let err = checks::run(project.path(), &cfg, &dag).await.unwrap_err();
@@ -307,7 +308,7 @@ async fn rel_project(parents: &str, kids: &str, tests_toml: &str) -> (TempProjec
         "models/kids.sql",
         &format!("SELECT * FROM (VALUES {kids}) AS t(pid)"),
     );
-    let cfg = Config::load(project.path()).unwrap();
+    let cfg = Config::load(project.path(), &Events::default()).unwrap();
     let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
     runner::run(project.path(), &cfg, &dag, None).await.unwrap();
     (project, cfg, dag)

@@ -6,6 +6,7 @@ use datafusion::prelude::*;
 use pqflow::catalog::{catalog, to_json};
 use pqflow::checks::{self, FreshnessStatus};
 use pqflow::config::{Config, SourceFormat};
+use pqflow::event::Events;
 use pqflow::load_project;
 use pqflow::runner::{self, RunOptions};
 use pqflow::state::STATE_FILE;
@@ -175,7 +176,7 @@ async fn freshness_on_a_csv_source() {
     let p = project("t = { path = \"data/t.csv\", freshness = \"24h\" }\nd = { path = \"data/d\", format = \"csv\", freshness = \"24h\" }");
     std::fs::create_dir_all(p.path().join("data/d")).unwrap();
     let status = |p: &TempProject| {
-        let cfg = Config::load(p.path()).unwrap();
+        let cfg = Config::load(p.path(), &Events::default()).unwrap();
         let project = p.path().to_path_buf();
         async move {
             checks::run_freshness(&project, &cfg, SystemTime::now())

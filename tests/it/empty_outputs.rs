@@ -4,6 +4,7 @@
 use crate::common::{self, Row, TempProject};
 use datafusion::arrow::array::AsArray;
 use datafusion::arrow::datatypes::{DataType, Int64Type, SchemaRef};
+use pqflow::event::Events;
 use pqflow::report::ModelStats;
 use pqflow::runner::{self, RunOptions};
 use pqflow::{catalog, checks, compact, inspect, load_project, snapshot};
@@ -222,7 +223,9 @@ async fn other_commands_take_an_empty_output_as_built() {
         let json = catalog::to_json(&catalog).unwrap();
         assert!(json.contains("\"built\": true"), "{layout}: {json}");
         assert!(!json.contains("\"built\": false"), "{layout}: {json}");
-        compact::compact(path, &cfg, &dag, Some("m")).await.unwrap();
+        compact::compact(path, &cfg, &dag, Some("m"), &Events::default())
+            .await
+            .unwrap();
         assert_ids(&project, &[], layout).await;
 
         let selected = ["total".to_string()].into();
@@ -244,7 +247,7 @@ async fn rollback_brings_back_the_rows_an_empty_run_replaced() {
     assert_ids(&project, &[], "after the empty run").await;
 
     let (cfg, dag) = load_project(project.path()).unwrap();
-    snapshot::rollback(project.path(), &cfg, &dag, "m")
+    snapshot::rollback(project.path(), &cfg, &dag, "m", &Events::default())
         .await
         .unwrap();
     assert_eq!(read(&project, "m").await.0, [1, 2, 3]);

@@ -178,7 +178,7 @@ async fn compact_fails_and_changes_nothing() {
     let before = tree(&out(&project));
     let _held = hold(&project);
     let (cfg, dag) = load_project(project.path()).unwrap();
-    let err = compact::compact(project.path(), &cfg, &dag, None)
+    let err = compact::compact(project.path(), &cfg, &dag, None, &Events::default())
         .await
         .unwrap_err();
     assert_locked(&err, &project);
@@ -192,7 +192,7 @@ async fn rollback_fails_and_changes_nothing() {
     let before = tree(&out(&project));
     let _held = hold(&project);
     let (cfg, dag) = load_project(project.path()).unwrap();
-    let err = snapshot::rollback(project.path(), &cfg, &dag, "m")
+    let err = snapshot::rollback(project.path(), &cfg, &dag, "m", &Events::default())
         .await
         .unwrap_err();
     assert_locked(&err, &project);
@@ -224,10 +224,10 @@ async fn leftover_lock_file_does_not_block() {
     assert!(out(&project).join(LOCK_FILE).exists());
     run(&project).await.unwrap();
     let (cfg, dag) = load_project(project.path()).unwrap();
-    compact::compact(project.path(), &cfg, &dag, None)
+    compact::compact(project.path(), &cfg, &dag, None, &Events::default())
         .await
         .unwrap();
-    snapshot::rollback(project.path(), &cfg, &dag, "m")
+    snapshot::rollback(project.path(), &cfg, &dag, "m", &Events::default())
         .await
         .unwrap();
 }
@@ -270,7 +270,10 @@ async fn idle_watch_step_takes_no_lock() {
 async fn remote_root_is_not_locked() {
     let project = TempProject::new();
     let root = Location::parse(project.path(), "s3://bucket/out").unwrap();
-    assert!(lock::acquire(&root).await.unwrap().is_none());
+    assert!(lock::acquire(&root, &Events::default())
+        .await
+        .unwrap()
+        .is_none());
     assert!(!project.path().join(LOCK_FILE).exists());
     assert!(!project.path().join("s3:").exists());
 }

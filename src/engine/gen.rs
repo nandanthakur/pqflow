@@ -3,9 +3,17 @@
 
 use anyhow::Result;
 use datafusion::prelude::*;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-pub async fn generate(project: &Path, orders: i64, customers: i64) -> Result<()> {
+/// One file of sample data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SampleFile {
+    pub path: PathBuf,
+    pub rows: i64,
+}
+
+/// Write the sample data below `project` and return its files.
+pub async fn generate(project: &Path, orders: i64, customers: i64) -> Result<Vec<SampleFile>> {
     let data = project.join("data");
     std::fs::create_dir_all(&data)?;
     // Plain text columns: other tools can't read the view type VARCHAR maps to.
@@ -45,7 +53,9 @@ pub async fn generate(project: &Path, orders: i64, customers: i64) -> Result<()>
     );
     ctx.sql(&sql).await?.collect().await?;
 
-    println!("wrote {} ({customers} rows)", customers_path.display());
-    println!("wrote {} ({orders} rows)", orders_path.display());
-    Ok(())
+    let file = |path, rows| SampleFile { path, rows };
+    Ok(vec![
+        file(customers_path, customers),
+        file(orders_path, orders),
+    ])
 }

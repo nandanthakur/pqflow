@@ -3,6 +3,7 @@
 
 use crate::common::{self, TempProject};
 use pqflow::config::Config;
+use pqflow::event::Events;
 use pqflow::{load_project, unit_tests, watch};
 
 const URL: &str = "https://docs.google.com/spreadsheets/d/ID123/edit#gid=0";
@@ -17,12 +18,16 @@ fn project(sources: &str) -> TempProject {
 }
 
 fn load(project: &TempProject, vars: &[(&str, &str)]) -> anyhow::Result<Config> {
-    Config::load_with(project.path(), |name| {
-        Ok(vars
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, v)| v.to_string()))
-    })
+    Config::load_with(
+        project.path(),
+        |name| {
+            Ok(vars
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.to_string()))
+        },
+        &Events::default(),
+    )
 }
 
 fn error(sources: &str) -> String {
