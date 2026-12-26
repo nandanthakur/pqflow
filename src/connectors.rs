@@ -6,6 +6,7 @@ pub(crate) mod built_in;
 pub(crate) mod database;
 pub(crate) mod database_source;
 pub(crate) mod excel;
+pub(crate) mod file_destination;
 pub mod google_sheet;
 pub(crate) mod postgres_destination;
 pub(crate) mod source_columns;

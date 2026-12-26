@@ -68,6 +68,11 @@ impl Settings {
             .map_err(|_| anyhow!("{key} is not what {} takes there", self.what))
     }
 
+    /// All the keys, for the settings that connectors and files share.
+    pub(crate) fn table(&self) -> &toml::Table {
+        &self.table
+    }
+
     /// The value as TOML, for the connectors whose errors say what is wrong with it.
     pub(crate) fn value(&self, key: &str) -> Option<&toml::Value> {
         self.table.get(key)

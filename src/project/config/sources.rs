@@ -3,8 +3,11 @@
 //! The messages for a bad entry are pinned in `tests/it/source_config.rs`, with the text
 //! the run state saves for each file format.
 
+mod file_format;
 mod parse;
 
+pub use file_format::FileFormat;
+pub(crate) use file_format::FileOf;
 pub(super) use parse::sources;
 
 use crate::project::connector;

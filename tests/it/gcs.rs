@@ -77,3 +77,9 @@ async fn replaces_a_directory_output_all_at_once_on_gcs() {
 async fn reads_arrow_sources_on_gcs() {
     remote::reads_arrow_sources(&gcs()).await;
 }
+
+#[tokio::test]
+#[ignore = "needs fake-gcs-server: docker compose up -d, then scripts/gcs-test.sh"]
+async fn publishes_a_file_on_gcs() {
+    remote::publishes_a_file(&gcs()).await;
+}

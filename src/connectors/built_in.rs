@@ -2,6 +2,7 @@
 //! and fails when it is used, naming the feature.
 
 use crate::connectors::database::TYPES;
+use crate::connectors::file_destination::File;
 use crate::connectors::google_sheet::GoogleSheet;
 use crate::connectors::postgres_destination::Postgres;
 use crate::project::connector::Connectors;
@@ -13,4 +14,5 @@ pub fn built_in() -> Connectors {
     databases
         .with_source(GoogleSheet)
         .with_destination(Postgres)
+        .with_destination(File)
 }

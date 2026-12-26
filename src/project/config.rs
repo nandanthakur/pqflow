@@ -20,7 +20,10 @@ pub use header::{header_keys, parse_header};
 pub use models::{Materialized, ModelSettings, Models, OnSchemaChange, RefreshTier};
 pub(crate) use publish::SHAPE as PUBLISH_SHAPE;
 pub use publish::{Publish, RawPublish};
-pub use sources::{Compression, Connector, FileSource, Freshness, Source, SourceFormat, Sources};
+pub(crate) use sources::FileOf;
+pub use sources::{
+    Compression, Connector, FileFormat, FileSource, Freshness, Source, SourceFormat, Sources,
+};
 pub use tests::{Check, Metric, Severity, TestCheck, Tests, UnitTest};
 pub use values::{bad_memory_limit, MemoryLimit, RawLimit, RawRows, RawText};
 

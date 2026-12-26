@@ -11,6 +11,7 @@ use crate::storage::location::Location;
 use anyhow::Result;
 use datafusion::common::ScalarValue;
 use datafusion::prelude::*;
+use std::path::Path;
 
 /// A model whose table may be behind.
 pub(super) struct ToPublish<'a> {
@@ -58,6 +59,7 @@ pub(super) async fn published_watermark(
 /// A failure is returned as text and stops nothing: the output is good and
 /// other models may read it.
 pub(super) async fn publish_stage(
+    project: &Path,
     ctx: &SessionContext,
     models: Vec<ToPublish<'_>>,
     state: &mut State,
@@ -80,7 +82,7 @@ pub(super) async fn publish_stage(
         if record.as_ref().is_some_and(|r| state.is_published(name, r)) {
             continue;
         }
-        match publish::publish(ctx, model, publish, since.as_ref()).await {
+        match publish::publish(project, ctx, model, publish, since.as_ref()).await {
             Ok(event) => {
                 events.send(event);
                 if let Some(record) = record {

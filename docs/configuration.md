@@ -84,11 +84,11 @@ a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url` and `she
 | `sort_by` | non-empty list of output columns, each with an optional direction: `["col", "col DESC"]` ([sorted outputs](outputs.md#sorted-outputs-sort_by)) | none; not with `view` |
 | `unique_key` | non-empty list of output columns that identify a row ([merging changed rows](models.md#merging-changed-rows-unique_key)) | none: plain append; incremental only, not with `lookback` or `refresh` |
 | `cluster` | `always` or `never`: whether a Ballista cluster computes the model, whatever its input size ([large models](running.md#large-models-on-a-cluster)) | the size decides, when there is a `[cluster]`; not with `view` |
-| `publish` | `{ type = "postgres", connection, table }` ([publishing](outputs.md#publishing-to-postgres)); not in a model header | none |
+| `publish` | `{ type = "postgres", connection, table }` ([publishing to Postgres](outputs.md#publishing-to-postgres)) or `{ type = "file", path, format, compression, has_header, delimiter }` ([to a file](outputs.md#publishing-to-a-file)); not in a model header | none |
 
 ## Environment variables
 `output_dir`, each source `path` (short or table form), `url` and `connection`, the top-level
-`memory_limit` and each `[models.<name>]` `memory_limit` and `publish` connection, and the `[cluster]` `scheduler` expand environment variables, so one `pqflow.toml` can serve
+`memory_limit` and each `[models.<name>]` `memory_limit` and `publish` `connection` or `path`, and the `[cluster]` `scheduler` expand environment variables, so one `pqflow.toml` can serve
 every environment:
 
 ```toml

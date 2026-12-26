@@ -61,7 +61,7 @@ impl Loading {
             .with_vars(&cfg.resolved_vars);
         metrics::validate(&cfg, &dag)?;
         unit_tests::validate(&cfg, &dag)?;
-        publish::validate(&cfg, &dag)?;
+        publish::validate(&self.project, &cfg, &dag)?;
         cluster::validate(&cfg, &dag)?;
         checks::validate(&cfg, &dag)?;
         Ok((cfg, dag))
