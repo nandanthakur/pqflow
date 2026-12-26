@@ -19,7 +19,7 @@ flowchart LR
   runner --> sources[sources.rs]
   read --> sources
   sources --> files[files, sheets, web]
-  sources --> db[connectors/database/]
+  sources --> db[connectors/databases/]
   runner --> gate[testing.rs<br/>run --test]
   gate --> tests[checks.rs<br/>data_tests.rs]
   read --> tests
@@ -34,10 +34,10 @@ flowchart LR
 | The library, a method per command | [`interface/project.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/interface/project.rs) |
 | Loading and checking a project | [`load.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/load.rs), [`config.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/project/config.rs), [`settings.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/project/settings.rs) |
 | The graph | [`dag.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/project/dag.rs) |
-| Sources | [`sources.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/inputs/sources.rs), [`database.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/database.rs) |
+| Sources | [`sources.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/inputs/sources.rs), [`databases.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/databases.rs) |
 | Running models | [`runner/stages.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/stages.rs), then [`build.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/build.rs) and [`write.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/write.rs) |
 | Types of source and destination | [`connector.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/project/connector.rs), the traits, and [`built_in.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/built_in.rs), the list |
-| Publishing | [`publish.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/publish.rs), [`database_destination.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/database_destination.rs) |
+| Publishing | [`publish.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/publish.rs), [`databases/destination.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/databases/destination.rs) |
 | Skipping | [`state.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/outputs/state.rs) |
 | Outputs | [`output.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/outputs/output.rs), [`output_write.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/outputs/output_write.rs), [`remote_output.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/outputs/remote_output.rs) |
 | Tests | [`checks.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/checks.rs), [`data_tests.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/data_tests.rs), [`unit_tests.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/unit_tests.rs), then [`runner/testing.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/testing.rs) for `run --test` and [`test_select.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/test_select.rs) for `test --select` |
@@ -64,9 +64,9 @@ The full list, one line per module, and where new code goes are in [Architecture
 
 **Why does the run state list the files of remote outputs?** Object stores can't rename a directory. A list that is saved in one step makes the replacement a single moment. See [[How a Run Works]].
 
-**Why does pqflow write its own SQL for databases?** The library's own query read out-of-range Postgres timestamps as 1970, refused a whole table over one column type, and compared text by the database's rules. pqflow writes the `SELECT` and pushes down only the filters that are safe ([`database/table.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/database/table.rs)).
+**Why does pqflow write its own SQL for databases?** The library's own query read out-of-range Postgres timestamps as 1970, refused a whole table over one column type, and compared text by the database's rules. pqflow writes the `SELECT` and pushes down only the filters that are safe ([`shared/select.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/databases/shared/select.rs)).
 
-**Why does a Postgres or MySQL scan wait for the join?** A large table joined to a small one is asked only for the rows that can match. The keys are known once the join has read its small side, so the query is written when the join first asks for rows ([`database/join_keys.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/database/join_keys.rs)).
+**Why does a Postgres or MySQL scan wait for the join?** A large table joined to a small one is asked only for the rows that can match. The keys are known once the join has read its small side, so the query is written when the join first asks for rows ([`shared/join_keys.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/databases/shared/join_keys.rs)).
 
 **Why do cluster workers only compute?** A worker that writes files leaves duplicates behind when it dies. So the rows come back, and pqflow sorts, writes and swaps the output itself ([`cluster.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/cluster.rs)).
 

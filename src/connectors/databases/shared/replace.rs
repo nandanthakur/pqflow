@@ -1,0 +1,453 @@
+//! What publishing to every database shares: which tables pqflow may write to, how a table keeps
+//! up with its model's columns, and the order of it all. Each database implements `Writer`.
+//!
+//! The rows are written in one transaction, so readers see the old rows until it commits and a
+//! failure leaves them.
+
+use crate::connectors::databases::destination::DatabaseTable;
+use crate::project::connector::{Rows, Written};
+use datafusion::arrow::array::{Array, ArrayRef, RecordBatch};
+use datafusion::arrow::compute::{cast_with_options, CastOptions};
+use datafusion::arrow::datatypes::{DataType, SchemaRef};
+use datafusion::arrow::util::display::{ArrayFormatter, FormatOptions};
+use datafusion::execution::SendableRecordBatchStream;
+use std::future::{poll_fn, Future};
+use std::path::Path;
+
+/// What the client libraries' functions take and return.
+pub(crate) type LibraryError = Box<dyn std::error::Error + Send + Sync>;
+pub(crate) type Result<T, E = LibraryError> = std::result::Result<T, E>;
+
+pub(crate) struct Column {
+    pub(crate) name: String,
+    /// As the database prints it, to compare with an existing table.
+    pub(crate) declared: String,
+    /// What the values are cast to before they are printed.
+    pub(crate) arrow: DataType,
+}
+
+/// One table of one database, and the connection that writes to it.
+pub(crate) trait Writer: Send + Sized {
+    /// Creating or altering a table commits by itself, so it comes before the transaction. A
+    /// publish that fails after it leaves an empty table or a new column of NULLs, and the old
+    /// rows.
+    const DDL_COMMITS: bool = false;
+
+    /// `project` is what a relative path starts from.
+    fn connect(to: &DatabaseTable, project: &Path) -> impl Future<Output = Result<Self>> + Send;
+
+    /// An error's text with nothing of the connection in it.
+    fn clean(to: &DatabaseTable, project: &Path, error: &str) -> String;
+
+    /// The name of a column in the table.
+    fn stored_name(name: &str) -> String {
+        name.to_string()
+    }
+
+    /// The type a column is declared with, and the Arrow type whose text it reads. `None` when
+    /// it has no counterpart. `key`: the column is part of the primary key.
+    fn column_type(data_type: &DataType, key: bool) -> Option<(String, DataType)>;
+
+    /// Run statements that return nothing.
+    fn run(&mut self, sql: &str) -> impl Future<Output = Result<()>> + Send;
+
+    fn begin(&mut self) -> impl Future<Output = Result<()>> + Send {
+        self.run("BEGIN")
+    }
+
+    fn commit(&mut self) -> impl Future<Output = Result<()>> + Send {
+        self.run("COMMIT")
+    }
+
+    fn rollback(&mut self) -> impl Future<Output = Result<()>> + Send {
+        self.run("ROLLBACK")
+    }
+
+    /// The table's comment; `None` when there is no such table.
+    fn comment(&mut self) -> impl Future<Output = Result<Option<Option<String>>>> + Send;
+
+    /// Keep other publishes out of the table, but not readers, until this one ends.
+    fn lock(&mut self) -> impl Future<Output = Result<()>> + Send;
+
+    /// The name and declared type of every column.
+    fn columns(&mut self) -> impl Future<Output = Result<Vec<(String, String)>>> + Send;
+
+    /// The columns of the primary key.
+    fn key(&mut self) -> impl Future<Output = Result<Vec<String>>> + Send;
+
+    fn create(
+        &mut self,
+        columns: &[Column],
+        keys: &[String],
+        comment: &str,
+    ) -> impl Future<Output = Result<()>> + Send;
+
+    fn add(&mut self, column: &Column) -> impl Future<Output = Result<()>> + Send;
+
+    /// Delete every row, without ending the transaction.
+    fn clear(&mut self) -> impl Future<Output = Result<()>> + Send;
+
+    /// Write the rows and return how many. One whose key is there already replaces that row.
+    fn insert(
+        &mut self,
+        columns: &[Column],
+        keys: &[String],
+        rows: SendableRecordBatchStream,
+    ) -> impl Future<Output = Result<u64>> + Send;
+}
+
+pub(crate) async fn write_rows<W: Writer>(
+    to: &DatabaseTable,
+    rows: Rows<'_>,
+) -> anyhow::Result<Written> {
+    let project = rows.project;
+    write::<W>(to, rows)
+        .await
+        .map_err(|e| anyhow::anyhow!(W::clean(to, project, &message(e.as_ref()))))
+}
+
+/// The error with its causes: a library's own text is often only `db error`.
+pub(crate) fn message(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        let inner = error.to_string();
+        if !text.contains(&inner) {
+            text = format!("{text}: {inner}");
+        }
+        cause = error.source();
+    }
+    text
+}
+
+async fn write<W: Writer>(to: &DatabaseTable, rows: Rows<'_>) -> Result<Written> {
+    let schema = rows.all.schema().inner();
+    let mut columns = columns(to, schema, rows.unique_key, W::column_type)?;
+    for column in &mut columns {
+        column.name = W::stored_name(&column.name);
+    }
+    let mut writer = W::connect(to, rows.project).await?;
+    let written = write_with(&mut writer, &columns, rows).await;
+    if written.is_err() {
+        // What failed may be the connection; then closing it rolls back.
+        let _ = writer.rollback().await;
+    }
+    written
+}
+
+async fn write_with<W: Writer>(
+    writer: &mut W,
+    columns: &[Column],
+    rows: Rows<'_>,
+) -> Result<Written> {
+    let keys: Vec<String> = rows.unique_key.iter().map(|k| W::stored_name(k)).collect();
+    let (keys, mark) = (keys.as_slice(), mark(rows.model));
+    let exists = match W::DDL_COMMITS {
+        true => {
+            let exists = prepare(writer, columns, keys, &mark).await?;
+            writer.begin().await?;
+            exists
+        }
+        false => {
+            writer.begin().await?;
+            prepare(writer, columns, keys, &mark).await?
+        }
+    };
+    let (rows, replaced) = match rows.changed {
+        Some(changed) if exists => (changed, false),
+        _ => (rows.all, true),
+    };
+    if exists && replaced {
+        writer.clear().await?;
+    }
+    let written = writer
+        .insert(columns, keys, rows.execute_stream().await?)
+        .await?;
+    writer.commit().await?;
+    Ok(Written {
+        rows: written,
+        replaced,
+    })
+}
+
+/// Makes sure that the table is pqflow's and has the columns; returns whether it was there.
+async fn prepare<W: Writer>(
+    writer: &mut W,
+    columns: &[Column],
+    keys: &[String],
+    mark: &str,
+) -> Result<bool> {
+    let Some(comment) = writer.comment().await? else {
+        writer.create(columns, keys, mark).await?;
+        return Ok(false);
+    };
+    check_mark(comment, mark)?;
+    writer.lock().await?;
+    // Read again: the table may have been replaced before the lock was granted.
+    let comment = writer.comment().await?;
+    check_mark(comment.ok_or("the table was dropped meanwhile")?, mark)?;
+    let existing = writer.columns().await?;
+    check_key(writer.key().await?, keys)?;
+    for column in added(columns, &existing)? {
+        writer.add(column).await?;
+    }
+    Ok(true)
+}
+
+/// The comment that says a table is pqflow's, and whose.
+pub(crate) fn mark(model: &str) -> String {
+    format!("Created by pqflow for model {model}; its rows are replaced by every publish")
+}
+
+pub(crate) fn check_mark(found: Option<String>, mark: &str) -> Result<(), String> {
+    match found {
+        Some(comment) if comment == mark => Ok(()),
+        Some(comment) if comment.starts_with("Created by pqflow for model ") => Err(format!(
+            "the table belongs to another model (its comment is \"{comment}\"); nothing was \
+             changed. Publish to another table, or drop this one yourself"
+        )),
+        _ => Err(
+            "the table exists but was not created by pqflow, which only writes to its own \
+             tables; nothing was changed. Publish to another table, or drop this one yourself"
+                .into(),
+        ),
+    }
+}
+
+pub(crate) fn check_key(mut found: Vec<String>, unique_key: &[String]) -> Result<(), String> {
+    let mut wanted = unique_key.to_vec();
+    found.sort();
+    wanted.sort();
+    if found == wanted {
+        return Ok(());
+    }
+    let list = |keys: Vec<String>| match keys.is_empty() {
+        true => "none".to_string(),
+        false => keys.join(", "),
+    };
+    Err(format!(
+        "the table's primary key ({}) is not the model's unique_key ({}); drop the table \
+         yourself and the next run creates it again",
+        list(found),
+        list(wanted)
+    ))
+}
+
+/// The model's columns the table does not have. A removed or retyped column fails.
+pub(crate) fn added<'a>(
+    columns: &'a [Column],
+    existing: &[(String, String)],
+) -> Result<Vec<&'a Column>, String> {
+    let recreate = "drop the table yourself and the next run creates it again";
+    for (name, declared) in existing {
+        match columns.iter().find(|c| c.name == *name) {
+            None => {
+                return Err(format!(
+                    "the table has a column '{name}' that the model no longer has; {recreate}"
+                ))
+            }
+            Some(column) if column.declared != *declared => {
+                return Err(format!(
+                    "column '{name}' is {declared} in the table but {} in the model; {recreate}",
+                    column.declared
+                ))
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(columns
+        .iter()
+        .filter(|c| existing.iter().all(|(name, _)| *name != c.name))
+        .collect())
+}
+
+/// The columns of the table a model's rows go in; `column_type` is as `Writer` has it.
+pub(crate) fn columns(
+    to: &DatabaseTable,
+    schema: &SchemaRef,
+    keys: &[String],
+    column_type: fn(&DataType, bool) -> Option<(String, DataType)>,
+) -> Result<Vec<Column>, String> {
+    let (title, max_name) = (to.kind.kind.title, to.kind.max_name);
+    schema
+        .fields()
+        .iter()
+        .map(|field| {
+            let name = field.name().clone();
+            if name.len() > max_name {
+                return Err(format!(
+                    "column '{name}' has a name longer than the {max_name} characters {title} \
+                     allows"
+                ));
+            }
+            let key = keys.contains(&name);
+            let (declared, arrow) = column_type(field.data_type(), key).ok_or_else(|| {
+                format!(
+                    "column '{name}' has the type {}, which has no {title} counterpart; cast it \
+                     in the model's SQL",
+                    field.data_type()
+                )
+            })?;
+            Ok(Column {
+                name,
+                declared,
+                arrow,
+            })
+        })
+        .collect()
+}
+
+/// The next batch that has rows.
+pub(crate) async fn next_batch(
+    rows: &mut SendableRecordBatchStream,
+) -> Result<Option<RecordBatch>> {
+    while let Some(batch) = poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
+        let batch = batch?;
+        if batch.num_rows() > 0 {
+            return Ok(Some(batch));
+        }
+    }
+    Ok(None)
+}
+
+/// The rows of a query as texts.
+#[cfg(feature = "mysql")]
+pub(crate) async fn rows_of(
+    mut rows: SendableRecordBatchStream,
+) -> Result<Vec<Vec<Option<String>>>> {
+    let mut read = Vec::new();
+    while let Some(batch) = next_batch(&mut rows).await? {
+        let columns: Vec<_> = batch
+            .columns()
+            .iter()
+            .map(texts_of)
+            .collect::<Result<_>>()?;
+        read.extend((0..batch.num_rows()).map(|i| columns.iter().map(|c| c[i].clone()).collect()));
+    }
+    Ok(read)
+}
+
+/// A cast that fails on a value the type can't hold; by default that value becomes NULL.
+pub(crate) fn strict_cast(array: &ArrayRef, to: &DataType) -> Result<ArrayRef> {
+    let options = CastOptions {
+        safe: false,
+        ..Default::default()
+    };
+    Ok(cast_with_options(array, to, &options)?)
+}
+
+/// The batch as one array of texts per column, NULL as `None`.
+#[cfg_attr(
+    not(any(
+        feature = "postgres",
+        feature = "mysql",
+        feature = "duckdb",
+        feature = "mssql",
+        feature = "oracle"
+    )),
+    allow(dead_code)
+)]
+pub(crate) fn texts(columns: &[Column], batch: &RecordBatch) -> Result<Vec<Vec<Option<String>>>> {
+    columns
+        .iter()
+        .zip(batch.columns())
+        .map(|(column, array)| texts_of(&strict_cast(array, &column.arrow)?))
+        .collect()
+}
+
+pub(crate) fn texts_of(array: &ArrayRef) -> Result<Vec<Option<String>>> {
+    let options = FormatOptions::default();
+    let format = ArrayFormatter::try_new(array, &options)?;
+    (0..array.len())
+        .map(|row| {
+            (!array.is_null(row))
+                .then(|| format.value(row).try_to_string())
+                .transpose()
+                .map_err(Into::into)
+        })
+        .collect()
+}
+
+#[cfg(any(feature = "mysql", feature = "duckdb", feature = "mssql"))]
+pub(crate) use values::{groups, insert_values};
+
+/// For the databases that take rows as `VALUES (?, ?), (?, ?)`, each value a text.
+#[cfg(any(feature = "mysql", feature = "duckdb", feature = "mssql"))]
+mod values {
+    use super::Column;
+
+    /// Below the 1,000 rows that SQL Server takes in one `VALUES`.
+    const MOST_ROWS: usize = 500;
+    /// Below the size of a statement that a server takes: 16 MB for an old MySQL.
+    const MOST_BYTES: usize = 4 * 1024 * 1024;
+
+    /// The rows of a batch, given by column, in groups that one statement takes. Each group has
+    /// its values row by row.
+    pub(crate) fn groups(
+        mut texts: Vec<Vec<Option<String>>>,
+        most_values: usize,
+    ) -> Vec<Vec<Option<String>>> {
+        let most_rows = (most_values / texts.len().max(1)).clamp(1, MOST_ROWS);
+        let mut groups = Vec::new();
+        let (mut group, mut rows, mut bytes) = (Vec::new(), 0, 0);
+        for row in 0..texts.first().map_or(0, Vec::len) {
+            let cells: Vec<Option<String>> = texts.iter_mut().map(|c| c[row].take()).collect();
+            let size: usize = cells.iter().flatten().map(String::len).sum();
+            if rows == most_rows || (rows > 0 && bytes + size > MOST_BYTES) {
+                groups.push(std::mem::take(&mut group));
+                (rows, bytes) = (0, 0);
+            }
+            group.extend(cells);
+            (rows, bytes) = (rows + 1, bytes + size);
+        }
+        if rows > 0 {
+            groups.push(group);
+        }
+        groups
+    }
+
+    /// `(<value>, <value>), (<value>, <value>)`; `value` is given a column and how many values
+    /// come before it.
+    pub(crate) fn insert_values(
+        columns: &[Column],
+        rows: usize,
+        value: impl Fn(&Column, usize) -> String,
+    ) -> String {
+        let rows: Vec<String> = (0..rows)
+            .map(|row| {
+                let first = row * columns.len();
+                let cells = columns.iter().enumerate();
+                let cells: Vec<String> = cells.map(|(i, c)| value(c, first + i)).collect();
+                format!("({})", cells.join(", "))
+            })
+            .collect();
+        rows.join(", ")
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn column(values: &[&str]) -> Vec<Option<String>> {
+            values.iter().map(|v| Some(v.to_string())).collect()
+        }
+
+        #[test]
+        fn groups_hold_whole_rows_within_the_limits() {
+            let texts = vec![column(&["1", "2", "3"]), column(&["a", "b", "c"])];
+            assert_eq!(
+                groups(texts.clone(), 5),
+                [column(&["1", "a", "2", "b"]), column(&["3", "c"])]
+            );
+            // A row that is too large for the limit still goes, alone.
+            assert_eq!(groups(texts, 1).len(), 3);
+            let long = "x".repeat(MOST_BYTES);
+            let lengths: Vec<usize> = groups(vec![column(&["1", &long, "2", "3"])], 100)
+                .iter()
+                .map(Vec::len)
+                .collect();
+            assert_eq!(lengths, [1, 1, 2]);
+            assert!(groups(vec![vec![]], 100).is_empty());
+        }
+    }
+}
