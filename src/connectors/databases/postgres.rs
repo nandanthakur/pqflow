@@ -7,29 +7,48 @@ mod read;
 #[cfg(feature = "postgres")]
 mod write;
 
-use super::{Connection, DatabaseAt, DatabaseType, Form, ServerUrl};
-use crate::connectors::databases::destination::WritableType;
+use super::destination::Writable;
+#[cfg(feature = "postgres")]
+use super::shared::replace;
+#[cfg(feature = "postgres")]
+use super::source::Open;
+use super::{Connection, Database, ServerUrl};
 
-pub(crate) const TYPE: DatabaseType = DatabaseType {
-    name: "postgres",
-    title: "Postgres",
-    form: Form::Server {
-        url: URL,
+pub struct Postgres;
+
+impl Database for Postgres {
+    const NAME: &'static str = "postgres";
+    const TITLE: &'static str = "Postgres";
+    const SCHEMES: &'static [&'static str] = URL.schemes;
+    #[cfg(feature = "postgres")]
+    const OPEN: Option<Open<Self>> = Some(|from, opening| {
+        let server = read::Postgres(from.at.clone());
+        Box::pin(super::shared::server::open(
+            server,
+            Self::NAME,
+            opening.name,
+            &from.table,
+        ))
+    });
+    const WRITE: Option<&'static Writable<Self>> = Some(&Writable {
+        // Postgres silently cuts a longer one.
+        max_name: 63,
+        target,
+        alone: false,
         #[cfg(feature = "postgres")]
-        open: Some(|source, table, connection| {
-            Box::pin(super::shared::server::open(
-                read::Postgres(connection.clone()),
-                TYPE.name,
-                source,
-                table,
-            ))
-        }),
+        write: Some(|to, rows| Box::pin(replace::write_rows::<write::Postgres>(to, rows))),
         #[cfg(not(feature = "postgres"))]
-        open: None,
-    },
-};
+        write: None,
+    });
 
-pub(crate) const URL: ServerUrl = ServerUrl {
+    type At = Connection;
+
+    fn locate(connection: &str) -> Result<Connection, String> {
+        Connection::parse(&URL, connection)
+    }
+}
+
+pub const URL: ServerUrl = ServerUrl {
     schemes: &["postgres", "postgresql"],
     default_port: 5432,
     ssl_modes: &["disable", "prefer", "require", "verify-ca", "verify-full"],
@@ -59,25 +78,6 @@ pub(crate) fn target(connection: &Connection, table: &str) -> String {
 
 #[cfg(feature = "postgres")]
 pub(crate) use read::{columns_sql, connect};
-
-pub(super) const WRITE: WritableType = WritableType {
-    kind: &TYPE,
-    // Postgres silently cuts a longer one.
-    max_name: 63,
-    alone: false,
-    target: |at, table| match at {
-        DatabaseAt::Server(connection) => target(connection, table),
-        _ => unreachable!("Postgres is a server"),
-    },
-    #[cfg(feature = "postgres")]
-    write: Some(|to, rows| {
-        Box::pin(super::shared::replace::write_rows::<write::Postgres>(
-            to, rows,
-        ))
-    }),
-    #[cfg(not(feature = "postgres"))]
-    write: None,
-};
 
 #[cfg(test)]
 mod tests {

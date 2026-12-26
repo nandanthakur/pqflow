@@ -374,20 +374,7 @@ mod servers {
         feature = "oracle",
         feature = "clickhouse"
     ))]
-    use pqflow::internals::database::{Connection, DatabaseAt, DatabaseType};
-
-    #[cfg(any(
-        feature = "mysql",
-        feature = "mssql",
-        feature = "oracle",
-        feature = "clickhouse"
-    ))]
-    fn locate(kind: &str, url: &str) -> Connection {
-        match DatabaseType::find(kind).unwrap().locate(url).unwrap() {
-            DatabaseAt::Server(connection) => connection,
-            _ => panic!("{kind} is a server"),
-        }
-    }
+    use pqflow::internals::database::{self, Connection};
 
     #[cfg(any(feature = "mysql", feature = "mssql"))]
     async fn first_number(rows: datafusion::execution::SendableRecordBatchStream) -> u64 {
@@ -403,7 +390,7 @@ mod servers {
         use datafusion_table_providers::sql::db_connection_pool::dbconnection::AsyncDbConnection;
         use datafusion_table_providers::sql::db_connection_pool::mysqlpool::MySQLConnectionPool;
         use datafusion_table_providers::util::secrets::to_secret_map;
-        let c = locate("mysql", url);
+        let c = Connection::parse(&database::mysql::URL, url).unwrap();
         let params = [
             ("host", c.host),
             ("tcp_port", c.port.to_string()),
@@ -441,7 +428,7 @@ mod servers {
     #[cfg(feature = "mssql")]
     pub async fn mssql(url: &str, sql: &str, counts: bool) -> u64 {
         use datafusion_table_providers::sql::db_connection_pool::dbconnection::AsyncDbConnection;
-        let connection = open_mssql(locate("mssql", url)).await;
+        let connection = open_mssql(Connection::parse(&database::mssql::URL, url).unwrap()).await;
         if counts {
             return first_number(connection.query_arrow(sql, &[], None).await.unwrap()).await;
         }
@@ -466,7 +453,7 @@ mod servers {
     #[cfg(feature = "mssql")]
     async fn create_mssql_database() {
         let url = std::env::var("PQFLOW_MSSQL_PUBLISH_URL").expect("set by scripts/db-test.sh");
-        let writer = locate("mssql", &url);
+        let writer = Connection::parse(&database::mssql::URL, &url).unwrap();
         let admin = |database: &str| Connection {
             user: "sa".to_string(),
             password: std::env::var("PQFLOW_MSSQL_ADMIN_PASSWORD").ok(),
@@ -496,7 +483,7 @@ mod servers {
 
     #[cfg(feature = "clickhouse")]
     pub async fn clickhouse(url: &str, sql: &str, counts: bool) -> u64 {
-        let c = locate("clickhouse", url);
+        let c = Connection::parse(&database::clickhouse::URL, url).unwrap();
         let client = clickhouse::Client::default()
             .with_url(format!("http://{}:{}", c.host, c.port))
             .with_user(c.user)
@@ -535,7 +522,7 @@ mod servers {
 
     #[cfg(feature = "oracle")]
     pub fn oracle(url: &str, sql: &str, counts: bool) -> u64 {
-        let c = locate("oracle", url);
+        let c = Connection::parse(&database::oracle::URL, url).unwrap();
         let address = format!("//{}:{}/{}", c.host, c.port, c.database);
         let db = ::oracle::Connection::connect(c.user, c.password.unwrap(), address).unwrap();
         if counts {

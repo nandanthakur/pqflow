@@ -3,7 +3,6 @@
 //! `renameCollection` puts the second collection in place. A collection has no comment, so the
 //! mark is the description of a schema that takes any document; Compass shows it.
 
-use super::connection;
 use crate::connectors::databases::destination::DatabaseTable;
 use crate::connectors::databases::mongodb::{connect, explained, Login};
 use crate::connectors::databases::shared::replace::{
@@ -71,8 +70,10 @@ impl Mongo {
 }
 
 impl Swapper for Mongo {
-    async fn connect(to: &DatabaseTable) -> Result<Self> {
-        let url = connection(&to.at);
+    type Of = super::Mongodb;
+
+    async fn connect(to: &DatabaseTable<Self::Of>) -> Result<Self> {
+        let url = &to.at.0;
         let mut login = Login::written(url);
         let (client, database) = connect(url, &mut login)
             .await
@@ -85,8 +86,8 @@ impl Swapper for Mongo {
         })
     }
 
-    fn clean(to: &DatabaseTable, error: &str) -> String {
-        Login::written(connection(&to.at)).clean(error)
+    fn clean(to: &DatabaseTable<Self::Of>, error: &str) -> String {
+        Login::written(&to.at.0).clean(error)
     }
 
     fn table(&self) -> &str {

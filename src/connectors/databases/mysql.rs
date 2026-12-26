@@ -7,29 +7,48 @@ mod read;
 #[cfg(feature = "mysql")]
 mod write;
 
-use super::{DatabaseType, Form, ServerUrl};
-use crate::connectors::databases::destination::{database_target, WritableType};
+use super::destination::{database_target, Writable};
+#[cfg(feature = "mysql")]
+use super::shared::replace;
+#[cfg(feature = "mysql")]
+use super::source::Open;
+use super::{Connection, Database, ServerUrl};
 
-pub(crate) const TYPE: DatabaseType = DatabaseType {
-    name: "mysql",
-    title: "MySQL",
-    form: Form::Server {
-        url: URL,
+pub struct Mysql;
+
+impl Database for Mysql {
+    const NAME: &'static str = "mysql";
+    const TITLE: &'static str = "MySQL";
+    const SCHEMES: &'static [&'static str] = URL.schemes;
+    #[cfg(feature = "mysql")]
+    const OPEN: Option<Open<Self>> = Some(|from, opening| {
+        let server = read::Mysql(from.at.clone());
+        Box::pin(super::shared::server::open(
+            server,
+            Self::NAME,
+            opening.name,
+            &from.table,
+        ))
+    });
+    const WRITE: Option<&'static Writable<Self>> = Some(&Writable {
+        max_name: 64,
+        // MySQL ignores the case of names on some systems only.
+        target: |at, table| database_target(Self::NAME, at, table),
+        alone: false,
         #[cfg(feature = "mysql")]
-        open: Some(|source, table, connection| {
-            Box::pin(super::shared::server::open(
-                read::Mysql(connection.clone()),
-                TYPE.name,
-                source,
-                table,
-            ))
-        }),
+        write: Some(|to, rows| Box::pin(replace::write_rows::<write::Mysql>(to, rows))),
         #[cfg(not(feature = "mysql"))]
-        open: None,
-    },
-};
+        write: None,
+    });
 
-pub(super) const URL: ServerUrl = ServerUrl {
+    type At = Connection;
+
+    fn locate(connection: &str) -> Result<Connection, String> {
+        Connection::parse(&URL, connection)
+    }
+}
+
+pub const URL: ServerUrl = ServerUrl {
     schemes: &["mysql"],
     default_port: 3306,
     ssl_modes: &["disabled", "preferred", "required"],
@@ -40,15 +59,3 @@ pub(super) const URL: ServerUrl = ServerUrl {
 
 #[cfg(feature = "mysql")]
 pub(crate) use read::connect;
-
-pub(super) const WRITE: WritableType = WritableType {
-    kind: &TYPE,
-    max_name: 64,
-    // MySQL ignores the case of names on some systems only.
-    target: |at, table| database_target(&TYPE, at, table),
-    alone: false,
-    #[cfg(feature = "mysql")]
-    write: Some(|to, rows| Box::pin(super::shared::replace::write_rows::<write::Mysql>(to, rows))),
-    #[cfg(not(feature = "mysql"))]
-    write: None,
-};

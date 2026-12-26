@@ -5,23 +5,28 @@
 #[cfg(feature = "flight_sql")]
 mod read;
 
-use super::{DatabaseType, Form, ServerUrl};
+#[cfg(feature = "flight_sql")]
+use super::source::Open;
+use super::{Connection, Database, ServerUrl};
 
-pub(super) const TYPE: DatabaseType = DatabaseType {
-    name: "flight_sql",
-    title: "Flight SQL",
-    form: Form::Server {
-        url: URL,
-        #[cfg(feature = "flight_sql")]
-        open: Some(|source, table, connection| {
-            Box::pin(read::open(source, TYPE.name, table, connection))
-        }),
-        #[cfg(not(feature = "flight_sql"))]
-        open: None,
-    },
-};
+pub(crate) struct FlightSql;
 
-pub(super) const URL: ServerUrl = ServerUrl {
+impl Database for FlightSql {
+    const NAME: &'static str = "flight_sql";
+    // Without `SCHEMES`: those of its URL are the web's.
+    const TITLE: &'static str = "Flight SQL";
+    #[cfg(feature = "flight_sql")]
+    const OPEN: Option<Open<Self>> =
+        Some(|from, opening| Box::pin(read::open(opening.name, Self::NAME, &from.table, &from.at)));
+
+    type At = Connection;
+
+    fn locate(connection: &str) -> Result<Connection, String> {
+        Connection::parse(&URL, connection)
+    }
+}
+
+pub(crate) const URL: ServerUrl = ServerUrl {
     schemes: &["https", "http"],
     default_port: 443,
     ssl_modes: &[],

@@ -21,9 +21,11 @@ pub(crate) struct Postgres {
 }
 
 impl Writer for Postgres {
-    async fn connect(to: &DatabaseTable, _: &Path) -> Result<Self> {
+    type Of = super::Postgres;
+
+    async fn connect(to: &DatabaseTable<Self::Of>, _: &Path) -> Result<Self> {
         let (schema, table) = postgres::schema_and_table(&to.table);
-        let pool = postgres::connect(to.server()).await?;
+        let pool = postgres::connect(&to.at).await?;
         Ok(Self {
             connection: pool.connect_direct().await?,
             schema: schema.to_string(),
@@ -32,8 +34,8 @@ impl Writer for Postgres {
         })
     }
 
-    fn clean(to: &DatabaseTable, _: &Path, error: &str) -> String {
-        to.server().explain(error)
+    fn clean(to: &DatabaseTable<Self::Of>, _: &Path, error: &str) -> String {
+        to.at.explain(error)
     }
 
     fn column_type(data_type: &DataType, _: bool) -> Option<(String, DataType)> {

@@ -2,7 +2,7 @@
 //!
 //! Other processes can't open the file during a publish.
 
-use crate::connectors::databases::destination::{clean_file, DatabaseTable};
+use crate::connectors::databases::destination::DatabaseTable;
 use crate::connectors::databases::duckdb::{locked, spill_directory};
 use crate::connectors::databases::shared::replace::{
     groups, insert_values, next_batch, texts, Column, Result, Writer,
@@ -63,8 +63,10 @@ impl DuckDb {
 }
 
 impl Writer for DuckDb {
-    async fn connect(to: &DatabaseTable, project: &Path) -> Result<Self> {
-        let path = to.path(project);
+    type Of = super::Duckdb;
+
+    async fn connect(to: &DatabaseTable<Self::Of>, project: &Path) -> Result<Self> {
+        let path = to.at.path(project);
         let connection = blocking(move || {
             let config = Config::default()
                 .access_mode(AccessMode::ReadWrite)?
@@ -86,10 +88,10 @@ impl Writer for DuckDb {
         })
     }
 
-    fn clean(to: &DatabaseTable, project: &Path, error: &str) -> String {
+    fn clean(to: &DatabaseTable<Self::Of>, project: &Path, error: &str) -> String {
         match locked(error) {
             Some(locked) => locked.to_string(),
-            None => clean_file(to, project, error),
+            None => to.at.clean(project, error),
         }
     }
 
