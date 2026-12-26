@@ -4,7 +4,9 @@
 //! The API has no queries, so a sheet is read whole when it is opened, once in a command.
 
 #[cfg(feature = "google-sheets")]
-pub mod api;
+mod api;
+#[cfg(feature = "google-sheets")]
+pub mod client;
 
 use crate::project::connector::{BoxFuture, Opening, Place, Settings, Source, SourceType};
 use anyhow::{bail, Error, Result};
