@@ -27,7 +27,8 @@ jobs docs/commands.md "tests"
 jobs tests/it/gcs.rs "tests, gcs"
 jobs src/connectors/database/postgres.rs "tests, features, postgres"
 jobs Dockerfile "features"
-jobs Cargo.lock "tests, features, s3 gcs azure odbc, postgres mysql clickhouse mssql mongodb cassandra oracle, cluster"
+jobs src/outputs/state.rs "tests, s3 gcs azure upgrade, cluster"
+jobs Cargo.lock "tests, features, s3 gcs azure odbc upgrade, postgres mysql clickhouse mssql mongodb cassandra oracle, cluster"
 
 needed() { # body file...
   local body="$1"

@@ -262,7 +262,7 @@ fn a_change_is_tested_by_what_exists() {
         line.trim_matches('"').replace('$', "")
     };
     let names = [
-        "everything tests check docs features google_sheets cached_rows storage databases odbc cluster",
+        "everything tests check docs features google_sheets cached_rows storage databases odbc cluster upgrade",
         &suites("readonly STORAGE="),
         &suites("readonly DATABASES="),
     ]

@@ -32,7 +32,7 @@ dev/run test                                # every test that needs no server, w
 dev/run test --test it lookback::           # one module, with every feature
 dev/run gcs                                 # one suite with its server; or several: dev/run s3 postgres
 dev/run features                            # lints with each connector's feature alone, as CI does
-dev/run all                                 # everything: storage, databases, odbc, cluster too
+dev/run all                                 # everything: storage, databases, odbc, cluster, upgrade too
 dev/run exec cargo run -- run               # any other command
 ```
 
@@ -82,7 +82,7 @@ A change to behaviour, structure or components includes its documentation. `dev/
 - Errors are `anyhow::Result` with `.with_context(...)` naming the model or the source. Never put a connection's password in one.
 - Async all the way: no `block_on` inside async code.
 - An output, a state file or a published table is replaced in one step or not at all. The order in `engine/runner/stages.rs` makes a crash safe; read its comments before moving a line.
-- A model's fingerprint decides whether it is rebuilt. If a pinned hash in the tests of `outputs/state.rs` changes, every user's models are rebuilt: that needs a reason in the pull request.
+- A model's fingerprint decides whether it is rebuilt. If a pinned hash in the tests of `outputs/state.rs` changes, every user's models are rebuilt: that needs a reason in the pull request, and the models in `REBUILT_ONCE` of `tests/it/upgrade.rs`.
 - Comments say why, not what. Match the code around you.
 
 ## Tests

@@ -1,0 +1,16 @@
+# The project of the suite `upgrade`: the last release builds it, then the current code runs on it.
+# A model of each kind that the state or an output has something of its own for.
+output_dir = "out"
+
+[sources]
+events = "data/events.csv"
+customers = "data/customers.csv"
+
+[vars]
+min_amount = 5
+
+[models.latest]
+publish = { type = "sqlite", connection = "published.db", table = "latest" }
+
+[models.regions]
+publish = { type = "sqlite", connection = "published.db", table = "regions" }

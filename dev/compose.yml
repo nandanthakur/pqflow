@@ -25,6 +25,30 @@ services:
       - .:${PQFLOW_DEV_DIR}
       - target:/cache/target
       - cargo:/cache/cargo
+      - upgrade:/upgrade
+
+  # Not a server: the last release builds the project that the suite `upgrade` then runs, with a second
+  # run for a snapshot. docs/development.md, "Releasing", says when the version changes.
+  last-release:
+    profiles: [upgrade]
+    image: ghcr.io/nandanthakur/pqflow:v0.2.0
+    # The only one there is, emulated on other machines.
+    platform: linux/amd64
+    # A new volume belongs to root. The tests run as user 1000 of the `dev` image.
+    user: root
+    volumes:
+      - ./tests/fixtures/upgrade:/fixture:ro
+      - upgrade:/upgrade
+    working_dir: /upgrade
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        cp -r /fixture project
+        pqflow -p /upgrade/project run
+        cat project/data/second_run.csv >> project/data/events.csv
+        pqflow -p /upgrade/project run
+        chown -R 1000:1000 project
 
   minio:
     image: ${PQFLOW_DEV_MINIO_IMAGE}
@@ -54,6 +78,7 @@ services:
 
 # `external`, so that `down --volumes` removes the servers' data and keeps these two.
 volumes:
+  upgrade:
   target:
     name: pqflow-dev-target
     external: true

@@ -11,7 +11,7 @@
 #   google_sheets, cached_rows
 #                those programs of tests/
 #   s3 gcs azure (together: storage), postgres mysql clickhouse mssql mongodb cassandra oracle
-#   (together: databases), odbc, cluster
+#   (together: databases), odbc, cluster, upgrade
 #                a suite, with its server
 #
 # tests/it/structure.rs checks that every pattern matches a file and every name exists.
@@ -45,6 +45,8 @@ scripts/create-azurite-container.sh          azure
 scripts/odbc-test.sh                         odbc
 scripts/cluster-test.sh                      cluster
 scripts/db-test.sh                           databases
+scripts/upgrade-test.sh                      upgrade
+tests/fixtures/upgrade/*                     upgrade
 tests/fixtures/postgres*                     postgres
 tests/fixtures/mysql*                        mysql
 tests/fixtures/clickhouse*                   clickhouse
@@ -65,6 +67,7 @@ tests/it/gcs.rs                              gcs
 tests/it/azure.rs                            azure
 tests/it/odbc_sources.rs                     odbc
 tests/it/cluster.rs                          cluster
+tests/it/upgrade.rs                          upgrade
 tests/it/cassandra_sources.rs                cassandra cassandra_sources::
 tests/it/mongodb_sources.rs                  mongodb mongodb_sources::
 tests/it/publish.rs                          postgres publish::
@@ -80,13 +83,13 @@ src/connectors/database*/mssql.rs            mssql db_source_load:: source_confi
 src/connectors/database*/oracle.rs           oracle db_source_load:: source_config:: publish_databases:: features
 src/connectors/database*/mongodb*            mongodb db_source_load:: source_config:: mongodb_sources:: publish_databases:: features
 src/connectors/database*/cassandra*          cassandra db_source_load:: source_config:: cassandra_sources:: features
-src/connectors/database*/sqlite.rs           sqlite_sources:: db_source_load:: source_config:: publish_databases:: features
+src/connectors/database*/sqlite.rs           upgrade sqlite_sources:: db_source_load:: source_config:: publish_databases:: features
 src/connectors/database*/duckdb.rs           duckdb_sources:: db_source_load:: source_config:: publish_databases:: features
 src/connectors/database*/flight_sql.rs       flight_sources:: db_source_load:: source_config:: features
 src/connectors/database*/odbc.rs             odbc db_source_load:: source_config:: features
 src/connectors/database/join_keys.rs         postgres mysql db_source_load:: features
 src/connectors/database_destination/swap.rs  clickhouse mongodb publish_databases:: features
-src/connectors/database*                     tests databases odbc features
+src/connectors/database*                     tests databases odbc upgrade features
 src/connectors/google_sheet*                 google_sheets sheet_config:: source_config:: publish_sheet:: connectors:: needed_outputs:: features
 src/connectors/http_destination.rs           publish_http:: connectors::
 src/connectors/file_destination.rs           publish_file:: connectors:: storage
@@ -102,20 +105,20 @@ src/storage/lock.rs                          tests
 src/storage/*                                tests storage cluster
 src/outputs/compact.rs                       tests storage
 src/outputs/executed_plans.rs                tests
-src/outputs/local_output.rs                  tests
-src/outputs/*                                tests storage cluster
+src/outputs/local_output.rs                  tests upgrade
+src/outputs/*                                tests storage cluster upgrade
 src/engine/cluster*                          cluster_rules:: cluster
-src/engine/publish.rs                        tests storage databases
-src/engine/runner/publishing.rs              tests storage databases
-src/engine/runner*                           tests storage cluster databases
+src/engine/publish.rs                        tests storage databases upgrade
+src/engine/runner/publishing.rs              tests storage databases upgrade
+src/engine/runner*                           tests storage cluster databases upgrade
 src/engine/*                                 tests
 src/describe/inspect*                        tests storage
 src/describe/*                               tests
 src/interface/*                              tests
 src/events/*                                 tests
 src/project/config*                          tests
-src/project/dag.rs                           tests
-src/project/vars.rs                          tests
+src/project/dag.rs                           tests upgrade
+src/project/vars.rs                          tests upgrade
 src/main.rs                                  tests
 models/*                                     tests
 data_tests/*                                 tests
