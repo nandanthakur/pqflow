@@ -462,7 +462,8 @@ async fn every_type_arrives(kind: &'static str) {
     let got = db.read(&sql).await;
     let (bit, zone) = match kind {
         // They have no boolean, or a number that stands for it.
-        "sqlite" | "mysql" | "oracle" => ("1", if kind == "sqlite" { "Z" } else { "" }),
+        "sqlite" | "oracle" => ("1", "Z"),
+        "mysql" => ("1", ""),
         "mssql" => ("true", ""),
         _ => ("true", "Z"),
     };
