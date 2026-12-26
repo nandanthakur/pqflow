@@ -9,7 +9,7 @@
 //! turns on `database-table`. One with a query language of its own implements `scan::Source`,
 //! and its feature turns on `database-scan`.
 //!
-//! `config` reads this module, so nothing here imports `config`.
+//! `database_source` makes the types ones that `[sources]` can name.
 //!
 //! A table on a server has no path, so it is in none of the lists of source
 //! locations. Changes in a database can't be seen from outside, so a model that reads
@@ -264,7 +264,7 @@ mod tests {
 
     #[test]
     fn every_type_has_a_feature_and_shares_no_name_or_scheme() {
-        let manifest: toml::Table = include_str!("../Cargo.toml").parse().unwrap();
+        let manifest: toml::Table = include_str!("../../Cargo.toml").parse().unwrap();
         for (i, kind) in TYPES.iter().enumerate() {
             assert!(manifest["features"].get(kind.name).is_some(), "{kind:?}");
             for other in &TYPES[..i] {

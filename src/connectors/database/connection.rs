@@ -303,7 +303,7 @@ mod tests {
     use super::*;
 
     fn postgres(url: &str) -> Result<Connection, String> {
-        Connection::parse(&crate::database::postgres::URL, url)
+        Connection::parse(&crate::connectors::database::postgres::URL, url)
     }
 
     #[test]
@@ -324,7 +324,7 @@ mod tests {
     fn fills_in_the_default_port_and_accepts_ipv6_and_no_password() {
         assert_eq!(postgres("postgres://u@h/d").unwrap().port, 5432);
         assert_eq!(
-            Connection::parse(&crate::database::mysql::URL, "mysql://u@h/d")
+            Connection::parse(&crate::connectors::database::mysql::URL, "mysql://u@h/d")
                 .unwrap()
                 .port,
             3306
@@ -335,7 +335,8 @@ mod tests {
 
     #[test]
     fn a_cluster_has_several_hosts_and_maybe_a_login() {
-        let cluster = |url: &str| Connection::parse(&crate::database::cassandra::URL, url);
+        let cluster =
+            |url: &str| Connection::parse(&crate::connectors::database::cassandra::URL, url);
         let c = cluster("cassandra://bob:p%2Cw@a,b:9043,[::1]:9044/shop?datacenter=eu%20west");
         let c = c.unwrap();
         assert_eq!((c.host.as_str(), c.port), ("a", 9042));
@@ -361,7 +362,7 @@ mod tests {
 
     #[test]
     fn a_web_server_needs_no_login_and_http_is_for_this_machine() {
-        let web = |url: &str| Connection::parse(&crate::database::flight_sql::URL, url);
+        let web = |url: &str| Connection::parse(&crate::connectors::database::flight_sql::URL, url);
         let c = web("https://bob:hunter2@h?sslrootcert=ca.pem").unwrap();
         assert_eq!((c.user.as_str(), c.port, c.sslmode), ("bob", 443, None));
         assert_eq!(c.sslrootcert.as_deref(), Some("ca.pem"));

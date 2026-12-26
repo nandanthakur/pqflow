@@ -67,9 +67,9 @@ odbc = ["database-table", "dep:arrow-odbc"]
 oracle = ["database-table", "dep:oracle"]
 mongodb = ["database-scan", "dep:mongodb", "dep:bson"]
 cassandra = ["database-scan", "datafusion-table-providers/cassandra", "dep:scylla", "dep:rustls", "dep:rustls-native-certs"]
-# What those that take SQL share (src/database/server.rs), all that pqflow writes a SELECT for
-# (src/database/table.rs), and all that pqflow writes a query for (src/database/scan.rs); on their
-# own they add no source type.
+# In src/connectors/database: what those that take SQL share (server.rs), all that pqflow writes a
+# SELECT for (table.rs), and all that pqflow writes a query for (scan.rs); on their own they add no
+# source type.
 database-server = ["database-table"]
 database-table = ["database-scan"]
 database-scan = []

@@ -48,10 +48,10 @@ fn found_by(attributes: &[(&str, String)]) -> Option<String> {
 #[cfg(feature = "odbc")]
 mod read {
     use super::found_by;
-    use crate::database::table::{
+    use crate::connectors::database::table::{
         self, blocking, Abilities, Column, LibraryError, Limit, Pool, Rows,
     };
-    use crate::database::RawConnection;
+    use crate::connectors::database::RawConnection;
     use crate::util::connection_text::{attributes, is_secret};
     use arrow_odbc::odbc_api::{
         environment, Connection, ConnectionOptions, Cursor, ResultSetMetadata,

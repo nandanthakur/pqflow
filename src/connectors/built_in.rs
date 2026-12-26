@@ -1,9 +1,9 @@
 //! The connectors that every build of pqflow lists. One whose Cargo feature is off still loads,
 //! and fails when it is used, naming the feature.
 
+use crate::connectors::database::TYPES;
 use crate::connectors::google_sheet::GoogleSheet;
 use crate::connectors::postgres_destination::Postgres;
-use crate::database::TYPES;
 use crate::project::connector::Connectors;
 
 pub fn built_in() -> Connectors {

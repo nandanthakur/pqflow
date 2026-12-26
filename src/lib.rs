@@ -26,8 +26,6 @@ mod events;
 
 mod storage;
 
-mod database;
-
 mod project;
 
 mod connectors;
@@ -106,6 +104,6 @@ pub mod internals {
     pub use crate::util::expand;
 
     pub mod database {
-        pub use crate::database::*;
+        pub use crate::connectors::database::*;
     }
 }

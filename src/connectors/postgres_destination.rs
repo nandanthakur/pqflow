@@ -4,7 +4,7 @@
 #[cfg(feature = "postgres")]
 mod write;
 
-use crate::database::{postgres, Connection};
+use crate::connectors::database::{postgres, Connection};
 use crate::project::config::PUBLISH_SHAPE;
 use crate::project::connector::{BoxFuture, Destination, DestinationType, Rows, Settings, Written};
 use crate::util::sql::is_table_name;

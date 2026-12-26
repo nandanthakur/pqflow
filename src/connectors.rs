@@ -1,8 +1,9 @@
 //! What a project reads from and publishes to: files, and the types of source and destination
-//! that `built_in` lists. The database types are in `database`.
+//! that `built_in` lists.
 
 pub(crate) mod arrow_source;
 pub(crate) mod built_in;
+pub(crate) mod database;
 pub(crate) mod database_source;
 pub(crate) mod excel;
 pub mod google_sheet;

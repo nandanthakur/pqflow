@@ -1,6 +1,6 @@
 //! The database types as types of source: what `[sources]` sets for a table of one.
 
-use crate::database::{open, postgres, Database, DatabaseAt, DatabaseType};
+use crate::connectors::database::{open, postgres, Database, DatabaseAt, DatabaseType};
 use crate::project::connector::{BoxFuture, Opening, Place, Settings, Source, SourceType};
 use crate::util::sql::is_table_name;
 use anyhow::{anyhow, bail, Error, Result};

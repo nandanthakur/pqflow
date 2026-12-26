@@ -33,9 +33,9 @@ pub(super) const URL: ServerUrl = ServerUrl {
 
 #[cfg(feature = "mssql")]
 mod read {
-    use crate::database::server::{self, decimal, Server};
-    use crate::database::table::{Column, Comparable, LibraryError, Pool};
-    use crate::database::Connection;
+    use crate::connectors::database::server::{self, decimal, Server};
+    use crate::connectors::database::table::{Column, Comparable, LibraryError, Pool};
+    use crate::connectors::database::Connection;
     use datafusion::arrow::datatypes::{DataType, TimeUnit};
     use datafusion::common::ScalarValue;
     use datafusion_table_providers::sql::db_connection_pool::mssqlpool::MsSqlConnectionPool;

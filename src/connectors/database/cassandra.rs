@@ -33,8 +33,8 @@ mod tls;
 #[cfg(feature = "cassandra")]
 mod read {
     use super::tls;
-    use crate::database::scan::{failure, label, LibraryError};
-    use crate::database::Connection;
+    use crate::connectors::database::scan::{failure, label, LibraryError};
+    use crate::connectors::database::Connection;
     use datafusion::arrow::datatypes::{DataType, SchemaRef};
     use datafusion::catalog::{Session as State, TableProvider};
     use datafusion::common::TableReference;

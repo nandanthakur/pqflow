@@ -86,9 +86,9 @@ fn column_type(text: &str) -> Result<DataType, String> {
 #[cfg(feature = "mongodb")]
 mod read {
     use super::values::{self, Builder};
-    use crate::database::connection::without_login;
-    use crate::database::scan::{self, failure, Filters, LibraryError};
-    use crate::database::RawConnection;
+    use crate::connectors::database::connection::without_login;
+    use crate::connectors::database::scan::{self, failure, Filters, LibraryError};
+    use crate::connectors::database::RawConnection;
     use datafusion::arrow::array::{ArrayRef, RecordBatch, RecordBatchOptions};
     use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
     use datafusion::catalog::TableProvider;

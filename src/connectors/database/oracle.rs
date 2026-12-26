@@ -33,11 +33,11 @@ pub(super) const URL: ServerUrl = ServerUrl {
 
 #[cfg(feature = "oracle")]
 mod read {
-    use crate::database::table::{
+    use crate::connectors::database::table::{
         self, blocking, Abilities, Column, Comparable, LibraryError, Limit,
     };
-    use crate::database::table::{Pool, Rows};
-    use crate::database::Connection;
+    use crate::connectors::database::table::{Pool, Rows};
+    use crate::connectors::database::Connection;
     use datafusion::arrow::array::{
         ArrayRef, BinaryBuilder, BooleanBuilder, Float32Builder, Float64Builder, RecordBatch,
         RecordBatchOptions, StringBuilder, TimestampMicrosecondBuilder, TimestampNanosecondBuilder,

@@ -5,11 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Lowest first. `src/lib.rs` and `src/main.rs` are above them all.
-const LAYERS: [&str; 10] = [
+const LAYERS: [&str; 9] = [
     "util",
     "events",
     "storage",
-    "database",
     "project",
     "connectors",
     "outputs",

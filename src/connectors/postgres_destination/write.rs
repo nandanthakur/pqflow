@@ -5,8 +5,8 @@
 //! Postgres casts every value from text: a column travels as one `text[]` parameter.
 
 use super::{PostgresTable, MAX_NAME};
-use crate::database::postgres;
-use crate::database::table::LibraryError;
+use crate::connectors::database::postgres;
+use crate::connectors::database::table::LibraryError;
 use crate::project::connector::{Rows, Written};
 use datafusion::arrow::array::{Array, ArrayRef, RecordBatch};
 use datafusion::arrow::compute::cast;

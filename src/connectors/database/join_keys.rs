@@ -343,7 +343,7 @@ fn keeps_values(from: &DataType, to: &DataType) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::scan::provider;
+    use crate::connectors::database::scan::provider;
     use datafusion::arrow::array::{Int32Array, RecordBatch, StringArray};
     use datafusion::arrow::datatypes::{Field, Schema};
     use datafusion::physical_plan::streaming::PartitionStream;
