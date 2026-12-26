@@ -6,6 +6,7 @@
 
 use crate::connectors::arrow_source;
 use crate::connectors::excel;
+use crate::connectors::json_source;
 use crate::connectors::source_columns::{self, Folder};
 use crate::project::config::{
     Compression, Config, Connector, FileSource, MemoryLimit, Source, SourceFormat,
@@ -309,7 +310,9 @@ pub(crate) async fn register_file(
             // Always: DataFusion infers from the first 1,000 rows of the whole
             // folder, so it can miss a later file's types and columns.
             let schema = match single_file {
-                true => None,
+                true => json_source::of_file(ctx, url, compression)
+                    .await?
+                    .map(Arc::unwrap_or_clone),
                 false => source_columns::folder_schema(ctx, name, source, url, compression).await?,
             };
             if let Some(schema) = &schema {

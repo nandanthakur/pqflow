@@ -1,6 +1,6 @@
 use crate::common::{write_events, TempProject};
 use datafusion::arrow::array::{Int64Array, RecordBatch, StringArray};
-use datafusion::arrow::datatypes::{DataType, Field, Schema};
+use datafusion::arrow::datatypes::{DataType, Field, Fields, Schema};
 use datafusion::arrow::ipc::writer::FileWriter;
 use datafusion::prelude::*;
 use pqflow::internals::catalog::{catalog, to_json};
@@ -101,6 +101,67 @@ async fn reads_json_ndjson_and_jsonl_sources() {
         assert!(out.iter().any(|l| l.contains("bob")), "{ext}: {out:?}");
         assert_eq!(count(&p).await, 2, "{ext}");
     }
+}
+
+/// The columns of model `m`'s output, with the fields of nested ones in braces.
+async fn output_columns(project: &TempProject) -> String {
+    fn names(fields: &Fields) -> String {
+        let names = fields.iter().map(|f| match f.data_type() {
+            DataType::Struct(inner) => format!("{}{{{}}}", f.name(), names(inner)),
+            DataType::List(item) => match item.data_type() {
+                DataType::Struct(inner) => format!("{}[{{{}}}]", f.name(), names(inner)),
+                _ => format!("{}[]", f.name()),
+            },
+            _ => f.name().clone(),
+        });
+        names.collect::<Vec<_>>().join(" ")
+    }
+    run(project, &RunOptions::default()).await.unwrap();
+    let out = project.path().join("out/m.parquet");
+    let frame = SessionContext::new()
+        .read_parquet(out.to_str().unwrap(), ParquetReadOptions::default())
+        .await
+        .unwrap();
+    names(frame.schema().as_arrow().fields())
+}
+
+/// Not the order of the file, which the features of a build would decide: see
+/// `connectors/json_source.rs`.
+#[tokio::test]
+async fn json_columns_have_the_same_order_in_every_build() {
+    const FIRST: &str = concat!(
+        r#"{"zebra":1,"apple":{"y":1,"b":2},"mango":[{"q":3,"c":4}]}"#,
+        "\n",
+        r#"{"late":5,"apple":{"y":6,"b":7,"a":8},"early":9}"#,
+        "\n",
+    );
+    // A row's fields by name, and those that only a later row has after them.
+    const ORDER: &str = "apple{b y a} mango[{c q}] zebra early late";
+    let folder = "t = { path = \"data/t\", format = \"json\" }";
+
+    let single = project("t = \"data/t.json\"");
+    write(&single, "data/t.json", FIRST);
+    assert_eq!(output_columns(&single).await, ORDER, "a single file");
+    let sql = "SELECT zebra, apple['y'] AS y, mango[1]['c'] AS c FROM m WHERE zebra = 1";
+    let out = rows(&single, sql).await;
+    assert!(out.contains(&"| 1     | 1 | 4 |".to_string()), "{out:?}");
+
+    let one = project(folder);
+    write(&one, "data/t/a.json", FIRST);
+    assert_eq!(output_columns(&one).await, ORDER, "a folder with one file");
+
+    let several = project(folder);
+    write(&several, "data/t/a.json", FIRST);
+    write(
+        &several,
+        "data/t/b.json",
+        "{\"new\":1,\"bravo\":2,\"zebra\":3}\n",
+    );
+    assert_eq!(
+        output_columns(&several).await,
+        format!("{ORDER} bravo new"),
+        "a folder with several files"
+    );
 }
 
 #[tokio::test]

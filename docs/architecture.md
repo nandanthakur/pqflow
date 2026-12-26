@@ -58,7 +58,7 @@ never a later one, and the modules of a layer don't import each other in a loop;
 - `output_paths.rs` — where outputs are; `session.rs` — DataFusion sessions and memory limits
 
 `connectors/` — what a project reads from and publishes to:
-- `sources.rs` — opens the sources a command reads; `source_columns.rs` — folders whose files differ; `arrow_source.rs` — remote Arrow files; `excel.rs`
+- `sources.rs` — opens the sources a command reads; `source_columns.rs` — folders whose files differ; `json_source.rs` — the order of a JSON file's columns; `arrow_source.rs` — remote Arrow files; `excel.rs`
 - `built_in.rs` — the list of pqflow's own types: a new one is a file here and a line there
 - `database.rs` + `database/` — what a database type is, and one file per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `mongodb`, `cassandra` with its `tls`, a feature each), `scan` (what DataFusion sees and which filters are pushed down), `join_keys` (sends the keys of a join to Postgres and MySQL), `table` (the SELECT, filters and casts of those pqflow writes a SELECT for), `server` (what those that take SQL share), `connection` (the URLs)
 - `database_source.rs` — the database types as sources; `google_sheet.rs` + `google_sheet/` (`publish`, and with the feature `google-sheets` `client`, the requests, `api`, reading, and `write`); `database_destination.rs` + `database_destination/` (publishing to a database: `table`, what they share, `swap`, for those without a transaction, and one file per type); `file_destination.rs` (publishing to a file) and `http_destination.rs` (over HTTP), which share `encoded_file.rs` (the formats)

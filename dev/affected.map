@@ -93,6 +93,7 @@ src/connectors/file_destination.rs           publish_file:: connectors:: storage
 src/connectors/encoded_file.rs               publish_file:: publish_http:: publish_sheet:: storage
 src/connectors/excel.rs                      excel:: https:: needed_sources:: source_config:: publish_file:: publish_http::
 src/connectors/arrow_source.rs               remote_arrow:: formats:: https:: compressed_sources:: publish_file:: storage
+src/connectors/json_source.rs                formats:: source_columns:: https:: compressed_sources:: storage
 src/connectors/source*.rs                    tests storage cluster
 
 # The other layers. What isn't here is used by nearly everything.
