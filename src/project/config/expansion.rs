@@ -41,7 +41,8 @@ fn expand_secret(
     expand_value(secret, label, true, lookup)
 }
 
-/// Expands each of `keys` that `table` sets; `owner` starts their labels.
+/// Expands each of `keys` that `table` sets, and the texts of one that is a table itself;
+/// `owner` starts their labels.
 fn expand_keys(
     table: &mut toml::Table,
     keys: &[&str],
@@ -53,9 +54,14 @@ fn expand_keys(
             continue;
         };
         let label = format!("{owner} {key}");
-        match *key {
-            "path" | "url" => expand_value(value, &label, true, lookup)?,
-            _ => expand_secret(value, &label, lookup)?,
+        match value {
+            toml::Value::Table(texts) => {
+                for (name, text) in texts.iter_mut() {
+                    expand_secret(text, &format!("{label}.{name}"), lookup)?;
+                }
+            }
+            value if *key == "path" => expand_value(value, &label, true, lookup)?,
+            value => expand_secret(value, &label, lookup)?,
         }
     }
     Ok(())

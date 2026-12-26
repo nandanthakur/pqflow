@@ -1,5 +1,5 @@
 //! `[models.<name>] publish`: after a run builds a model, its output is copied
-//! into a table or a file elsewhere. The Parquet output stays the real one, so a failed
+//! into a table or a file elsewhere, or sent to a web server. The Parquet output stays the real one, so a failed
 //! publish loses nothing and is retried from it.
 //!
 //! The model's `Destination` does the writing. The run state records which output went to
@@ -11,12 +11,13 @@ use crate::engine::data_tests;
 use crate::events::event::Event;
 use crate::outputs::state::Published;
 use crate::project::config::{Config, Publish};
-use crate::project::connector::Rows;
+use crate::project::connector::{Destination, Rows};
 use crate::project::dag::{Dag, Model};
 use crate::project::output_paths::output_root;
 use crate::project::settings::Materialization;
 use crate::project::vars;
 use crate::storage::location::Location;
+use crate::storage::web;
 use crate::util::sql::newer_than;
 use anyhow::{bail, Context, Result};
 use datafusion::common::ScalarValue;
@@ -62,10 +63,10 @@ pub(crate) fn validate(project: &Path, cfg: &Config, dag: &Dag) -> Result<()> {
             .find(|(_, p)| p.destination.target() == target)
         {
             bail!(
-                "models '{}' and '{}' both publish to the table {}",
+                "models '{}' and '{}' both publish to {}",
                 other.name,
                 model.name,
-                publish.destination.table()
+                named(&*publish.destination)
             );
         }
         for (name, source) in cfg.sources.connectors() {
@@ -80,6 +81,15 @@ pub(crate) fn validate(project: &Path, cfg: &Config, dag: &Dag) -> Result<()> {
     }
     check_alone(project, cfg, &models)?;
     check_files(project, cfg, &models)
+}
+
+/// The table, or the file or web address, for messages.
+fn named(destination: &dyn Destination) -> String {
+    let table = destination.table();
+    match destination.file().is_some() || web::is_web(table) {
+        true => table.to_string(),
+        false => format!("the table {table}"),
+    }
 }
 
 /// A database that must have its file to itself can't publish to one that a source keeps open.
@@ -104,11 +114,12 @@ fn check_alone(project: &Path, cfg: &Config, models: &[(&Model, &Publish)]) -> R
 /// The files that models publish to must be apart from each other, and from what a project reads
 /// or writes otherwise. Compares paths only.
 fn check_files(project: &Path, cfg: &Config, models: &[(&Model, &Publish)]) -> Result<()> {
-    let mut files: Vec<(&str, Location)> = Vec::new();
+    // The table is what messages show: an address may have a secret in it.
+    let mut files: Vec<(&str, &str, Location)> = Vec::new();
     for (model, publish) in models {
         if let Some(file) = publish.destination.file() {
-            let file = Location::parse(project, file);
-            files.push((&model.name, file.with_context(|| at(model))?));
+            let file = Location::parse(project, file).with_context(|| at(model))?;
+            files.push((&model.name, publish.destination.table(), file));
         }
     }
     if files.is_empty() {
@@ -122,12 +133,12 @@ fn check_files(project: &Path, cfg: &Config, models: &[(&Model, &Publish)]) -> R
     for name in ["models", data_tests::DIR, "pqflow.toml"] {
         needed.push((name.to_string(), Location::Local(project.join(name))));
     }
-    for (i, (model, file)) in files.iter().enumerate() {
+    for (i, (model, table, file)) in files.iter().enumerate() {
         if let Some((what, place)) = needed.iter().find(|(_, place)| file.overlaps(place)) {
-            bail!("model '{model}' publishes to {file}, which overlaps {what} ({place})");
+            bail!("model '{model}' publishes to {table}, which overlaps {what} ({place})");
         }
-        if let Some((other, place)) = files[..i].iter().find(|(_, place)| file.overlaps(place)) {
-            bail!("models '{other}' and '{model}' both publish to {place}");
+        if let Some((other, ..)) = files[..i].iter().find(|(.., place)| file.overlaps(place)) {
+            bail!("models '{other}' and '{model}' both publish to {table}");
         }
     }
     Ok(())
@@ -153,21 +164,21 @@ pub(crate) fn check<'a>(models: impl Iterator<Item = &'a Model>) -> Result<()> {
 
 /// Copies the model's output, as registered in `ctx`, into its table and
 /// returns the line to print. With `since`, the watermark of the output the
-/// table holds, only the rows a merge added or replaced are written.
+/// table holds, only the rows a merge added or replaced are written. `version` is the
+/// `output_id` of the output, `None` for a view.
 pub(crate) async fn publish(
     project: &Path,
     ctx: &SessionContext,
     model: &Model,
     publish: &Publish,
+    version: Option<&str>,
     since: Option<&ScalarValue>,
 ) -> Result<Event> {
     let started = Instant::now();
-    let table = publish.destination.table();
-    let what = match publish.destination.file() {
-        Some(_) => "",
-        None => "the table ",
+    let failed = || {
+        let to = named(&*publish.destination);
+        format!("publishing model '{}' to {to}", model.name)
     };
-    let failed = || format!("publishing model '{}' to {what}{table}", model.name);
     let all = output_rows(ctx, model).await.with_context(failed)?;
     let changed = match (&model.materialization, since) {
         (Materialization::Incremental { updated_at }, Some(since)) => Some(
@@ -177,11 +188,18 @@ pub(crate) async fn publish(
         ),
         _ => None,
     };
-    let rows = Rows::new(project, &model.name, &model.unique_key, all, changed);
+    let rows = Rows::new(
+        project,
+        &model.name,
+        &model.unique_key,
+        version,
+        all,
+        changed,
+    );
     let written = publish.destination.write(rows).await.with_context(failed)?;
     Ok(Event::Published {
         model: model.name.clone(),
-        table: table.to_string(),
+        table: publish.destination.table().to_string(),
         rows: written.rows,
         replaced: written.replaced,
         elapsed: started.elapsed(),

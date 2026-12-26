@@ -7,7 +7,7 @@ description = "A tiny dbt-style runner: Parquet sources -> SQL models -> Parquet
 
 [dependencies]
 datafusion = "56"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -18,13 +18,14 @@ anyhow = "1"
 object_store = { version = "0.14.2", features = ["aws", "gcp", "azure", "http"] }
 # Collecting object listings, which are streams; DataFusion uses it too.
 futures = "0.3"
+# Publishing over HTTP; `object_store` has the same version in every build.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
 # Optional: `pqflow compile --substrait` (cargo build --features substrait).
 datafusion-substrait = { version = "56.0.0", optional = true }
 # Excel and OpenDocument sources.
 calamine = { version = "0.40", features = ["dates"] }
 # Optional: Google Sheets sources (cargo build --features google-sheets).
 yup-oauth2 = { version = "12", default-features = false, features = ["service-account", "hyper-rustls", "aws-lc-rs"], optional = true }
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"], optional = true }
 # Optional: database sources; the first eight can also be published to (cargo build --features postgres,mysql,sqlite,duckdb,mssql,oracle,clickhouse,mongodb,flight_sql,odbc,cassandra).
 datafusion-table-providers = { version = "0.16", default-features = false, optional = true }
 # The version datafusion-table-providers uses, for its `AccessMode`: it opens files read-write by default.
@@ -55,7 +56,7 @@ ballista = { version = "56", default-features = false, optional = true }
 default = []
 substrait = ["dep:datafusion-substrait"]
 cluster = ["dep:ballista", "tokio/net"]
-google-sheets = ["dep:yup-oauth2", "dep:reqwest"]
+google-sheets = ["dep:yup-oauth2", "reqwest/json"]
 sqlite = ["dep:datafusion-table-providers", "datafusion-table-providers/sqlite"]
 duckdb = ["database-server", "datafusion-table-providers/duckdb", "dep:duckdb"]
 clickhouse = ["database-server", "dep:clickhouse"]

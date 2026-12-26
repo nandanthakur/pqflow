@@ -14,6 +14,7 @@ How outputs are written, kept, tuned and copied elsewhere.
 - [Publishing to Postgres](#publishing-to-postgres)
 - [Publishing to other databases](#publishing-to-other-databases)
 - [Publishing to a file](#publishing-to-a-file)
+- [Publishing over HTTP](#publishing-over-http)
 
 ## Output safety
 A model is written to `<output_dir>/.<name>.staging` first and moved into place only
@@ -457,3 +458,48 @@ for Postgres.
   digits for binary. JSON leaves out a column that is `NULL`. CSV can't hold lists or structs: the
   publish fails, naming the column.
 - Changing the path or the format publishes again without a build. The old file stays.
+
+## Publishing over HTTP
+`publish` can also send a model's result to a web server, as one file or as JSON rows:
+
+```toml
+[models.mart_daily_revenue]
+publish = { type = "http", url = "https://files.example.com/daily.csv", token = "${FILES_TOKEN}" }
+
+[models.new_orders]
+publish = { type = "http", url = "${HOOK_URL}", method = "post", batch_rows = 500 }
+```
+
+It works in every build. When a model is published, and what happens when that fails, is the same as
+for Postgres.
+
+- **`method = "put"`**, the default, sends all the rows as one file in one request. The formats and
+  their settings are those of [a file](#publishing-to-a-file); the name at the end of the URL's path says
+  which, or `format` must. The file is written to the system's temporary folder first, so rows that fail
+  part way send nothing. A run that is killed can leave it there, in a folder `pqflow-http-...` that only
+  its user can read.
+- **`method = "post"`** sends JSON arrays of at most `batch_rows` rows (1000), one request after
+  another. A row is an object with every column, `null` included, and values as in a JSON file. A model
+  with `unique_key` sends only new and changed rows when pqflow knows which they are, else all; some
+  can be ones that the server has. Without rows, nothing is sent.
+- **`url`** is `https://`, or `http://` for `localhost` and `127.0.0.1`. It can have a query.
+- **Login.** `token` is sent as `Authorization: Bearer <token>`. `headers = { X-Api-Key = "${KEY}" }` adds
+  any others, and can replace the `Content-Type`. `url`, `token` and the texts of `headers` take
+  `${NAME}`. pqflow shows only the scheme and host of the URL, and never a token or a header.
+
+**What it promises is less than for a database or a file**, because the rest is up to the server:
+
+- Whether readers see the old file until a `put` is complete.
+- A server may have taken some batches of a `post` when one fails, and the next run sends all of them
+  again. So a row arrives **at least once**: update by a key, or drop the repeats.
+- Every request has an `Idempotency-Key`, by which a server can tell a repeat. It is the same when the
+  same rows of the same output are sent again, and another after every build. A view has no output, so
+  its keys are new on every run.
+
+Only a `2xx` answer is a success. After `429` and `503` pqflow tries three more times, after 1, 2 and
+4 seconds or the seconds that `Retry-After` asks for; when those are more than 60, the publish fails.
+Any other answer fails it at once. That includes a redirect, so a token never goes to another host. The
+answer's text is not shown.
+
+Two models can't send to one URL, nor `put` to the URL of a source. Changing `url`, `method` or the
+format publishes again without a build.

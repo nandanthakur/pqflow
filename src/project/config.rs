@@ -169,13 +169,13 @@ fn read_sources(table: &toml::Table, connectors: &Connectors) -> Result<Sources>
 }
 
 /// Parses pqflow.toml. The error leaves out the line it is about when that line
-/// may hold a database password.
+/// may hold a database password or a token.
 fn parse_toml(text: &str) -> Result<toml::Table> {
     toml::from_str(text).map_err(|e: toml::de::Error| {
         let at = e.span().map_or(0, |span| span.start.min(text.len()));
         let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
         let line = text[start..].lines().next().unwrap_or_default();
-        if line.contains("://") {
+        if line.contains("://") || line.contains("token") || line.contains("headers") {
             let number = text[..start].lines().count() + 1;
             return anyhow::anyhow!("line {number} is not valid TOML");
         }
@@ -198,10 +198,14 @@ fn warn_written_passwords(table: &toml::Table, events: &Events) {
         return;
     };
     for (name, model) in models {
-        let connection = model
-            .get("publish")
-            .and_then(|p| p.get("connection"))
-            .and_then(toml::Value::as_str);
+        let publish = |key| model.get("publish")?.get(key)?.as_str();
+        if publish("token").is_some_and(|token| !token.contains("${")) {
+            events.warn(format!(
+                "model '{name}': the publish token is written in pqflow.toml; put it in an \
+                 environment variable and write ${{NAME}} instead"
+            ));
+        }
+        let connection = publish("connection");
         if connection.is_some_and(has_written_password) {
             events.warn(format!(
                 "model '{name}': the publish connection has a password written in \

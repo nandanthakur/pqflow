@@ -6,21 +6,11 @@
 //! object. Nothing in a file says that pqflow wrote it, so `engine::publish` refuses a path that
 //! the project needs, and any other file at the path is replaced.
 
-use crate::project::config::{Compression, FileFormat, FileOf, SourceFormat};
+use crate::connectors::encoded_file::{self, Encoding};
 use crate::project::connector::{BoxFuture, Destination, DestinationType, Rows, Settings, Written};
 use crate::storage::location::{register_object_stores, Location};
-use crate::util::column_types::portable_types;
-use crate::util::file_copy::copy_to;
 use anyhow::{bail, Context, Error, Result};
-use datafusion::common::config::{CsvOptions, JsonOptions};
-use datafusion::common::file_options::file_type::FileType;
-use datafusion::common::parsers::CompressionTypeVariant;
-use datafusion::datasource::file_format::arrow::ArrowFormatFactory;
-use datafusion::datasource::file_format::csv::CsvFormatFactory;
-use datafusion::datasource::file_format::json::JsonFormatFactory;
-use datafusion::datasource::file_format::parquet::ParquetFormatFactory;
-use datafusion::datasource::file_format::{format_as_file_type, FileFormatFactory};
-use datafusion::prelude::{DataFrame, SessionContext};
+use datafusion::prelude::SessionContext;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -29,8 +19,7 @@ pub(crate) struct File;
 struct PublishedFile {
     /// As written.
     path: String,
-    format: FileFormat,
-    compression: Compression,
+    encoding: Encoding,
 }
 
 impl DestinationType for File {
@@ -43,16 +32,12 @@ impl DestinationType for File {
     }
 
     fn parse(&self, settings: &Settings) -> Result<Arc<dyn Destination>> {
-        settings.only(&["path", "format", "compression", "has_header", "delimiter"])?;
+        settings.only(&[&["path"], &encoded_file::KEYS[..]].concat())?;
         let path = settings.text("path")?;
         check_path(path)?;
-        let format = FileFormat::read(settings.table(), path, FileOf::Destination);
-        let format = format.map_err(Error::msg)?;
-        let compression = format.compression.unwrap_or(Compression::guess(path));
         Ok(Arc::new(PublishedFile {
             path: path.to_string(),
-            format,
-            compression,
+            encoding: Encoding::read(settings, path)?,
         }))
     }
 }
@@ -68,7 +53,7 @@ fn check_path(path: &str) -> Result<()> {
     }
     let location = Location::parse(Path::new(""), path)?;
     if location.is_web() {
-        bail!("path is a web address, which pqflow only reads");
+        bail!("path is a web address; use type = \"http\", with a url");
     }
     if folder_and_name(path).is_none() {
         bail!("path \"{path}\" names no file");
@@ -94,18 +79,7 @@ impl Destination for PublishedFile {
 
     /// The format is in it, so a changed one publishes the file again.
     fn target(&self) -> String {
-        let FileFormat {
-            format,
-            compression: _,
-            has_header,
-            delimiter,
-        } = &self.format;
-        format!(
-            "file {:?} {} {} {has_header} {delimiter}",
-            self.path,
-            format.name(),
-            self.compression.name()
-        )
+        format!("file {:?} {}", self.path, self.encoding.target())
     }
 
     fn file(&self) -> Option<&str> {
@@ -114,9 +88,7 @@ impl Destination for PublishedFile {
 
     fn write<'a>(&'a self, rows: Rows<'a>) -> BoxFuture<'a, Result<Written>> {
         Box::pin(async move {
-            let (df, ctx) = in_order(rows.all)?;
-            let df = portable_types(df)?;
-            self.check_columns(&df)?;
+            let (df, ctx) = self.encoding.prepare(rows.all)?;
             let to = Location::parse(rows.project, &self.path)?;
             register_object_stores(&ctx, [&to])?;
             if let Some(path) = to.local_path() {
@@ -133,8 +105,7 @@ impl Destination for PublishedFile {
             let staged = format!("{folder}.{name}.staging");
             let staged = Location::parse(rows.project, &staged)?;
             let put = async {
-                let (written, _) =
-                    copy_to(df, &staged.url(), self.file_type(), Some(true), Vec::new()).await?;
+                let written = self.encoding.write(df, &staged.url()).await?;
                 staged.rename_to(&ctx, &to).await?;
                 Ok(written)
             };
@@ -154,58 +125,5 @@ async fn discard(staged: &Location, ctx: &SessionContext, e: Error) -> Error {
     match staged.remove(ctx).await {
         Ok(()) => e,
         Err(left) => e.context(format!("{staged} is left behind ({left:#})")),
-    }
-}
-
-/// `df` read by one task, which keeps the order of the rows it reads from files, and a context
-/// that shares its object stores.
-fn in_order(df: DataFrame) -> Result<(DataFrame, SessionContext)> {
-    let (mut state, plan) = df.into_parts();
-    let options = state.config_mut().options_mut();
-    options.set("datafusion.execution.target_partitions", "1")?;
-    let ctx = SessionContext::new_with_state(state.clone());
-    Ok((DataFrame::new(state, plan), ctx))
-}
-
-impl PublishedFile {
-    fn check_columns(&self, df: &DataFrame) -> Result<()> {
-        if self.format.format != SourceFormat::Csv {
-            return Ok(());
-        }
-        let fields = df.schema().fields();
-        if let Some(field) = fields.iter().find(|f| f.data_type().is_nested()) {
-            bail!(
-                "column '{}' has the type {}, which CSV can't hold; cast it in the model's SQL",
-                field.name(),
-                field.data_type()
-            );
-        }
-        Ok(())
-    }
-
-    fn file_type(&self) -> Arc<dyn FileType> {
-        let compression = match self.compression {
-            Compression::None => CompressionTypeVariant::UNCOMPRESSED,
-            Compression::Gzip => CompressionTypeVariant::GZIP,
-            Compression::Bzip2 => CompressionTypeVariant::BZIP2,
-            Compression::Xz => CompressionTypeVariant::XZ,
-            Compression::Zstd => CompressionTypeVariant::ZSTD,
-        };
-        let factory: Arc<dyn FileFormatFactory> = match self.format.format {
-            SourceFormat::Csv => Arc::new(CsvFormatFactory::new_with_options(CsvOptions {
-                has_header: Some(self.format.has_header),
-                delimiter: self.format.delimiter,
-                compression,
-                ..CsvOptions::default()
-            })),
-            SourceFormat::Json => Arc::new(JsonFormatFactory::new_with_options(JsonOptions {
-                compression,
-                ..JsonOptions::default()
-            })),
-            SourceFormat::Arrow => Arc::new(ArrowFormatFactory::new()),
-            // `FileFormat::read` refuses Excel.
-            SourceFormat::Parquet | SourceFormat::Excel => Arc::new(ParquetFormatFactory::new()),
-        };
-        format_as_file_type(factory)
     }
 }

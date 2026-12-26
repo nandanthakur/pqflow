@@ -74,6 +74,7 @@ mod portable_types;
 mod publish;
 mod publish_databases;
 mod publish_file;
+mod publish_http;
 mod refresh;
 mod remote_arrow;
 mod remote_outputs;
