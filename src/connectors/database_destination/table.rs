@@ -107,7 +107,7 @@ pub(super) async fn write_rows<W: Writer>(
 }
 
 /// The error with its causes: a library's own text is often only `db error`.
-fn message(error: &(dyn std::error::Error + 'static)) -> String {
+pub(super) fn message(error: &(dyn std::error::Error + 'static)) -> String {
     let mut text = error.to_string();
     let mut cause = error.source();
     while let Some(error) = cause {
@@ -121,7 +121,11 @@ fn message(error: &(dyn std::error::Error + 'static)) -> String {
 }
 
 async fn write<W: Writer>(to: &DatabaseTable, rows: Rows<'_>) -> Result<Written> {
-    let columns = columns::<W>(to, rows.all.schema().inner(), rows.unique_key)?;
+    let schema = rows.all.schema().inner();
+    let mut columns = columns(to, schema, rows.unique_key, W::column_type)?;
+    for column in &mut columns {
+        column.name = W::stored_name(&column.name);
+    }
     let mut writer = W::connect(to, rows.project).await?;
     let written = write_with(&mut writer, &columns, rows).await;
     if written.is_err() {
@@ -191,11 +195,11 @@ async fn prepare<W: Writer>(
 }
 
 /// The comment that says a table is pqflow's, and whose.
-fn mark(model: &str) -> String {
+pub(super) fn mark(model: &str) -> String {
     format!("Created by pqflow for model {model}; its rows are replaced by every publish")
 }
 
-fn check_mark(found: Option<String>, mark: &str) -> Result<(), String> {
+pub(super) fn check_mark(found: Option<String>, mark: &str) -> Result<(), String> {
     match found {
         Some(comment) if comment == mark => Ok(()),
         Some(comment) if comment.starts_with("Created by pqflow for model ") => Err(format!(
@@ -210,7 +214,7 @@ fn check_mark(found: Option<String>, mark: &str) -> Result<(), String> {
     }
 }
 
-fn check_key(mut found: Vec<String>, unique_key: &[String]) -> Result<(), String> {
+pub(super) fn check_key(mut found: Vec<String>, unique_key: &[String]) -> Result<(), String> {
     let mut wanted = unique_key.to_vec();
     found.sort();
     wanted.sort();
@@ -230,7 +234,7 @@ fn check_key(mut found: Vec<String>, unique_key: &[String]) -> Result<(), String
 }
 
 /// The model's columns the table does not have. A removed or retyped column fails.
-fn added<'a>(
+pub(super) fn added<'a>(
     columns: &'a [Column],
     existing: &[(String, String)],
 ) -> Result<Vec<&'a Column>, String> {
@@ -257,10 +261,12 @@ fn added<'a>(
         .collect())
 }
 
-fn columns<W: Writer>(
+/// The columns of the table a model's rows go in; `column_type` is as `Writer` has it.
+pub(super) fn columns(
     to: &DatabaseTable,
     schema: &SchemaRef,
     keys: &[String],
+    column_type: fn(&DataType, bool) -> Option<(String, DataType)>,
 ) -> Result<Vec<Column>, String> {
     let (title, max_name) = (to.kind.kind.title, to.kind.max_name);
     schema
@@ -275,7 +281,7 @@ fn columns<W: Writer>(
                 ));
             }
             let key = keys.contains(&name);
-            let (declared, arrow) = W::column_type(field.data_type(), key).ok_or_else(|| {
+            let (declared, arrow) = column_type(field.data_type(), key).ok_or_else(|| {
                 format!(
                     "column '{name}' has the type {}, which has no {title} counterpart; cast it \
                      in the model's SQL",
@@ -283,7 +289,7 @@ fn columns<W: Writer>(
                 )
             })?;
             Ok(Column {
-                name: W::stored_name(&name),
+                name,
                 declared,
                 arrow,
             })

@@ -6,8 +6,12 @@
     feature = "sqlite",
     feature = "duckdb",
     feature = "mssql",
-    feature = "oracle"
+    feature = "oracle",
+    feature = "clickhouse",
+    feature = "mongodb"
 ))]
+// A build has some of the databases, and each runs some of the tests.
+#![allow(dead_code)]
 
 use crate::common::TempProject;
 use datafusion::arrow::util::display::array_value_to_string;
@@ -17,50 +21,72 @@ use std::process::{Command, Output};
 /// A distinctive directory name, so a leaked path is easy to find.
 const MARK: &str = "publish-secret-dir";
 
-/// Every test runs in a module of each database this build has.
-macro_rules! tests {
-    ($($test:ident),+ $(,)?) => {
-        #[cfg(feature = "sqlite")]
-        mod sqlite {
+/// The tests of one database, in a module of its name. `$needs` is an attribute of each.
+macro_rules! database {
+    ($module:ident, $name:literal, $needs:meta: $($test:ident),+ $(,)?) => {
+        #[cfg(feature = $name)]
+        mod $module {
             $(#[tokio::test(flavor = "multi_thread")]
-            async fn $test() { super::$test("sqlite").await })+
-        }
-        #[cfg(feature = "duckdb")]
-        mod duckdb {
-            $(#[tokio::test(flavor = "multi_thread")]
-            async fn $test() { super::$test("duckdb").await })+
-        }
-        #[cfg(feature = "mysql")]
-        mod mysql {
-            $(#[tokio::test(flavor = "multi_thread")]
-            #[ignore = "needs MySQL: scripts/db-test.sh"]
-            async fn $test() { super::$test("mysql").await })+
-        }
-        #[cfg(feature = "mssql")]
-        mod mssql {
-            $(#[tokio::test(flavor = "multi_thread")]
-            #[ignore = "needs SQL Server: scripts/db-test.sh"]
-            async fn $test() { super::$test("mssql").await })+
-        }
-        #[cfg(feature = "oracle")]
-        mod oracle {
-            $(#[tokio::test(flavor = "multi_thread")]
-            #[ignore = "needs Oracle: scripts/db-test.sh"]
-            async fn $test() { super::$test("oracle").await })+
+            #[$needs]
+            async fn $test() { super::$test($name).await })+
         }
     };
 }
 
-tests!(
-    creates_the_table_then_replaces_its_rows,
-    every_type_arrives,
-    updates_only_the_changed_rows_by_key,
-    keys_differ_by_case,
+/// The tests that every database passes, and those of some.
+macro_rules! tests {
+    ($module:ident, $name:literal, $needs:meta: $($more:ident),+ $(,)?) => {
+        database!($module, $name, $needs:
+            creates_the_table_then_replaces_its_rows,
+            every_type_arrives,
+            keys_differ_by_case,
+            refuses_a_table_it_did_not_create,
+            a_failure_part_way_keeps_the_old_rows,
+            readers_never_see_part_of_the_rows,
+            $($more),+
+        );
+    };
+}
+
+/// The databases that replace rows in a transaction.
+macro_rules! transactions {
+    ($module:ident, $name:literal, $needs:meta) => {
+        tests!($module, $name, $needs:
+            updates_only_the_changed_rows_by_key,
+            adds_a_column_and_refuses_a_removed_or_retyped_one,
+            refuses_a_changed_key,
+        );
+    };
+}
+
+transactions!(sqlite, "sqlite", cfg(all()));
+transactions!(duckdb, "duckdb", cfg(all()));
+transactions!(mysql, "mysql", ignore = "needs MySQL: scripts/db-test.sh");
+transactions!(
+    mssql,
+    "mssql",
+    ignore = "needs SQL Server: scripts/db-test.sh"
+);
+transactions!(
+    oracle,
+    "oracle",
+    ignore = "needs Oracle: scripts/db-test.sh"
+);
+tests!(clickhouse, "clickhouse", ignore = "needs ClickHouse: scripts/db-test.sh":
+    replaces_all_rows_also_with_a_key,
+    keeps_what_a_user_added_to_the_table,
+    drops_what_a_killed_publish_left,
     adds_a_column_and_refuses_a_removed_or_retyped_one,
     refuses_a_changed_key,
-    refuses_a_table_it_did_not_create,
-    a_failure_part_way_keeps_the_old_rows,
-    readers_never_see_part_of_the_rows,
+    refuses_a_date_it_would_change,
+    refuses_a_database_that_cannot_exchange_tables,
+);
+tests!(mongodb, "mongodb", ignore = "needs MongoDB: scripts/db-test.sh":
+    replaces_all_rows_also_with_a_key,
+    keeps_what_a_user_added_to_the_table,
+    drops_what_a_killed_publish_left,
+    takes_other_columns_and_another_key,
+    refuses_a_name_that_no_field_has,
 );
 
 const MERGE: &str = "materialized = \"incremental\"\nupdated_at = \"n\"\nunique_key = [\"id\"]\n";
@@ -84,7 +110,7 @@ impl Db {
         p.write("models/m.sql", sql);
         let (connection, table) = match kind {
             "sqlite" | "duckdb" => (format!("{MARK}/bi.db"), table.to_string()),
-            "oracle" => (server_url(kind), table.to_string()),
+            "oracle" | "mongodb" => (server_url(kind), table.to_string()),
             _ => (server_url(kind), format!("bi.{table}")),
         };
         let db = Self {
@@ -104,6 +130,7 @@ impl Db {
                 );
                 db.exec(&sql).await;
             }
+            "mongodb" => db.exec(&format!(r#"{{"drop": "{}"}}"#, db.table)).await,
             _ => db.exec(&format!("DROP TABLE IF EXISTS {}", db.table)).await,
         }
         db
@@ -143,6 +170,11 @@ impl Db {
 
     /// The rows of `sql` over the table `t`, read by pqflow, as `a|b|c` with NULL as empty.
     async fn read(&self, sql: &str) -> Vec<String> {
+        self.read_as("", sql).await
+    }
+
+    /// `more` is the rest of the source's settings.
+    async fn read_as(&self, more: &str, sql: &str) -> Vec<String> {
         let reader = TempProject::new();
         let connection = match self.kind {
             "sqlite" | "duckdb" => {
@@ -156,7 +188,7 @@ impl Db {
             "pqflow.toml",
             &format!(
                 "output_dir = \"out\"\n[sources]\n\
-                 t = {{ type = \"{kind}\", connection = \"${{BI_DB}}\", table = \"{table}\" }}\n"
+                 t = {{ type = \"{kind}\", connection = \"${{BI_DB}}\", table = \"{table}\"{more} }}\n"
             ),
         );
         reader.write("models/m.sql", "SELECT * FROM t");
@@ -182,14 +214,77 @@ impl Db {
         self.read("SELECT id, n FROM t ORDER BY id").await
     }
 
-    /// Runs one statement as the login that publishes, so it owns the tables.
+    /// Runs one statement as the login that publishes, so it owns the tables. MongoDB's is a
+    /// command in JSON.
     async fn exec(&self, sql: &str) {
         self.statement(sql, false).await;
     }
 
     async fn count(&self) -> u64 {
-        let sql = format!("SELECT count(*) AS n FROM {}", self.table);
+        let table = &self.table;
+        let sql = match self.kind {
+            "mongodb" => format!(r#"{{"count": "{table}"}}"#),
+            _ => format!("SELECT count(*) AS n FROM {table}"),
+        };
         self.statement(&sql, true).await
+    }
+
+    /// A table that pqflow did not create, with one row.
+    async fn create_foreign(&self) {
+        let table = &self.table;
+        let (create, insert) = match self.kind {
+            "mongodb" => (
+                format!(r#"{{"create": "{table}"}}"#),
+                format!(r#"{{"insert": "{table}", "documents": [{{"id": 7, "n": 7}}]}}"#),
+            ),
+            kind => {
+                let engine = match kind {
+                    "clickhouse" => " ENGINE = MergeTree ORDER BY id",
+                    _ => "",
+                };
+                (
+                    format!("CREATE TABLE {table} (id int, n int){engine}"),
+                    format!("INSERT INTO {table} VALUES (7, 7)"),
+                )
+            }
+        };
+        self.exec(&create).await;
+        self.exec(&insert).await;
+    }
+
+    async fn drop_table(&self) {
+        let table = &self.table;
+        self.exec(&match self.kind {
+            "mongodb" => format!(r#"{{"drop": "{table}"}}"#),
+            _ => format!("DROP TABLE {table}"),
+        })
+        .await;
+    }
+
+    /// Adds a rule to the table that 1,501 rows of which two have the `n` 1499 break.
+    async fn add_rule(&self) {
+        let table = &self.table;
+        self.exec(&match self.kind {
+            "mongodb" => format!(
+                r#"{{"createIndexes": "{table}", "indexes": [{{"name": "partway_n", "key": {{"n": 1}}, "unique": true}}]}}"#
+            ),
+            "clickhouse" => {
+                format!("ALTER TABLE {table} ADD CONSTRAINT partway_n CHECK n < 1499")
+            }
+            _ => format!("CREATE UNIQUE INDEX partway_n ON {table} (n)"),
+        })
+        .await;
+    }
+
+    async fn drop_rule(&self) {
+        let table = &self.table;
+        self.exec(&match self.kind {
+            "mongodb" => format!(r#"{{"dropIndexes": "{table}", "index": "partway_n"}}"#),
+            "clickhouse" => format!("ALTER TABLE {table} DROP CONSTRAINT partway_n"),
+            "mysql" | "mssql" => format!("DROP INDEX partway_n ON {table}"),
+            _ => "DROP INDEX partway_n".to_string(),
+        })
+        .await;
     }
 
     /// Runs one statement and returns the number its result has, if it has one.
@@ -228,6 +323,10 @@ impl Db {
             "mssql" => servers::mssql(&self.connection, sql, counts).await,
             #[cfg(feature = "oracle")]
             "oracle" => servers::oracle(&self.connection, sql, counts),
+            #[cfg(feature = "clickhouse")]
+            "clickhouse" => servers::clickhouse(&self.connection, sql, counts).await,
+            #[cfg(feature = "mongodb")]
+            "mongodb" => servers::mongodb(&self.connection, sql, counts).await,
             kind => unreachable!("{kind} is not in this build"),
         }
     }
@@ -261,10 +360,28 @@ fn text(o: &Output) -> String {
 }
 
 /// The clients of the servers.
-#[cfg(any(feature = "mysql", feature = "mssql", feature = "oracle"))]
+#[cfg(any(
+    feature = "mysql",
+    feature = "mssql",
+    feature = "oracle",
+    feature = "clickhouse",
+    feature = "mongodb"
+))]
 mod servers {
+    #[cfg(any(
+        feature = "mysql",
+        feature = "mssql",
+        feature = "oracle",
+        feature = "clickhouse"
+    ))]
     use pqflow::internals::database::{Connection, DatabaseAt, DatabaseType};
 
+    #[cfg(any(
+        feature = "mysql",
+        feature = "mssql",
+        feature = "oracle",
+        feature = "clickhouse"
+    ))]
     fn locate(kind: &str, url: &str) -> Connection {
         match DatabaseType::find(kind).unwrap().locate(url).unwrap() {
             DatabaseAt::Server(connection) => connection,
@@ -377,6 +494,45 @@ mod servers {
         }
     }
 
+    #[cfg(feature = "clickhouse")]
+    pub async fn clickhouse(url: &str, sql: &str, counts: bool) -> u64 {
+        let c = locate("clickhouse", url);
+        let client = clickhouse::Client::default()
+            .with_url(format!("http://{}:{}", c.host, c.port))
+            .with_user(c.user)
+            .with_password(c.password.unwrap());
+        if counts {
+            return client.query(sql).fetch_one().await.unwrap();
+        }
+        client.query(sql).execute().await.unwrap();
+        0
+    }
+
+    /// Runs a command given in JSON.
+    #[cfg(feature = "mongodb")]
+    pub async fn mongodb(url: &str, command: &str, counts: bool) -> u64 {
+        use mongodb::bson::Document;
+        let command: Document = serde_json::from_str(command).unwrap();
+        let client = mongodb::Client::with_uri_str(url).await.unwrap();
+        let database = client.default_database().unwrap();
+        let answer = database.run_command(command).await.unwrap();
+        match counts {
+            true => answer.get_i32("n").unwrap() as u64,
+            false => 0,
+        }
+    }
+
+    /// How many collections have a name that `pattern` matches.
+    #[cfg(feature = "mongodb")]
+    pub async fn collections(url: &str, pattern: &str) -> u64 {
+        use mongodb::bson::doc;
+        let client = mongodb::Client::with_uri_str(url).await.unwrap();
+        let database = client.default_database().unwrap();
+        let names = database.list_collection_names();
+        let names = names.filter(doc! { "name": { "$regex": pattern } });
+        names.await.unwrap().len() as u64
+    }
+
     #[cfg(feature = "oracle")]
     pub fn oracle(url: &str, sql: &str, counts: bool) -> u64 {
         let c = locate("oracle", url);
@@ -413,7 +569,7 @@ async fn creates_the_table_then_replaces_its_rows(kind: &'static str) {
         "SELECT CAST(id AS BIGINT) AS id, CAST(n AS BIGINT) AS n FROM t",
     );
     db.run(&[]);
-    assert!(db.rows().await.is_empty(), "{kind}");
+    assert_eq!(db.count().await, 0, "{kind}");
 }
 
 async fn every_type_arrives(kind: &'static str) {
@@ -422,13 +578,18 @@ async fn every_type_arrives(kind: &'static str) {
         "oracle" => "'08:30:00.500000'",
         _ => "TIME '08:30:00.5'",
     };
+    // ClickHouse holds fewer years, and its text and binary are one type.
+    let (last, first, bin) = match kind {
+        "clickhouse" => ("2299-12-31", "1900-01-01", "0041"),
+        _ => ("9999-12-31", "0001-01-01", "00ff"),
+    };
     let sql = format!(
         "SELECT 1 AS id, CAST('12345678901234567890.12' AS DECIMAL(38, 2)) AS amount, \
          CAST('-1234.5' AS DECIMAL(10, 2)) AS price, \
-         arrow_cast('9999-12-31T23:59:59.123456', 'Timestamp(Microsecond, None)') AS ts, \
+         arrow_cast('{last}T23:59:59.123456', 'Timestamp(Microsecond, None)') AS ts, \
          arrow_cast('2026-01-05T10:00:00+02:00', 'Timestamp(Microsecond, Some(\"Europe/Stockholm\"))') AS tz, \
-         DATE '0001-01-01' AS d, true AS b, 0.1 AS f, CAST(0.1 AS REAL) AS r, 1e300 AS far, \
-         'it''s \"q\", \\N {{x}} å 資料 😀' AS s, X'00ff' AS bin, {time} AS tm, \
+         DATE '{first}' AS d, true AS b, 0.1 AS f, CAST(0.1 AS REAL) AS r, 1e300 AS far, \
+         'it''s \"q\", \\N {{x}} å 資料 😀' AS s, X'{bin}' AS bin, {time} AS tm, \
          arrow_cast(9223372036854775807, 'UInt64') AS big, -7 AS less, \
          CAST(3 AS SMALLINT) AS small, ' pad ' AS \"e E\" \
          UNION ALL SELECT 2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, \
@@ -459,35 +620,62 @@ async fn every_type_arrives(kind: &'static str) {
         .map(|c| format!("COALESCE(arrow_cast({c}, 'Utf8'), 'NULL')"))
         .collect();
     let sql = format!("SELECT {} FROM t ORDER BY id", texts.join(", "));
-    let got = db.read(&sql).await;
+    // MongoDB's columns are declared, because a sampled decimal has 20 digits after the point.
+    let types = [
+        "id = 'bigint'",
+        "amount = 'decimal(38, 2)'",
+        "price = 'decimal(10, 2)'",
+        "ts = 'timestamp'",
+        "tz = 'timestamp'",
+        "d = 'date'",
+        "b = 'boolean'",
+        "f = 'double'",
+        "r = 'double'",
+        "far = 'double'",
+        "s = 'text'",
+        "bin = 'binary'",
+        "tm = 'text'",
+        "big = 'bigint'",
+        "less = 'bigint'",
+        "small = 'bigint'",
+        "'e E' = 'text'",
+    ];
+    let types = match kind {
+        "mongodb" => format!(", columns = {{ {} }}", types.join(", ")),
+        _ => String::new(),
+    };
+    let got = db.read_as(&types, &sql).await;
     let (bit, zone) = match kind {
         // They have no boolean, or a number that stands for it.
         "sqlite" | "oracle" => ("1", "Z"),
         "mysql" => ("1", ""),
-        "mssql" => ("true", ""),
+        "mssql" | "clickhouse" => ("true", ""),
         _ => ("true", "Z"),
     };
     let day = match kind {
         "oracle" => "0001-01-01T00:00:00",
-        _ => "0001-01-01",
+        _ => first,
     };
-    // SQLite's floats have 64 bits.
+    // Their floats have 64 bits.
     let single = match kind {
-        "sqlite" => "0.10000000149011612",
+        "sqlite" | "mongodb" => "0.10000000149011612",
         _ => "0.1",
     };
-    let rest = format!("2026-01-05T08:00:00{zone}|{day}|{bit}|0.1|{single}|");
+    let time = match kind {
+        "mongodb" => "23:59:59.123Z",
+        _ => "23:59:59.123456",
+    };
+    let rest = format!("{last}T{time}|2026-01-05T08:00:00{zone}|{day}|{bit}|0.1|{single}|");
     assert!(
-        got[0].starts_with(&format!(
-            "12345678901234567890.12|-1234.50|9999-12-31T23:59:59.123456|{rest}"
-        )) || (kind == "sqlite"
-            && got[0].starts_with(&format!(
-                "12345678901234567890.12|-1234.5|9999-12-31T23:59:59.123456|{rest}"
-            ))),
+        got[0].starts_with(&format!("12345678901234567890.12|-1234.50|{rest}"))
+            || (kind == "sqlite"
+                && got[0].starts_with(&format!("12345678901234567890.12|-1234.5|{rest}"))),
         "{kind}: {got:?}"
     );
     assert!(
-        got[0].contains("|it's \"q\", \\N {x} å 資料 😀|00ff|08:30:00.5"),
+        got[0].contains(&format!(
+            "|it's \"q\", \\N {{x}} å 資料 😀|{bin}|08:30:00.5"
+        )),
         "{kind}: {got:?}"
     );
     assert!(
@@ -567,15 +755,12 @@ async fn refuses_a_changed_key(kind: &'static str) {
 
 async fn refuses_a_table_it_did_not_create(kind: &'static str) {
     let db = Db::start(kind, "foreign_table", "", "SELECT * FROM t").await;
-    db.exec(&format!("CREATE TABLE {} (id int, n int)", db.table))
-        .await;
-    db.exec(&format!("INSERT INTO {} VALUES (7, 7)", db.table))
-        .await;
+    db.create_foreign().await;
     let e = db.fails();
     assert!(e.contains("was not created by pqflow"), "{kind}: {e}");
     assert_eq!(db.rows().await, ["7|7"], "{kind}");
 
-    db.exec(&format!("DROP TABLE {}", db.table)).await;
+    db.drop_table().await;
     db.run(&[]);
     let config = std::fs::read_to_string(db.p.path().join("pqflow.toml")).unwrap();
     db.p.write(
@@ -588,15 +773,11 @@ async fn refuses_a_table_it_did_not_create(kind: &'static str) {
     assert_eq!(db.rows().await, ["1|10", "2|20"], "{kind}");
 }
 
-/// The last of more rows than go in one statement is refused by an index that a user added.
+/// The last of more rows than go in one statement is refused by a rule that a user added.
 async fn a_failure_part_way_keeps_the_old_rows(kind: &'static str) {
     let db = Db::start(kind, "partway", "", "SELECT * FROM t").await;
     db.run(&[]);
-    db.exec(&format!(
-        "CREATE UNIQUE INDEX partway_n ON {} (n)",
-        db.table
-    ))
-    .await;
+    db.add_rule().await;
     let rows: String = (0..1500).map(|i| format!("{i},{i}\n")).collect();
     db.p.write("data/t.csv", &format!("id,n\n{rows}1500,1499\n"));
     let e = db.fails();
@@ -604,11 +785,7 @@ async fn a_failure_part_way_keeps_the_old_rows(kind: &'static str) {
     assert!(e.contains(&place), "{kind}: {e}");
     assert_eq!(db.rows().await, ["1|10", "2|20"], "{kind}");
 
-    let drop = match kind {
-        "mysql" | "mssql" => format!("DROP INDEX partway_n ON {}", db.table),
-        _ => "DROP INDEX partway_n".to_string(),
-    };
-    db.exec(&drop).await;
+    db.drop_rule().await;
     let o = db.run(&[]);
     assert!(
         o.contains("up to date") && o.contains("published 1,501 rows"),
@@ -649,4 +826,142 @@ async fn readers_never_see_part_of_the_rows(kind: &'static str) {
         "{kind}: {seen:?}"
     );
     assert_eq!(db.count().await, 30_000, "{kind}");
+}
+
+async fn replaces_all_rows_also_with_a_key(kind: &'static str) {
+    let db = Db::start(kind, "swapped", MERGE, "SELECT * FROM t").await;
+    db.run(&[]);
+    db.p.write("data/t.csv", "id,n\n2,25\n3,30\n");
+    let o = db.run(&[]);
+    let line = format!("published 3 rows to {}", db.table);
+    assert!(o.contains(&line), "{kind}: {o}");
+    assert_eq!(db.rows().await, ["1|10", "2|25", "3|30"], "{kind}");
+}
+
+/// The rule is one of the table that is dropped, and must be one of the table in its place.
+async fn keeps_what_a_user_added_to_the_table(kind: &'static str) {
+    let db = Db::start(kind, "ruled", MERGE, "SELECT * FROM t").await;
+    db.run(&[]);
+    db.add_rule().await;
+    for n in [30, 40] {
+        db.p.write("data/t.csv", &format!("id,n\n3,{n}\n"));
+        db.run(&[]);
+    }
+    db.p.write("data/t.csv", "id,n\n4,1499\n5,1499\n");
+    let e = db.fails();
+    assert!(e.contains("partway_n"), "{kind}: {e}");
+    assert_eq!(db.rows().await, ["1|10", "2|20", "3|40"], "{kind}");
+}
+
+/// The names that a publish gives its second table, one of them on a table of a user.
+async fn drops_what_a_killed_publish_left(kind: &'static str) {
+    let db = Db::start(kind, "left", "", "SELECT * FROM t").await;
+    db.run(&[]);
+    let table = |name: &str| db.table.replace("left", name);
+    let (ours, users) = (table("left__pqflow_1"), table("left__pqflow_2"));
+    let mark = "Created by pqflow for model m; its rows are replaced by every publish";
+    let commands = match kind {
+        "mongodb" => [
+            format!(r#"{{"drop": "{ours}"}}"#),
+            format!(r#"{{"drop": "{users}"}}"#),
+            format!(
+                r#"{{"create": "{ours}", "validator": {{"$jsonSchema": {{"description": "{mark}"}}}}}}"#
+            ),
+            format!(r#"{{"create": "{users}"}}"#),
+        ],
+        _ => [
+            format!("DROP TABLE IF EXISTS {ours}"),
+            format!("DROP TABLE IF EXISTS {users}"),
+            format!("CREATE TABLE {ours} (n int) ENGINE = MergeTree ORDER BY n COMMENT '{mark}'"),
+            format!("CREATE TABLE {users} (n int) ENGINE = MergeTree ORDER BY n"),
+        ],
+    };
+    for command in &commands {
+        db.exec(command).await;
+    }
+    db.p.write("data/t.csv", "id,n\n3,30\n");
+    db.run(&[]);
+    assert_eq!(db.rows().await, ["3|30"], "{kind}");
+    // Fails if the table is there; the publish's own second table is gone too.
+    db.exec(&commands[2]).await;
+    let left = match kind {
+        #[cfg(feature = "mongodb")]
+        "mongodb" => servers::collections(&db.connection, "^left").await,
+        _ => {
+            let sql = "SELECT count(*) FROM system.tables \
+                       WHERE database = 'bi' AND startsWith(name, 'left')";
+            db.statement(sql, true).await
+        }
+    };
+    assert_eq!(left, 3, "{kind}");
+    for name in [ours, users] {
+        db.exec(&match kind {
+            "mongodb" => format!(r#"{{"drop": "{name}"}}"#),
+            _ => format!("DROP TABLE {name}"),
+        })
+        .await;
+    }
+}
+
+async fn refuses_a_date_it_would_change(kind: &'static str) {
+    let db = Db::start(
+        kind,
+        "dated",
+        "",
+        "SELECT id, DATE '2299-12-31' AS n FROM t",
+    )
+    .await;
+    db.run(&[]);
+    let before = ["1|2299-12-31", "2|2299-12-31"];
+    for sql in [
+        "SELECT id, DATE '2300-01-01' AS n FROM t",
+        "SELECT id, DATE '1899-12-31' AS n FROM t",
+    ] {
+        db.p.write("models/m.sql", sql);
+        let e = db.fails();
+        assert!(e.contains("column 'n' has a date outside"), "{e}");
+        assert_eq!(db.rows().await, before);
+    }
+}
+
+async fn refuses_a_database_that_cannot_exchange_tables(kind: &'static str) {
+    let db = Db::start(kind, "atomic", "", "SELECT * FROM t").await;
+    let config = std::fs::read_to_string(db.p.path().join("pqflow.toml")).unwrap();
+    for (database, wants) in [
+        ("bi_memory", "has the engine Memory"),
+        ("nowhere", "there is no database 'nowhere'"),
+    ] {
+        db.p.write(
+            "pqflow.toml",
+            &config.replace("bi.atomic", &format!("{database}.atomic")),
+        );
+        let e = db.fails();
+        assert!(e.contains(wants), "{e}");
+    }
+}
+
+async fn takes_other_columns_and_another_key(kind: &'static str) {
+    let db = Db::start(kind, "loose", MERGE, "SELECT * FROM t").await;
+    db.run(&[]);
+    db.config(&MERGE.replace("[\"id\"]", "[\"other\"]"));
+    db.p.write("models/m.sql", "SELECT n, 'x' || id AS other FROM t");
+    db.run(&["--full-refresh"]);
+    let got = db.read("SELECT other, n FROM t ORDER BY other").await;
+    assert_eq!(got, ["x1|10", "x2|20"]);
+    // Two documents with one key would break the index that pqflow makes.
+    let insert = r#"{"insert": "loose", "documents": [{"other": "x1"}]}"#;
+    db.exec(insert).await;
+    assert_eq!(db.count().await, 2);
+}
+
+async fn refuses_a_name_that_no_field_has(kind: &'static str) {
+    for name in ["a.b", "$a"] {
+        let sql = format!("SELECT id AS \"{name}\" FROM t");
+        let db = Db::start(kind, "fields", "", &sql).await;
+        let e = db.fails();
+        assert!(
+            e.contains(&format!("column '{name}' can't be a field")),
+            "{e}"
+        );
+    }
 }

@@ -167,6 +167,20 @@ fn a_model_cannot_publish_to_a_source_of_any_type() {
             "oracle://bob@db/shop",
             "al.a",
         ),
+        (
+            "clickhouse",
+            "clickhouse://al@db/shop",
+            "a",
+            "clickhouse://bob@DB:8443/other",
+            "shop.a",
+        ),
+        (
+            "mongodb",
+            "mongodb://al:pw@db:27017/shop?tls=false",
+            "a",
+            "mongodb://DB:27017/shop",
+            "a",
+        ),
         ("sqlite", "data/shop.db", "A", "./data/shop.db", "main.a"),
         ("duckdb", "data/shop.db", "A", "./data/shop.db", "main.a"),
     ] {
@@ -203,6 +217,10 @@ fn a_build_without_a_database_names_its_feature() {
     let missing: &[(&str, &str)] = &[
         #[cfg(not(feature = "mysql"))]
         ("mysql", "mysql://bob:hunter2@h/d"),
+        #[cfg(not(feature = "clickhouse"))]
+        ("clickhouse", "clickhouse://bob:hunter2@h/d"),
+        #[cfg(not(feature = "mongodb"))]
+        ("mongodb", "mongodb://bob:hunter2@h/d"),
         #[cfg(not(feature = "sqlite"))]
         ("sqlite", "data/bi.db"),
         #[cfg(not(feature = "duckdb"))]

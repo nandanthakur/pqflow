@@ -2,25 +2,43 @@
 //! Cargo feature of the database's type, as reading it does.
 //!
 //! A type that can be written is one file here and its line in `TYPES`. The file says how the
-//! connection's table is told from any other, and implements `table::Writer`; `table` has what
-//! all of them share, such as which tables pqflow may write to.
+//! connection's table is told from any other, and implements `table::Writer`, or `swap::Swapper`
+//! when the database can't replace a table's rows in one transaction. `table` has what all of them
+//! share, such as which tables pqflow may write to.
 //!
 //! Tests: `tests/it/publish.rs` (Postgres, and what needs no database), `publish_databases.rs`.
 
+mod clickhouse;
 mod duckdb;
+mod mongodb;
 mod mssql;
 mod mysql;
 mod oracle;
 mod postgres;
 mod sqlite;
+#[cfg(any(feature = "clickhouse", feature = "mongodb"))]
+mod swap;
 #[cfg(any(
     feature = "postgres",
     feature = "mysql",
     feature = "sqlite",
     feature = "duckdb",
     feature = "mssql",
-    feature = "oracle"
+    feature = "oracle",
+    feature = "clickhouse",
+    feature = "mongodb"
 ))]
+#[cfg_attr(
+    not(any(
+        feature = "postgres",
+        feature = "mysql",
+        feature = "sqlite",
+        feature = "duckdb",
+        feature = "mssql",
+        feature = "oracle"
+    )),
+    allow(dead_code)
+)]
 mod table;
 
 use crate::connectors::database::{Connection, Database, DatabaseAt, DatabaseType};
@@ -32,13 +50,15 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 /// Every type, in the order messages list them.
-pub(crate) static TYPES: [&WritableType; 6] = [
+pub(crate) static TYPES: [&WritableType; 8] = [
     &postgres::TYPE,
     &mysql::TYPE,
     &sqlite::TYPE,
     &duckdb::TYPE,
+    &clickhouse::TYPE,
     &mssql::TYPE,
     &oracle::TYPE,
+    &mongodb::TYPE,
 ];
 
 pub(crate) struct WritableType {
@@ -172,7 +192,8 @@ impl DatabaseTable {
         feature = "postgres",
         feature = "mysql",
         feature = "mssql",
-        feature = "oracle"
+        feature = "oracle",
+        feature = "clickhouse"
     ))]
     fn server(&self) -> &Connection {
         match &self.at {

@@ -1,5 +1,5 @@
 -- Loaded once into the test database (docker-compose.yml, tests/it/server_sources.rs).
--- The tests only read, as a login that may do nothing else, not even change a setting.
+-- The tests of sources only read, as a login that may do nothing else, not even change a setting.
 USE pqflow_test;
 CREATE DATABASE shop;
 CREATE USER pqflow_reader IDENTIFIED BY 'pq/flow@reader' SETTINGS readonly = 1;
@@ -80,3 +80,11 @@ INSERT INTO shop.items VALUES (1), (2);
 
 -- Reading the row with id 1 fails, so a query works only when its filter ran here.
 CREATE VIEW guarded AS SELECT id, country, day, placed, id + throwIf(id = 1) AS q FROM orders;
+
+-- For publishing: the grants that docs/outputs.md names, and those for what the tests do as a user.
+CREATE DATABASE bi;
+CREATE DATABASE bi_memory ENGINE = Memory;
+CREATE USER pqflow_writer IDENTIFIED BY 'pq/flow@writer';
+GRANT SELECT, INSERT, CREATE TABLE, DROP TABLE, ALTER ADD COLUMN ON bi.* TO pqflow_writer;
+GRANT ALTER CONSTRAINT, ALTER INDEX ON bi.* TO pqflow_writer;
+GRANT SELECT ON bi_memory.* TO pqflow_writer;
