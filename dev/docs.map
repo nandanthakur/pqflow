@@ -30,7 +30,7 @@ src/connectors/encoded_file.rs         docs/outputs.md
 src/connectors/google_sheet*           docs/sources.md docs/outputs.md
 src/connectors*                        docs/sources.md docs/connectors.md
 
-src/outputs/state.rs                   docs/running.md wiki/How-a-Run-Works.md
+src/outputs/state*                     docs/running.md wiki/How-a-Run-Works.md
 src/outputs*                           docs/outputs.md wiki/How-a-Run-Works.md
 
 src/engine/cluster*                    docs/running.md

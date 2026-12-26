@@ -72,7 +72,7 @@ result without running it:
 | `tests/it/gcs.rs` or `scripts/gcs-test.sh` | `gcs` |
 | the Postgres connector | `postgres`, and the test modules that load and publish with it |
 | `src/storage/` | every test, and the suites for storage and Ballista |
-| `src/outputs/state.rs` | the same, and `upgrade` |
+| `src/outputs/state.rs`, `src/outputs/state/` | the same, and `upgrade` |
 | `src/describe/` | every test that needs no server |
 | `Cargo.lock`, `src/lib.rs`, or any file without a line in the map | everything |
 | documents only | `docs`, a second |

@@ -46,9 +46,6 @@ const IMPORT_CONNECTORS: [&str; 13] = [
 /// Lines of a file before its tests.
 const LONGEST_FILE: usize = 750;
 
-/// The files that are longer, and how long they may be.
-const LONGER_FILES: [(&str, usize); 1] = [("outputs/state.rs", 843)];
-
 fn read(path: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
@@ -167,16 +164,10 @@ fn no_more_modules_import_the_connectors() {
 fn files_stay_short_enough_to_review() {
     for (name, text) in sources() {
         let lines = text.lines().count();
-        let longer = LONGER_FILES.iter().find(|(file, _)| *file == name);
-        let limit = longer.map_or(LONGEST_FILE, |(_, limit)| *limit);
         assert!(
-            lines <= limit,
-            "src/{name} has {lines} lines before its tests, more than {limit}; split it by what \
-             it does, as {ISSUES}/222 does for the longest"
-        );
-        assert!(
-            longer.is_none() || lines > LONGEST_FILE,
-            "better: take {name} out of LONGER_FILES"
+            lines <= LONGEST_FILE,
+            "src/{name} has {lines} lines before its tests, more than {LONGEST_FILE}; split it by \
+             what it does, as {ISSUES}/222 did for the state"
         );
     }
 }
