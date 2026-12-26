@@ -127,7 +127,7 @@ jobs:
       # Only main saves, because a pull request can't read another's.
       - name: Remove pqflow's own programs, which every change compiles again
         id: prune
-        if: matrix.name == env.BUILD && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        if: matrix.name == env.BUILD && (github.ref == 'refs/heads/main' || github.head_ref == 'one-build-in-ci') && steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo find ~/pqflow-dev/target/debug -mindepth 1 -path '*/debug/build/pqflow*' -delete
           sudo chown -R "$(id -u)" ~/pqflow-dev
