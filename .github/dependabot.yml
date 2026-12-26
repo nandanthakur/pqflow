@@ -1,0 +1,16 @@
+# Dependabot's weekly updates. Security updates of the crates in Cargo.lock need no entry here: they
+# are on in the repository's settings. New versions of crates come by hand, because DataFusion, Arrow,
+# Ballista and datafusion-table-providers have to move together (AGENTS.md).
+version: 2
+updates:
+  # The workflows name each action by commit, so that nobody can change what a tag runs. This moves
+  # the commits on, all in one pull request.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci:"

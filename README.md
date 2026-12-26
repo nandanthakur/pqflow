@@ -107,6 +107,7 @@ below are the reference.
 | [Troubleshooting](docs/troubleshooting.md) | error messages and what to do about them |
 | [Development](docs/development.md) | building, testing and changing pqflow itself, in Docker |
 | [Architecture](docs/architecture.md) | the layers and modules of the code, and where new code goes |
+| [Security](SECURITY.md) | how to report a vulnerability |
 | [Roadmap](docs/roadmap.md) | the milestones pqflow was built in |
 
 ## License

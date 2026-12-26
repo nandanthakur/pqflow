@@ -615,7 +615,10 @@ async fn a_model_reads_the_sheet_and_is_never_skipped() {
     assert_eq!(table(&ctx, "SELECT total FROM total").await, [["6"]]);
     let state = std::fs::read_to_string(p.path().join("out").join(STATE_FILE)).unwrap_or_default();
     for secret in ["docs.google.com", id, "who"] {
-        assert!(!state.contains(secret), "{secret} in the state:\n{state}");
+        assert!(
+            !state.contains(secret),
+            "the sheet or the login is in the state"
+        );
     }
 }
 

@@ -840,7 +840,10 @@ async fn is_never_skipped_and_the_connection_shows_nowhere() {
             "://",
             "pqflow_test",
         ] {
-            assert!(!shown.contains(secret), "{kind} shows {secret}: {shown}");
+            assert!(
+                !shown.contains(secret),
+                "{kind} shows its login or address: {shown}"
+            );
         }
     }
 }

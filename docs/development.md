@@ -134,6 +134,11 @@ be counted exactly, so `tests/it/remote_requests.rs` checks that in `cargo test`
 `dependency-checks` looks for known vulnerabilities in the packages of `Cargo.lock` when it changes,
 and weekly, with `cargo deny check advisories`. If it finds one, update the package. If you can't, or
 it doesn't affect pqflow, add it to `deny.toml` with the reason and when the exception can go.
+Dependabot opens a pull request when a crate in `Cargo.lock` gets a security fix.
+
+The workflows name each action by its commit, with the version behind it, because a tag can be moved to
+other code. Write a new one the same way. Dependabot moves them on once a week
+(`.github/dependabot.yml`). How to report a vulnerability is in [SECURITY.md](../SECURITY.md).
 
 [`examples/production/`](../examples/production/) is run by `tests/it/examples.rs`, so a change that
 breaks it fails `cargo test`.
