@@ -4,10 +4,36 @@
 
 pqflow is a dbt-style transformation runner written in Rust on
 [Apache DataFusion](https://datafusion.apache.org/). You write one `SELECT` per model,
-and pqflow works out the order, runs the models and writes the results as Parquet. It
-runs as a single binary: no database server, warehouse, JVM or Python needed.
+and pqflow works out the order, runs the models and writes the results as Parquet. It can
+also publish them to a database, a file, a Google Sheet or a web service. It runs as a
+single binary: no database server, warehouse, JVM or Python needed.
 
-![How pqflow works: you write sources, SQL models and pqflow.toml; pqflow plans the run order, runs the models stage by stage, tests them if asked and writes Parquet tables, which its other commands test, query and maintain](docs/workflow.svg)
+![How pqflow works: it reads files, Google Sheets and databases, from local disk, the web, Amazon S3, Google Cloud or Azure; plans, builds, swaps in and tests the models you write in SQL, on Apache DataFusion; and writes Parquet tables, with optional copies in databases, files, Google Sheets and web services](docs/workflow.svg)
+
+- **Only what changed is rebuilt**, and [incremental models](docs/models.md) rewrite only the rows or
+  partitions that need it.
+- **A failed run keeps the old tables.** Each output is [swapped in](docs/outputs.md#output-safety) once it is
+  complete. On a local disk, [snapshots](docs/outputs.md#snapshots-and-rollback) can bring back an earlier one.
+- **Bad rows stop early.** `pqflow run --test` [tests each model](docs/testing.md#test-during-the-run)
+  before anything is published or built from it.
+- **Large models have a place to go**: spill to disk within a [memory limit](docs/running.md#memory-limits), or
+  run on a [Ballista cluster](docs/running.md#large-models-on-a-cluster).
+- **Use it from Rust** as a [library](docs/library.md), with
+  [sources and destinations of your own](docs/connectors.md).
+
+## What it connects to
+
+| | Reads | Writes |
+|---|---|---|
+| **Files** | Parquet, CSV, JSON, Arrow, Excel | Parquet, CSV, JSON, Arrow |
+| **Databases** | Postgres, MySQL, SQLite, DuckDB, ClickHouse, SQL Server, Oracle, MongoDB, Cassandra, and any with Arrow Flight SQL or an ODBC driver | Postgres, MySQL, SQLite, DuckDB, ClickHouse, SQL Server, Oracle, MongoDB |
+| **Spreadsheets and web** | Google Sheets, files over `https://` | Google Sheets, a web service over HTTP |
+| **Storage** | local disk, Amazon S3, Google Cloud Storage, Azure | the same |
+
+Files and storage work in every build. Google Sheets and each database are Cargo features, off by default, to
+keep the build small: `cargo build --features postgres,google-sheets`. The
+[container image](docs/deploying.md) has the most common ones. See [sources](docs/sources.md) and
+[publishing](docs/outputs.md#publishing-to-postgres).
 
 ## Quick start
 You need a [Rust toolchain](https://rustup.rs). Then, from the repository root:
@@ -75,7 +101,7 @@ run order to maintain by hand.
 
 | Command | What it does |
 |---------|--------------|
-| `pqflow run` | Builds the models that changed, in dependency order |
+| `pqflow run` | Builds the models that changed, in dependency order; `--test` also tests them, `--watch` repeats when a file changes |
 | `pqflow test` | Runs unit tests, data tests and freshness checks |
 | `pqflow query "<sql>"` | Runs SQL against sources and built models |
 | `pqflow metric <name>` | Runs a named aggregate |
@@ -112,4 +138,5 @@ below are the reference.
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The names and logos of other products belong
+to their owners; showing them means only that pqflow works with them.

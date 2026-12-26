@@ -19,6 +19,7 @@ docs/configuration.md                        docs docs::
 docs/commands.md                             docs docs::
 docs/sources.md                              docs docs::
 docs/outputs.md                              docs docs::
+docs/workflow.svg                            docs docs::
 examples/*                                   docs examples::
 *.md                                         docs
 docs/*                                       docs

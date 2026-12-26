@@ -15,3 +15,9 @@ Excel source (src/excel.rs) is adapted from ROAPI
 181e9a4f6b4c9932808318431b82a8ded0f47273),
 Copyright (2021) QP Hou, licensed under the Apache License, Version 2.0.
 The adapted file was modified.
+
+The diagram docs/workflow.svg shows the names and logos of products that pqflow
+works with. They are trademarks of their owners, are not covered by the license of
+this project, and don't mean that their owners endorse it. The drawings come from
+the Apache DataFusion, Ballista and Arrow projects, Devicon (MIT License, Copyright
+(c) 2015 konpa), gilbarbara/logos and Simple Icons (CC0 1.0), and Wikimedia Commons.
