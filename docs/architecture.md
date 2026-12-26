@@ -1,0 +1,101 @@
+# Architecture
+
+How pqflow is put together, and where new code goes. How a single module works is in the `//!`
+comment at its top (`dev/run exec cargo doc --no-deps --document-private-items`); this page is the map.
+
+## What happens in a run
+
+1. `interface/project.rs` or `main.rs` asks `engine/load.rs` for the project: `pqflow.toml`, the
+   models, their order, their settings, and every check that needs no data.
+2. `engine/runner.rs` takes the lock of the output folder, opens the sources that the selected models
+   read, and reads the state of the last run.
+3. `engine/runner/stages.rs` goes through the models in stages. Models of a stage don't read each
+   other and are built at the same time. A model whose SQL, settings and inputs are unchanged is skipped.
+4. `outputs/` writes a model's rows to a staging file and then puts it in place, so a reader sees the
+   old rows or the new ones and never a part.
+5. The state is saved after each stage. A run that is killed loses at most the stage it was in.
+6. Tests (`run --test`) and publishing come after that save, so neither can cost a build.
+
+## Where new code goes
+
+| To add | Change |
+|---|---|
+| a command | `main.rs` for its arguments, a method in `interface/project.rs`, the work in `engine/` or, if it changes nothing, `describe/` |
+| a model setting | the list in `project/config/models.rs`, its meaning in `project/settings.rs`, and the table in [Configuration](configuration.md). The compiler asks whether it is part of the fingerprint |
+| a key of `pqflow.toml` | the module of its table in `project/config/` |
+| a database to read | a file in `connectors/database/`, its line in `TYPES`, its feature in `Cargo.toml` and in `dev/compose.yml` |
+| a database to publish to | a file in `connectors/database_destination/` and its line in `TYPES` |
+| another type of source or destination | a file in `connectors/` and its line in `connectors/built_in.rs` |
+| a file format | `project/config/sources/file_format.rs`, `connectors/sources.rs` to read it, `connectors/encoded_file.rs` to publish it |
+| a kind of remote storage | `storage/location.rs` |
+| a line that `pqflow` prints | an `Event` in `events/event.rs` and its text in `events/report.rs` |
+| something two layers need | the lower of the two, or one below both |
+
+A program can add its own types of source and destination without changing pqflow:
+[Your own sources and destinations](connectors.md).
+
+## The layers
+
+`src/` is in layers, listed here from the lowest. A module imports its own layer and earlier ones,
+never a later one, and the modules of a layer don't import each other in a loop;
+`tests/it/layers.rs` checks both. In `src/` write the layer in the path (`crate::storage::location`):
+`lib.rs` has the public names, which `main.rs` uses alone, and `internals`, which only `tests/` may use.
+
+`util/` — knows nothing of configs, models or files:
+- `sql.rs` — quoting and placeholders; `connection_text.rs` — passwords written in a connection; `expand.rs` — `${NAME}` in config values; `column_types.rs` — types as compared and as written; `units.rs` — counts, sizes and times as printed; `file_copy.rs` — writing a DataFrame to files with DataFusion's `COPY`; `files.rs` — times and sizes of local files, and the `.sql` files of a folder
+
+`events/` — what a command reports while it works:
+- `event.rs` — `Event`, and `Events`, where it is sent; `outcomes.rs` — results of models and tests; `report.rs` — the line `pqflow` prints for each event
+
+`storage/` — paths and what is at them:
+- `location.rs` — local and remote paths; `web.rs` (`https://`); `lock.rs` — one writer per local `output_dir`; `parquet_footer.rs` — reading a footer
+- `object_copy.rs` — copying an object, in parts when S3 finds it too large; `azure_copy.rs` — waiting for a copy that Azure finishes later
+
+`project/` — what a project says:
+- `config.rs` + `config/` — `pqflow.toml`, one module per table: `sources` (`sources/parse`, and `sources/file_format`, which destinations share), `models` (the one list of model settings), `header` (`-- pqflow:` lines), `tests`, `cluster`, `publish`, `vars`, `values`, `expansion`
+- `connector.rs` — the traits of a source and a destination type, and `Connectors`, the types a project can name; `connector/settings.rs` — the keys one of them reads
+- `settings.rs` — what a model's settings mean and the rules between them; `dag.rs` — models, their order, stages, what each reads and `--select`; `vars.rs` — `$key` variables in SQL
+- `output_paths.rs` — where outputs are; `session.rs` — DataFusion sessions and memory limits
+
+`connectors/` — what a project reads from and publishes to:
+- `sources.rs` — opens the sources a command reads; `source_columns.rs` — folders whose files differ; `arrow_source.rs` — remote Arrow files; `excel.rs`
+- `built_in.rs` — the list of pqflow's own types: a new one is a file here and a line there
+- `database.rs` + `database/` — what a database type is, and one file per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `mongodb`, `cassandra`, a feature each), `scan` (what DataFusion sees and which filters are pushed down), `join_keys` (sends the keys of a join to Postgres and MySQL), `table` (the SELECT, filters and casts of those pqflow writes a SELECT for), `server` (what those that take SQL share), `connection` (the URLs)
+- `database_source.rs` — the database types as sources; `google_sheet.rs` + `google_sheet/` (`publish`, and with the feature `google-sheets` `client`, the requests, `api`, reading, and `write`); `database_destination.rs` + `database_destination/` (publishing to a database: `table`, what they share, `swap`, for those without a transaction, and one file per type); `file_destination.rs` (publishing to a file) and `http_destination.rs` (over HTTP), which share `encoded_file.rs` (the formats)
+
+`outputs/` — the Parquet outputs:
+- `output.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `parquet_write.rs` — the only writer of outputs; `write_checks.rs` — column checks before a write
+- `local_output.rs` — adding to and replacing directory outputs on a local disk; `remote_output.rs` — directory outputs in remote storage; `snapshot.rs` — keeping snapshots, rollback; `compact.rs`
+- `state.rs` — the run state and what makes a model up to date
+- `output_types.rs`, `partition_types.rs` — the types files are written and read with; `partition_case.rs` — partitions a disk that ignores case takes for one
+- `row_cache.rs` — rows computed once, read several times; `executed_plans.rs` — the plans `--analyze` prints
+
+`engine/` — what the commands do:
+- `load.rs` — `Loading`, what a project is loaded from, and `load`: config, DAG, settings and every check
+- `runner.rs` + `runner/` — `stages` (the loop, in crash-safe order), `build`, `write` (picks how), `merge` (`unique_key`), `partitions` (`lookback`, `refresh`), `publishing`, `testing` (`run --test`)
+- `cluster.rs` + `cluster/remote.rs` — SELECTs on Ballista (feature `cluster`); `publish.rs` — copies an output to its destination
+- `test_run.rs` — what `test` runs, in order; `watch.rs` — `run --watch`; `results.rs` — the `--results` file
+- `query.rs` (and `Reader`, the context other commands read in), `as_of.rs` (`query --as-of`), `metrics.rs`, `compile.rs` (plans; Substrait with feature `substrait`), `gen.rs` — sample data
+- `checks.rs` (column checks, freshness), `data_tests.rs` (SQL tests), `unit_tests.rs`, `test_select.rs` (`test --select`)
+
+`describe/` — describing a project without changing it:
+- `catalog.rs`, `lineage.rs`, `inspect.rs` + `inspect/` (`facts`, `suggest`)
+
+`interface/` — the library interface (`docs/library.md`):
+- `project.rs` — `Project`, a method per command, and `Loader`; `options.rs`; `report.rs` — what commands return, and `Failed`
+
+Above the layers: `main.rs` — the clap CLI; `lib.rs` — the layers and the public names.
+
+## Limits that only go down
+
+Some of this isn't where it should be yet. [Issue 231](https://github.com/nandanthakur/pqflow/issues/231)
+lists what is planned and in which order. Until then `tests/it/structure.rs` keeps it from growing:
+
+| Limit | Issue |
+|---|---|
+| functions that take the project, its config and its DAG as three arguments | [221](https://github.com/nandanthakur/pqflow/issues/221) |
+| databases whose reading and publishing are in two places | [219](https://github.com/nandanthakur/pqflow/issues/219) |
+| modules outside `connectors/` that import it | [220](https://github.com/nandanthakur/pqflow/issues/220) |
+| lines of a file before its tests, with `outputs/state.rs` as the one exception | [222](https://github.com/nandanthakur/pqflow/issues/222) |
+
+The test also fails when the code has become better than its limit. Lower the limit in the same change.

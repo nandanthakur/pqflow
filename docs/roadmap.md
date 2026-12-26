@@ -1,7 +1,7 @@
 # Roadmap
 
 The finished milestones, as they were planned and built. The pages in this folder describe
-what pqflow does today; open milestones are in `CLAUDE.md`.
+what pqflow does today; open work is in the [issues](https://github.com/nandanthakur/pqflow/issues).
 
 - [x] **M1** — Ordered model runs, Parquet in/out, `gen-data`, `query`
 - [x] **M2 — Automatic DAG.** Parse each model with `datafusion::sql::sqlparser`, collect the table references, topologically sort them, detect cycles and drop `[models].order` from the config. Add `pqflow dag` to print the graph.
