@@ -23,16 +23,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
-      # Of the documents `cargo test` reads two, to compare them with the code (tests/it/docs.rs);
-      # docs-checks checks the links in all of them. HEAD is the pull request merged into HEAD^1.
-      # If git fails, the steps run.
+      # `cargo test` reads one document, to compare it with the code (tests/it/docs.rs); docs-checks
+      # checks the links in all of them, and the files that tests/it/structure.rs keeps in step.
+      # HEAD is the pull request merged into HEAD^1. If git fails, the steps run.
       - name: Look for changes that need the checks
         id: changes
         if: github.event_name == 'pull_request'
         run: |
           if git diff --quiet HEAD^1 HEAD -- . ':!*.md' ':!docs' ':!.github' ':!deploy' ':!scripts' \
-              ':!Dockerfile' ':!docker-compose.yml' ':!LICENSE' ':!NOTICE' &&
-            git diff --quiet HEAD^1 HEAD -- CLAUDE.md docs/configuration.md \
+              ':!dev' ':!Dockerfile' ':!docker-compose.yml' ':!LICENSE' ':!NOTICE' &&
+            git diff --quiet HEAD^1 HEAD -- docs/configuration.md \
               .github/workflows/factory-checks.yml; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
