@@ -13,7 +13,7 @@ use std::sync::Arc;
 #[cfg(feature = "mongodb")]
 mod values;
 
-pub(super) const TYPE: DatabaseType = DatabaseType {
+pub(crate) const TYPE: DatabaseType = DatabaseType {
     name: "mongodb",
     title: "MongoDB",
     form: Form::Documents {
@@ -82,6 +82,9 @@ fn column_type(text: &str) -> Result<DataType, String> {
         _ => digits().ok_or(format!("\"{text}\" is not a type; use {COLUMN_TYPES}"))?,
     })
 }
+
+#[cfg(feature = "mongodb")]
+pub(crate) use read::{connect, explained, Login};
 
 #[cfg(feature = "mongodb")]
 mod read {
@@ -174,14 +177,14 @@ mod read {
 
     /// What no error may show.
     #[derive(Clone, Default)]
-    struct Login {
+    pub(crate) struct Login {
         user: String,
         /// As written in the URL and as it is.
         passwords: Vec<String>,
     }
 
     impl Login {
-        fn written(connection: &str) -> Self {
+        pub(crate) fn written(connection: &str) -> Self {
             let login = connection
                 .split_once("://")
                 .and_then(|(_, rest)| rest.split_once('@'))
@@ -193,13 +196,13 @@ mod read {
             }
         }
 
-        fn clean(&self, text: &str) -> String {
+        pub(crate) fn clean(&self, text: &str) -> String {
             let passwords = self.passwords.iter().map(String::as_str);
             without_login(text, &self.user, passwords)
         }
     }
 
-    async fn connect(url: &str, login: &mut Login) -> Answer<(Client, String)> {
+    pub(crate) async fn connect(url: &str, login: &mut Login) -> Answer<(Client, String)> {
         let mut options = ClientOptions::parse(url).await.map_err(explained)?;
         if let Some(credential) = &options.credential {
             login.user = credential.username.clone().unwrap_or_default();
@@ -238,7 +241,7 @@ mod read {
         Ok((client, database))
     }
 
-    fn explained(error: Error) -> LibraryError {
+    pub(crate) fn explained(error: Error) -> LibraryError {
         let bad_login = "could not log in: the user or the password is wrong, or the user is in \
                          another database than the URL's, which ?authSource=admin would name";
         match error.kind.as_ref() {

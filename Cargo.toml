@@ -25,7 +25,7 @@ calamine = { version = "0.40", features = ["dates"] }
 # Optional: Google Sheets sources (cargo build --features google-sheets).
 yup-oauth2 = { version = "12", default-features = false, features = ["service-account", "hyper-rustls", "aws-lc-rs"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"], optional = true }
-# Optional: database sources; the first six can also be published to (cargo build --features postgres,mysql,sqlite,duckdb,mssql,oracle,clickhouse,flight_sql,odbc,mongodb,cassandra).
+# Optional: database sources; the first eight can also be published to (cargo build --features postgres,mysql,sqlite,duckdb,mssql,oracle,clickhouse,mongodb,flight_sql,odbc,cassandra).
 datafusion-table-providers = { version = "0.16", default-features = false, optional = true }
 # The version datafusion-table-providers uses, for its `AccessMode`: it opens files read-write by default.
 duckdb = { version = "1.20001", default-features = false, optional = true }

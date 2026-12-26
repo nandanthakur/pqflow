@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the tests that need a database server from docker-compose.yml: the sources
 # (tests/it/server_sources.rs, mongodb_sources.rs, cassandra_sources.rs) and publishing (tests/it/publish.rs for postgres,
-# tests/it/publish_databases.rs for mysql, mssql and oracle).
+# tests/it/publish_databases.rs for the others but cassandra).
 #
 #   docker compose up -d --wait postgres mysql && scripts/db-test.sh postgres mysql
 #
@@ -17,6 +17,7 @@ export PQFLOW_POSTGRES_PUBLISH_URL="${PQFLOW_POSTGRES_PUBLISH_URL:-postgres://pq
 export PQFLOW_MYSQL_TEST_URL="${PQFLOW_MYSQL_TEST_URL:-mysql://pqflow_reader:pq%2Fflow%40reader@127.0.0.1:3307/pqflow_test?sslmode=preferred}"
 export PQFLOW_MYSQL_PUBLISH_URL="${PQFLOW_MYSQL_PUBLISH_URL:-mysql://pqflow_writer:pq%2Fflow%40writer@127.0.0.1:3307/bi?sslmode=preferred}"
 export PQFLOW_CLICKHOUSE_TEST_URL="${PQFLOW_CLICKHOUSE_TEST_URL:-clickhouse://pqflow_reader:pq%2Fflow%40reader@localhost:8124/pqflow_test?sslmode=disable}"
+export PQFLOW_CLICKHOUSE_PUBLISH_URL="${PQFLOW_CLICKHOUSE_PUBLISH_URL:-clickhouse://pqflow_writer:pq%2Fflow%40writer@localhost:8124/bi?sslmode=disable}"
 
 # `require` encrypts without checking the certificate, which the server makes itself.
 export PQFLOW_MSSQL_TEST_URL="${PQFLOW_MSSQL_TEST_URL:-mssql://pqflow_reader:pq%2Fflow%40reader1A@localhost:1434/pqflow_test?sslmode=require}"
@@ -25,6 +26,7 @@ export PQFLOW_MSSQL_PUBLISH_URL="${PQFLOW_MSSQL_PUBLISH_URL:-mssql://pqflow_writ
 export PQFLOW_MSSQL_ADMIN_PASSWORD="${PQFLOW_MSSQL_ADMIN_PASSWORD:-pqFlow-admin-1}"
 
 export PQFLOW_MONGODB_TEST_URL="${PQFLOW_MONGODB_TEST_URL:-mongodb://pqflow_reader:pq%2Fflow%40reader@localhost:27018/pqflow_test?tls=false}"
+export PQFLOW_MONGODB_PUBLISH_URL="${PQFLOW_MONGODB_PUBLISH_URL:-mongodb://pqflow_writer:pq%2Fflow%40writer@localhost:27018/bi?tls=false}"
 
 export PQFLOW_CASSANDRA_TEST_URL="${PQFLOW_CASSANDRA_TEST_URL:-cassandra://pqflow_reader:pq%2Fflow%40reader@localhost:9043/pqflow_test?sslmode=disable}"
 

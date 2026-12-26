@@ -100,3 +100,10 @@ db.readings.insertMany([
 db.createView("guarded", "orders", [
   { $set: { q: { $divide: [6, { $subtract: ["$id", 1] }] } } },
 ]);
+
+// For publishing, in a database of its own.
+db.getSiblingDB("bi").createUser({
+  user: "pqflow_writer",
+  pwd: "pq/flow@writer",
+  roles: [{ role: "readWrite", db: "bi" }],
+});

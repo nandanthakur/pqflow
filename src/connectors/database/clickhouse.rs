@@ -4,7 +4,7 @@
 
 use super::{DatabaseType, Form, ServerUrl};
 
-pub(super) const TYPE: DatabaseType = DatabaseType {
+pub(crate) const TYPE: DatabaseType = DatabaseType {
     name: "clickhouse",
     title: "ClickHouse",
     form: Form::Server {
@@ -34,6 +34,9 @@ pub(super) const URL: ServerUrl = ServerUrl {
 };
 
 #[cfg(feature = "clickhouse")]
+pub(crate) use read::{clean, client, described};
+
+#[cfg(feature = "clickhouse")]
 mod read {
     use crate::connectors::database::server::{decimal, Server};
     use crate::connectors::database::table::{Column, Comparable, LibraryError, Pool, Rows};
@@ -53,23 +56,11 @@ mod read {
 
     impl Server for ClickHouse {
         async fn connect(&mut self) -> Result<Box<dyn Pool>, LibraryError> {
-            let connection = &self.0;
-            let scheme = match connection.sslmode.as_deref() {
-                Some("disable") => "http",
-                _ => "https",
-            };
-            let client = Client::default()
-                .with_url(format!("{scheme}://{}", connection.address()))
-                .with_database(&connection.database)
-                .with_user(&connection.user)
-                .with_password(connection.password.as_deref().unwrap_or_default());
-            Ok(Box::new(Http(client)))
+            Ok(Box::new(Http(client(&self.0))))
         }
 
         fn clean(&self, error: &str) -> String {
-            // ClickHouse starts a refused login with the bare user name.
-            let user = format!("DB::Exception: {}: ", self.0.user);
-            self.0.clean(&error.replace(&user, "DB::Exception: "))
+            clean(&self.0, error)
         }
 
         fn quoted(&self, schema: Option<&str>, table: &str) -> String {
@@ -187,6 +178,25 @@ mod read {
         }
     }
 
+    pub(crate) fn client(connection: &Connection) -> Client {
+        let scheme = match connection.sslmode.as_deref() {
+            Some("disable") => "http",
+            _ => "https",
+        };
+        Client::default()
+            .with_url(format!("{scheme}://{}", connection.address()))
+            .with_database(&connection.database)
+            .with_user(&connection.user)
+            .with_password(connection.password.as_deref().unwrap_or_default())
+    }
+
+    /// An error's text without the login.
+    pub(crate) fn clean(connection: &Connection, error: &str) -> String {
+        // ClickHouse starts a refused login with the bare user name.
+        let user = format!("DB::Exception: {}: ", connection.user);
+        connection.clean(&error.replace(&user, "DB::Exception: "))
+    }
+
     /// The type inside `Nullable`, `LowCardinality` and `SimpleAggregateFunction`, whose
     /// values read as that type.
     fn plain_type(declared: &str) -> &str {
@@ -269,7 +279,7 @@ mod read {
     }
 
     /// The client's error with its causes, which its text leaves out.
-    fn described(error: clickhouse::error::Error) -> LibraryError {
+    pub(crate) fn described(error: clickhouse::error::Error) -> LibraryError {
         let mut text = match &error {
             clickhouse::error::Error::BadResponse(answer) => return answer.clone().into(),
             clickhouse::error::Error::Network(_) => "Cannot connect to the server".to_string(),

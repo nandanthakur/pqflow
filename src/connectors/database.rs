@@ -22,7 +22,7 @@
 //! `tests/it/cassandra_sources.rs` need the server `scripts/db-test.sh` is given.
 
 mod cassandra;
-mod clickhouse;
+pub(crate) mod clickhouse;
 mod connection;
 pub(crate) mod duckdb;
 mod flight_sql;
@@ -32,7 +32,7 @@ mod flight_sql;
     allow(dead_code)
 )]
 mod join_keys;
-mod mongodb;
+pub(crate) mod mongodb;
 pub(crate) mod mssql;
 pub(crate) mod mysql;
 mod odbc;

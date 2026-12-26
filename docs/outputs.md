@@ -346,8 +346,8 @@ Parquet file stays the model's real output; the copy is made from it once it is 
   compared as written, so `localhost` and `127.0.0.1` count as different.
 
 ## Publishing to other databases
-`publish` also takes the `type`, `connection` and `table` of a MySQL, SQLite, DuckDB, SQL Server or
-Oracle [source](sources.md#databases):
+`publish` also takes the `type`, `connection` and `table` of a MySQL, SQLite, DuckDB, SQL Server,
+Oracle, ClickHouse or MongoDB [source](sources.md#databases):
 
 ```toml
 [models.daily_revenue]
@@ -367,6 +367,8 @@ Everything said for [Postgres](#publishing-to-postgres) holds, except:
 | `duckdb` | the table's comment | can't open the file from another process | none |
 | `mssql` | the table's description (`MS_Description`) | wait, unless the database has `READ_COMMITTED_SNAPSHOT` on | none |
 | `oracle` | the table's comment | see the old rows | a boolean is a `NUMBER(1)`; see below |
+| `clickhouse` | the table's comment | see the old rows | see below |
+| `mongodb` | the description in the collection's validator | see the old rows | see below |
 
 - **MySQL and Oracle** commit by themselves when a table is created or gets a column. If the publish
   then fails, a new empty table or a new column of `NULL`s stays, and the old rows do too. The next
@@ -386,6 +388,38 @@ Everything said for [Postgres](#publishing-to-postgres) holds, except:
   characters in MySQL, 450 in SQL Server and 1,000 bytes in Oracle.
 - **The login** needs to create, alter, read and write tables in that database or schema, and nothing
   else.
+
+### Publishing to ClickHouse and MongoDB
+These two can't replace a table's rows in one transaction. pqflow writes all rows to a second table,
+named `<table>__pqflow_<number>`, and swaps the two in one step. So:
+
+- Every publish writes **all rows**, also with `unique_key`, and needs room for them twice.
+- What you add to the table stays: indexes, and in ClickHouse also constraints, a TTL and settings.
+  Rows you add yourself don't.
+- A publish that is killed can leave the second table. The next one drops it.
+
+**ClickHouse:**
+
+- The database must have the engine `Atomic`, the default, or `Replicated` or `Shared`.
+- The table is a `MergeTree`, sorted by `unique_key` if the model has one. ClickHouse doesn't check
+  that a key is unique; pqflow does, for the model's rows.
+- Every column but those of the key is `Nullable`. Timestamps are `DateTime64(6, 'UTC')`, binary
+  is a `String`, and so is a time of day. A date outside the years 1900 to 2299 fails the publish.
+- The login needs `SELECT, INSERT, CREATE TABLE, DROP TABLE, ALTER ADD COLUMN` on the database.
+
+**MongoDB:**
+
+- `table` is the collection. A row is a document with a field for each column, `null` included, and
+  an `_id` that MongoDB makes, unless the model has a column `_id`.
+- Columns may come, go and change type, and so may `unique_key`, which gets a unique index named
+  `pqflow_key`.
+- A date is an instant at midnight UTC, and timestamps are cut to milliseconds, all MongoDB keeps. A
+  time of day is text. A decimal of more than 34 digits fails the publish.
+- A column whose name has a `.` or starts with `$` fails: rename it in the SQL.
+- A sharded collection is refused, because the swap would leave it on one shard.
+- The swap ends queries that are still returning rows of the collection, with an error, and its change
+  streams.
+- The login needs the role `readWrite` on the database.
 
 ## Publishing to a file
 `publish` can also copy a model's result into one file, on the local disk or in a bucket, for people
