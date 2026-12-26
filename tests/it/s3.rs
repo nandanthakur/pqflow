@@ -344,7 +344,7 @@ async fn checks_freshness_of_s3_sources() {
     assert!(outcomes[0].passed());
     assert_eq!(
         checks::freshness_lines(&outcomes).join("\n"),
-        "✓ freshness  customers  age 0h, limit 24h\n"
+        "✓ freshness  customers  age 0h, limit 24h"
     );
 
     project.write(

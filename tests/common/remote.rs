@@ -268,7 +268,7 @@ pub async fn checks_freshness(remote: &Remote) {
     assert!(matches!(outcomes[0].status, FreshnessStatus::Fresh(_)));
     assert_eq!(
         checks::freshness_lines(&outcomes).join("\n"),
-        "✓ freshness  customers  age 0h, limit 24h\n"
+        "✓ freshness  customers  age 0h, limit 24h"
     );
 
     config("raw/customers");
