@@ -3,8 +3,6 @@
 use crate::connectors::sources::{self, output_context, reads_of};
 use crate::engine::cluster::{self, Job};
 use crate::engine::query::explain_model;
-use crate::engine::report::{skipped_line, summary, ModelStats};
-use crate::engine::results::{ModelResult, ModelStatus};
 use crate::engine::runner::build::{build_stage, build_view, Build};
 use crate::engine::runner::partitions::RefreshRun;
 use crate::engine::runner::publishing::{
@@ -13,6 +11,8 @@ use crate::engine::runner::publishing::{
 use crate::engine::runner::testing::{Gate, Outcome, Planned};
 use crate::engine::runner::write::ReplaceRun;
 use crate::engine::runner::{check_upstream_built, record_built, record_failure, RunOptions};
+use crate::events::event::{Event, Events};
+use crate::events::outcomes::{ModelResult, ModelStats, ModelStatus};
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::remote_output::Commits;
@@ -42,7 +42,6 @@ pub(super) struct Run<'a> {
     started: Instant,
     /// Unix seconds, read once per run.
     now: i64,
-    name_width: usize,
     state: State,
     /// What the state file holds, once known; a reset has to write it at least once.
     saved: Option<State>,
@@ -93,14 +92,18 @@ impl<'a> Run<'a> {
         gate: Option<Gate<'a>>,
     ) -> Result<Self> {
         let run_id = snapshot::new_run_id();
-        println!("run id: {run_id}");
+        let selected = || dag.models().iter().filter(|m| options.selects(&m.name));
+        options.events.send(Event::RunStarted {
+            run_id: run_id.clone(),
+            models: selected().map(|m| m.name.clone()).collect(),
+        });
         let started = Instant::now();
         let now = options.now.unwrap_or_else(unix_now);
         let ctx = output_context(project, cfg, cfg.memory_limit.as_ref())?;
+        options.events.attach(&ctx);
         // A view that is neither selected nor read by a selected model may not plan
         // without its sources; it is then one of `broken_views`.
-        let selected = dag.models().iter().filter(|m| options.selects(&m.name));
-        sources::open(&ctx, project, cfg, dag, &reads_of(selected)).await?;
+        sources::open(&ctx, project, cfg, dag, &reads_of(selected())).await?;
 
         let root = output_root(project, cfg)?;
         // A reset starts empty, but a remote state's version is still read, so the
@@ -113,7 +116,6 @@ impl<'a> Run<'a> {
         let commits = Commits::new(state_file, state.clone());
         let saved = (!options.reset_state).then(|| state.clone());
         state.retain_models(dag);
-        let selected = dag.models().iter().filter(|m| options.selects(&m.name));
         Ok(Self {
             project,
             cfg,
@@ -125,7 +127,6 @@ impl<'a> Run<'a> {
             run_id,
             started,
             now,
-            name_width: selected.map(|m| m.name.len()).max().unwrap_or(0),
             state,
             saved,
             commits,
@@ -178,18 +179,17 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Print the summary. Fails when a test failed or a model was not published.
+    /// Report the end of the run. Fails when a test failed or a model was not published.
     pub(super) fn finish(mut self) -> Result<Vec<ModelStats>> {
         // Stats in run order, whatever order the models finished in.
         let order = |name: &str| self.dag.models().iter().position(|m| m.name == name);
         self.stats.sort_by_key(|s| order(&s.name));
-        if let Some(gate) = &self.gate {
-            println!("{}", gate.summary());
-        }
-        println!(
-            "{}",
-            summary(&self.stats, self.skipped, self.started.elapsed())
-        );
+        self.options.events.send(Event::RunFinished {
+            built: self.stats.clone(),
+            skipped: self.skipped,
+            elapsed: self.started.elapsed(),
+            tests: self.gate.as_ref().map(Gate::counts),
+        });
         let mut problems: Vec<String> = self.gate.iter().filter_map(Gate::failure).collect();
         if !self.unpublished.is_empty() {
             problems.append(&mut self.unpublished);
@@ -224,7 +224,7 @@ impl<'a> Run<'a> {
         Ok(stage)
     }
 
-    /// Whether a failed test keeps `model` from being built. Says so if it does.
+    /// Whether a failed test keeps `model` from being built. Reports it if it does.
     fn is_held(&mut self, model: &Model) -> bool {
         let Some(gate) = &mut self.gate else {
             return false;
@@ -233,11 +233,10 @@ impl<'a> Run<'a> {
             return false;
         };
         gate.not_built(&model.name);
-        println!(
-            "- {:<width$}  not built: {why}",
-            model.name,
-            width = self.name_width
-        );
+        self.options.events.send(Event::NotBuilt {
+            model: model.name.clone(),
+            why: why.clone(),
+        });
         if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
             r.error = Some(why);
         }
@@ -284,7 +283,7 @@ impl<'a> Run<'a> {
         self.register_read(model).await?;
         self.explain(model).await?;
         let stats = build_view(&self.ctx, &self.root, model).await?;
-        println!("{}", stats.line(self.name_width));
+        self.options.events.send(Event::Built(stats.clone()));
         record_built(self.records, &stats);
         self.stats.push(stats);
         stage.publish.push(ToPublish {
@@ -390,7 +389,9 @@ impl<'a> Run<'a> {
     }
 
     fn skip(&mut self, model: &'a Model) {
-        println!("{}", skipped_line(&model.name, self.name_width));
+        self.options.events.send(Event::UpToDate {
+            model: model.name.clone(),
+        });
         self.unread.insert(&model.name);
         self.skipped += 1;
         if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
@@ -401,7 +402,10 @@ impl<'a> Run<'a> {
     async fn explain(&self, model: &Model) -> Result<()> {
         if self.options.explain {
             let plan = explain_model(&self.ctx, model).await?;
-            println!("── plan: {} ──\n{plan}", model.name);
+            self.options.events.send(Event::Planned {
+                model: model.name.clone(),
+                plan,
+            });
         }
         Ok(())
     }
@@ -413,12 +417,11 @@ impl<'a> Run<'a> {
             return Ok(None);
         };
         if self.options.explain {
-            let side = if place.on_cluster {
-                "on the cluster"
-            } else {
-                "here"
-            };
-            println!("{} runs {side}: {}", model.name, place.why);
+            self.options.events.send(Event::Placed {
+                model: model.name.clone(),
+                on_cluster: place.on_cluster,
+                why: place.why.to_string(),
+            });
         }
         if !place.on_cluster {
             return Ok(None);
@@ -452,7 +455,6 @@ impl<'a> Run<'a> {
             &self.commits,
             std::mem::take(&mut stage.build),
             self.options,
-            self.name_width,
             self.cfg.memory_limit.as_ref(),
             self.records,
         )
@@ -463,7 +465,7 @@ impl<'a> Run<'a> {
             if let (Some(defined), Some(inputs)) = (self.dag.get(name), stage.inputs.remove(name)) {
                 self.state.record(defined, inputs, model.refreshed);
                 if model.keeps_rows && self.state.sql_changed(defined) {
-                    warn_of_old_rows(self.records, defined);
+                    warn_of_old_rows(&self.options.events, self.records, defined);
                 }
                 // Recorded here, so a change is warned about once.
                 self.state.record_sql(defined);
@@ -558,7 +560,7 @@ impl<'a> Run<'a> {
             models,
             &mut self.state,
             self.records,
-            self.name_width,
+            &self.options.events,
         )
         .await;
         self.unpublished.extend(failures);
@@ -581,12 +583,11 @@ impl<'a> Run<'a> {
     }
 
     fn not_published(&mut self, model: &Model, why: &str) {
+        self.options.events.send(Event::NotPublished {
+            model: model.name.clone(),
+            why: why.to_string(),
+        });
         let warning = format!("not published: {why}");
-        println!(
-            "- {:<width$}  {warning}",
-            model.name,
-            width = self.name_width
-        );
         if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
             r.warning = Some(match r.warning.take() {
                 Some(earlier) => format!("{earlier}; {warning}"),
@@ -610,7 +611,7 @@ impl<'a> Run<'a> {
 }
 
 /// Say that `model` still has rows its SQL as it was before wrote.
-fn warn_of_old_rows(records: &mut [ModelResult], model: &Model) {
+fn warn_of_old_rows(events: &Events, records: &mut [ModelResult], model: &Model) {
     // `--full-refresh` leaves the frozen partitions of a `refresh` model alone.
     let (rows, flag) = match model.refresh {
         Some(_) => ("frozen partitions", "--include-frozen"),
@@ -621,7 +622,7 @@ fn warn_of_old_rows(records: &mut [ModelResult], model: &Model) {
         "the SQL of model '{name}' has changed, but its {rows} were written by the old SQL; \
          run `pqflow run --select {name} {flag}` to rebuild them"
     );
-    eprintln!("warning: {warning}");
+    events.warn(&warning);
     if let Some(r) = records.iter_mut().find(|r| r.name == *name) {
         r.warning = Some(warning);
     }

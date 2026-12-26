@@ -9,10 +9,10 @@ use datafusion::prelude::*;
 use futures::TryStreamExt;
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt};
-use pqflow::location::{register_object_stores, use_store, Location, Scheme};
-use pqflow::remote_output::Stop;
-use pqflow::runner::{self, RunOptions};
-use pqflow::{checks, dag::Selector, load_project};
+use pqflow::internals::location::{register_object_stores, use_store, Location, Scheme};
+use pqflow::internals::remote_output::Stop;
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{checks, dag::Selector, load_project};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -156,8 +156,10 @@ async fn requests_for_a_small_model(days: u32) -> [u32; 3] {
     let mut requests = [0; 3];
     for (i, table) in ["tiny", "v"].iter().enumerate() {
         let sql = format!("SELECT * FROM {table}");
-        let done = runner::query(project.path(), &cfg, &dag, &sql).await;
-        done.unwrap();
+        let rows = runner::query(project.path(), &cfg, &dag, &sql)
+            .await
+            .unwrap();
+        rows.collect().await.unwrap();
         requests[i] = remote.store.take_requests();
     }
     let outcomes = checks::run(project.path(), &cfg, &dag).await.unwrap();

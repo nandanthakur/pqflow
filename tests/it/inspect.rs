@@ -4,10 +4,11 @@
 use crate::common::TempProject;
 use object_store::memory::InMemory;
 use object_store::ObjectStore;
-use pqflow::inspect::{self, Report, NO_SUGGESTIONS};
-use pqflow::location::{use_store, Scheme};
-use pqflow::runner;
-use pqflow::{compact, load_project};
+use pqflow::internals::event::Events;
+use pqflow::internals::inspect::{self, Report, NO_SUGGESTIONS};
+use pqflow::internals::location::{use_store, Scheme};
+use pqflow::internals::runner;
+use pqflow::internals::{compact, load_project};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -180,7 +181,7 @@ async fn many_small_files_suggest_compact_which_settles_it() {
     assert_eq!(setting(&r, "many_small_files"), "pqflow compact m");
 
     let (cfg, dag) = load_project(project.path()).unwrap();
-    compact::compact(project.path(), &cfg, &dag, Some("m"))
+    compact::compact(project.path(), &cfg, &dag, Some("m"), &Events::default())
         .await
         .unwrap();
     let after = report(&project, "m").await;

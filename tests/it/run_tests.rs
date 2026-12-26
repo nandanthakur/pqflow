@@ -2,7 +2,8 @@
 //! read it are not built. That a table on a server keeps its rows is in `publish.rs`.
 
 use crate::common::TempProject;
-use pqflow::watch::{step_with, Snapshot};
+use pqflow::internals::event::Events;
+use pqflow::internals::watch::{step_with, Snapshot};
 use serde_json::Value;
 use std::process::Command;
 
@@ -452,13 +453,13 @@ fn a_variable_is_bound_in_a_test_and_not_called_unused() {
 #[tokio::test]
 async fn watch_tests_what_it_builds() {
     let p = project(NOT_NULL, &CHAIN);
-    let (seen, ran) = step_with(p.path(), &Snapshot::new(), 0, true, &[]).await;
+    let (seen, ran) = step_with(p.path(), &Snapshot::new(), 0, true, &[], &Events::default()).await;
     let error = format!("{:#}", ran.unwrap().unwrap_err());
     assert!(error.contains("1 of 1 tests failed"), "{error}");
     assert!(!is_built(&p, "b"));
 
     p.write("models/a.sql", "SELECT * FROM t WHERE id IS NOT NULL");
-    let (_, ran) = step_with(p.path(), &seen, 0, true, &[]).await;
+    let (_, ran) = step_with(p.path(), &seen, 0, true, &[], &Events::default()).await;
     ran.unwrap().unwrap();
     assert!(is_built(&p, "c"));
 }

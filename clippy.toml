@@ -1,0 +1,4 @@
+disallowed-methods = [
+    { path = "datafusion::dataframe::DataFrame::show", reason = "it prints; only the command line does" },
+    { path = "datafusion::dataframe::DataFrame::show_limit", reason = "it prints; only the command line does" },
+]

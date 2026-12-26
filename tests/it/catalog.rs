@@ -1,7 +1,7 @@
 use crate::common::{write_events, Row, TempProject};
-use pqflow::catalog::{catalog, to_json};
-use pqflow::runner::{self, RunOptions};
-use pqflow::{load_project, metrics};
+use pqflow::internals::catalog::{catalog, to_json};
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{load_project, metrics};
 use serde_json::{json, Value};
 use std::path::Path;
 

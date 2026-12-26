@@ -174,12 +174,9 @@ pub(crate) fn tables_of_query(cfg: &Config, dag: &Dag, sql: &str) -> Result<BTre
     Ok(tables)
 }
 
-pub async fn query(project: &Path, cfg: &Config, dag: &Dag, sql: &str) -> Result<()> {
+/// The rows of `sql` over the sources and the built outputs, not computed yet.
+pub async fn query(project: &Path, cfg: &Config, dag: &Dag, sql: &str) -> Result<DataFrame> {
     let tables = tables_of_query(cfg, dag, sql)?;
     let ctx = context_with_models_for(project, cfg, dag, &tables).await?;
-    vars::plan_query(&ctx, sql, &cfg.resolved_vars)
-        .await?
-        .show()
-        .await?;
-    Ok(())
+    vars::plan_query(&ctx, sql, &cfg.resolved_vars).await
 }

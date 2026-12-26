@@ -1,7 +1,7 @@
 use crate::common::{write_events, Row, TempProject};
 use datafusion::prelude::SessionContext;
-use pqflow::runner::{self, RunOptions};
-use pqflow::{load_project, metrics};
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{load_project, metrics};
 use std::path::Path;
 use std::process::{Command, Output};
 

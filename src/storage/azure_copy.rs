@@ -6,6 +6,7 @@
 //! `AzureConnector`, a layer under its Azure client, notes it for `object_copy`. A copy
 //! that is done at once stays one request.
 
+use crate::events::event::{Event, Events};
 use anyhow::{bail, Result};
 use object_store::client::{
     HttpClient, HttpConnector, HttpError, HttpRequest, HttpResponse, HttpService, ReqwestConnector,
@@ -64,11 +65,13 @@ pub(crate) async fn finish(
     from: &ObjectPath,
     to: &ObjectPath,
     mut copy: CopyState,
+    events: &Events,
 ) -> Result<()> {
     let mut polls = 0;
     while copy.status == "pending" {
         if polls == POLLS_BEFORE_NOTICE {
-            eprintln!("waiting for Azure to finish copying {from} to {to}");
+            let what = format!("waiting for Azure to finish copying {from} to {to}");
+            events.send(Event::Waiting(what));
         }
         polls += 1;
         tokio::time::sleep(POLL_INTERVAL).await;

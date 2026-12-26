@@ -3,9 +3,9 @@
 use crate::common::fake_store::FakeStore;
 use crate::common::{write_events, TempProject};
 use object_store::ObjectStoreExt;
-use pqflow::location::{use_store, Scheme};
-use pqflow::query::Reader;
-use pqflow::{checks, data_tests, load_project, test_select, unit_tests};
+use pqflow::internals::location::{use_store, Scheme};
+use pqflow::internals::query::Reader;
+use pqflow::internals::{checks, data_tests, load_project, test_select, unit_tests};
 use serde_json::Value;
 use std::process::Command;
 use std::sync::Arc;

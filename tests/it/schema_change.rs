@@ -1,12 +1,13 @@
 use crate::common::TempProject;
 use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::prelude::*;
-use pqflow::catalog::{catalog, to_json};
-use pqflow::compact::compact;
-use pqflow::config::Config;
-use pqflow::dag::Dag;
-use pqflow::load_project;
-use pqflow::runner::{self, RunOptions};
+use pqflow::internals::catalog::{catalog, to_json};
+use pqflow::internals::compact::compact;
+use pqflow::internals::config::Config;
+use pqflow::internals::dag::Dag;
+use pqflow::internals::event::Events;
+use pqflow::internals::load_project;
+use pqflow::internals::runner::{self, RunOptions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -151,7 +152,7 @@ fn header_and_config_both_set_the_policy() {
     let dag = Dag::from_sql(models, &BTreeSet::new()).unwrap();
     assert_eq!(
         dag.get("m").unwrap().on_schema_change,
-        pqflow::config::OnSchemaChange::AppendNewColumns
+        pqflow::internals::config::OnSchemaChange::AppendNewColumns
     );
 
     let cfg: Config =
@@ -164,14 +165,14 @@ fn header_and_config_both_set_the_policy() {
         .unwrap();
     assert_eq!(
         dag.get("m").unwrap().on_schema_change,
-        pqflow::config::OnSchemaChange::AppendNewColumns
+        pqflow::internals::config::OnSchemaChange::AppendNewColumns
     );
 
     let models = BTreeMap::from([("m".to_string(), "SELECT 1 AS c".to_string())]);
     let dag = Dag::from_sql(models, &BTreeSet::new()).unwrap();
     assert_eq!(
         dag.get("m").unwrap().on_schema_change,
-        pqflow::config::OnSchemaChange::Fail
+        pqflow::internals::config::OnSchemaChange::Fail
     );
 }
 
@@ -476,7 +477,7 @@ async fn compact_keeps_every_row_and_column() {
         assert_eq!(before, ["1,NULL", "2,NULL", "3,30", "4,40"]);
 
         let (cfg, dag) = load_project(project.path()).unwrap();
-        compact(project.path(), &cfg, &dag, Some("m"))
+        compact(project.path(), &cfg, &dag, Some("m"), &Events::default())
             .await
             .unwrap();
         assert_eq!(

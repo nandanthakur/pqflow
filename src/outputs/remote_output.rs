@@ -7,6 +7,7 @@
 //! leaves the old rows or the new rows, never a mix. The uploads overlap, and so
 //! do the deletes, but each of the three steps ends before the next begins.
 
+use crate::events::event::Events;
 use crate::outputs::output_types::mixed_text_schema;
 use crate::outputs::partition_types::{self, OutputFile};
 use crate::outputs::state::{State, StateFile};
@@ -257,7 +258,7 @@ impl<'a> Write<'a> {
             kept.push(target);
         }
         let (store, _) = self.out.store(self.ctx)?;
-        object_copy::copy_all(&store, &copies)
+        object_copy::copy_all(&store, &copies, &Events::of(self.ctx))
             .await
             .with_context(|| format!("uploading the output of model '{}'", self.model.name))?;
         stop_at(self.stop, Stop::AfterUpload)?;

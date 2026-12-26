@@ -4,8 +4,9 @@
 //! `step` is one look at the files, so tests need no timing.
 
 use crate::engine::load::load_project_with;
-use crate::engine::report::ModelStats;
 use crate::engine::runner::{self, RunOptions};
+use crate::events::event::{Event, Events};
+use crate::events::outcomes::ModelStats;
 use crate::project::config::Config;
 use crate::project::dag::{Dag, Selector};
 use crate::storage::location::Location;
@@ -14,6 +15,7 @@ pub use crate::util::files::Snapshot;
 use crate::util::files::{record, sql_files_below};
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -143,7 +145,7 @@ pub async fn step(
     before: &Snapshot,
     jobs: usize,
 ) -> (Snapshot, Option<Result<Vec<ModelStats>>>) {
-    step_with(project, before, jobs, false, &[]).await
+    step_with(project, before, jobs, false, &[], &Events::default()).await
 }
 
 /// `step` with `--test`, and with `--vars` values, applied over the `[vars]` defaults on
@@ -154,8 +156,9 @@ pub async fn step_with(
     jobs: usize,
     test: bool,
     cli_vars: &[String],
+    events: &Events,
 ) -> (Snapshot, Option<Result<Vec<ModelStats>>>) {
-    let loaded = load_project_with(project, cli_vars);
+    let loaded = load_project_with(project, cli_vars, events);
     let after = snapshot(project, loaded.as_ref().ok().map(|(cfg, _)| cfg));
     if changed_paths(before, &after).is_empty() {
         return (after, None);
@@ -176,6 +179,7 @@ pub async fn step_with(
         selected: selected.as_ref(),
         jobs,
         test,
+        events: events.clone(),
         ..RunOptions::default()
     };
     let result = runner::run_with(project, &cfg, &dag, &options).await;
@@ -186,28 +190,26 @@ pub async fn step_with(
     (after, Some(result))
 }
 
-/// Run every model, then rerun what changes, until the process is stopped
-/// (Ctrl-C). A failed run prints its error and keeps watching.
-pub async fn watch(project: &Path, jobs: usize) -> Result<()> {
-    watch_with(project, jobs, false, &[]).await
-}
-
-/// `watch` with `--test` and `--vars` values.
-pub async fn watch_with(
+/// Run every model, then rerun what changes, until the caller stops waiting for it. A
+/// failed run reports its error and keeps watching.
+pub async fn watch(
     project: &Path,
     jobs: usize,
     test: bool,
     cli_vars: &[String],
-) -> Result<()> {
+    events: &Events,
+) -> Result<Infallible> {
     // An empty snapshot makes the first step see every file as new.
     let mut last = Snapshot::new();
     loop {
-        let (now, ran) = step_with(project, &last, jobs, test, cli_vars).await;
+        let (now, ran) = step_with(project, &last, jobs, test, cli_vars, events).await;
         if let Some(result) = ran {
             if let Err(e) = result {
-                eprintln!("error: {e:#}");
+                events.send(Event::RunFailed {
+                    error: format!("{e:#}"),
+                });
             }
-            println!("watching for changes (Ctrl-C to stop)");
+            events.send(Event::Watching);
         }
         last = now;
         tokio::time::sleep(POLL_INTERVAL).await;

@@ -1,0 +1,128 @@
+//! What became of each model, test and compacted output: the entries of a results file
+//! and of the reports that commands return.
+
+use serde::Serialize;
+use std::time::Duration;
+
+/// What a run did with one model it built.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelStats {
+    pub name: String,
+    /// The path or URL of the output.
+    pub location: String,
+    /// Rows this run wrote.
+    pub rows_written: u64,
+    /// Rows in the output after an incremental append; `None` for a full build,
+    /// where it equals `rows_written`.
+    pub total_rows: Option<u64>,
+    /// Bytes on disk, summed over every file for directory outputs.
+    pub bytes: u64,
+    pub elapsed: Duration,
+    /// A view writes nothing; `location` is where a table would be written.
+    pub view: bool,
+    /// `(rewritten, total)` partitions of a lookback model's incremental run;
+    /// `None` for every other run.
+    pub partitions: Option<(u64, u64)>,
+    /// `(checked, rewritten)` partitions of a `refresh` model's run; `None`
+    /// for every other run.
+    pub refresh: Option<(u64, u64)>,
+    /// The SELECT ran on the cluster.
+    pub cluster: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelStatus {
+    Built,
+    Skipped,
+    Failed,
+    /// Built or skipped, and then one of its tests failed (`run --test`).
+    TestsFailed,
+    NotRun,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelResult {
+    pub name: String,
+    pub status: ModelStatus,
+    pub rows: Option<u64>,
+    pub bytes: Option<u64>,
+    pub elapsed_ms: Option<u64>,
+    pub error: Option<String>,
+    /// What the run printed about a model it built, such as rows its old SQL wrote or
+    /// why it was not published.
+    pub warning: Option<String>,
+}
+
+impl ModelResult {
+    pub fn not_run(name: &str) -> Self {
+        ModelResult {
+            name: name.to_string(),
+            status: ModelStatus::NotRun,
+            rows: None,
+            bytes: None,
+            elapsed_ms: None,
+            error: None,
+            warning: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestStatus {
+    Passed,
+    Failed,
+    /// Only in `run --test`: a model it reads has not been built.
+    NotRun,
+}
+
+impl TestStatus {
+    pub fn from_passed(passed: bool) -> Self {
+        if passed {
+            TestStatus::Passed
+        } else {
+            TestStatus::Failed
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TestResult {
+    pub kind: String,
+    pub name: String,
+    pub status: TestStatus,
+    pub failing_rows: Option<u64>,
+    pub error: Option<String>,
+}
+
+/// How many tests ended which way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TestCounts {
+    pub passed: usize,
+    /// Found rows, with the severity `warn`.
+    pub warned: usize,
+    pub failed: usize,
+    /// Only in `run --test`: a model they read has not been built.
+    pub not_run: usize,
+}
+
+impl TestCounts {
+    /// Those that ran.
+    pub fn ran(&self) -> usize {
+        self.passed + self.warned + self.failed
+    }
+}
+
+/// What `compact` did with one model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Compaction {
+    Compacted {
+        name: String,
+        files_before: usize,
+        files_after: usize,
+        rows: u64,
+    },
+    /// Nothing was changed, and why.
+    Skipped { name: String, reason: String },
+}

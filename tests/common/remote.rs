@@ -6,13 +6,13 @@
 use crate::common::{arrow_file, ids, TempProject};
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, UpdateVersion};
-use pqflow::checks::FreshnessStatus;
-use pqflow::location::{register_object_stores, Location, Scheme};
-use pqflow::remote_output::Stop;
-use pqflow::report::ModelStats;
-use pqflow::runner::{self, RunOptions};
-use pqflow::state::{StateFile, STATE_FILE};
-use pqflow::{checks, dag::Selector, gen, inspect, load_project};
+use pqflow::internals::checks::FreshnessStatus;
+use pqflow::internals::location::{register_object_stores, Location, Scheme};
+use pqflow::internals::remote_output::Stop;
+use pqflow::internals::report::ModelStats;
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::state::{StateFile, STATE_FILE};
+use pqflow::internals::{checks, dag::Selector, gen, inspect, load_project};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -181,11 +181,8 @@ pub async fn runs_a_pipeline(remote: &Remote) {
     assert_eq!(names, ["all_customers", "by_country", "inc"]);
     for s in &stats {
         assert_eq!(s.rows_written, 8, "{}", s.name);
-        assert!(
-            matches!(&s.location, Location::Remote { scheme, .. } if *scheme == remote.scheme),
-            "{}",
-            s.location
-        );
+        let scheme = format!("{}://", remote.scheme.as_str());
+        assert!(s.location.starts_with(&scheme), "{}", s.location);
     }
 
     assert!(remote.exists("out/all_customers.parquet").await);
@@ -270,8 +267,8 @@ pub async fn checks_freshness(remote: &Remote) {
         .unwrap();
     assert!(matches!(outcomes[0].status, FreshnessStatus::Fresh(_)));
     assert_eq!(
-        checks::full_report(&outcomes, &[]),
-        "✓ freshness  customers  age 0h, limit 24h\n"
+        checks::freshness_lines(&outcomes).join("\n"),
+        "✓ freshness  customers  age 0h, limit 24h"
     );
 
     config("raw/customers");
@@ -280,7 +277,9 @@ pub async fn checks_freshness(remote: &Remote) {
         .await
         .unwrap();
     assert!(matches!(outcomes[0].status, FreshnessStatus::Missing(_)));
-    assert!(checks::full_report(&outcomes, &[]).contains("missing at"));
+    assert!(checks::freshness_lines(&outcomes)
+        .join("\n")
+        .contains("missing at"));
 }
 
 /// A CSV folder whose files order their columns differently is read by

@@ -1,9 +1,9 @@
 use crate::common::{ids, write_events, Row, TempProject};
 use datafusion::prelude::*;
-use pqflow::config::{Config, Materialized};
-use pqflow::runner::{self, RunOptions};
-use pqflow::settings::{materialization, parse_header, Materialization};
-use pqflow::{dag::Dag, load_project};
+use pqflow::internals::config::{Config, Materialized};
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::settings::{materialization, parse_header, Materialization};
+use pqflow::internals::{dag::Dag, load_project};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 

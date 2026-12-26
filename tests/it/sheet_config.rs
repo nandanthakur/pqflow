@@ -2,8 +2,9 @@
 //! fetch. These run in the default build; the reader's tests are in `tests/google_sheets.rs`.
 
 use crate::common::{self, TempProject};
-use pqflow::config::Config;
-use pqflow::{load_project, unit_tests, watch};
+use pqflow::internals::config::Config;
+use pqflow::internals::event::Events;
+use pqflow::internals::{load_project, unit_tests, watch};
 
 const URL: &str = "https://docs.google.com/spreadsheets/d/ID123/edit#gid=0";
 
@@ -17,12 +18,16 @@ fn project(sources: &str) -> TempProject {
 }
 
 fn load(project: &TempProject, vars: &[(&str, &str)]) -> anyhow::Result<Config> {
-    Config::load_with(project.path(), |name| {
-        Ok(vars
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, v)| v.to_string()))
-    })
+    Config::load_with(
+        project.path(),
+        |name| {
+            Ok(vars
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.to_string()))
+        },
+        &Events::default(),
+    )
 }
 
 fn error(sources: &str) -> String {
@@ -245,8 +250,8 @@ async fn watching_ignores_sheets() {
 #[cfg(not(feature = "google-sheets"))]
 mod without_the_feature {
     use super::*;
-    use pqflow::runner::{self, RunOptions};
-    use pqflow::{catalog, compile};
+    use pqflow::internals::runner::{self, RunOptions};
+    use pqflow::internals::{catalog, compile};
 
     fn reading_project() -> TempProject {
         let p = project(&format!(
@@ -284,7 +289,8 @@ mod without_the_feature {
     #[tokio::test]
     async fn compile_names_the_source_and_the_feature() {
         let p = reading_project();
-        let err = compile::compile_with(p.path(), false, &[])
+        let (cfg, dag) = load_project(p.path()).unwrap();
+        let err = compile::compile(p.path(), &cfg, &dag, false)
             .await
             .err()
             .expect("compile fails");
@@ -314,8 +320,8 @@ mod without_the_feature {
 #[tokio::test]
 async fn an_unread_sheet_is_not_fetched_by_any_command() {
     use common::write_events;
-    use pqflow::runner::{self, RunOptions};
-    use pqflow::{checks, compile, metrics};
+    use pqflow::internals::runner::{self, RunOptions};
+    use pqflow::internals::{checks, compile, metrics};
 
     let p = TempProject::new();
     p.write(
@@ -335,12 +341,23 @@ async fn an_unread_sheet_is_not_fetched_by_any_command() {
         .unwrap();
     runner::query(p.path(), &cfg, &dag, "SELECT * FROM events")
         .await
+        .unwrap()
+        .collect()
+        .await
         .unwrap();
     runner::query(p.path(), &cfg, &dag, "SELECT * FROM m")
         .await
+        .unwrap()
+        .collect()
+        .await
         .unwrap();
-    metrics::run(p.path(), &cfg, &dag, "n", &[]).await.unwrap();
+    metrics::run(p.path(), &cfg, &dag, "n", &[])
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
     let outcomes = checks::run(p.path(), &cfg, &dag).await.unwrap();
     assert!(outcomes.iter().all(|o| o.passed()));
-    compile::compile_with(p.path(), false, &[]).await.unwrap();
+    compile::compile(p.path(), &cfg, &dag, false).await.unwrap();
 }

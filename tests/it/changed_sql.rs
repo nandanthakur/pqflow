@@ -1,7 +1,7 @@
 //! The warning about an incremental model whose SQL changed while its old rows stay.
 
 use crate::common::{write_events, Row, TempProject};
-use pqflow::state::STATE_FILE;
+use pqflow::internals::state::STATE_FILE;
 use serde_json::Value;
 use std::process::Command;
 

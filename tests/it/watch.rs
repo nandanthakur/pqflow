@@ -1,6 +1,6 @@
 use crate::common::TempProject;
-use pqflow::watch::{changes, snapshot, step, Changes, Snapshot};
-use pqflow::{gen, load_project};
+use pqflow::internals::watch::{changes, snapshot, step, Changes, Snapshot};
+use pqflow::internals::{gen, load_project};
 use std::collections::BTreeSet;
 
 const TOML: &str = r#"
@@ -142,7 +142,9 @@ async fn deleted_model_reruns_everything() {
     assert_eq!(changes_since(&project, &before), Changes::Everything);
 }
 
-fn ran(result: Option<anyhow::Result<Vec<pqflow::report::ModelStats>>>) -> BTreeSet<String> {
+fn ran(
+    result: Option<anyhow::Result<Vec<pqflow::internals::report::ModelStats>>>,
+) -> BTreeSet<String> {
     let stats = result.expect("a run").expect("a successful run");
     stats.into_iter().map(|s| s.name).collect()
 }

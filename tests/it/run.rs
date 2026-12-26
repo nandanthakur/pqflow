@@ -1,6 +1,7 @@
 use crate::common::TempProject;
 use datafusion::prelude::*;
-use pqflow::{
+use pqflow::internals::event::Events;
+use pqflow::internals::{
     config::Config,
     dag::{Dag, Selector},
     gen, runner,
@@ -46,7 +47,7 @@ async fn row_count(path: &std::path::Path) -> usize {
 async fn build(project: &TempProject) -> (Config, Dag) {
     gen::generate(project.path(), 200, 8).await.unwrap();
     write_models(project);
-    let cfg = Config::load(project.path()).unwrap();
+    let cfg = Config::load(project.path(), &Events::default()).unwrap();
     let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
     (cfg, dag)
 }
@@ -89,7 +90,7 @@ fn renders_dag_in_run_order() {
     let project = TempProject::new();
     project.write("pqflow.toml", SOURCES);
     write_models(&project);
-    let cfg = Config::load(project.path()).unwrap();
+    let cfg = Config::load(project.path(), &Events::default()).unwrap();
     let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
 
     assert_eq!(

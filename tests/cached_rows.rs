@@ -5,8 +5,8 @@ mod common;
 
 use common::TempProject;
 use datafusion::prelude::*;
-use pqflow::load_project;
-use pqflow::runner::{self, RunOptions};
+use pqflow::internals::load_project;
+use pqflow::internals::runner::{self, RunOptions};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 

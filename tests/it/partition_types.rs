@@ -6,9 +6,10 @@ use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::parquet::file::reader::{FileReader, SerializedFileReader};
 use datafusion::prelude::*;
 use object_store::memory::InMemory;
-use pqflow::location::{use_store, Scheme};
-use pqflow::runner::{self, RunOptions};
-use pqflow::{as_of, catalog, compact, load_project, snapshot};
+use pqflow::internals::event::Events;
+use pqflow::internals::location::{use_store, Scheme};
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{as_of, catalog, compact, load_project, snapshot};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -218,7 +219,9 @@ async fn every_way_of_writing_keeps_the_type() {
         assert_eq!(rows(&p, sql).await, expected, "{header}");
 
         let (cfg, dag) = load_project(p.path()).unwrap();
-        compact::compact(p.path(), &cfg, &dag, None).await.unwrap();
+        compact::compact(p.path(), &cfg, &dag, None, &Events::default())
+            .await
+            .unwrap();
         assert_eq!(type_of(&p, "day").await, "Date32", "{header}");
         assert_eq!(rows(&p, sql).await, expected, "{header}");
     }
@@ -258,7 +261,9 @@ async fn snapshots_keep_the_type_they_were_written_with() {
     let sql = "SELECT DISTINCT arrow_typeof(day) FROM m";
     assert_eq!(rows_in(&old, sql).await, ["Date32"]);
 
-    snapshot::rollback(p.path(), &cfg, &dag, "m").await.unwrap();
+    snapshot::rollback(p.path(), &cfg, &dag, "m", &Events::default())
+        .await
+        .unwrap();
     assert_eq!(type_of(&p, "day").await, "Date32");
 }
 

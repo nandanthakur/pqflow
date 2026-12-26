@@ -1,17 +1,16 @@
 //! `pqflow compile`: plan every model in run order without reading built
-//! outputs, and print its reads and optimised plan. With `--substrait` (needs
+//! outputs, and describe its reads and optimised plan. With `--substrait` (needs
 //! the `substrait` feature) each plan is also written to
 //! `<output_dir>/substrait/<model>.substrait`. Writes nothing otherwise.
 //!
-//! All models share one context: each is planned, printed and registered as a view
-//! for the ones after it, and one that doesn't plan prints its error in its place. A
+//! All models share one context: each is planned, described and registered as a view
+//! for the ones after it, and one that doesn't plan has its error in its place. A
 //! model whose Substrait plan can't be written keeps the file it had.
 
 use crate::connectors::sources::{self, output_context, reads_of};
-use crate::engine::load::load_project_with;
 use crate::engine::query::plan_as_view;
-use crate::project::dag::Model;
-use crate::project::dag::{name_width, reads_line};
+use crate::project::config::Config;
+use crate::project::dag::{name_width, reads_line, Dag, Model};
 use crate::project::output_paths::output_root;
 #[cfg(feature = "substrait")]
 use anyhow::Context;
@@ -26,18 +25,12 @@ pub struct Report {
     pub total: usize,
 }
 
-pub async fn compile(project: &Path, substrait: bool) -> Result<Report> {
-    compile_with(project, substrait, &[]).await
-}
-
-/// `compile` with `--vars key=value` arguments bound in every plan.
-pub async fn compile_with(project: &Path, substrait: bool, cli_vars: &[String]) -> Result<Report> {
+pub async fn compile(project: &Path, cfg: &Config, dag: &Dag, substrait: bool) -> Result<Report> {
     if substrait && !cfg!(feature = "substrait") {
         bail!("Substrait plans need a build with --features substrait");
     }
-    let (cfg, dag) = load_project_with(project, cli_vars)?;
     let out_dir = if substrait {
-        let root = output_root(project, &cfg)?;
+        let root = output_root(project, cfg)?;
         let Some(local) = root.local_path() else {
             bail!("Substrait output is local only for now; output_dir {root} is not a local path");
         };
@@ -45,9 +38,9 @@ pub async fn compile_with(project: &Path, substrait: bool, cli_vars: &[String]) 
     } else {
         None
     };
-    let ctx = output_context(project, &cfg, None)?;
-    sources::open(&ctx, project, &cfg, &dag, &reads_of(dag.models())).await?;
-    let width = name_width(&dag);
+    let ctx = output_context(project, cfg, None)?;
+    sources::open(&ctx, project, cfg, dag, &reads_of(dag.models())).await?;
+    let width = name_width(dag);
     let mut text = String::new();
     let mut failed = 0;
     for model in dag.models() {

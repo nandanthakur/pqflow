@@ -5,10 +5,11 @@ use datafusion::parquet::file::metadata::{
 };
 use datafusion::parquet::file::reader::{FileReader, SerializedFileReader};
 use datafusion::prelude::*;
-use pqflow::catalog::{catalog, to_json};
-use pqflow::compact::compact;
-use pqflow::load_project;
-use pqflow::runner::{self, RunOptions};
+use pqflow::internals::catalog::{catalog, to_json};
+use pqflow::internals::compact::compact;
+use pqflow::internals::event::Events;
+use pqflow::internals::load_project;
+use pqflow::internals::runner::{self, RunOptions};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -65,7 +66,7 @@ async fn project(top: &str, models: &[(&str, &str)], data: &[Row]) -> TempProjec
     project
 }
 
-async fn run(project: &TempProject) -> anyhow::Result<Vec<pqflow::report::ModelStats>> {
+async fn run(project: &TempProject) -> anyhow::Result<Vec<pqflow::internals::report::ModelStats>> {
     let (cfg, dag) = load_project(project.path())?;
     runner::run_with(project.path(), &cfg, &dag, &RunOptions::default()).await
 }
@@ -328,7 +329,9 @@ async fn compact_writes_with_the_current_settings() {
         ),
     );
     let (cfg, dag) = load_project(project.path()).unwrap();
-    compact(project.path(), &cfg, &dag, None).await.unwrap();
+    compact(project.path(), &cfg, &dag, None, &Events::default())
+        .await
+        .unwrap();
 
     let dir = out(&project, "m");
     all_codecs(&dir, "gzip(3)");
@@ -482,7 +485,9 @@ async fn compact_checks_bloom_columns_before_writing() {
     let (cfg, dag) = load_project(project.path()).unwrap();
     let error = format!(
         "{:#}",
-        compact(project.path(), &cfg, &dag, None).await.unwrap_err()
+        compact(project.path(), &cfg, &dag, None, &Events::default())
+            .await
+            .unwrap_err()
     );
     assert!(error.contains("nope"), "{error}");
     assert_eq!(files(&out(&project, "m")), before);
@@ -535,8 +540,8 @@ async fn the_catalog_shows_effective_values() {
     )
     .await;
     let (cfg, dag) = load_project(project.path()).unwrap();
-    let json = pqflow::catalog::to_json(
-        &pqflow::catalog::catalog(project.path(), &cfg, &dag)
+    let json = pqflow::internals::catalog::to_json(
+        &pqflow::internals::catalog::catalog(project.path(), &cfg, &dag)
             .await
             .unwrap(),
     )
@@ -636,7 +641,9 @@ async fn page_rows_encodings_and_version_apply_to_partitioned_and_compacted_file
     found.iter().for_each(|f| assert_layout(f));
 
     let (cfg, dag) = load_project(project.path()).unwrap();
-    compact(project.path(), &cfg, &dag, None).await.unwrap();
+    compact(project.path(), &cfg, &dag, None, &Events::default())
+        .await
+        .unwrap();
     let found = files(&dir);
     assert_eq!(found.len(), 2);
     found.iter().for_each(|f| assert_layout(f));

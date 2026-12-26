@@ -1,9 +1,10 @@
 use crate::common::{write_events, Row, TempProject};
-use pqflow::location::Location;
-use pqflow::lock::{self, LockHeld, LOCK_FILE};
-use pqflow::runner::{self, RunOptions};
-use pqflow::watch::{self, Snapshot};
-use pqflow::{compact, load_project, snapshot};
+use pqflow::internals::event::Events;
+use pqflow::internals::location::Location;
+use pqflow::internals::lock::{self, LockHeld, LOCK_FILE};
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::watch::{self, Snapshot};
+use pqflow::internals::{compact, load_project, snapshot};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
@@ -177,7 +178,7 @@ async fn compact_fails_and_changes_nothing() {
     let before = tree(&out(&project));
     let _held = hold(&project);
     let (cfg, dag) = load_project(project.path()).unwrap();
-    let err = compact::compact(project.path(), &cfg, &dag, None)
+    let err = compact::compact(project.path(), &cfg, &dag, None, &Events::default())
         .await
         .unwrap_err();
     assert_locked(&err, &project);
@@ -191,7 +192,7 @@ async fn rollback_fails_and_changes_nothing() {
     let before = tree(&out(&project));
     let _held = hold(&project);
     let (cfg, dag) = load_project(project.path()).unwrap();
-    let err = snapshot::rollback(project.path(), &cfg, &dag, "m")
+    let err = snapshot::rollback(project.path(), &cfg, &dag, "m", &Events::default())
         .await
         .unwrap_err();
     assert_locked(&err, &project);
@@ -204,6 +205,9 @@ async fn query_ignores_the_lock() {
     let _held = hold(&project);
     let (cfg, dag) = load_project(project.path()).unwrap();
     runner::query(project.path(), &cfg, &dag, "SELECT * FROM m")
+        .await
+        .unwrap()
+        .collect()
         .await
         .unwrap();
 }
@@ -223,10 +227,10 @@ async fn leftover_lock_file_does_not_block() {
     assert!(out(&project).join(LOCK_FILE).exists());
     run(&project).await.unwrap();
     let (cfg, dag) = load_project(project.path()).unwrap();
-    compact::compact(project.path(), &cfg, &dag, None)
+    compact::compact(project.path(), &cfg, &dag, None, &Events::default())
         .await
         .unwrap();
-    snapshot::rollback(project.path(), &cfg, &dag, "m")
+    snapshot::rollback(project.path(), &cfg, &dag, "m", &Events::default())
         .await
         .unwrap();
 }
@@ -236,11 +240,13 @@ async fn watch_step_keeps_its_snapshot_while_locked() {
     let project = project().await;
     let before = Snapshot::new();
     let held = hold(&project);
-    let (after, ran) = watch::step_with(project.path(), &before, 1, false, &[]).await;
+    let (after, ran) =
+        watch::step_with(project.path(), &before, 1, false, &[], &Events::default()).await;
     assert_eq!(after, before);
     assert_locked(&ran.unwrap().unwrap_err(), &project);
     drop(held);
-    let (after, ran) = watch::step_with(project.path(), &before, 1, false, &[]).await;
+    let (after, ran) =
+        watch::step_with(project.path(), &before, 1, false, &[], &Events::default()).await;
     assert_ne!(after, before);
     ran.unwrap().unwrap();
 }
@@ -248,9 +254,17 @@ async fn watch_step_keeps_its_snapshot_while_locked() {
 #[tokio::test]
 async fn idle_watch_step_takes_no_lock() {
     let project = project().await;
-    let (now, ran) = watch::step_with(project.path(), &Snapshot::new(), 1, false, &[]).await;
+    let (now, ran) = watch::step_with(
+        project.path(),
+        &Snapshot::new(),
+        1,
+        false,
+        &[],
+        &Events::default(),
+    )
+    .await;
     ran.unwrap().unwrap();
-    let (_, ran) = watch::step_with(project.path(), &now, 1, false, &[]).await;
+    let (_, ran) = watch::step_with(project.path(), &now, 1, false, &[], &Events::default()).await;
     assert!(ran.is_none());
     assert!(is_free(&project));
 }
@@ -259,7 +273,10 @@ async fn idle_watch_step_takes_no_lock() {
 async fn remote_root_is_not_locked() {
     let project = TempProject::new();
     let root = Location::parse(project.path(), "s3://bucket/out").unwrap();
-    assert!(lock::acquire(&root).await.unwrap().is_none());
+    assert!(lock::acquire(&root, &Events::default())
+        .await
+        .unwrap()
+        .is_none());
     assert!(!project.path().join(LOCK_FILE).exists());
     assert!(!project.path().join("s3:").exists());
 }

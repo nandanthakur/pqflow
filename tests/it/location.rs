@@ -1,7 +1,7 @@
 use crate::common::TempProject;
 use datafusion::prelude::SessionContext;
-use pqflow::config::Config;
-use pqflow::location::{Location, Scheme};
+use pqflow::internals::config::Config;
+use pqflow::internals::location::{Location, Scheme};
 use std::path::{Path, PathBuf};
 
 fn remote(scheme: Scheme, bucket: &str, key: &str) -> Location {

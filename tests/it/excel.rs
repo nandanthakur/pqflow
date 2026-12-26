@@ -6,7 +6,7 @@ use crate::common::{
 };
 use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::prelude::*;
-use pqflow::load_project;
+use pqflow::internals::load_project;
 use std::process::{Command, Output};
 
 fn project(sources: &str) -> TempProject {

@@ -1,0 +1,107 @@
+# Using pqflow as a library
+
+A Rust program can load a project and run it without starting the `pqflow` program. It gets the
+results as values and the progress as events, and the library prints nothing.
+
+- [Add it](#add-it)
+- [Run a project](#run-a-project)
+- [Errors](#errors)
+- [Events](#events)
+- [Other commands](#other-commands)
+- [What to expect](#what-to-expect)
+
+## Add it
+pqflow isn't on crates.io yet, so depend on the repository, at a commit you have tried:
+
+```toml
+[dependencies]
+anyhow = "1"
+pqflow = { git = "https://github.com/nandanthakur/pqflow", rev = "<commit>" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+The [optional sources](sources.md) are Cargo features here too, such as `features = ["postgres"]`.
+Take DataFusion from `pqflow::datafusion`, so that both use the same version.
+
+## Run a project
+```rust
+use pqflow::{Project, RunOptions};
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let project = Project::load("path/to/project")?;
+    let mut options = RunOptions::default();
+    options.select = Some("top_customers+".parse()?);
+    options.test = true;
+    let report = project.run(&options).await?;
+    for model in &report.models {
+        println!("{}: {:?}, {:?} rows", model.name, model.status, model.rows);
+    }
+    Ok(())
+}
+```
+
+The default options do what a plain `pqflow run` does, and each field is a
+[flag of `run`](commands.md). To set [variables](models.md#variables), load the project with
+`Project::loader("path/to/project").vars(["country=DE"]).load()?`.
+
+## Errors
+`run` and `test` can fail halfway, so their error, `Failed`, has two fields: `error`, and the
+`report` of what was done until then. `?` turns it into an ordinary error.
+
+```rust
+if let Err(failed) = project.run(&options).await {
+    if failed.error.downcast_ref::<pqflow::LockHeld>().is_some() {
+        // Another run is writing to this output directory: try again later.
+    }
+    for model in &failed.report.models {
+        // `status` says which models were built, which failed and which were not reached.
+    }
+}
+```
+
+The other methods return an `anyhow::Error`, whose text names the model or the source.
+
+## Events
+Give the loader a handler to follow a command while it works. It gets warnings too, which are
+dropped without one.
+
+```rust
+use pqflow::event::Event;
+
+let project = Project::loader("path/to/project")
+    .on_event(move |event| match event {
+        Event::Built(stats) => metrics.record(&stats.name, stats.elapsed),
+        Event::Warning(text) => log::warn!("{text}"),
+        _ => {}
+    })
+    .load()?;
+```
+
+A command waits for the handler, so a slow one should pass the event on, for example to a channel.
+To print what `pqflow` prints, give each event to a `pqflow::event::Lines`.
+
+## Other commands
+| Method of `Project` | Command |
+|---|---|
+| `run(&RunOptions)` | `run` |
+| `test(&TestOptions)` | `test` |
+| `query(sql)`, `query_as_of(run_id, sql)`, `metric(name, by)` | `query`, `metric`; they return a DataFusion `DataFrame` |
+| `compact(model)`, `rollback(model)` | `compact`, `rollback` |
+| `compile(substrait)` | `compile` |
+| `catalog()`, `inspect(model)` | `catalog`, `inspect` |
+| `models()`, `render_dag()` | `dag` |
+
+`Loader::watch(&WatchOptions)` is `run --watch`; drop its future to stop it. `pqflow::results` writes the
+[results file](running.md#results-file), and `pqflow::sample` the sample data.
+
+## What to expect
+- **A `Project` is its files as they were when it was loaded.** Load it again to see a change in
+  `pqflow.toml` or `models/`. Data is read by each command.
+- **One command writes at a time.** Commands that write take the
+  [lock](outputs.md#output-safety) of a local output directory, and a second one fails with `LockHeld`. Projects with
+  different output directories can run at the same time.
+- **Structs and enums grow.** Options, reports and events get new fields and variants without
+  notice, so start from `default()` and end a `match` with `_`.
+- **`pqflow::internals` is not for you.** pqflow's own tests use it, and it can change in any version.
+- **Before 1.0 the names here can still change** between versions.

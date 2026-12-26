@@ -1,9 +1,10 @@
 use crate::common::{ids, write_events, TempProject};
-use pqflow::runner::{self, RunOptions};
-use pqflow::state::STATE_FILE;
-use pqflow::vars;
-use pqflow::watch::{step_with, Snapshot};
-use pqflow::{catalog, compile, load_project, load_project_with};
+use pqflow::internals::event::Events;
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::state::STATE_FILE;
+use pqflow::internals::vars;
+use pqflow::internals::watch::{step_with, Snapshot};
+use pqflow::internals::{catalog, compile, load_project, load_project_with};
 use std::collections::BTreeSet;
 
 fn args(items: &[&str]) -> Vec<String> {
@@ -28,7 +29,7 @@ async fn project(vars: &str) -> TempProject {
 
 /// The tables built by a run with `--vars`, not counting views.
 async fn built(project: &TempProject, cli: &[&str]) -> anyhow::Result<BTreeSet<String>> {
-    let (cfg, dag) = load_project_with(project.path(), &args(cli))?;
+    let (cfg, dag) = load_project_with(project.path(), &args(cli), &Events::default())?;
     let options = RunOptions {
         skip_up_to_date: true,
         ..RunOptions::default()
@@ -58,7 +59,7 @@ async fn output_ids(project: &TempProject, model: &str) -> Vec<i64> {
 
 /// The first column of an ad-hoc query, as text.
 async fn query(project: &TempProject, cli: &[&str], sql: &str) -> anyhow::Result<Vec<String>> {
-    let (cfg, dag) = load_project_with(project.path(), &args(cli))?;
+    let (cfg, dag) = load_project_with(project.path(), &args(cli), &Events::default())?;
     let ctx = runner::context_with_models(project.path(), &cfg, &dag).await?;
     let batches = vars::plan_query(&ctx, sql, &cfg.resolved_vars)
         .await?
@@ -115,7 +116,7 @@ async fn an_unrelated_variable_leaves_models_skipped() {
 async fn a_cli_value_is_typed_by_its_default() {
     let p = project("n = 2").await;
     p.write("models/m.sql", "SELECT id FROM events LIMIT $n");
-    let e = load_project_with(p.path(), &args(&["n=abc"])).unwrap_err();
+    let e = load_project_with(p.path(), &args(&["n=abc"]), &Events::default()).unwrap_err();
     assert!(format!("{e:#}").contains("n"), "{e:#}");
     let e = format!("{:#}", built(&p, &["n=abc"]).await.unwrap_err());
     assert!(e.contains("--vars n"), "{e}");
@@ -211,7 +212,7 @@ async fn unused_and_invalid_cli_keys() {
         (&["Key=1"], ""),
         (&["1k=1"], "1k"),
     ] {
-        let result = load_project_with(p.path(), &args(bad));
+        let result = load_project_with(p.path(), &args(bad), &Events::default());
         if key.is_empty() {
             // `Key` is a valid identifier.
             assert!(result.is_ok());
@@ -226,16 +227,17 @@ async fn unused_and_invalid_cli_keys() {
 async fn compile_binds_values_and_names_a_missing_one() {
     let p = project("country = \"US\"").await;
     p.write("models/us.sql", BY_COUNTRY);
-    let report = compile::compile_with(p.path(), false, &args(&["country=DE"]))
-        .await
-        .unwrap();
+    let (cfg, dag) =
+        load_project_with(p.path(), &args(&["country=DE"]), &Events::default()).unwrap();
+    let report = compile::compile(p.path(), &cfg, &dag, false).await.unwrap();
     assert!(report.text.contains("\"DE\""), "{}", report.text);
     assert!(!report.text.contains('$'), "{}", report.text);
     p.write(
         "models/needs.sql",
         "SELECT id FROM events WHERE id > $start",
     );
-    let report = compile::compile(p.path(), false).await.unwrap();
+    let (cfg, dag) = load_project(p.path()).unwrap();
+    let report = compile::compile(p.path(), &cfg, &dag, false).await.unwrap();
     assert_eq!(report.failed, 1);
     assert!(report.text.contains("model 'needs'") && report.text.contains("$start"));
 }
@@ -309,7 +311,7 @@ async fn an_incremental_model_restarts_in_the_run_after_the_table_it_reads() {
     );
     built(&p, &[]).await.unwrap();
 
-    let (cfg, dag) = load_project_with(p.path(), &args(&["min_id=1"])).unwrap();
+    let (cfg, dag) = load_project_with(p.path(), &args(&["min_id=1"]), &Events::default()).unwrap();
     let only_t = names(&["t"]);
     let options = RunOptions {
         selected: Some(&only_t),
@@ -356,11 +358,16 @@ async fn a_view_in_test_is_bound() {
         "models/v.sql",
         &format!("-- pqflow: materialized=view\n{BY_COUNTRY}"),
     );
-    let (cfg, dag) = load_project_with(p.path(), &args(&["country=DE"])).unwrap();
-    let outcomes = pqflow::checks::run(p.path(), &cfg, &dag).await.unwrap();
+    let (cfg, dag) =
+        load_project_with(p.path(), &args(&["country=DE"]), &Events::default()).unwrap();
+    let outcomes = pqflow::internals::checks::run(p.path(), &cfg, &dag)
+        .await
+        .unwrap();
     assert!(outcomes.iter().all(|o| o.passed()));
-    let (cfg, dag) = load_project_with(p.path(), &[]).unwrap();
-    assert!(pqflow::checks::run(p.path(), &cfg, &dag).await.is_ok());
+    let (cfg, dag) = load_project_with(p.path(), &[], &Events::default()).unwrap();
+    assert!(pqflow::internals::checks::run(p.path(), &cfg, &dag)
+        .await
+        .is_ok());
 }
 
 #[tokio::test]
@@ -380,7 +387,7 @@ async fn a_metric_over_a_view_without_a_value_fails_and_dollar_is_rejected() {
     let (cfg, dag) = load_project(p.path()).unwrap();
     let e = format!(
         "{:#}",
-        pqflow::metrics::run(p.path(), &cfg, &dag, "n", &[])
+        pqflow::internals::metrics::run(p.path(), &cfg, &dag, "n", &[])
             .await
             .unwrap_err()
     );
@@ -409,10 +416,18 @@ async fn a_metric_over_a_built_table_needs_no_value() {
     p.write("models/orders_by_country.sql", BY_COUNTRY);
     built(&p, &["country=DE"]).await.unwrap();
     let (cfg, dag) = load_project(p.path()).unwrap();
-    pqflow::metrics::run(p.path(), &cfg, &dag, "n", &[])
+    pqflow::internals::metrics::run(p.path(), &cfg, &dag, "n", &[])
+        .await
+        .unwrap()
+        .collect()
         .await
         .unwrap();
-    let sql = pqflow::metrics::sql("n", pqflow::metrics::lookup(&cfg, "n").unwrap(), &[]).unwrap();
+    let sql = pqflow::internals::metrics::sql(
+        "n",
+        pqflow::internals::metrics::lookup(&cfg, "n").unwrap(),
+        &[],
+    )
+    .unwrap();
     assert_eq!(query(&p, &[], &sql).await.unwrap(), ["1"]);
 }
 
@@ -432,10 +447,18 @@ async fn a_metric_over_a_built_incremental_model_needs_no_value() {
     );
     built(&p, &["country=DE"]).await.unwrap();
     let (cfg, dag) = load_project(p.path()).unwrap();
-    pqflow::metrics::run(p.path(), &cfg, &dag, "n", &[])
+    pqflow::internals::metrics::run(p.path(), &cfg, &dag, "n", &[])
+        .await
+        .unwrap()
+        .collect()
         .await
         .unwrap();
-    let sql = pqflow::metrics::sql("n", pqflow::metrics::lookup(&cfg, "n").unwrap(), &[]).unwrap();
+    let sql = pqflow::internals::metrics::sql(
+        "n",
+        pqflow::internals::metrics::lookup(&cfg, "n").unwrap(),
+        &[],
+    )
+    .unwrap();
     assert_eq!(query(&p, &[], &sql).await.unwrap(), ["1"]);
 }
 
@@ -513,12 +536,20 @@ async fn watch_keeps_the_cli_value_over_changed_defaults() {
     let p = project("country = \"US\"\nother = \"a\"").await;
     p.write("models/us.sql", BY_COUNTRY);
     let cli = args(&["country=DE"]);
-    let (snap, ran) = step_with(p.path(), &Snapshot::new(), 0, false, &cli).await;
+    let (snap, ran) = step_with(
+        p.path(),
+        &Snapshot::new(),
+        0,
+        false,
+        &cli,
+        &Events::default(),
+    )
+    .await;
     ran.unwrap().unwrap();
     assert_eq!(output_ids(&p, "us").await, [2]);
     p.write("pqflow.toml", &toml("country = \"FR\"\nother = \"b\""));
     p.write("models/us.sql", &format!("{BY_COUNTRY} OR id = 1"));
-    let (_, ran) = step_with(p.path(), &snap, 0, false, &cli).await;
+    let (_, ran) = step_with(p.path(), &snap, 0, false, &cli, &Events::default()).await;
     ran.unwrap().unwrap();
     assert_eq!(output_ids(&p, "us").await, [1, 2]);
 }
@@ -541,7 +572,9 @@ async fn test_on_a_view_reading_a_view_names_the_missing_variable() {
     let (cfg, dag) = load_project(p.path()).unwrap();
     let e = format!(
         "{:#}",
-        pqflow::checks::run(p.path(), &cfg, &dag).await.unwrap_err()
+        pqflow::internals::checks::run(p.path(), &cfg, &dag)
+            .await
+            .unwrap_err()
     );
     assert!(e.contains("model 'inner'") && e.contains("$country"), "{e}");
 }

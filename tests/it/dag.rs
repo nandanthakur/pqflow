@@ -1,5 +1,5 @@
 use crate::common::TempProject;
-use pqflow::dag::{table_refs, Dag};
+use pqflow::internals::dag::{table_refs, Dag};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn sources(names: &[&str]) -> BTreeSet<String> {
@@ -167,7 +167,7 @@ fn a_subfolder_of_models_without_sql_files_is_allowed() {
 
 mod selection {
     use super::*;
-    use pqflow::dag::Selector;
+    use pqflow::internals::dag::Selector;
 
     /// a -> b -> d, a -> c -> d, and e on its own.
     fn diamond() -> Dag {

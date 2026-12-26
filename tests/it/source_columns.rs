@@ -1,9 +1,9 @@
 use crate::common::TempProject;
 use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::prelude::*;
-use pqflow::catalog::{catalog, to_json};
-use pqflow::runner::{self, RunOptions};
-use pqflow::{load_project, unit_tests};
+use pqflow::internals::catalog::{catalog, to_json};
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{load_project, unit_tests};
 
 const V1: &str = "id,amount,qty,updated_at\n1,10,1,2024-01-01\n";
 const V2: &str = "id,qty,amount,updated_at\n2,5,20,2024-01-02\n";

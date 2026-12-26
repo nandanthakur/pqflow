@@ -104,10 +104,3 @@ pub fn unused_keys(args: &[String], dag: &Dag, query: Option<&str>) -> Vec<Strin
         .filter(|k| !used.contains(k))
         .collect()
 }
-
-/// Print the unused-key warning for each key, once.
-pub fn warn_unused(args: &[String], dag: &Dag, query: Option<&str>) {
-    for key in unused_keys(args, dag, query) {
-        eprintln!("warning: --vars key '{key}' is not used by any model");
-    }
-}

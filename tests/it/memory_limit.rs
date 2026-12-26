@@ -1,7 +1,7 @@
 use crate::common::TempProject;
 use datafusion::prelude::*;
-use pqflow::load_project;
-use pqflow::runner::{self, RunOptions};
+use pqflow::internals::load_project;
+use pqflow::internals::runner::{self, RunOptions};
 use std::path::Path;
 
 /// `rows` rows of `(id, a, payload)`.

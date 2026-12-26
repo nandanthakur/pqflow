@@ -1,6 +1,7 @@
 use crate::common::TempProject;
-use pqflow::config::Config;
-use pqflow::{load_project, unit_tests};
+use pqflow::internals::config::Config;
+use pqflow::internals::event::Events;
+use pqflow::internals::{load_project, unit_tests};
 use std::process::{Command, Output};
 
 const SQLITE: &str = "{ type = \"sqlite\", connection = \"data/shop.db\", table = \"orders\" }";
@@ -17,7 +18,10 @@ fn project(source: &str) -> TempProject {
 
 fn load_error(source: &str) -> String {
     let p = project(source);
-    format!("{:#}", Config::load(p.path()).expect_err("should fail"))
+    format!(
+        "{:#}",
+        Config::load(p.path(), &Events::default()).expect_err("should fail")
+    )
 }
 
 fn cli(project: &TempProject, args: &[&str]) -> Output {
@@ -40,7 +44,7 @@ fn text(o: &Output) -> String {
 #[test]
 fn loads_a_sqlite_source_without_a_path() {
     let p = project(SQLITE);
-    let cfg = Config::load(p.path()).unwrap();
+    let cfg = Config::load(p.path(), &Events::default()).unwrap();
     let source = &cfg.sources["shop"];
     assert_eq!(source.path(), Some("data/shop.db"));
     assert_eq!(source.database().unwrap().table, "orders");
@@ -49,7 +53,7 @@ fn loads_a_sqlite_source_without_a_path() {
 #[test]
 fn accepts_a_schema_prefixed_table() {
     let p = project("{ type = \"sqlite\", connection = \"a.db\", table = \"main.orders\" }");
-    assert!(Config::load(p.path()).is_ok());
+    assert!(Config::load(p.path(), &Events::default()).is_ok());
 }
 
 #[test]
@@ -134,7 +138,7 @@ fn server(kind: &str, connection: &str) -> String {
 fn loads_server_sources_without_showing_the_connection() {
     for (kind, connection) in SERVERS {
         let p = project(&server(kind, connection));
-        let cfg = Config::load(p.path()).unwrap();
+        let cfg = Config::load(p.path(), &Events::default()).unwrap();
         let source = &cfg.sources["shop"];
         assert!(source.database().is_some() && source.path().is_none());
         assert!(!format!("{source:?}").contains("hunter2"));
@@ -298,7 +302,7 @@ fn only_a_mongodb_source_takes_declared_columns_and_any_table_name() {
     let p = project(&mongodb(
         "table = \"order-items.2026\", columns = { \"Odd name\" = \"Decimal(10, 2)\", id = \"bigint\" }",
     ));
-    let cfg = Config::load(p.path()).unwrap();
+    let cfg = Config::load(p.path(), &Events::default()).unwrap();
     let database = cfg.sources["shop"].database().unwrap();
     assert_eq!(database.table, "order-items.2026");
     let names: Vec<&str> = database.columns.iter().map(|(n, _)| n.as_str()).collect();
@@ -334,7 +338,10 @@ fn only_a_mongodb_source_takes_declared_columns_and_any_table_name() {
 #[test]
 fn unset_variable_in_connection_fails_naming_the_source() {
     let p = project("{ type = \"sqlite\", connection = \"${db_load_unset_var}\", table = \"t\" }");
-    let e = format!("{:#}", Config::load(p.path()).unwrap_err());
+    let e = format!(
+        "{:#}",
+        Config::load(p.path(), &Events::default()).unwrap_err()
+    );
     assert!(
         e.contains("source 'shop'") && e.contains("db_load_unset_var"),
         "{e}"
@@ -347,7 +354,7 @@ fn connection_expands_variables_with_defaults() {
         "{ type = \"sqlite\", connection = \"${db_load_unset_var:-fallback.db}\", table = \"t\" }",
     );
     assert_eq!(
-        Config::load(p.path()).unwrap().sources["shop"].path(),
+        Config::load(p.path(), &Events::default()).unwrap().sources["shop"].path(),
         Some("fallback.db")
     );
 }
@@ -418,7 +425,7 @@ fn catalog_without_the_feature_gives_a_reason() {
 
 #[test]
 fn watch_does_not_watch_a_database_source() {
-    use pqflow::watch::{changes, snapshot, Changes};
+    use pqflow::internals::watch::{changes, snapshot, Changes};
     let p = project(SQLITE);
     std::fs::create_dir_all(p.path().join("data")).unwrap();
     std::fs::write(p.path().join("data/shop.db"), "one").unwrap();

@@ -166,7 +166,7 @@ impl Compression {
 }
 
 /// Every `[sources]` entry, by name.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Sources {
     all: BTreeMap<String, Source>,
     /// The sheets fetched so far by this command (one fetch per sheet).
@@ -279,6 +279,13 @@ impl SheetSource {
 pub struct SheetCache(
     pub tokio::sync::Mutex<BTreeMap<String, Result<datafusion::arrow::array::RecordBatch, String>>>,
 );
+
+/// Empty: a copy of the config is for another command, which fetches the sheets again.
+impl Clone for SheetCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
 
 /// How a source's files are read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

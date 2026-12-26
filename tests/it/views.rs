@@ -1,9 +1,9 @@
 use crate::common::{ids, write_events, Row, TempProject};
-use pqflow::config::{Config, Materialized};
-use pqflow::runner::{self, RunOptions};
-use pqflow::settings::{materialization, parse_header, Materialization};
-use pqflow::watch::{changes, snapshot, Changes};
-use pqflow::{dag::Dag, load_project};
+use pqflow::internals::config::{Config, Materialized};
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::settings::{materialization, parse_header, Materialization};
+use pqflow::internals::watch::{changes, snapshot, Changes};
+use pqflow::internals::{dag::Dag, load_project};
 use std::collections::{BTreeMap, BTreeSet};
 
 const VIEW: &str = "-- pqflow: materialized=view\n";
@@ -27,7 +27,7 @@ async fn project(view_header: &str) -> TempProject {
 async fn run(
     project: &TempProject,
     selected: Option<&BTreeSet<String>>,
-) -> anyhow::Result<Vec<pqflow::report::ModelStats>> {
+) -> anyhow::Result<Vec<pqflow::internals::report::ModelStats>> {
     let (cfg, dag) = load_project(project.path())?;
     let options = RunOptions {
         selected,
@@ -228,14 +228,14 @@ async fn tests_run_against_a_view_without_an_output() {
     );
     run(&project, None).await.unwrap();
     let (cfg, dag) = load_project(project.path()).unwrap();
-    let outcomes = pqflow::checks::run(project.path(), &cfg, &dag)
+    let outcomes = pqflow::internals::checks::run(project.path(), &cfg, &dag)
         .await
         .unwrap();
     assert!(outcomes.iter().all(|o| o.passed()));
 
     // A duplicate id in the source is reported as a failure, not an error.
     write_events(&project, &[(1, 1, "SE"), (1, 2, "SE")]).await;
-    let outcomes = pqflow::checks::run(project.path(), &cfg, &dag)
+    let outcomes = pqflow::internals::checks::run(project.path(), &cfg, &dag)
         .await
         .unwrap();
     assert_eq!(outcomes.iter().filter(|o| !o.passed()).count(), 1);

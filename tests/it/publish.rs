@@ -214,7 +214,7 @@ mod server {
     use datafusion_table_providers::sql::db_connection_pool::dbconnection::postgresconn::PostgresConnection;
     use datafusion_table_providers::sql::db_connection_pool::postgrespool::PostgresConnectionPool;
     use datafusion_table_providers::util::secrets::to_secret_map;
-    use pqflow::database::{DatabaseAt, DatabaseType};
+    use pqflow::internals::database::{DatabaseAt, DatabaseType};
     use std::collections::HashMap;
     use std::time::Duration;
 

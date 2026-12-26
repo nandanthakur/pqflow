@@ -5,6 +5,7 @@ use crate::project::config::{Config, Metric};
 use crate::project::dag::Dag;
 use crate::util::sql::quote_ident;
 use anyhow::{bail, Result};
+use datafusion::prelude::DataFrame;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -92,7 +93,14 @@ pub fn sql(name: &str, metric: &Metric, by: &[String]) -> Result<String> {
     ))
 }
 
-pub async fn run(project: &Path, cfg: &Config, dag: &Dag, name: &str, by: &[String]) -> Result<()> {
+/// The rows of the metric `name` grouped by `by`, not computed yet.
+pub async fn run(
+    project: &Path,
+    cfg: &Config,
+    dag: &Dag,
+    name: &str,
+    by: &[String],
+) -> Result<DataFrame> {
     let metric = lookup(cfg, name)?;
     let query = sql(name, metric, by)?;
     // A built output is read as data, so its model's variables don't apply.

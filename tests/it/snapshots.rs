@@ -1,10 +1,11 @@
 use crate::common::{ids, write_events, Row, TempProject};
 use datafusion::arrow::array::Int64Array;
 use datafusion::prelude::*;
-use pqflow::as_of;
-use pqflow::runner::{self, RunOptions};
-use pqflow::snapshot;
-use pqflow::{load_project, state};
+use pqflow::internals::as_of;
+use pqflow::internals::event::Events;
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::snapshot;
+use pqflow::internals::{load_project, state};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -121,7 +122,7 @@ async fn ids_as_of(project: &TempProject, model: &str, run_id: &str) -> Vec<i64>
 
 async fn rollback(project: &TempProject, model: &str) -> anyhow::Result<String> {
     let (cfg, dag) = load_project(project.path())?;
-    snapshot::rollback(project.path(), &cfg, &dag, model).await
+    snapshot::rollback(project.path(), &cfg, &dag, model, &Events::default()).await
 }
 
 async fn as_of_error(project: &TempProject, run_id: &str) -> String {
@@ -577,7 +578,7 @@ async fn rollback_drops_the_state_so_only_that_model_rebuilds() {
         skip_up_to_date: true,
         ..RunOptions::default()
     };
-    assert!(run_with(&p, up_to_date).await.unwrap().is_empty());
+    assert!(run_with(&p, up_to_date.clone()).await.unwrap().is_empty());
 
     rollback(&p, "m").await.unwrap();
     let state_text = std::fs::read_to_string(out(&p).join(state::STATE_FILE)).unwrap();

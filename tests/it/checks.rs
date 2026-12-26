@@ -1,7 +1,8 @@
 use crate::common::TempProject;
-use pqflow::checks::{self, Case, Outcome};
-use pqflow::config::{Check, Config, Severity};
-use pqflow::{dag::Dag, gen, runner};
+use pqflow::internals::checks::{self, Case, Outcome};
+use pqflow::internals::config::{Check, Config, Severity};
+use pqflow::internals::event::Events;
+use pqflow::internals::{dag::Dag, gen, runner};
 
 fn case(table: &str, column: &str, check: Check) -> Case {
     Case {
@@ -23,7 +24,7 @@ async fn built(tests_toml: &str) -> (TempProject, Config, Dag) {
         &format!("output_dir = \"out\"\n[sources]\n{tests_toml}"),
     );
     project.write("models/dirty.sql", DIRTY);
-    let cfg = Config::load(project.path()).unwrap();
+    let cfg = Config::load(project.path(), &Events::default()).unwrap();
     let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
     runner::run(project.path(), &cfg, &dag, None).await.unwrap();
     (project, cfg, dag)
@@ -128,7 +129,7 @@ async fn reports_failing_rows_per_check() {
         ]
     );
 
-    let report = checks::report(&outcomes);
+    let report = checks::lines(&outcomes).join("\n");
     assert!(report.contains("✗ not_null"), "{report}");
     assert!(report.contains("1 failing row\n"), "{report}");
     assert!(
@@ -180,7 +181,7 @@ async fn passes_on_clean_source_and_model() {
         "models/by_country.sql",
         "SELECT country, COUNT(*) AS n FROM customers GROUP BY country",
     );
-    let cfg = Config::load(project.path()).unwrap();
+    let cfg = Config::load(project.path(), &Events::default()).unwrap();
     let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
     runner::run(project.path(), &cfg, &dag, None).await.unwrap();
 
@@ -207,7 +208,7 @@ async fn rejects_unbuilt_model() {
         "output_dir = \"out\"\n[sources]\n[tests.dirty]\nid = [\"unique\"]\n",
     );
     project.write("models/dirty.sql", DIRTY);
-    let cfg = Config::load(project.path()).unwrap();
+    let cfg = Config::load(project.path(), &Events::default()).unwrap();
     let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
 
     let err = checks::run(project.path(), &cfg, &dag).await.unwrap_err();
@@ -307,7 +308,7 @@ async fn rel_project(parents: &str, kids: &str, tests_toml: &str) -> (TempProjec
         "models/kids.sql",
         &format!("SELECT * FROM (VALUES {kids}) AS t(pid)"),
     );
-    let cfg = Config::load(project.path()).unwrap();
+    let cfg = Config::load(project.path(), &Events::default()).unwrap();
     let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
     runner::run(project.path(), &cfg, &dag, None).await.unwrap();
     (project, cfg, dag)
@@ -331,8 +332,8 @@ async fn relationships_count_distinct_missing_values() {
     let (p, cfg, dag) = rel_project("(1), (2)", "(1), (7), (7), (8)", REL).await;
     let out = checks::run(p.path(), &cfg, &dag).await.unwrap();
     assert_eq!(out[0].failing_rows, 2);
-    assert!(checks::report(&out).contains(&out[0].case.sql()));
-    let ctx = pqflow::runner::context_with_models(p.path(), &cfg, &dag)
+    assert!(checks::lines(&out).join("\n").contains(&out[0].case.sql()));
+    let ctx = pqflow::internals::runner::context_with_models(p.path(), &cfg, &dag)
         .await
         .unwrap();
     let batches = ctx
@@ -383,7 +384,7 @@ async fn relationships_target_a_source() {
         "models/bad.sql",
         "SELECT customer_id + 1000000 AS cid FROM customers",
     );
-    let (cfg, dag) = pqflow::load_project(project.path()).unwrap();
+    let (cfg, dag) = pqflow::internals::load_project(project.path()).unwrap();
     runner::run(project.path(), &cfg, &dag, None).await.unwrap();
     let out = checks::run(project.path(), &cfg, &dag).await.unwrap();
     // ordered by table: bad, then good
@@ -399,7 +400,7 @@ fn relationships_unknown_target_fails_at_load() {
         "output_dir = \"out\"\n[sources]\n[tests.orders]\ncustomer_id = [{ relationships = { table = \"nope\", column = \"id\" } }]\n",
     );
     project.write("models/orders.sql", "SELECT 1 AS customer_id");
-    let err = pqflow::load_project(project.path())
+    let err = pqflow::internals::load_project(project.path())
         .unwrap_err()
         .to_string();
     assert!(

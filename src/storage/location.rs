@@ -4,6 +4,7 @@
 //! operations go through the object store registered on the SessionContext
 //! for that scheme and bucket.
 
+use crate::events::event::Events;
 use crate::storage::azure_copy::AzureConnector;
 use crate::storage::object_copy;
 use crate::storage::web;
@@ -385,7 +386,7 @@ impl Location {
                 let (store, from) = self.store(ctx)?;
                 let (_, to) = dest.store(ctx)?;
                 if self.head_size(&store, &from).await?.is_some() {
-                    object_copy::copy(&store, &from, &to)
+                    object_copy::copy(&store, &from, &to, &Events::of(ctx))
                         .await
                         .with_context(|| format!("copying {self} to {dest}"))?;
                     return store
@@ -398,7 +399,7 @@ impl Location {
                 let mut replaced = Vec::new();
                 for (object, _) in &staged {
                     let target = rebase(object, &from, &to);
-                    object_copy::copy(&store, object, &target)
+                    object_copy::copy(&store, object, &target, &Events::of(ctx))
                         .await
                         .with_context(|| format!("copying {object} to {target}"))?;
                     replaced.push(target);
@@ -436,7 +437,7 @@ impl Location {
                 let (_, to) = dest.store(ctx)?;
                 for (object, _) in list_under(&store, &from).await? {
                     let target = rebase(&object, &from, &to);
-                    object_copy::copy(&store, &object, &target)
+                    object_copy::copy(&store, &object, &target, &Events::of(ctx))
                         .await
                         .with_context(|| format!("copying {object} to {target}"))?;
                     store

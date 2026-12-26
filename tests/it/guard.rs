@@ -1,7 +1,7 @@
 use crate::common::{write_events, TempProject};
-use pqflow::load_project;
-use pqflow::location::{Location, Scheme};
-use pqflow::runner::{self, RunOptions};
+use pqflow::internals::load_project;
+use pqflow::internals::location::{Location, Scheme};
+use pqflow::internals::runner::{self, RunOptions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 

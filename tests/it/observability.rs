@@ -1,9 +1,8 @@
 use crate::common::TempProject;
-use pqflow::location::Location;
-use pqflow::report::{disk_size, duration, human_bytes, summary, thousands, ModelStats};
-use pqflow::runner::{self, RunOptions};
-use pqflow::{dag::Selector, gen, load_project};
-use std::path::PathBuf;
+use pqflow::internals::report::{disk_size, duration, human_bytes, summary, thousands, ModelStats};
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{dag::Selector, gen, load_project};
+use std::path::Path;
 use std::time::Duration;
 
 #[test]
@@ -41,7 +40,7 @@ fn formats_durations() {
 fn stats(name: &str, rows: u64, total: Option<u64>, bytes: u64, ms: u64) -> ModelStats {
     ModelStats {
         name: name.into(),
-        location: Location::Local(PathBuf::from(format!("out/{name}"))),
+        location: format!("out/{name}"),
         rows_written: rows,
         total_rows: total,
         bytes,
@@ -99,12 +98,12 @@ async fn returns_stats_for_selected_models() {
     for s in &all {
         assert_eq!(s.rows_written, 8, "{}", s.name);
         assert_eq!(s.total_rows, None);
-        let path = s.location.local_path().unwrap();
+        let path = Path::new(&s.location);
         assert_eq!(s.bytes, disk_size(path).unwrap());
         assert!(s.bytes > 0);
     }
     // The partitioned model's size covers every partition file.
-    assert!(all[1].location.local_path().unwrap().is_dir());
+    assert!(Path::new(&all[1].location).is_dir());
 
     let picked = dag
         .select(&"by_country".parse::<Selector>().unwrap())

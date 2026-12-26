@@ -2,13 +2,13 @@ use crate::common::TempProject;
 use datafusion::arrow::array::AsArray;
 use datafusion::arrow::datatypes::Int64Type;
 use datafusion::prelude::*;
-use pqflow::catalog::{catalog, to_json};
-use pqflow::config::Config;
-use pqflow::dag::Dag;
-use pqflow::load_project;
-use pqflow::report::ModelStats;
-use pqflow::runner::{self, RunOptions};
-use pqflow::settings::{parse_header, refresh_tiers, Every, Tier};
+use pqflow::internals::catalog::{catalog, to_json};
+use pqflow::internals::config::Config;
+use pqflow::internals::dag::Dag;
+use pqflow::internals::load_project;
+use pqflow::internals::report::ModelStats;
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::settings::{parse_header, refresh_tiers, Every, Tier};
 use std::collections::{BTreeMap, BTreeSet};
 
 const INCREMENTAL: &str = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n";
@@ -205,7 +205,7 @@ fn the_toml_form_and_the_header_form_give_the_same_tiers() {
     assert_eq!(from_header.refresh, cfg.models.settings["m"].refresh);
 
     let mut settings = from_header;
-    settings.materialized = Some(pqflow::config::Materialized::Incremental);
+    settings.materialized = Some(pqflow::internals::config::Materialized::Incremental);
     settings.partition_by = Some(vec!["day".into()]);
     let expected = vec![
         Tier {

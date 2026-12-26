@@ -1,16 +1,12 @@
-//! The command line. Each command loads the project, calls the module that does the
-//! work and prints what it returns; `finish` writes the `--results` file.
+//! The command line, on the public interface of the library alone: each command loads the
+//! project, calls the method for it and prints. Only this file prints.
 
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
-use pqflow::{
-    as_of, catalog, checks, compact, compile,
-    dag::{Dag, Selector},
-    data_tests, gen, inspect, load_project, load_project_with, metrics,
-    query::Reader,
-    results, runner, snapshot, test_select, unit_tests, vars,
-};
-use results::{Results, TestResult, TestStatus};
+use pqflow::event::{Line, Lines};
+use pqflow::results::{self, Results};
+use pqflow::{catalog, inspect, sample};
+use pqflow::{Failed, Loader, Project, RunOptions, Selector, TestOptions, WatchOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
@@ -164,72 +160,38 @@ fn finish(
     }
 }
 
-fn unit_result(o: &unit_tests::Outcome) -> TestResult {
-    TestResult {
-        kind: "unit".to_string(),
-        name: o.name.clone(),
-        status: TestStatus::from_passed(o.passed()),
-        failing_rows: None,
-        error: o.failure.clone(),
-    }
+/// The project at `path`, whose events are printed as they come.
+fn printed(path: &Path, vars: Vec<String>) -> Loader {
+    let lines = Lines::default();
+    Project::loader(path)
+        .vars(vars)
+        .on_event(move |event| match lines.line(&event) {
+            Some(Line::Out(text)) => println!("{text}"),
+            Some(Line::Err(text)) => eprintln!("{text}"),
+            None => {}
+        })
 }
 
-fn freshness_result(o: &checks::FreshnessOutcome) -> TestResult {
-    TestResult {
-        kind: "freshness".to_string(),
-        name: o.source.clone(),
-        status: TestStatus::from_passed(o.passed()),
-        failing_rows: None,
-        error: (!o.passed()).then(|| o.detail()),
+/// What a command reports whether or not it failed, and its error.
+fn parts<R>(result: Result<R, Failed<R>>) -> (Result<()>, R) {
+    match result {
+        Ok(report) => (Ok(()), report),
+        Err(failed) => (Err(failed.error), *failed.report),
     }
-}
-
-fn column_result(o: &checks::Outcome) -> TestResult {
-    TestResult {
-        kind: "column".to_string(),
-        name: o.case.name(),
-        status: TestStatus::from_passed(o.passed()),
-        failing_rows: Some(o.failing_rows as u64),
-        error: None,
-    }
-}
-
-fn sql_result(o: &data_tests::Outcome) -> TestResult {
-    TestResult {
-        kind: "sql".to_string(),
-        name: o.test.name.clone(),
-        status: TestStatus::from_passed(o.passed()),
-        failing_rows: o.result.as_ref().ok().map(|rows| *rows as u64),
-        error: o.result.as_ref().err().cloned(),
-    }
-}
-
-/// The SQL tests `pqflow run` runs: none without `--test`.
-fn tests_of_run(project: &Path, test: bool) -> Result<Vec<data_tests::SqlTest>> {
-    match test {
-        true => data_tests::load(project),
-        false => Ok(Vec::new()),
-    }
-}
-
-/// Warn about each `--vars` key that no model and none of `sql_tests` uses.
-fn warn_unused_vars(vars: &[String], dag: &Dag, sql_tests: &[data_tests::SqlTest]) {
-    let in_a_test = |arg: &str| {
-        let key = arg.split_once('=').map_or(arg, |(key, _)| key);
-        sql_tests
-            .iter()
-            .any(|t| t.variables.iter().any(|v| v == key))
-    };
-    let model_vars: Vec<String> = vars.iter().filter(|a| !in_a_test(a)).cloned().collect();
-    vars::warn_unused(&model_vars, dag, None);
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let project = cli.project.as_path();
+    let path = cli.project.as_path();
+    let load = || printed(path, Vec::new()).load();
     match cli.cmd {
-        Cmd::GenData { orders, customers } => gen::generate(project, orders, customers).await,
+        Cmd::GenData { orders, customers } => {
+            for file in sample::generate(path, orders, customers).await? {
+                println!("wrote {} ({} rows)", file.path.display(), file.rows);
+            }
+            Ok(())
+        }
         Cmd::Run {
             select,
             full_refresh,
@@ -243,78 +205,59 @@ async fn main() -> Result<()> {
             results,
             vars,
         } => {
+            let loader = printed(path, vars);
             let jobs = jobs.map_or(0, usize::from);
             if watch {
-                // A broken pqflow.toml is tolerated at start, bad `--vars` are not.
-                if let Ok(cfg) = pqflow::config::Config::load(project) {
-                    vars::resolve(&vars::from_config(&cfg.vars)?, &vars)?;
-                }
-                if let Ok((_, dag)) = load_project_with(project, &vars) {
-                    warn_unused_vars(&vars, &dag, &tests_of_run(project, test)?);
-                }
-                return pqflow::watch::watch_with(project, jobs, test, &vars).await;
+                let mut options = WatchOptions::default();
+                options.jobs = jobs;
+                options.test = test;
+                match loader.watch(&options).await? {}
             }
             let started = (SystemTime::now(), Instant::now());
-            let (cfg, dag) = load_project_with(project, &vars)?;
-            warn_unused_vars(&vars, &dag, &tests_of_run(project, test)?);
-            let mut records = Vec::new();
-            let mut tests = Vec::new();
-            let result = async {
-                let selected = select.map(|s| dag.select(&s)).transpose()?;
-                let options = runner::RunOptions {
-                    selected: selected.as_ref(),
-                    full_refresh,
-                    explain,
-                    jobs,
-                    skip_up_to_date: !full,
-                    reset_state: full,
-                    include_frozen,
-                    now: None,
-                    analyze,
-                    test,
-                    stop: None,
-                };
-                runner::run_recorded(project, &cfg, &dag, &options, &mut records, &mut tests)
-                    .await?;
-                Ok(())
-            }
-            .await;
+            let project = loader.load()?;
+            let mut options = RunOptions::default();
+            options.select = select;
+            options.full = full;
+            options.full_refresh = full_refresh;
+            options.include_frozen = include_frozen;
+            options.test = test;
+            options.jobs = jobs;
+            options.explain = explain;
+            options.analyze = analyze;
+            let (result, report) = parts(project.run(&options).await);
             finish(results.as_deref(), result, |error| {
-                let tests = test.then_some(tests);
-                Results::run(started.0, started.1.elapsed(), error, records, tests)
+                let elapsed = started.1.elapsed();
+                Results::run(started.0, elapsed, error, report.models, report.tests)
             })
         }
         Cmd::Query { sql, as_of, vars } => {
-            let (cfg, dag) = load_project_with(project, &vars)?;
-            vars::warn_unused(&vars, &dag, Some(&sql));
-            match as_of {
-                Some(run_id) => as_of::query_as_of(project, &cfg, &dag, &run_id, &sql).await,
-                None => runner::query(project, &cfg, &dag, &sql).await,
-            }
+            let project = printed(path, vars).load()?;
+            let rows = match as_of {
+                Some(run_id) => project.query_as_of(&run_id, &sql).await?,
+                None => project.query(&sql).await?,
+            };
+            println!("{}", rows.to_string().await?);
+            Ok(())
         }
         Cmd::Rollback { model } => {
-            let (cfg, dag) = load_project(project)?;
-            snapshot::rollback(project, &cfg, &dag, &model).await?;
+            load()?.rollback(&model).await?;
             Ok(())
         }
         Cmd::Metric { name, by } => {
-            let (cfg, dag) = load_project(project)?;
-            metrics::run(project, &cfg, &dag, &name, &by).await
+            let rows = load()?.metric(&name, &by).await?;
+            println!("{}", rows.to_string().await?);
+            Ok(())
         }
         Cmd::Dag => {
-            let (_, dag) = load_project(project)?;
-            print!("{}", runner::render_dag(&dag));
+            print!("{}", load()?.render_dag());
             Ok(())
         }
         Cmd::Catalog => {
-            let (cfg, dag) = load_project(project)?;
-            let catalog = catalog::catalog(project, &cfg, &dag).await?;
-            println!("{}", catalog::to_json(&catalog)?);
+            println!("{}", catalog::to_json(&load()?.catalog().await?)?);
             Ok(())
         }
         Cmd::Inspect { model, json } => {
-            let (cfg, dag) = load_project(project)?;
-            let report = inspect::inspect(project, &cfg, &dag, &model).await?;
+            let report = load()?.inspect(&model).await?;
             if json {
                 println!("{}", inspect::to_json(&report)?);
             } else {
@@ -323,9 +266,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Compile { substrait, vars } => {
-            let (_, dag) = load_project_with(project, &vars)?;
-            vars::warn_unused(&vars, &dag, None);
-            let report = compile::compile_with(project, substrait, &vars).await?;
+            let report = printed(path, vars).load()?.compile(substrait).await?;
             print!("{}", report.text);
             if report.failed > 0 {
                 bail!("{} of {} models failed", report.failed, report.total);
@@ -333,8 +274,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Compact { model } => {
-            let (cfg, dag) = load_project(project)?;
-            compact::compact(project, &cfg, &dag, model.as_deref()).await?;
+            load()?.compact(model.as_deref()).await?;
             Ok(())
         }
         Cmd::Test {
@@ -344,85 +284,14 @@ async fn main() -> Result<()> {
             results,
         } => {
             let started = (SystemTime::now(), Instant::now());
-            let (cfg, dag) = load_project_with(project, &vars)?;
-            let sql_tests = match unit {
-                true => Vec::new(),
-                false => data_tests::load(project)?,
-            };
-            warn_unused_vars(&vars, &dag, &sql_tests);
-            let mut tests = Vec::new();
-            let result = async {
-                let Some(selector) = select else {
-                    return run_tests(project, &cfg, &dag, unit, sql_tests, &mut tests).await;
-                };
-                let selected = dag.select(&selector)?;
-                let (cfg, sql_tests) = test_select::narrow(cfg, sql_tests, &dag, &selected);
-                if test_select::is_empty(&cfg, &sql_tests, unit) {
-                    println!("no tests selected");
-                    return Ok(());
-                }
-                run_tests(project, &cfg, &dag, unit, sql_tests, &mut tests).await
-            }
-            .await;
+            let project = printed(path, vars).load()?;
+            let mut options = TestOptions::default();
+            options.select = select;
+            options.unit = unit;
+            let (result, report) = parts(project.test(&options).await);
             finish(results.as_deref(), result, |error| {
-                Results::test(started.0, started.1.elapsed(), error, tests)
+                Results::test(started.0, started.1.elapsed(), error, report.tests)
             })
         }
     }
-}
-
-/// Run the unit tests, then (unless `unit`) freshness, column checks and
-/// `sql_tests`, printing each group and recording its entries in `tests` as it finishes.
-async fn run_tests(
-    project: &Path,
-    cfg: &pqflow::config::Config,
-    dag: &Dag,
-    unit: bool,
-    sql_tests: Vec<data_tests::SqlTest>,
-    tests: &mut Vec<TestResult>,
-) -> Result<()> {
-    let units = unit_tests::run(project, cfg, dag).await?;
-    tests.extend(units.iter().map(unit_result));
-    if unit && units.is_empty() {
-        println!("no unit tests defined");
-        return Ok(());
-    }
-    print!("{}", unit_tests::report(&units));
-    let mut warned = 0;
-    let mut total = units.len();
-    let mut failed = units.iter().filter(|o| !o.passed()).count();
-    if !unit {
-        let fresh = checks::run_freshness(project, cfg, SystemTime::now()).await?;
-        tests.extend(fresh.iter().map(freshness_result));
-        // Shared, so that no source is opened twice.
-        let mut reader = Reader::new(project, cfg, dag);
-        let outcomes = checks::run_with(&mut reader).await?;
-        tests.extend(outcomes.iter().map(column_result));
-        print!("{}", checks::full_report(&fresh, &outcomes));
-        let sql = data_tests::run_with(&mut reader, sql_tests).await?;
-        tests.extend(sql.iter().map(sql_result));
-        print!("{}", data_tests::report(&sql));
-        total += fresh.len() + outcomes.len() + sql.len();
-        warned = outcomes.iter().filter(|o| o.is_warning()).count()
-            + sql.iter().filter(|o| o.is_warning()).count();
-        failed += fresh.iter().filter(|o| !o.passed()).count()
-            + outcomes
-                .iter()
-                .filter(|o| !o.passed() && !o.is_warning())
-                .count()
-            + sql
-                .iter()
-                .filter(|o| !o.passed() && !o.is_warning())
-                .count();
-    }
-    let warnings = match warned {
-        0 => String::new(),
-        1 => ", 1 warning".to_string(),
-        w => format!(", {w} warnings"),
-    };
-    if failed > 0 {
-        bail!("{failed} of {total} tests failed{warnings}");
-    }
-    println!("all {total} tests passed{warnings}");
-    Ok(())
 }

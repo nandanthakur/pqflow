@@ -1,7 +1,7 @@
 use crate::common::TempProject;
 use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::prelude::*;
-use pqflow::{gen, load_project, runner};
+use pqflow::internals::{gen, load_project, runner};
 
 const TOML: &str = r#"
 output_dir = "out"

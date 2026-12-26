@@ -19,10 +19,13 @@ Project files:
 `src/` is in layers, listed here from the lowest. A module imports its own layer and earlier ones,
 never a later one, and the modules of a layer don't import each other in a loop;
 `tests/it/layers.rs` checks both. In `src/` write the layer in the path (`crate::storage::location`):
-the short names in `lib.rs` are for `main.rs` and `tests/`.
+`lib.rs` has the public names, which `main.rs` uses alone, and `internals`, which only `tests/` may use.
 
 `util/` — knows nothing of configs, models or files:
 - `sql.rs` — quoting and placeholders; `expand.rs` — `${NAME}` in config values; `column_types.rs` — types as compared and as written; `units.rs` — counts, sizes and times as printed; `files.rs` — times and sizes of local files, and the `.sql` files of a folder
+
+`events/` — what a command reports while it works:
+- `event.rs` — `Event`, and `Events`, where it is sent; `outcomes.rs` — results of models and tests; `report.rs` — the line `pqflow` prints for each event
 
 `storage/` — paths and what is at them:
 - `location.rs` — local and remote paths; `web.rs` (`https://`); `lock.rs` — one writer per local `output_dir`; `parquet_footer.rs` — reading a footer
@@ -50,12 +53,15 @@ the short names in `lib.rs` are for `main.rs` and `tests/`.
 - `load.rs` — `load_project`: config, DAG, settings and every check at load
 - `runner.rs` + `runner/` — `stages` (the loop, in crash-safe order), `build`, `write` (picks how), `merge` (`unique_key`), `partitions` (`lookback`, `refresh`), `publishing`, `testing` (`run --test`)
 - `cluster.rs` + `cluster/remote.rs` — SELECTs on Ballista (feature `cluster`); `publish.rs` + `publish/postgres` (copies an output to Postgres)
-- `watch.rs` — `run --watch`; `report.rs` — the printed run lines; `results.rs` — the `--results` file
+- `test_run.rs` — what `test` runs, in order; `watch.rs` — `run --watch`; `results.rs` — the `--results` file
 - `query.rs` (and `Reader`, the context other commands read in), `as_of.rs` (`query --as-of`), `metrics.rs`, `compile.rs` (plans; Substrait with feature `substrait`), `gen.rs` — sample data
 - `checks.rs` (column checks, freshness), `data_tests.rs` (SQL tests), `unit_tests.rs`, `test_select.rs` (`test --select`)
 
 `describe/` — describing a project without changing it:
 - `catalog.rs`, `lineage.rs`, `inspect.rs` + `inspect/` (`facts`, `suggest`)
+
+`interface/` — the library interface (`docs/library.md`):
+- `project.rs` — `Project`, a method per command, and `Loader`; `options.rs`; `report.rs` — what commands return, and `Failed`
 
 Above the layers: `main.rs` — the clap CLI; `lib.rs` — the layers and the public names.
 
@@ -91,17 +97,17 @@ Outside `src/`:
 - DataFusion **56**. Check the API in `~/.cargo/registry/src/*/datafusion-56*` before you guess at one; it changes between major versions.
 - Errors: `anyhow::Result` with `.with_context(...)` naming the model or source.
 - Keep using async/tokio; don't call `block_on` inside async code.
+- Only `main.rs` prints; `lib.rs` and `clippy.toml` refuse it elsewhere. Return a result, or send an `Event` and give it a line in `events/report.rs`.
 - Prefer DataFusion SQL and DataFrame APIs over hand-rolled Arrow code.
 - Add new dependencies only when there is a clear reason, and say why in the commit message.
 - Tests go in `tests/` and use a temp dir with small generated Parquet files. Don't commit binary fixtures.
 - Imports go one way, towards the start of the list of layers (see Layout). `tests/it/layers.rs` names an import that breaks this. To fix it, move the shared item to an earlier layer; don't add an exception.
 
 ## Roadmap
-M52 is GitHub issue 127: ADBC sources. The finished ones (M1–M51 and M53–M57) are in `docs/roadmap.md`. Write a new one here as
+M52 is GitHub issue 127: ADBC sources. The finished ones (M1–M51 and M53–M58) are in `docs/roadmap.md`. Write a new one here as
 `- [ ] **M60 — Name.** What to build and its limits`, work through them one at a time (finish it,
 test it, then commit), and move it to `docs/roadmap.md` when it is done.
 
-- [ ] **M58 — Library interface.** `Project::load(path)?.run(options)` returns results and events, and only the command line prints. Replaces the flat names in `lib.rs`.
 - [ ] **M59 — Pluggable connectors.** `Source` and `Destination` traits with a registry, so another crate can add one. The built-in ones use the same traits, and `database` moves into `connectors`.
 
 ## Software factory

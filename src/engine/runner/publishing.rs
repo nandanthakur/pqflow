@@ -1,7 +1,8 @@
 //! Publishing what a stage built or skipped, when its table is behind.
 
 use crate::engine::publish;
-use crate::engine::results::{ModelResult, ModelStatus};
+use crate::events::event::Events;
+use crate::events::outcomes::{ModelResult, ModelStatus};
 use crate::outputs::output::Output;
 use crate::outputs::state::{self, State};
 use crate::project::dag::Model;
@@ -61,7 +62,7 @@ pub(super) async fn publish_stage(
     models: Vec<ToPublish<'_>>,
     state: &mut State,
     records: &mut [ModelResult],
-    name_width: usize,
+    events: &Events,
 ) -> Vec<String> {
     let mut failures = Vec::new();
     for ToPublish { model, out, since } in models {
@@ -79,9 +80,9 @@ pub(super) async fn publish_stage(
         if record.as_ref().is_some_and(|r| state.is_published(name, r)) {
             continue;
         }
-        match publish::publish(ctx, model, publish, since.as_ref(), name_width).await {
-            Ok(line) => {
-                println!("{line}");
+        match publish::publish(ctx, model, publish, since.as_ref()).await {
+            Ok(event) => {
+                events.send(event);
                 if let Some(record) = record {
                     state.record_published(name, record);
                 }

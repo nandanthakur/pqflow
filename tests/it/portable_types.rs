@@ -5,10 +5,11 @@ use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
 use datafusion::parquet::basic::{LogicalType, TimeUnit as ParquetUnit};
 use datafusion::prelude::*;
-use pqflow::compact::compact;
-use pqflow::load_project;
-use pqflow::report::ModelStats;
-use pqflow::runner::{self, RunOptions};
+use pqflow::internals::compact::compact;
+use pqflow::internals::event::Events;
+use pqflow::internals::load_project;
+use pqflow::internals::report::ModelStats;
+use pqflow::internals::runner::{self, RunOptions};
 use std::path::{Path, PathBuf};
 
 /// The text and seconds-timestamp columns of the source: `label` reads back as
@@ -250,7 +251,9 @@ async fn appended_and_compacted_files_have_portable_types() {
     let before = rows(&out, true).await;
     assert_eq!(before.len(), 5);
     let (cfg, dag) = load_project(project.path()).unwrap();
-    compact(project.path(), &cfg, &dag, None).await.unwrap();
+    compact(project.path(), &cfg, &dag, None, &Events::default())
+        .await
+        .unwrap();
     assert_all_portable(&out, 2);
     assert_eq!(rows(&out, true).await, before);
 }
@@ -364,7 +367,9 @@ async fn text_appends_to_an_output_written_with_views() {
     let new = files.iter().find(|f| !f.ends_with("old.parquet")).unwrap();
     assert_portable(new);
     let (cfg, dag) = load_project(project.path()).unwrap();
-    compact(project.path(), &cfg, &dag, None).await.unwrap();
+    compact(project.path(), &cfg, &dag, None, &Events::default())
+        .await
+        .unwrap();
     assert_all_portable(&out, 1);
     let labels = query(&project, "SELECT label FROM m ORDER BY id").await;
     assert_eq!(labels, ["a", "b", "c", "d", "e"]);
@@ -453,7 +458,9 @@ async fn refresh_keeps_unchanged_partitions_of_an_old_output() {
 #[tokio::test]
 async fn gen_data_writes_portable_types() {
     let project = TempProject::new();
-    pqflow::gen::generate(project.path(), 10, 3).await.unwrap();
+    pqflow::internals::gen::generate(project.path(), 10, 3)
+        .await
+        .unwrap();
     let orders = project.path().join("data/orders.parquet");
     assert!(is_millis_timestamp(&logical_type(&orders, "order_ts")));
     for file in parquet_files(&project.path().join("data")) {
@@ -494,7 +501,9 @@ async fn compacting_an_old_seconds_timestamp_lets_it_append() {
     let project = project(&format!("{INCREMENTAL}SELECT id, label, ts FROM src")).await;
     old_output(&project, "", "1, 2", true).await;
     let (cfg, dag) = load_project(project.path()).unwrap();
-    compact(project.path(), &cfg, &dag, None).await.unwrap();
+    compact(project.path(), &cfg, &dag, None, &Events::default())
+        .await
+        .unwrap();
     run(&project).await.unwrap_or_else(|e| panic!("{e:?}"));
     let out = project.path().join("out/m");
     assert_all_portable(&out, 2);

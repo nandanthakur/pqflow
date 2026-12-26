@@ -8,9 +8,9 @@ use datafusion::arrow::ipc::writer::FileWriter;
 use object_store::memory::InMemory;
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt};
-use pqflow::location::{use_store, Scheme};
-use pqflow::runner::{self, RunOptions};
-use pqflow::{catalog, load_project};
+use pqflow::internals::location::{use_store, Scheme};
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{catalog, load_project};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 

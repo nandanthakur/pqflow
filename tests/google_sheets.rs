@@ -8,11 +8,11 @@ use common::TempProject;
 use datafusion::arrow::array::{Array, RecordBatch};
 use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::prelude::SessionContext;
-use pqflow::catalog::{catalog, to_json};
-use pqflow::google_sheets::{use_api, Api};
-use pqflow::runner::{self, RunOptions};
-use pqflow::state::STATE_FILE;
-use pqflow::{checks, load_project, sheet_source};
+use pqflow::internals::catalog::{catalog, to_json};
+use pqflow::internals::google_sheets::{use_api, Api};
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::state::STATE_FILE;
+use pqflow::internals::{checks, load_project, sheet_source};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -831,10 +831,16 @@ async fn a_sheet_is_fetched_only_by_commands_that_read_it() {
         .unwrap();
     runner::query(p.path(), &cfg, &dag, "SELECT * FROM unrelated")
         .await
+        .unwrap()
+        .collect()
+        .await
         .unwrap();
     assert_eq!(fake.targets().len(), 0);
     // A query that names it fetches it once.
     runner::query(p.path(), &cfg, &dag, "SELECT n FROM pets")
+        .await
+        .unwrap()
+        .collect()
         .await
         .unwrap();
     assert_eq!(fake.values_requests(), 1);

@@ -11,13 +11,13 @@ mod postgres;
 
 use crate::database::postgres::TYPE as POSTGRES;
 use crate::database::{Connection, DatabaseAt};
+use crate::events::event::Event;
 use crate::outputs::state::Published;
 use crate::project::config::{schema_and_table, Config, Publish};
 use crate::project::dag::{Dag, Model};
 use crate::project::settings::Materialization;
 use crate::project::vars;
 use crate::util::sql::newer_than;
-use crate::util::units::{duration, thousands};
 use anyhow::{bail, Context, Result};
 use datafusion::common::ScalarValue;
 use datafusion::prelude::{cast, ident, DataFrame, Expr, SessionContext};
@@ -147,8 +147,7 @@ pub(crate) async fn publish(
     model: &Model,
     publish: &Publish,
     since: Option<&ScalarValue>,
-    name_width: usize,
-) -> Result<String> {
+) -> Result<Event> {
     let started = Instant::now();
     let table = &publish.table;
     let failed = || format!("publishing model '{}' to the table {table}", model.name);
@@ -164,16 +163,13 @@ pub(crate) async fn publish(
     let written = write_rows(model, publish, all, changed)
         .await
         .with_context(failed)?;
-    let rows = thousands(written.rows);
-    let what = match written.replaced {
-        true => format!("published {rows} rows to {table}"),
-        false => format!("updated {rows} rows in {table}"),
-    };
-    Ok(format!(
-        "→ {:<name_width$}  {what}  {}",
-        model.name,
-        duration(started.elapsed())
-    ))
+    Ok(Event::Published {
+        model: model.name.clone(),
+        table: table.clone(),
+        rows: written.rows,
+        replaced: written.replaced,
+        elapsed: started.elapsed(),
+    })
 }
 
 /// The output's rows in the types the model's SELECT gives them: partition
