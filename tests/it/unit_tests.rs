@@ -70,7 +70,7 @@ async fn passes_and_reports_two_cases_for_one_model() {
     let outcomes = run(&p).await;
     assert_eq!(outcomes.len(), 2);
     assert!(outcomes.iter().all(|o| o.passed()), "{outcomes:?}");
-    let out = unit_tests::report(&outcomes);
+    let out = unit_tests::lines(&outcomes).join("\n");
     assert!(out.contains("✓ unit  a  (stg)"), "{out}");
     assert!(!p.path().join("out").exists());
 }
@@ -81,7 +81,7 @@ async fn failing_case_shows_differing_rows() {
         "[unit_tests.bad]\nmodel = \"stg\"\n{GIVEN}expect = [{{ id = 1, amount = 99, day = 2026-01-05 }}, {{ id = 2, amount = 3, day = 2026-01-06 }}]\n"
     ));
     let outcomes = run(&p).await;
-    let out = unit_tests::report(&outcomes);
+    let out = unit_tests::lines(&outcomes).join("\n");
     assert!(!outcomes[0].passed());
     assert!(out.contains("✗ unit  bad  (stg)"), "{out}");
     assert!(

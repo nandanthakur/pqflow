@@ -12,6 +12,7 @@ pub mod publish;
 pub mod query;
 pub mod results;
 pub mod runner;
+pub mod test_run;
 pub mod test_select;
 pub mod unit_tests;
 pub mod watch;

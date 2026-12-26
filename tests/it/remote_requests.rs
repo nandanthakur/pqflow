@@ -156,8 +156,10 @@ async fn requests_for_a_small_model(days: u32) -> [u32; 3] {
     let mut requests = [0; 3];
     for (i, table) in ["tiny", "v"].iter().enumerate() {
         let sql = format!("SELECT * FROM {table}");
-        let done = runner::query(project.path(), &cfg, &dag, &sql).await;
-        done.unwrap();
+        let rows = runner::query(project.path(), &cfg, &dag, &sql)
+            .await
+            .unwrap();
+        rows.collect().await.unwrap();
         requests[i] = remote.store.take_requests();
     }
     let outcomes = checks::run(project.path(), &cfg, &dag).await.unwrap();

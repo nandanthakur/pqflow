@@ -267,7 +267,7 @@ pub async fn checks_freshness(remote: &Remote) {
         .unwrap();
     assert!(matches!(outcomes[0].status, FreshnessStatus::Fresh(_)));
     assert_eq!(
-        checks::full_report(&outcomes, &[]),
+        checks::freshness_lines(&outcomes).join("\n"),
         "✓ freshness  customers  age 0h, limit 24h\n"
     );
 
@@ -277,7 +277,9 @@ pub async fn checks_freshness(remote: &Remote) {
         .await
         .unwrap();
     assert!(matches!(outcomes[0].status, FreshnessStatus::Missing(_)));
-    assert!(checks::full_report(&outcomes, &[]).contains("missing at"));
+    assert!(checks::freshness_lines(&outcomes)
+        .join("\n")
+        .contains("missing at"));
 }
 
 /// A CSV folder whose files order their columns differently is read by

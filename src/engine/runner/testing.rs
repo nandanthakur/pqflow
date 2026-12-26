@@ -223,7 +223,7 @@ impl<'a> Gate<'a> {
                 if rows == 0 {
                     self.counts.passed += 1;
                 } else {
-                    text = Some(report(test, rows));
+                    text = Some(self::text(test, rows));
                     if warns {
                         self.counts.warned += 1;
                     } else {
@@ -321,19 +321,19 @@ impl<'a> Gate<'a> {
     }
 }
 
-/// The lines `pqflow test` prints for a test that found rows.
-fn report(test: Test, rows: usize) -> String {
+/// What `pqflow test` prints for a test that found rows.
+fn text(test: Test, rows: usize) -> String {
     let lines = match test {
-        Test::Column(case) => checks::report(&[checks::Outcome {
+        Test::Column(case) => checks::lines(&[checks::Outcome {
             case,
             failing_rows: rows,
         }]),
-        Test::Sql(test) => data_tests::report(&[data_tests::Outcome {
+        Test::Sql(test) => data_tests::lines(&[data_tests::Outcome {
             test,
             result: Ok(rows),
         }]),
     };
-    lines.trim_end().to_string()
+    lines.concat()
 }
 
 /// For each model, the last stage after which a test of it, or of a model it is made

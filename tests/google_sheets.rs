@@ -831,10 +831,16 @@ async fn a_sheet_is_fetched_only_by_commands_that_read_it() {
         .unwrap();
     runner::query(p.path(), &cfg, &dag, "SELECT * FROM unrelated")
         .await
+        .unwrap()
+        .collect()
+        .await
         .unwrap();
     assert_eq!(fake.targets().len(), 0);
     // A query that names it fetches it once.
     runner::query(p.path(), &cfg, &dag, "SELECT n FROM pets")
+        .await
+        .unwrap()
+        .collect()
         .await
         .unwrap();
     assert_eq!(fake.values_requests(), 1);

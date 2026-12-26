@@ -179,31 +179,24 @@ pub(crate) async fn failing_rows(
     Ok(df.count().await?)
 }
 
-/// One line per test, plus the file or the error under each failure.
-pub fn report(outcomes: &[Outcome]) -> String {
-    let mut out = String::new();
-    for o in outcomes {
-        let name = &o.test.name;
+/// The text of each test: a line, and the file or the error under a failure.
+pub fn lines(outcomes: &[Outcome]) -> Vec<String> {
+    let line = |o: &Outcome| {
+        let (name, path) = (&o.test.name, o.test.path());
         match &o.result {
-            Ok(0) => out.push_str(&format!("✓ sql  {name}\n")),
+            Ok(0) => format!("✓ sql  {name}"),
             Ok(n) => {
                 let rows = if *n == 1 { "row" } else { "rows" };
                 let (mark, warn) = match o.is_warning() {
                     true => ('⚠', " (warn)"),
                     false => ('✗', ""),
                 };
-                out.push_str(&format!(
-                    "{mark} sql  {name}  {n} failing {rows}{warn}\n    {}\n",
-                    o.test.path()
-                ));
+                format!("{mark} sql  {name}  {n} failing {rows}{warn}\n    {path}")
             }
-            Err(e) => out.push_str(&format!(
-                "✗ sql  {name}  could not run\n    {}: {e}\n",
-                o.test.path()
-            )),
+            Err(e) => format!("✗ sql  {name}  could not run\n    {path}: {e}"),
         }
-    }
-    out
+    };
+    outcomes.iter().map(line).collect()
 }
 
 #[cfg(test)]

@@ -466,17 +466,15 @@ fn multiset_minus(a: &[String], b: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// One line per test, plus the detail under each failure.
-pub fn report(outcomes: &[Outcome]) -> String {
-    let mut out = String::new();
-    for o in outcomes {
+/// The text of each test: a line, and the detail under a failure.
+pub fn lines(outcomes: &[Outcome]) -> Vec<String> {
+    let line = |o: &Outcome| {
         let mark = if o.passed() { '✓' } else { '✗' };
-        out.push_str(&format!("{mark} unit  {}  ({})\n", o.name, o.model));
-        if let Some(detail) = &o.failure {
-            for line in detail.lines() {
-                out.push_str(&format!("    {line}\n"));
-            }
+        let mut text = format!("{mark} unit  {}  ({})", o.name, o.model);
+        for detail in o.failure.iter().flat_map(|f| f.lines()) {
+            text.push_str(&format!("\n    {detail}"));
         }
-    }
-    out
+        text
+    };
+    outcomes.iter().map(line).collect()
 }

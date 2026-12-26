@@ -200,8 +200,8 @@ pub(crate) async fn ensure_readable(ctx: &SessionContext, dag: &Dag, model: &Mod
     Ok(())
 }
 
-/// One line per check, plus the query under each failure.
-pub fn report(outcomes: &[Outcome]) -> String {
+/// The text of each check, aligned with the others: a line, and the query under a failure.
+pub fn lines(outcomes: &[Outcome]) -> Vec<String> {
     let kind_w = outcomes
         .iter()
         .map(|o| o.case.kind().len())
@@ -209,8 +209,7 @@ pub fn report(outcomes: &[Outcome]) -> String {
         .unwrap_or(0);
     let target = |o: &Outcome| format!("{}.{}", o.case.table, o.case.column);
     let target_w = outcomes.iter().map(|o| target(o).len()).max().unwrap_or(0);
-    let mut out = String::new();
-    for o in outcomes {
+    let line = |o: &Outcome| {
         let mark = match (o.passed(), o.is_warning()) {
             (true, _) => '✓',
             (false, true) => '⚠',
@@ -222,19 +221,14 @@ pub fn report(outcomes: &[Outcome]) -> String {
             target(o)
         );
         if o.passed() {
-            out.push_str(line.trim_end());
-            out.push('\n');
-        } else {
-            let rows = if o.failing_rows == 1 { "row" } else { "rows" };
-            let warn = if o.is_warning() { " (warn)" } else { "" };
-            out.push_str(&format!(
-                "{line}  {} failing {rows}{warn}\n",
-                o.failing_rows
-            ));
-            out.push_str(&format!("    {}\n", o.case.sql()));
+            return line.trim_end().to_string();
         }
-    }
-    out
+        let rows = if o.failing_rows == 1 { "row" } else { "rows" };
+        let warn = if o.is_warning() { " (warn)" } else { "" };
+        let (failing, sql) = (o.failing_rows, o.case.sql());
+        format!("{line}  {failing} failing {rows}{warn}\n    {sql}")
+    };
+    outcomes.iter().map(line).collect()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -319,13 +313,11 @@ pub async fn run_freshness(
     Ok(outcomes)
 }
 
-/// Freshness lines first, then the column-check report.
-pub fn full_report(freshness: &[FreshnessOutcome], outcomes: &[Outcome]) -> String {
-    let mut out = String::new();
-    for o in freshness {
+/// The line of each freshness check.
+pub fn freshness_lines(outcomes: &[FreshnessOutcome]) -> Vec<String> {
+    let line = |o: &FreshnessOutcome| {
         let mark = if o.passed() { '✓' } else { '✗' };
-        out.push_str(&format!("{mark} freshness  {}  {}\n", o.source, o.detail()));
-    }
-    out.push_str(&report(outcomes));
-    out
+        format!("{mark} freshness  {}  {}", o.source, o.detail())
+    };
+    outcomes.iter().map(line).collect()
 }

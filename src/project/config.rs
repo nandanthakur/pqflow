@@ -42,7 +42,7 @@ use std::path::Path;
 use tests::tests;
 use values::memory_limit;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     #[serde(default = "default_output_dir")]
     pub output_dir: String,

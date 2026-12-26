@@ -289,7 +289,8 @@ mod without_the_feature {
     #[tokio::test]
     async fn compile_names_the_source_and_the_feature() {
         let p = reading_project();
-        let err = compile::compile_with(p.path(), false, &[])
+        let (cfg, dag) = load_project(p.path()).unwrap();
+        let err = compile::compile(p.path(), &cfg, &dag, false)
             .await
             .err()
             .expect("compile fails");
@@ -340,12 +341,23 @@ async fn an_unread_sheet_is_not_fetched_by_any_command() {
         .unwrap();
     runner::query(p.path(), &cfg, &dag, "SELECT * FROM events")
         .await
+        .unwrap()
+        .collect()
+        .await
         .unwrap();
     runner::query(p.path(), &cfg, &dag, "SELECT * FROM m")
         .await
+        .unwrap()
+        .collect()
+        .await
         .unwrap();
-    metrics::run(p.path(), &cfg, &dag, "n", &[]).await.unwrap();
+    metrics::run(p.path(), &cfg, &dag, "n", &[])
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
     let outcomes = checks::run(p.path(), &cfg, &dag).await.unwrap();
     assert!(outcomes.iter().all(|o| o.passed()));
-    compile::compile_with(p.path(), false, &[]).await.unwrap();
+    compile::compile(p.path(), &cfg, &dag, false).await.unwrap();
 }

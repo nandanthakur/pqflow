@@ -4,16 +4,15 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use pqflow::{
-    as_of, catalog, checks, compact, compile,
+    as_of, catalog, compact, compile,
     dag::{Dag, Selector},
     data_tests,
     event::Events,
     gen, inspect, load_project_with, metrics,
-    query::Reader,
     report::{Line, Lines},
-    results, runner, snapshot, test_select, unit_tests, vars,
+    results, runner, snapshot, test_run, vars,
 };
-use results::{Results, TestResult, TestStatus};
+use results::Results;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
@@ -177,46 +176,6 @@ fn printed() -> Events {
     })
 }
 
-fn unit_result(o: &unit_tests::Outcome) -> TestResult {
-    TestResult {
-        kind: "unit".to_string(),
-        name: o.name.clone(),
-        status: TestStatus::from_passed(o.passed()),
-        failing_rows: None,
-        error: o.failure.clone(),
-    }
-}
-
-fn freshness_result(o: &checks::FreshnessOutcome) -> TestResult {
-    TestResult {
-        kind: "freshness".to_string(),
-        name: o.source.clone(),
-        status: TestStatus::from_passed(o.passed()),
-        failing_rows: None,
-        error: (!o.passed()).then(|| o.detail()),
-    }
-}
-
-fn column_result(o: &checks::Outcome) -> TestResult {
-    TestResult {
-        kind: "column".to_string(),
-        name: o.case.name(),
-        status: TestStatus::from_passed(o.passed()),
-        failing_rows: Some(o.failing_rows as u64),
-        error: None,
-    }
-}
-
-fn sql_result(o: &data_tests::Outcome) -> TestResult {
-    TestResult {
-        kind: "sql".to_string(),
-        name: o.test.name.clone(),
-        status: TestStatus::from_passed(o.passed()),
-        failing_rows: o.result.as_ref().ok().map(|rows| *rows as u64),
-        error: o.result.as_ref().err().cloned(),
-    }
-}
-
 /// The SQL tests `pqflow run` runs: none without `--test`.
 fn tests_of_run(project: &Path, test: bool) -> Result<Vec<data_tests::SqlTest>> {
     match test {
@@ -312,10 +271,12 @@ async fn main() -> Result<()> {
         Cmd::Query { sql, as_of, vars } => {
             let (cfg, dag) = load_project_with(project, &vars, &events)?;
             vars::warn_unused(&vars, &dag, Some(&sql), &events);
-            match as_of {
-                Some(run_id) => as_of::query_as_of(project, &cfg, &dag, &run_id, &sql).await,
-                None => runner::query(project, &cfg, &dag, &sql).await,
-            }
+            let rows = match as_of {
+                Some(run_id) => as_of::query_as_of(project, &cfg, &dag, &run_id, &sql).await?,
+                None => runner::query(project, &cfg, &dag, &sql).await?,
+            };
+            println!("{}", rows.to_string().await?);
+            Ok(())
         }
         Cmd::Rollback { model } => {
             let (cfg, dag) = load_project_with(project, &[], &events)?;
@@ -324,7 +285,9 @@ async fn main() -> Result<()> {
         }
         Cmd::Metric { name, by } => {
             let (cfg, dag) = load_project_with(project, &[], &events)?;
-            metrics::run(project, &cfg, &dag, &name, &by).await
+            let rows = metrics::run(project, &cfg, &dag, &name, &by).await?;
+            println!("{}", rows.to_string().await?);
+            Ok(())
         }
         Cmd::Dag => {
             let (_, dag) = load_project_with(project, &[], &events)?;
@@ -348,9 +311,9 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Compile { substrait, vars } => {
-            let (_, dag) = load_project_with(project, &vars, &events)?;
+            let (cfg, dag) = load_project_with(project, &vars, &events)?;
             vars::warn_unused(&vars, &dag, None, &events);
-            let report = compile::compile_with(project, substrait, &vars).await?;
+            let report = compile::compile(project, &cfg, &dag, substrait).await?;
             print!("{}", report.text);
             if report.failed > 0 {
                 bail!("{} of {} models failed", report.failed, report.total);
@@ -377,16 +340,9 @@ async fn main() -> Result<()> {
             warn_unused_vars(&vars, &dag, &sql_tests, &events);
             let mut tests = Vec::new();
             let result = async {
-                let Some(selector) = select else {
-                    return run_tests(project, &cfg, &dag, unit, sql_tests, &mut tests).await;
-                };
-                let selected = dag.select(&selector)?;
-                let (cfg, sql_tests) = test_select::narrow(cfg, sql_tests, &dag, &selected);
-                if test_select::is_empty(&cfg, &sql_tests, unit) {
-                    println!("no tests selected");
-                    return Ok(());
-                }
-                run_tests(project, &cfg, &dag, unit, sql_tests, &mut tests).await
+                let selected = select.map(|s| dag.select(&s)).transpose()?;
+                let which = (unit, selected.as_ref());
+                test_run::run(project, &cfg, &dag, which, sql_tests, &mut tests, &events).await
             }
             .await;
             finish(results.as_deref(), result, |error| {
@@ -394,60 +350,4 @@ async fn main() -> Result<()> {
             })
         }
     }
-}
-
-/// Run the unit tests, then (unless `unit`) freshness, column checks and
-/// `sql_tests`, printing each group and recording its entries in `tests` as it finishes.
-async fn run_tests(
-    project: &Path,
-    cfg: &pqflow::config::Config,
-    dag: &Dag,
-    unit: bool,
-    sql_tests: Vec<data_tests::SqlTest>,
-    tests: &mut Vec<TestResult>,
-) -> Result<()> {
-    let units = unit_tests::run(project, cfg, dag).await?;
-    tests.extend(units.iter().map(unit_result));
-    if unit && units.is_empty() {
-        println!("no unit tests defined");
-        return Ok(());
-    }
-    print!("{}", unit_tests::report(&units));
-    let mut warned = 0;
-    let mut total = units.len();
-    let mut failed = units.iter().filter(|o| !o.passed()).count();
-    if !unit {
-        let fresh = checks::run_freshness(project, cfg, SystemTime::now()).await?;
-        tests.extend(fresh.iter().map(freshness_result));
-        // Shared, so that no source is opened twice.
-        let mut reader = Reader::new(project, cfg, dag);
-        let outcomes = checks::run_with(&mut reader).await?;
-        tests.extend(outcomes.iter().map(column_result));
-        print!("{}", checks::full_report(&fresh, &outcomes));
-        let sql = data_tests::run_with(&mut reader, sql_tests).await?;
-        tests.extend(sql.iter().map(sql_result));
-        print!("{}", data_tests::report(&sql));
-        total += fresh.len() + outcomes.len() + sql.len();
-        warned = outcomes.iter().filter(|o| o.is_warning()).count()
-            + sql.iter().filter(|o| o.is_warning()).count();
-        failed += fresh.iter().filter(|o| !o.passed()).count()
-            + outcomes
-                .iter()
-                .filter(|o| !o.passed() && !o.is_warning())
-                .count()
-            + sql
-                .iter()
-                .filter(|o| !o.passed() && !o.is_warning())
-                .count();
-    }
-    let warnings = match warned {
-        0 => String::new(),
-        1 => ", 1 warning".to_string(),
-        w => format!(", {w} warnings"),
-    };
-    if failed > 0 {
-        bail!("{failed} of {total} tests failed{warnings}");
-    }
-    println!("all {total} tests passed{warnings}");
-    Ok(())
 }

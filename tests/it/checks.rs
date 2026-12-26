@@ -129,7 +129,7 @@ async fn reports_failing_rows_per_check() {
         ]
     );
 
-    let report = checks::report(&outcomes);
+    let report = checks::lines(&outcomes).join("\n");
     assert!(report.contains("✗ not_null"), "{report}");
     assert!(report.contains("1 failing row\n"), "{report}");
     assert!(
@@ -332,7 +332,7 @@ async fn relationships_count_distinct_missing_values() {
     let (p, cfg, dag) = rel_project("(1), (2)", "(1), (7), (7), (8)", REL).await;
     let out = checks::run(p.path(), &cfg, &dag).await.unwrap();
     assert_eq!(out[0].failing_rows, 2);
-    assert!(checks::report(&out).contains(&out[0].case.sql()));
+    assert!(checks::lines(&out).join("\n").contains(&out[0].case.sql()));
     let ctx = pqflow::runner::context_with_models(p.path(), &cfg, &dag)
         .await
         .unwrap();

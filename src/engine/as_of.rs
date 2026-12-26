@@ -12,7 +12,7 @@ use crate::project::output_paths::{model_output, output_root};
 use crate::project::vars;
 use crate::storage::location::Location;
 use anyhow::{bail, Context, Result};
-use datafusion::prelude::{ParquetReadOptions, SessionContext};
+use datafusion::prelude::{DataFrame, ParquetReadOptions, SessionContext};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -85,19 +85,16 @@ async fn register_stored(
         .with_context(|| format!("registering model '{}' from its snapshot", model.name))
 }
 
-/// `pqflow query --as-of <run-id>`: run `sql` against `context_as_of` and print the result.
+/// `pqflow query --as-of <run-id>`: the rows of `sql` in `context_as_of`, not
+/// computed yet.
 pub async fn query_as_of(
     project: &Path,
     cfg: &Config,
     dag: &Dag,
     run_id: &str,
     sql: &str,
-) -> Result<()> {
+) -> Result<DataFrame> {
     let tables = tables_of_query(cfg, dag, sql)?;
     let ctx = context_as_of_for(project, cfg, dag, run_id, &tables).await?;
-    vars::plan_query(&ctx, sql, &cfg.resolved_vars)
-        .await?
-        .show()
-        .await?;
-    Ok(())
+    vars::plan_query(&ctx, sql, &cfg.resolved_vars).await
 }

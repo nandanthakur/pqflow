@@ -33,7 +33,7 @@ async fn freshness(project: &TempProject) -> Vec<FreshnessOutcome> {
 }
 
 fn lines(project_outcomes: &[FreshnessOutcome]) -> String {
-    checks::full_report(project_outcomes, &[])
+    checks::freshness_lines(project_outcomes).join("\n")
 }
 
 fn load_err(toml: &str) -> String {
@@ -153,7 +153,7 @@ async fn a_recent_file_passes() {
     touch(&p, "data/orders.parquet", 2 * HOUR);
     let out = freshness(&p).await;
     assert!(out[0].passed());
-    assert_eq!(lines(&out), "✓ freshness  orders  age 2h, limit 24h\n");
+    assert_eq!(lines(&out), "✓ freshness  orders  age 2h, limit 24h");
 }
 
 #[tokio::test]
@@ -165,7 +165,7 @@ async fn an_old_file_fails() {
     touch(&p, "data/c.parquet", 48 * HOUR);
     let out = freshness(&p).await;
     assert!(!out[0].passed());
-    assert_eq!(lines(&out), "✗ freshness  customers  age 48h, limit 24h\n");
+    assert_eq!(lines(&out), "✗ freshness  customers  age 48h, limit 24h");
 }
 
 #[tokio::test]
@@ -215,7 +215,7 @@ async fn a_future_mtime_counts_as_age_zero() {
         .unwrap();
     let out = freshness(&p).await;
     assert!(out[0].passed());
-    assert_eq!(lines(&out), "✓ freshness  e  age 0h, limit 1h\n");
+    assert_eq!(lines(&out), "✓ freshness  e  age 0h, limit 1h");
 }
 
 #[tokio::test]
@@ -289,4 +289,23 @@ fn pqflow_test_passes_a_fresh_source() {
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.ends_with("all 1 tests passed\n"), "{stdout}");
+}
+
+/// The column checks can't run before the models are built; the freshness lines still show.
+#[tokio::test]
+async fn freshness_is_printed_when_the_column_checks_cannot_run() {
+    let p = TempProject::new();
+    pqflow::gen::generate(p.path(), 10, 8).await.unwrap();
+    p.write(
+        "pqflow.toml",
+        "[sources]\norders = { path = \"data/orders.parquet\", freshness = \"24h\" }\n\
+         [tests.m]\ncustomer_id = [\"not_null\"]\n",
+    );
+    p.write("models/m.sql", "SELECT customer_id FROM orders");
+    let out = cli_test(&p);
+    assert!(!out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout, "✓ freshness  orders  age 0h, limit 24h\n");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("has not been built"), "{stderr}");
 }

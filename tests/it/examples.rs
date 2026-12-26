@@ -37,7 +37,7 @@ async fn unit_tests_pass_without_data_files() {
     assert!(
         units.iter().all(|o| o.passed()),
         "{}",
-        unit_tests::report(&units)
+        unit_tests::lines(&units).join("\n")
     );
 }
 
@@ -63,16 +63,18 @@ async fn production_example_runs_and_its_tests_pass() {
     assert!(
         !sql.is_empty() && sql.iter().all(|o| o.passed()),
         "{}",
-        data_tests::report(&sql)
+        data_tests::lines(&sql).join("\n")
     );
 
     assert_eq!(stats.len(), dag.models().len());
     assert!(
         units.iter().all(|o| o.passed()),
         "{}",
-        unit_tests::report(&units)
+        unit_tests::lines(&units).join("\n")
     );
-    let report = checks::full_report(&fresh, &outcomes);
+    let report = [checks::freshness_lines(&fresh), checks::lines(&outcomes)]
+        .concat()
+        .join("\n");
     assert!(
         !fresh.is_empty() && fresh.iter().all(|o| o.passed()),
         "{report}"

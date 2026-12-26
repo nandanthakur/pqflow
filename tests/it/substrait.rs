@@ -4,7 +4,15 @@ use crate::common::{write_events, TempProject};
 use datafusion::prelude::*;
 use datafusion_substrait::logical_plan::consumer::from_substrait_plan;
 use datafusion_substrait::serializer::deserialize_bytes;
-use pqflow::compile::compile;
+use pqflow::compile::{self, Report};
+use pqflow::event::Events;
+use pqflow::{load_project, load_project_with};
+use std::path::Path;
+
+async fn compile(project: &Path, substrait: bool) -> anyhow::Result<Report> {
+    let (cfg, dag) = load_project(project)?;
+    compile::compile(project, &cfg, &dag, substrait).await
+}
 
 const BY_COUNTRY: &str = "SELECT country, COUNT(*) AS n FROM events GROUP BY country";
 const VIEW: &str = "-- pqflow: materialized=view\nSELECT * FROM totals WHERE n > 1";
@@ -125,9 +133,9 @@ async fn a_plan_with_variables_is_written_from_the_bound_plan() {
         "output_dir = \"out\"\n[sources]\nevents = \"data/events.parquet\"\n[vars]\ncountry = \"SE\"\n",
     );
 
-    let report = pqflow::compile::compile_with(p.path(), true, &["country=DK".to_string()])
-        .await
-        .unwrap();
+    let vars = ["country=DK".to_string()];
+    let (cfg, dag) = load_project_with(p.path(), &vars, &Events::default()).unwrap();
+    let report = compile::compile(p.path(), &cfg, &dag, true).await.unwrap();
 
     assert_eq!((report.failed, report.total), (0, 1));
     let bytes = std::fs::read(p.path().join("out/substrait/us.substrait")).unwrap();

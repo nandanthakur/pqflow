@@ -29,7 +29,7 @@ pub use describe::{catalog, inspect, lineage};
 pub use engine::load::{load_project, load_project_with};
 pub use engine::{
     as_of, checks, cluster, compile, data_tests, gen, metrics, publish, query, results, runner,
-    test_select, unit_tests, watch,
+    test_run, test_select, unit_tests, watch,
 };
 pub use events::{event, outcomes, report};
 pub use outputs::{compact, remote_output, snapshot, state};

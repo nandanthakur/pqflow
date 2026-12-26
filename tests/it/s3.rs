@@ -340,7 +340,7 @@ async fn checks_freshness_of_s3_sources() {
         .unwrap();
     assert!(outcomes[0].passed());
     assert_eq!(
-        checks::full_report(&outcomes, &[]),
+        checks::freshness_lines(&outcomes).join("\n"),
         "✓ freshness  customers  age 0h, limit 24h\n"
     );
 
@@ -358,7 +358,9 @@ async fn checks_freshness_of_s3_sources() {
         .await
         .unwrap();
     assert!(!outcomes[0].passed());
-    assert!(checks::full_report(&outcomes, &[]).contains("missing at"));
+    assert!(checks::freshness_lines(&outcomes)
+        .join("\n")
+        .contains("missing at"));
 }
 
 #[tokio::test]

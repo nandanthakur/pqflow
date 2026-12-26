@@ -206,6 +206,9 @@ async fn query_ignores_the_lock() {
     let (cfg, dag) = load_project(project.path()).unwrap();
     runner::query(project.path(), &cfg, &dag, "SELECT * FROM m")
         .await
+        .unwrap()
+        .collect()
+        .await
         .unwrap();
 }
 

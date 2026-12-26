@@ -227,16 +227,17 @@ async fn unused_and_invalid_cli_keys() {
 async fn compile_binds_values_and_names_a_missing_one() {
     let p = project("country = \"US\"").await;
     p.write("models/us.sql", BY_COUNTRY);
-    let report = compile::compile_with(p.path(), false, &args(&["country=DE"]))
-        .await
-        .unwrap();
+    let (cfg, dag) =
+        load_project_with(p.path(), &args(&["country=DE"]), &Events::default()).unwrap();
+    let report = compile::compile(p.path(), &cfg, &dag, false).await.unwrap();
     assert!(report.text.contains("\"DE\""), "{}", report.text);
     assert!(!report.text.contains('$'), "{}", report.text);
     p.write(
         "models/needs.sql",
         "SELECT id FROM events WHERE id > $start",
     );
-    let report = compile::compile(p.path(), false).await.unwrap();
+    let (cfg, dag) = load_project(p.path()).unwrap();
+    let report = compile::compile(p.path(), &cfg, &dag, false).await.unwrap();
     assert_eq!(report.failed, 1);
     assert!(report.text.contains("model 'needs'") && report.text.contains("$start"));
 }
@@ -413,6 +414,9 @@ async fn a_metric_over_a_built_table_needs_no_value() {
     let (cfg, dag) = load_project(p.path()).unwrap();
     pqflow::metrics::run(p.path(), &cfg, &dag, "n", &[])
         .await
+        .unwrap()
+        .collect()
+        .await
         .unwrap();
     let sql = pqflow::metrics::sql("n", pqflow::metrics::lookup(&cfg, "n").unwrap(), &[]).unwrap();
     assert_eq!(query(&p, &[], &sql).await.unwrap(), ["1"]);
@@ -435,6 +439,9 @@ async fn a_metric_over_a_built_incremental_model_needs_no_value() {
     built(&p, &["country=DE"]).await.unwrap();
     let (cfg, dag) = load_project(p.path()).unwrap();
     pqflow::metrics::run(p.path(), &cfg, &dag, "n", &[])
+        .await
+        .unwrap()
+        .collect()
         .await
         .unwrap();
     let sql = pqflow::metrics::sql("n", pqflow::metrics::lookup(&cfg, "n").unwrap(), &[]).unwrap();
