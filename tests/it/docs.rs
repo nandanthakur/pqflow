@@ -130,16 +130,19 @@ fn supported_types(config: &str, before: &str) -> Vec<String> {
 
 #[test]
 fn every_type_of_source_and_destination_is_documented() {
-    for (config, before, page) in [
+    let diagram = read("docs/workflow.svg");
+    for (config, before, page, tile) in [
         (
             "[sources]\nx = { type = \"nope\" }\n",
             "the supported types are ",
             "docs/sources.md",
+            "read",
         ),
         (
             "[sources]\n[models.m]\npublish = { type = \"nope\" }\n",
             "type must be ",
             "docs/outputs.md",
+            "publish",
         ),
     ] {
         let types = supported_types(config, before);
@@ -149,6 +152,10 @@ fn every_type_of_source_and_destination_is_documented() {
             assert!(
                 text.contains(&format!("type = \"{name}\"")) || text.contains(&format!("`{name}`")),
                 "{page} doesn't describe the type `{name}`"
+            );
+            assert!(
+                diagram.contains(&format!("id=\"{tile}-{name}\"")),
+                "docs/workflow.svg has no tile `{tile}-{name}`"
             );
         }
     }

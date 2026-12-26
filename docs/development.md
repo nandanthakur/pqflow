@@ -166,6 +166,9 @@ breaks it fails `cargo test`.
 [Architecture](architecture.md) maps the code, and [AGENTS.md](../AGENTS.md), which `CLAUDE.md` links to,
 holds the conventions. Finished milestones are in the [roadmap](roadmap.md). The diagram in the README is
 `docs/workflow.svg`, and the logo is `docs/logo.svg` (mark only: `docs/logo-mark.svg`); edit them as text.
+The diagram has a tile for each type of source and destination, `read-<type>` and `publish-<type>`, and a test
+fails without it. A tool's logo is a `<symbol>` at the end of the file, because GitHub loads nothing that a
+picture links to. Take the tool's own logo, unchanged, and name where it comes from in `NOTICE`.
 
 `tests/it/layers.rs` checks that the modules of `src/` import only downwards, and `tests/it/structure.rs`
 that known problems don't grow. `scripts/docs-test.sh` runs both without building DataFusion.
