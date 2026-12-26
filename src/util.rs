@@ -4,6 +4,7 @@
 pub(crate) mod column_types;
 pub(crate) mod connection_text;
 pub mod expand;
+pub(crate) mod file_copy;
 pub(crate) mod files;
 pub(crate) mod sql;
 pub(crate) mod units;

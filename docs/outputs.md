@@ -12,6 +12,7 @@ How outputs are written, kept, tuned and copied elsewhere.
 - [Column types other tools can read](#column-types-other-tools-can-read)
 - [Exact money](#exact-money)
 - [Publishing to Postgres](#publishing-to-postgres)
+- [Publishing to a file](#publishing-to-a-file)
 
 ## Output safety
 A model is written to `<output_dir>/.<name>.staging` first and moved into place only
@@ -342,3 +343,40 @@ Parquet file stays the model's real output; the copy is made from it once it is 
   `timestamptz`. Lists, structs and intervals fail, naming the column: cast them in the SQL.
 - Two models can't publish to one table, nor a model to a table that is also a source. Hosts are
   compared as written, so `localhost` and `127.0.0.1` count as different.
+
+## Publishing to a file
+`publish` can also copy a model's result into one file, on the local disk or in a bucket, for people
+and tools that take a file:
+
+```toml
+[models.mart_daily_revenue]
+publish = { type = "file", path = "s3://exports/daily_revenue.csv" }
+
+[models.orders_feed]
+publish = { type = "file", path = "exports/orders.dat", format = "csv", delimiter = ";", compression = "gzip" }
+```
+
+It works in every build. When a model is published, and what happens when that fails, is the same as
+for Postgres.
+
+- **`path`** is one file: relative to the project, or `s3://`, `gs://` or `az://`, with the
+  [credentials](sources.md#object-storage) that sources and outputs use. Missing local folders are
+  created. The path can't have any of `* ? [ ] # %`.
+- **The format** is Parquet, CSV, JSON (one object per line) or Arrow. The name says which, as for a
+  [file source](sources.md#sources-and-formats), or else `format` must. `compression` (CSV and JSON),
+  `has_header` and `delimiter` (CSV) are those of a source too, so a source with the same settings
+  reads the file back. Excel can't be written.
+- **Rows.** Every publish writes all the rows, also with `unique_key`, in the order of the output.
+  Without rows, a CSV file has only its header.
+- **In one step.** Readers see the old file until the new one is complete, and a failed publish leaves
+  the old one. The rows go to `.<name>.staging` in the same folder first. A run that is killed can
+  leave that file there; the next publish replaces it. In a bucket, the login therefore has to read
+  and delete objects, not only write them.
+- **Any file at the path is replaced**, whoever wrote it, because nothing in a file says that it is
+  pqflow's. But a path that is, contains or is inside a source, `output_dir`, the file of another
+  model, `models/`, `data_tests/` or `pqflow.toml` fails when the project loads, and a folder at the
+  path fails the publish.
+- **Types.** Parquet and Arrow keep them. CSV and JSON have text for dates, times and decimals, and hex
+  digits for binary. JSON leaves out a column that is `NULL`. CSV can't hold lists or structs: the
+  publish fails, naming the column.
+- Changing the path or the format publishes again without a build. The old file stays.

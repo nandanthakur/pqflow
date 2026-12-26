@@ -123,6 +123,12 @@ pub trait Destination: Send + Sync {
     /// keeps a hash of it, and another text publishes the model again.
     fn target(&self) -> String;
 
+    /// The one file it writes: a path relative to the project, or in a bucket as `s3://...`.
+    /// pqflow then refuses a path that the project needs, such as a source or an output.
+    fn file(&self) -> Option<&str> {
+        None
+    }
+
     /// Whether a run can publish at all; an error stops it before anything is built.
     fn check(&self) -> Result<()> {
         Ok(())
@@ -137,6 +143,8 @@ pub trait Destination: Send + Sync {
 /// What a destination is given to write.
 #[non_exhaustive]
 pub struct Rows<'a> {
+    /// The project's directory, which relative paths start from.
+    pub project: &'a Path,
     pub model: &'a str,
     /// The columns that identify a row; empty when the model sets none.
     pub unique_key: &'a [String],
@@ -149,12 +157,14 @@ pub struct Rows<'a> {
 
 impl<'a> Rows<'a> {
     pub(crate) fn new(
+        project: &'a Path,
         model: &'a str,
         unique_key: &'a [String],
         all: DataFrame,
         changed: Option<DataFrame>,
     ) -> Self {
         Self {
+            project,
             model,
             unique_key,
             all,

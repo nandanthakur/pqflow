@@ -72,6 +72,7 @@ mod partition_names;
 mod partition_types;
 mod portable_types;
 mod publish;
+mod publish_file;
 mod refresh;
 mod remote_arrow;
 mod remote_outputs;

@@ -3,12 +3,12 @@
 use crate::engine::runner::write::Written;
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::Output;
-use crate::outputs::output_types::portable_types;
 use crate::outputs::output_write::OutputWrite;
 use crate::outputs::row_cache::cache_rows_sized;
 use crate::project::dag::Model;
 use crate::project::session::exhausted;
 use crate::project::settings::{Every, Tier};
+use crate::util::column_types::portable_types;
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::array::AsArray;
 use datafusion::arrow::datatypes::{DataType, Date32Type, Int64Type};

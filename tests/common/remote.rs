@@ -560,3 +560,27 @@ pub async fn detects_overlapping_runs(remote: &Remote) {
         }
     }
 }
+
+/// A model published to an object that nothing else in the project is near, twice: the second
+/// one, which has other rows, replaces the first.
+pub async fn publishes_a_file(remote: &Remote) {
+    let project = TempProject::new();
+    std::fs::create_dir_all(project.path().join("data")).unwrap();
+    project.write(
+        "pqflow.toml",
+        &format!(
+            "output_dir = \"out\"\n[sources]\nt = \"data/t.csv\"\n\
+             [models.m]\npublish = {{ type = \"file\", path = \"{}\" }}\n",
+            remote.url("exports/daily report.csv"),
+        ),
+    );
+    project.write("models/m.sql", "SELECT * FROM t ORDER BY id");
+    for rows in ["id,n\n1,10\n2,20\n", "id,n\n3,30\n"] {
+        project.write("data/t.csv", rows);
+        try_run(&project, None).await.unwrap();
+        let key = remote.key("exports/daily report.csv");
+        let object = remote.store.get(&key).await.unwrap();
+        assert_eq!(object.bytes().await.unwrap(), rows);
+        assert_eq!(remote.objects("exports").await.len(), 1);
+    }
+}

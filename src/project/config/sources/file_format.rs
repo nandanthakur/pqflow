@@ -1,0 +1,169 @@
+//! What `format`, `compression`, `has_header` and `delimiter` say of a file, and what its name
+//! says when they don't. A source and a destination read them the same way, so what is
+//! published can be read back with the same settings.
+
+use super::{Compression, SourceFormat};
+
+/// How a file is written down.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileFormat {
+    pub format: SourceFormat,
+    /// As written: a file's name can say it too (`compression_of`).
+    pub compression: Option<Compression>,
+    pub has_header: bool,
+    /// One ASCII byte.
+    pub delimiter: u8,
+}
+
+/// Whose settings they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileOf {
+    Source,
+    /// pqflow can't write Excel, and the name must say the format when `format` doesn't.
+    Destination,
+}
+
+impl FileOf {
+    fn plural(self) -> &'static str {
+        match self {
+            Self::Source => "sources",
+            Self::Destination => "destinations",
+        }
+    }
+
+    fn formats(self) -> &'static str {
+        match self {
+            Self::Source => SourceFormat::NAMES,
+            Self::Destination => "parquet, csv, json or arrow",
+        }
+    }
+}
+
+impl FileFormat {
+    /// Reads the keys that `table` sets for the file at `path`.
+    pub(crate) fn read(table: &toml::Table, path: &str, of: FileOf) -> Result<Self, String> {
+        let compression = compression(table)?;
+        let format = format(table, path, compression, of)?;
+        check_keys_apply(table, format, of)?;
+        Ok(Self {
+            format,
+            compression,
+            has_header: has_header(table)?,
+            delimiter: delimiter(table)?,
+        })
+    }
+}
+
+fn compression(table: &toml::Table) -> Result<Option<Compression>, String> {
+    match table.get("compression") {
+        None => Ok(None),
+        Some(toml::Value::String(text)) => Compression::parse(text).map(Some).ok_or_else(|| {
+            format!(
+                "compression \"{text}\" is not supported; use {}",
+                Compression::NAMES
+            )
+        }),
+        Some(other) => Err(format!(
+            "compression must be a string ({}), got {}",
+            Compression::NAMES,
+            other.type_str()
+        )),
+    }
+}
+
+/// The `format` key, else what the path's name says. `compression` is the key
+/// as written; the name can say that too, and only CSV and JSON take one.
+fn format(
+    table: &toml::Table,
+    path: &str,
+    compression: Option<Compression>,
+    of: FileOf,
+) -> Result<SourceFormat, String> {
+    let compressed = compression.unwrap_or_else(|| Compression::guess(path)) != Compression::None;
+    let format = match table.get("format") {
+        None if compressed => SourceFormat::named(path).ok_or(
+            "the name of a compressed file does not say its format; \
+             set format = \"csv\" or \"json\"",
+        )?,
+        None if of == FileOf::Destination => SourceFormat::named(path).ok_or_else(|| {
+            let formats = of.formats();
+            format!("the name of the file does not say its format; set format to {formats}")
+        })?,
+        None => SourceFormat::guess(path),
+        Some(toml::Value::String(text)) => SourceFormat::parse(text)
+            .ok_or_else(|| format!("format \"{text}\" is not supported; use {}", of.formats()))?,
+        Some(other) => {
+            return Err(format!(
+                "format must be a string ({}), got {}",
+                of.formats(),
+                other.type_str()
+            ))
+        }
+    };
+    if format == SourceFormat::Excel && of == FileOf::Destination {
+        return Err(format!(
+            "an Excel workbook can't be written; use {}",
+            of.formats()
+        ));
+    }
+    if (compression.is_some() || compressed)
+        && !matches!(format, SourceFormat::Csv | SourceFormat::Json)
+    {
+        return Err(format!(
+            "compression only applies to csv and json {}, but this one is {}",
+            of.plural(),
+            format.name()
+        ));
+    }
+    Ok(format)
+}
+
+/// Refuse a key that means nothing for `format`.
+fn check_keys_apply(table: &toml::Table, format: SourceFormat, of: FileOf) -> Result<(), String> {
+    let (csv, excel) = (format == SourceFormat::Csv, format == SourceFormat::Excel);
+    let with_header = match of {
+        FileOf::Source => "csv and excel",
+        FileOf::Destination => "csv",
+    };
+    for (key, applies, to) in [
+        ("has_header", csv || excel, with_header),
+        ("delimiter", csv, "csv"),
+        ("sheet", excel, "excel"),
+    ] {
+        if table.contains_key(key) && !applies {
+            return Err(format!(
+                "{key} only applies to {to} {}, but this one is {}",
+                of.plural(),
+                format.name()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn has_header(table: &toml::Table) -> Result<bool, String> {
+    match table.get("has_header") {
+        None => Ok(true),
+        Some(toml::Value::Boolean(b)) => Ok(*b),
+        Some(other) => Err(format!(
+            "has_header must be true or false, got {}",
+            other.type_str()
+        )),
+    }
+}
+
+fn delimiter(table: &toml::Table) -> Result<u8, String> {
+    match table.get("delimiter") {
+        None => Ok(b','),
+        Some(toml::Value::String(text)) if text.len() == 1 && text.is_ascii() => {
+            Ok(text.as_bytes()[0])
+        }
+        Some(toml::Value::String(text)) => Err(format!(
+            "delimiter \"{text}\" must be exactly one ASCII character"
+        )),
+        Some(other) => Err(format!(
+            "delimiter must be a one-character string, got {}",
+            other.type_str()
+        )),
+    }
+}

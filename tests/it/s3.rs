@@ -513,3 +513,13 @@ async fn sends_an_object_too_large_to_copy_in_parts_on_s3() {
     assert!(moved.bytes().await.unwrap() == bytes);
     assert!(!bucket.exists("from").await);
 }
+
+#[tokio::test]
+#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+async fn publishes_a_file_on_s3() {
+    let s3 = remote::Remote::new(Scheme::S3, "PQFLOW_S3_TEST_BUCKET", |bucket| {
+        let store = AmazonS3Builder::from_env().with_bucket_name(bucket);
+        Arc::new(store.build().unwrap())
+    });
+    remote::publishes_a_file(&s3).await;
+}

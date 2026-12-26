@@ -1,6 +1,8 @@
 //! Column types as pqflow compares them and as it writes them.
 
 use datafusion::arrow::datatypes::{DataType, Field, FieldRef, TimeUnit};
+use datafusion::error::Result;
+use datafusion::prelude::{cast, DataFrame, Expr};
 use std::sync::Arc;
 
 /// Parquet reads text and binary back as the view types, so a model that
@@ -25,6 +27,28 @@ pub(crate) fn portable_type(t: &DataType) -> DataType {
         }
         _ => None,
     })
+}
+
+/// `df` with its columns cast to `portable_type`, or as it is when none changes.
+pub(crate) fn portable_types(df: DataFrame) -> Result<DataFrame> {
+    let mut changed = false;
+    let columns: Vec<Expr> = df
+        .schema()
+        .iter()
+        .map(|(qualifier, field)| {
+            let column = Expr::Column((qualifier, field).into());
+            let portable = portable_type(field.data_type());
+            if portable == *field.data_type() {
+                return column;
+            }
+            changed = true;
+            cast(column, portable).alias(field.name())
+        })
+        .collect();
+    if !changed {
+        return Ok(df);
+    }
+    df.select(columns)
 }
 
 /// `t` with each leaf type `leaf` returns a replacement for swapped, inside

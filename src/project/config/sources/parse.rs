@@ -1,6 +1,7 @@
 //! Reads a `[sources]` entry: a file here, and a connector with the type that it names.
 
-use super::{Compression, Connector, FileSource, Freshness, Opened, Source, SourceFormat, Sources};
+use super::file_format::{FileFormat, FileOf};
+use super::{Connector, FileSource, Freshness, Opened, Source, Sources};
 use crate::project::connector::{quoted_list, Connectors, Settings, SourceType};
 use std::collections::BTreeMap;
 
@@ -54,32 +55,20 @@ fn parse_connector(
 fn parse_file(table: &toml::Table, types: &Connectors) -> Result<FileSource, String> {
     let path = file_path(table, types)?;
     let freshness = file_freshness(table)?;
-    let compression = file_compression(table)?;
-    let format = file_format(table, &path, compression)?;
-    check_keys_apply(table, format)?;
+    let file = FileFormat::read(table, &path, FileOf::Source)?;
     let sheet = match table.get("sheet") {
         None => None,
         Some(toml::Value::String(sheet)) if !sheet.is_empty() => Some(sheet.clone()),
         Some(_) => return Err("sheet must be the name of a sheet".into()),
     };
-    let has_header = match table.get("has_header") {
-        None => true,
-        Some(toml::Value::Boolean(b)) => *b,
-        Some(other) => {
-            return Err(format!(
-                "has_header must be true or false, got {}",
-                other.type_str()
-            ))
-        }
-    };
     Ok(FileSource {
         path,
         freshness,
-        format,
-        has_header,
+        format: file.format,
+        has_header: file.has_header,
         sheet,
-        delimiter: file_delimiter(table)?,
-        compression,
+        delimiter: file.delimiter,
+        compression: file.compression,
     })
 }
 
@@ -144,96 +133,6 @@ fn file_freshness(table: &toml::Table) -> Result<Option<Freshness>, String> {
         }),
         Some(other) => Err(format!(
             "freshness must be a string, got {}",
-            other.type_str()
-        )),
-    }
-}
-
-fn file_compression(table: &toml::Table) -> Result<Option<Compression>, String> {
-    match table.get("compression") {
-        None => Ok(None),
-        Some(toml::Value::String(text)) => Compression::parse(text).map(Some).ok_or_else(|| {
-            format!(
-                "compression \"{text}\" is not supported; use {}",
-                Compression::NAMES
-            )
-        }),
-        Some(other) => Err(format!(
-            "compression must be a string ({}), got {}",
-            Compression::NAMES,
-            other.type_str()
-        )),
-    }
-}
-
-/// The `format` key, else what the path's name says. `compression` is the key
-/// as written; the name can say that too, and only CSV and JSON take one.
-fn file_format(
-    table: &toml::Table,
-    path: &str,
-    compression: Option<Compression>,
-) -> Result<SourceFormat, String> {
-    let compressed = compression.unwrap_or_else(|| Compression::guess(path)) != Compression::None;
-    let format = match table.get("format") {
-        None if compressed => SourceFormat::named(path).ok_or(
-            "the name of a compressed file does not say its format; \
-             set format = \"csv\" or \"json\"",
-        )?,
-        None => SourceFormat::guess(path),
-        Some(toml::Value::String(text)) => SourceFormat::parse(text).ok_or_else(|| {
-            format!(
-                "format \"{text}\" is not supported; use {}",
-                SourceFormat::NAMES
-            )
-        })?,
-        Some(other) => {
-            return Err(format!(
-                "format must be a string ({}), got {}",
-                SourceFormat::NAMES,
-                other.type_str()
-            ))
-        }
-    };
-    if (compression.is_some() || compressed)
-        && !matches!(format, SourceFormat::Csv | SourceFormat::Json)
-    {
-        return Err(format!(
-            "compression only applies to csv and json sources, but this one is {}",
-            format.name()
-        ));
-    }
-    Ok(format)
-}
-
-/// Refuse a key that means nothing for `format`.
-fn check_keys_apply(table: &toml::Table, format: SourceFormat) -> Result<(), String> {
-    let (csv, excel) = (format == SourceFormat::Csv, format == SourceFormat::Excel);
-    for (key, applies, to) in [
-        ("has_header", csv || excel, "csv and excel"),
-        ("delimiter", csv, "csv"),
-        ("sheet", excel, "excel"),
-    ] {
-        if table.contains_key(key) && !applies {
-            return Err(format!(
-                "{key} only applies to {to} sources, but this one is {}",
-                format.name()
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn file_delimiter(table: &toml::Table) -> Result<u8, String> {
-    match table.get("delimiter") {
-        None => Ok(b','),
-        Some(toml::Value::String(text)) if text.len() == 1 && text.is_ascii() => {
-            Ok(text.as_bytes()[0])
-        }
-        Some(toml::Value::String(text)) => Err(format!(
-            "delimiter \"{text}\" must be exactly one ASCII character"
-        )),
-        Some(other) => Err(format!(
-            "delimiter must be a one-character string, got {}",
             other.type_str()
         )),
     }

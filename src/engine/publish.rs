@@ -1,18 +1,22 @@
 //! `[models.<name>] publish`: after a run builds a model, its output is copied
-//! into a table elsewhere. The Parquet output stays the real one, so a failed
+//! into a table or a file elsewhere. The Parquet output stays the real one, so a failed
 //! publish loses nothing and is retried from it.
 //!
 //! The model's `Destination` does the writing. The run state records which output went to
 //! which table, so a rollback, a crash or a new target shows as not published. The
 //! update by key is used only when the table holds the output a merge started from.
 
+use crate::connectors::sources::source_locations;
+use crate::engine::data_tests;
 use crate::events::event::Event;
 use crate::outputs::state::Published;
 use crate::project::config::{Config, Publish};
 use crate::project::connector::Rows;
 use crate::project::dag::{Dag, Model};
+use crate::project::output_paths::output_root;
 use crate::project::settings::Materialization;
 use crate::project::vars;
+use crate::storage::location::Location;
 use crate::util::sql::newer_than;
 use anyhow::{bail, Context, Result};
 use datafusion::common::ScalarValue;
@@ -20,6 +24,7 @@ use datafusion::prelude::{cast, ident, DataFrame, Expr, SessionContext};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
+use std::path::Path;
 use std::time::Instant;
 
 impl Publish {
@@ -42,8 +47,8 @@ impl Publish {
 }
 
 /// Two models must not replace each other's rows, and no model may write to
-/// a table the project reads.
-pub(crate) fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
+/// a table the project reads, or to a file it needs.
+pub(crate) fn validate(project: &Path, cfg: &Config, dag: &Dag) -> Result<()> {
     let mut models: Vec<(&Model, &Publish)> = dag
         .models()
         .iter()
@@ -73,7 +78,43 @@ pub(crate) fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
             }
         }
     }
+    check_files(project, cfg, &models)
+}
+
+/// The files that models publish to must be apart from each other, and from what a project reads
+/// or writes otherwise. Compares paths only.
+fn check_files(project: &Path, cfg: &Config, models: &[(&Model, &Publish)]) -> Result<()> {
+    let mut files: Vec<(&str, Location)> = Vec::new();
+    for (model, publish) in models {
+        if let Some(file) = publish.destination.file() {
+            let file = Location::parse(project, file);
+            files.push((&model.name, file.with_context(|| at(model))?));
+        }
+    }
+    if files.is_empty() {
+        return Ok(());
+    }
+    let mut needed: Vec<(String, Location)> = source_locations(project, cfg)?
+        .into_iter()
+        .map(|(name, location)| (format!("source '{name}'"), location))
+        .collect();
+    needed.push(("output_dir".to_string(), output_root(project, cfg)?));
+    for name in ["models", data_tests::DIR, "pqflow.toml"] {
+        needed.push((name.to_string(), Location::Local(project.join(name))));
+    }
+    for (i, (model, file)) in files.iter().enumerate() {
+        if let Some((what, place)) = needed.iter().find(|(_, place)| file.overlaps(place)) {
+            bail!("model '{model}' publishes to {file}, which overlaps {what} ({place})");
+        }
+        if let Some((other, place)) = files[..i].iter().find(|(_, place)| file.overlaps(place)) {
+            bail!("models '{other}' and '{model}' both publish to {place}");
+        }
+    }
     Ok(())
+}
+
+fn at(model: &Model) -> String {
+    format!("model '{}': publish", model.name)
 }
 
 /// Fails before anything is built when a model can't be published.
@@ -94,6 +135,7 @@ pub(crate) fn check<'a>(models: impl Iterator<Item = &'a Model>) -> Result<()> {
 /// returns the line to print. With `since`, the watermark of the output the
 /// table holds, only the rows a merge added or replaced are written.
 pub(crate) async fn publish(
+    project: &Path,
     ctx: &SessionContext,
     model: &Model,
     publish: &Publish,
@@ -101,7 +143,11 @@ pub(crate) async fn publish(
 ) -> Result<Event> {
     let started = Instant::now();
     let table = publish.destination.table();
-    let failed = || format!("publishing model '{}' to the table {table}", model.name);
+    let what = match publish.destination.file() {
+        Some(_) => "",
+        None => "the table ",
+    };
+    let failed = || format!("publishing model '{}' to {what}{table}", model.name);
     let all = output_rows(ctx, model).await.with_context(failed)?;
     let changed = match (&model.materialization, since) {
         (Materialization::Incremental { updated_at }, Some(since)) => Some(
@@ -111,7 +157,7 @@ pub(crate) async fn publish(
         ),
         _ => None,
     };
-    let rows = Rows::new(&model.name, &model.unique_key, all, changed);
+    let rows = Rows::new(project, &model.name, &model.unique_key, all, changed);
     let written = publish.destination.write(rows).await.with_context(failed)?;
     Ok(Event::Published {
         model: model.name.clone(),

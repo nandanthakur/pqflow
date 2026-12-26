@@ -22,7 +22,7 @@ never a later one, and the modules of a layer don't import each other in a loop;
 `lib.rs` has the public names, which `main.rs` uses alone, and `internals`, which only `tests/` may use.
 
 `util/` — knows nothing of configs, models or files:
-- `sql.rs` — quoting and placeholders; `connection_text.rs` — passwords written in a connection; `expand.rs` — `${NAME}` in config values; `column_types.rs` — types as compared and as written; `units.rs` — counts, sizes and times as printed; `files.rs` — times and sizes of local files, and the `.sql` files of a folder
+- `sql.rs` — quoting and placeholders; `connection_text.rs` — passwords written in a connection; `expand.rs` — `${NAME}` in config values; `column_types.rs` — types as compared and as written; `units.rs` — counts, sizes and times as printed; `file_copy.rs` — writing a DataFrame to files with DataFusion's `COPY`; `files.rs` — times and sizes of local files, and the `.sql` files of a folder
 
 `events/` — what a command reports while it works:
 - `event.rs` — `Event`, and `Events`, where it is sent; `outcomes.rs` — results of models and tests; `report.rs` — the line `pqflow` prints for each event
@@ -32,7 +32,7 @@ never a later one, and the modules of a layer don't import each other in a loop;
 - `object_copy.rs` — copying an object, in parts when S3 finds it too large; `azure_copy.rs` — waiting for a copy that Azure finishes later
 
 `project/` — what a project says:
-- `config.rs` + `config/` — `pqflow.toml`, one module per table: `sources` (`sources/parse`), `models` (the one list of model settings), `header` (`-- pqflow:` lines), `tests`, `cluster`, `publish`, `vars`, `values`, `expansion`
+- `config.rs` + `config/` — `pqflow.toml`, one module per table: `sources` (`sources/parse`, and `sources/file_format`, which destinations share), `models` (the one list of model settings), `header` (`-- pqflow:` lines), `tests`, `cluster`, `publish`, `vars`, `values`, `expansion`
 - `connector.rs` — the traits of a source and a destination type, and `Connectors`, the types a project can name; `connector/settings.rs` — the keys one of them reads
 - `settings.rs` — what a model's settings mean and the rules between them; `dag.rs` — models, their order, stages, what each reads and `--select`; `vars.rs` — `$key` variables in SQL
 - `output_paths.rs` — where outputs are; `session.rs` — DataFusion sessions and memory limits
@@ -41,10 +41,10 @@ never a later one, and the modules of a layer don't import each other in a loop;
 - `sources.rs` — opens the sources a command reads; `source_columns.rs` — folders whose files differ; `arrow_source.rs` — remote Arrow files; `excel.rs`
 - `built_in.rs` — the list of pqflow's own types: a new one is a file here and a line there
 - `database.rs` + `database/` — what a database type is, and one file per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `mongodb`, `cassandra`, a feature each), `scan` (what DataFusion sees and which filters are pushed down), `join_keys` (sends the keys of a join to Postgres and MySQL), `table` (the SELECT, filters and casts of those pqflow writes a SELECT for), `server` (what those that take SQL share), `connection` (the URLs)
-- `database_source.rs` — the database types as sources; `google_sheet.rs` + `google_sheet/api.rs` (feature `google-sheets`); `postgres_destination.rs` + `postgres_destination/write.rs` (publishing to Postgres)
+- `database_source.rs` — the database types as sources; `google_sheet.rs` + `google_sheet/api.rs` (feature `google-sheets`); `postgres_destination.rs` + `postgres_destination/write.rs` (publishing to Postgres); `file_destination.rs` (publishing to a file)
 
 `outputs/` — the Parquet outputs:
-- `output.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `parquet_write.rs` — the only Parquet writer; `write_checks.rs` — column checks before a write
+- `output.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `parquet_write.rs` — the only writer of outputs; `write_checks.rs` — column checks before a write
 - `local_output.rs` — adding to and replacing directory outputs on a local disk; `remote_output.rs` — directory outputs in remote storage; `snapshot.rs` — keeping snapshots, rollback; `compact.rs`
 - `state.rs` — the run state and what makes a model up to date
 - `output_types.rs`, `partition_types.rs` — the types files are written and read with; `partition_case.rs` — partitions a disk that ignores case takes for one
@@ -105,8 +105,9 @@ Outside `src/`:
 - Imports go one way, towards the start of the list of layers (see Layout). `tests/it/layers.rs` names an import that breaks this. To fix it, move the shared item to an earlier layer; don't add an exception.
 
 ## Roadmap
-M52 is GitHub issue 127: ADBC sources. The finished ones (M1–M51 and M53–M59) are in `docs/roadmap.md`. Write a new one here as
-`- [ ] **M60 — Name.** What to build and its limits`, work through them one at a time (finish it,
+M52 is GitHub issue 127: ADBC sources. M61 to M65 are issues 206 to 210: publishing to databases, HTTP
+and Google Sheets. The finished ones (M1–M51 and M53–M60) are in `docs/roadmap.md`. Write a new one here as
+`- [ ] **M66 — Name.** What to build and its limits`, work through them one at a time (finish it,
 test it, then commit), and move it to `docs/roadmap.md` when it is done.
 
 ## Software factory

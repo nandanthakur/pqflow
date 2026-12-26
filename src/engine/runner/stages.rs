@@ -556,6 +556,7 @@ impl<'a> Run<'a> {
         self.waiting = waiting;
         let models = self.without_held(ready);
         let failures = publish_stage(
+            self.project,
             &self.ctx,
             models,
             &mut self.state,
