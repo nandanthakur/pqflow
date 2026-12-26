@@ -6,16 +6,20 @@ mod common;
 
 use common::TempProject;
 use datafusion::arrow::array::{Array, RecordBatch};
+use datafusion::arrow::compute::concat_batches;
 use datafusion::arrow::util::display::array_value_to_string;
+use datafusion::catalog::TableProvider;
 use datafusion::prelude::SessionContext;
 use pqflow::internals::catalog::{catalog, to_json};
+use pqflow::internals::config::Config;
 use pqflow::internals::google_sheets::{use_api, Api};
 use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::state::STATE_FILE;
-use pqflow::internals::{checks, load_project, sheet_source};
+use pqflow::internals::{checks, load_project, sources};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -243,11 +247,24 @@ fn one_tab(id: &str, rows: Value) -> Fake {
     fake
 }
 
+async fn sheet(cfg: &Config, name: &str) -> anyhow::Result<Arc<dyn TableProvider>> {
+    let connector = cfg.sources[name].connector().unwrap();
+    sources::table_of(Path::new("."), cfg, name, connector).await
+}
+
+async fn rows(cfg: &Config, name: &str) -> anyhow::Result<RecordBatch> {
+    let table = sheet(cfg, name).await?;
+    let schema = table.schema();
+    let rows = SessionContext::new().read_table(table)?.collect().await?;
+    Ok(concat_batches(&schema, &rows)?)
+}
+
 async fn ctx_for(project: &TempProject) -> SessionContext {
     let (cfg, _) = load_project(project.path()).unwrap();
     let ctx = SessionContext::new();
-    for (name, _) in cfg.sources.sheets() {
-        sheet_source::register(&ctx, &cfg, name).await.unwrap();
+    for (name, _) in cfg.sources.connectors() {
+        let table = sheet(&cfg, name).await.unwrap();
+        ctx.register_table(name, table).unwrap();
     }
     ctx
 }
@@ -276,7 +293,7 @@ async fn table(ctx: &SessionContext, sql: &str) -> Vec<Vec<String>> {
 /// The error of reading the sheet source `pets`, as one line of text.
 async fn read_error(project: &TempProject) -> String {
     let (cfg, _) = load_project(project.path()).unwrap();
-    let err = sheet_source::rows(&cfg, "pets").await.unwrap_err();
+    let err = rows(&cfg, "pets").await.unwrap_err();
     let text = format!("{err:#}");
     assert!(!text.contains(TOKEN), "{text}");
     text
@@ -376,7 +393,7 @@ async fn the_tab_is_chosen_by_title_then_gid_then_position() {
             &format!("output_dir = \"out\"\n[sources]\npets = {source}\n"),
         );
         let (cfg, _) = load_project(p.path()).unwrap();
-        first_column(&sheet_source::rows(&cfg, "pets").await.unwrap())
+        first_column(&rows(&cfg, "pets").await.unwrap())
     };
     let url = |tail: &str| format!("https://docs.google.com/spreadsheets/d/{id}/edit{tail}");
     let source = |tail: &str, extra: &str| {
@@ -500,7 +517,7 @@ async fn one_429_is_retried_and_then_the_read_succeeds() {
     }));
     hook(id, &fake);
     let (cfg, _) = load_project(project(id, "", &[]).path()).unwrap();
-    let batch = sheet_source::rows(&cfg, "pets").await.unwrap();
+    let batch = rows(&cfg, "pets").await.unwrap();
     assert_eq!(first_column(&batch), ["1"]);
     assert_eq!(fake.values_requests(), 2);
 }
@@ -553,7 +570,7 @@ async fn the_sheets_url_is_never_requested() {
     let id = "never-requested";
     let fake = one_tab(id, json!([["v"], [1]]));
     let (cfg, _) = load_project(project(id, "", &[]).path()).unwrap();
-    sheet_source::rows(&cfg, "pets").await.unwrap();
+    rows(&cfg, "pets").await.unwrap();
     // Everything went to the API address: its two requests, the metadata and the values.
     assert_eq!(fake.targets().len(), 2);
     assert!(fake
@@ -694,14 +711,8 @@ async fn a_failed_fetch_is_not_asked_for_twice() {
     let fake = serve(Box::new(|_, _| Reply::json(403, json!({}))));
     hook(id, &fake);
     let (cfg, _) = load_project(project(id, "", &[]).path()).unwrap();
-    let first = sheet_source::rows(&cfg, "pets")
-        .await
-        .unwrap_err()
-        .to_string();
-    let second = sheet_source::rows(&cfg, "pets")
-        .await
-        .unwrap_err()
-        .to_string();
+    let first = rows(&cfg, "pets").await.unwrap_err().to_string();
+    let second = rows(&cfg, "pets").await.unwrap_err().to_string();
     assert_eq!(first, second);
     assert_eq!(fake.targets().len(), 1);
 }
@@ -772,7 +783,7 @@ async fn reads_a_real_sheet() {
         &format!("output_dir = \"out\"\n[sources]\npets = {{ type = \"google_sheet\", url = \"{url}\" }}\n"),
     );
     let (cfg, _) = load_project(p.path()).unwrap();
-    let batch = sheet_source::rows(&cfg, "pets").await.unwrap();
+    let batch = rows(&cfg, "pets").await.unwrap();
     assert!(batch.num_columns() > 0);
     println!("{} columns, {} rows", batch.num_columns(), batch.num_rows());
 }

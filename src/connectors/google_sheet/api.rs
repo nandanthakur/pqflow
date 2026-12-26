@@ -16,7 +16,7 @@
 //! from `yup-oauth2` and `reqwest` are never passed on: their text can carry
 //! request details, so each becomes a fixed message.
 
-use crate::project::config::SheetSource;
+use super::SheetSource;
 use anyhow::{anyhow, bail, Result};
 use datafusion::arrow::array::{
     ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray,

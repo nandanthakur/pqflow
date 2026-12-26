@@ -1,8 +1,8 @@
 //! `pqflow.toml`: the file, and how it is loaded. Each table of it has a module.
 //!
 //! Nothing under `config` imports `dag`, `settings`, `vars` or `publish`: they all read
-//! it, so an import the other way is a loop. `database` is the other way round: it says
-//! what each type of database needs, and `config` reads that.
+//! it, so an import the other way is a loop. `connector` is the other way round: it says what
+//! a type of source needs, and `config` is given the types.
 
 mod cluster;
 mod expansion;
@@ -18,18 +18,15 @@ pub use cluster::{Cluster, ClusterRule};
 pub(crate) use header::header_lines;
 pub use header::{header_keys, parse_header};
 pub use models::{Materialized, ModelSettings, Models, OnSchemaChange, RefreshTier};
-pub(crate) use publish::schema_and_table;
 pub use publish::Publish;
 #[cfg(feature = "postgres")]
 pub(crate) use publish::MAX_NAME;
-pub(crate) use sources::is_table_name;
-pub use sources::{
-    Compression, FileSource, Freshness, SheetCache, SheetSource, Source, SourceFormat, Sources,
-};
+pub use sources::{Compression, Connector, FileSource, Freshness, Source, SourceFormat, Sources};
 pub use tests::{Check, Metric, Severity, TestCheck, Tests, UnitTest};
 pub use values::{bad_memory_limit, MemoryLimit, RawLimit, RawRows, RawText};
 
 use crate::events::event::Events;
+use crate::project::connector::Connectors;
 use crate::util::connection_text::has_written_password;
 use anyhow::{Context, Result};
 use expansion::expand_table;
@@ -47,9 +44,9 @@ pub struct Config {
     #[serde(default = "default_output_dir")]
     pub output_dir: String,
     /// table name -> path (relative to project dir), as a string or
-    /// `{ path, freshness, format, has_header, delimiter }`, or a database table
-    /// or Google Sheet as `{ type, ... }`
-    #[serde(deserialize_with = "sources")]
+    /// `{ path, freshness, format, has_header, delimiter }`, or a connector as
+    /// `{ type, ... }`. Read by `load_with`, which is given the types.
+    #[serde(skip)]
     pub sources: Sources,
     /// Per-model settings as `[models.<name>]`, plus the pre-M2 `order` list.
     #[serde(default)]
@@ -101,37 +98,42 @@ fn default_output_dir() -> String {
 }
 
 impl Config {
-    pub fn load(project: &Path, events: &Events) -> Result<Self> {
+    pub fn load(project: &Path, connectors: &Connectors, events: &Events) -> Result<Self> {
         let lookup = |name: &str| match std::env::var(name) {
             Ok(value) => Ok(Some(value)),
             Err(VarError::NotPresent) => Ok(None),
             Err(e) => Err(e),
         };
-        Self::load_with(project, lookup, events)
+        Self::load_with(project, connectors, lookup, events)
     }
 
     /// `load` with the variable lookup injected. `${NAME}` and `${NAME:-default}`
-    /// are expanded in `output_dir`, the source paths, `[cluster].scheduler` and the `memory_limit`s,
-    /// after parsing, so a value can't change the TOML around it.
+    /// are expanded in `output_dir`, the source paths, the keys a connector names,
+    /// `[cluster].scheduler` and the `memory_limit`s, after parsing, so a value can't change the TOML around it.
     pub fn load_with(
         project: &Path,
+        connectors: &Connectors,
         lookup: impl Fn(&str) -> Result<Option<String>, VarError>,
         events: &Events,
     ) -> Result<Self> {
+        connectors.check()?;
         let path = project.join("pqflow.toml");
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
         let mut table: toml::Table =
             parse_toml(&text).with_context(|| format!("parsing {}", path.display()))?;
         warn_written_passwords(&table, events);
-        expand_table(&mut table, &lookup).with_context(|| format!("parsing {}", path.display()))?;
+        expand_table(&mut table, connectors, &lookup)
+            .with_context(|| format!("parsing {}", path.display()))?;
         // Through text, not `Value::try_into`, which would turn a TOML date in
         // `[vars]` into a string and hide the error `vars` reports for it.
         // The text is regenerated, so its line numbers mean nothing: keep the message only.
         let expanded =
             toml::to_string(&table).with_context(|| format!("parsing {}", path.display()))?;
-        let cfg: Self = toml::from_str(&expanded)
+        let mut cfg: Self = toml::from_str(&expanded)
             .map_err(|e| anyhow::anyhow!("{}", e.message()))
+            .with_context(|| format!("parsing {}", path.display()))?;
+        cfg.sources = read_sources(&table, connectors)
             .with_context(|| format!("parsing {}", path.display()))?;
         crate::storage::web::refuse_output_dir(&cfg.output_dir)
             .map_err(anyhow::Error::msg)
@@ -153,6 +155,15 @@ impl Config {
     pub fn source_names(&self) -> BTreeSet<String> {
         self.sources.keys().cloned().collect()
     }
+}
+
+fn read_sources(table: &toml::Table, connectors: &Connectors) -> Result<Sources> {
+    let entries = table.get("sources").context("missing field `sources`")?;
+    let entries = entries
+        .clone()
+        .try_into()
+        .map_err(|e| anyhow::anyhow!("{}", e.message()))?;
+    sources(entries, connectors).map_err(anyhow::Error::msg)
 }
 
 /// Parses pqflow.toml. The error leaves out the line it is about when that line

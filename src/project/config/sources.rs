@@ -1,58 +1,66 @@
-//! `[sources]`: files, database tables and Google Sheets. `parse` reads them.
+//! `[sources]`: files, and the connectors that a `type` names. `parse` reads them.
 //!
 //! The messages for a bad entry are pinned in `tests/it/source_config.rs`, with the text
 //! the run state saves for each file format.
 
 mod parse;
 
-pub(crate) use parse::is_table_name;
 pub(super) use parse::sources;
 
-use crate::database::Database;
+use crate::project::connector;
+use datafusion::catalog::TableProvider;
 use datafusion::datasource::file_format::file_compression_type::FileCompressionType;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::ops::Deref;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// A `[sources]` entry, by the kind of thing it reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum Source {
     File(FileSource),
-    Database(Database),
-    Sheet(SheetSource),
+    Connector(Connector),
 }
 
 impl Source {
     pub fn file(&self) -> Option<&FileSource> {
         match self {
             Self::File(file) => Some(file),
-            Self::Database(_) | Self::Sheet(_) => None,
+            Self::Connector(_) => None,
         }
     }
 
-    pub fn database(&self) -> Option<&Database> {
+    pub fn connector(&self) -> Option<&Connector> {
         match self {
-            Self::Database(database) => Some(database),
-            Self::File(_) | Self::Sheet(_) => None,
+            Self::Connector(connector) => Some(connector),
+            Self::File(_) => None,
         }
     }
 
-    pub fn sheet(&self) -> Option<&SheetSource> {
-        match self {
-            Self::Sheet(sheet) => Some(sheet),
-            Self::File(_) | Self::Database(_) => None,
-        }
-    }
-
-    /// The file, folder or address the source reads, as written; `None` for a
-    /// sheet and for a table on a server.
+    /// The file, folder or address the source reads, as written; `None` when a connector
+    /// reads no file.
     pub fn path(&self) -> Option<&str> {
         match self {
             Self::File(file) => Some(&file.path),
-            Self::Database(database) => database.path(),
-            Self::Sheet(_) => None,
+            Self::Connector(connector) => connector.source.file(),
         }
+    }
+}
+
+/// A source with a `type`.
+#[derive(Clone)]
+pub struct Connector {
+    /// The `type`.
+    pub kind: String,
+    pub source: Arc<dyn connector::Source>,
+}
+
+// What it connects to can hold a password.
+impl fmt::Debug for Connector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Connector({})", self.kind)
     }
 }
 
@@ -169,8 +177,7 @@ impl Compression {
 #[derive(Debug, Clone, Default)]
 pub struct Sources {
     all: BTreeMap<String, Source>,
-    /// The sheets fetched so far by this command (one fetch per sheet).
-    pub fetched: SheetCache,
+    pub(crate) opened: Opened,
 }
 
 impl Deref for Sources {
@@ -186,16 +193,9 @@ impl Sources {
         self.iter().filter_map(|(n, s)| Some((n, s.file()?)))
     }
 
-    pub fn databases(&self) -> impl Iterator<Item = (&String, &Database)> {
-        self.iter().filter_map(|(n, s)| Some((n, s.database()?)))
-    }
-
-    pub fn sheets(&self) -> impl Iterator<Item = (&String, &SheetSource)> {
-        self.iter().filter_map(|(n, s)| Some((n, s.sheet()?)))
-    }
-
-    pub fn sheet(&self, name: &str) -> Option<&SheetSource> {
-        self.get(name)?.sheet()
+    pub fn connectors(&self) -> impl Iterator<Item = (&String, &dyn connector::Source)> {
+        self.iter()
+            .filter_map(|(n, s)| Some((n, s.connector()?.source.as_ref())))
     }
 
     /// Drop the `freshness` limit of every source that `keep` refuses.
@@ -208,80 +208,16 @@ impl Sources {
     }
 }
 
-/// A Google Sheet source: one tab of a spreadsheet. `url` is only read for its
-/// spreadsheet id and `gid`; it is never requested.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SheetSource {
-    /// As written, after `${NAME}` expansion.
-    pub url: String,
-    pub id: String,
-    /// The tab's `#gid=N` in the url.
-    pub gid: Option<u64>,
-    /// A tab title; wins over the `gid`.
-    pub sheet: Option<String>,
-}
-
-const SHEET_URL_PREFIX: &str = "https://docs.google.com/spreadsheets/d/";
-
-impl SheetSource {
-    /// `url` must be `https://docs.google.com/spreadsheets/d/<id>/...`, with an
-    /// optional `gid=N` in the fragment or the query.
-    pub fn parse(url: &str, sheet: Option<String>) -> Result<Self, String> {
-        let rest = url.strip_prefix(SHEET_URL_PREFIX).ok_or_else(|| {
-            format!("url must start with {SHEET_URL_PREFIX} followed by the spreadsheet id")
-        })?;
-        let (before_fragment, fragment) = match rest.split_once('#') {
-            Some((before, fragment)) => (before, Some(fragment)),
-            None => (rest, None),
-        };
-        let (path, query) = match before_fragment.split_once('?') {
-            Some((path, query)) => (path, Some(query)),
-            None => (before_fragment, None),
-        };
-        let id = path.split('/').next().unwrap_or("");
-        if id.is_empty() {
-            return Err(format!(
-                "url has no spreadsheet id after {SHEET_URL_PREFIX}"
-            ));
-        }
-        // The id goes into a request path, so it may hold only what Google ids hold.
-        if !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
-            return Err("url has a spreadsheet id with characters Google ids never have".into());
-        }
-        let gid_in = |part: Option<&str>| {
-            part?
-                .split('&')
-                .find_map(|pair| pair.strip_prefix("gid="))
-                .map(str::to_string)
-        };
-        let gid = match gid_in(fragment).or_else(|| gid_in(query)) {
-            None => None,
-            Some(text) => Some(
-                text.parse::<u64>()
-                    .map_err(|_| format!("url has gid=\"{text}\", which is not a whole number"))?,
-            ),
-        };
-        Ok(Self {
-            url: url.to_string(),
-            id: id.to_string(),
-            gid,
-            sheet,
-        })
-    }
-}
-
-/// The sheets a command has fetched, by source name. A failed fetch is kept as
-/// its message, so a second ask gets the same answer without another request.
+/// The tables of the sources that read all their rows when they are opened, by source name:
+/// a command opens each of them once. A failure is kept as its message, so a second ask gets
+/// the same answer without another request.
 #[derive(Debug, Default)]
-pub struct SheetCache(
-    pub tokio::sync::Mutex<BTreeMap<String, Result<datafusion::arrow::array::RecordBatch, String>>>,
-);
+pub(crate) struct Opened(pub(crate) tokio::sync::Mutex<BTreeMap<String, OpenedTable>>);
 
-/// Empty: a copy of the config is for another command, which fetches the sheets again.
-impl Clone for SheetCache {
+type OpenedTable = Result<Arc<dyn TableProvider>, String>;
+
+/// Empty: a copy of the config is for another command, which opens the sources again.
+impl Clone for Opened {
     fn clone(&self) -> Self {
         Self::default()
     }

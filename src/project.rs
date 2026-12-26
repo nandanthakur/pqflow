@@ -2,6 +2,7 @@
 //! the sessions its limits ask for. Nothing here opens a source or an output.
 
 pub mod config;
+pub mod connector;
 pub mod dag;
 pub(crate) mod output_paths;
 pub(crate) mod session;

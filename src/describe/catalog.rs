@@ -6,17 +6,17 @@
 //! applied, and a metric's `sql` is the query without `--by`. A source folder whose
 //! files are compressed in different ways has no `compression`, only a `reason`.
 
-use crate::connectors::sheet_source;
-use crate::connectors::sources::{register_file, resolve_compression};
-use crate::database::{self, postgres, Database};
+use crate::connectors::sources::{register_connector, register_file, resolve_compression};
+use crate::database::postgres;
 use crate::describe::lineage::{self, Boundaries, ColumnRef, Lineage};
 use crate::engine::checks::cases;
 use crate::engine::data_tests;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::state::{read_saved, State};
 use crate::project::config::{
-    Check, ClusterRule, Config, FileSource, Metric, Severity, SheetSource, Source,
+    Check, ClusterRule, Config, Connector, FileSource, Metric, Severity, Source,
 };
+use crate::project::connector::Place;
 use crate::project::dag::{Dag, Model};
 use crate::project::output_paths::output_root;
 use crate::project::session::session;
@@ -102,18 +102,18 @@ impl SourceEntry {
     fn exists(&self) -> Option<bool> {
         match &self.origin {
             Origin::File { exists, .. } => *exists,
-            Origin::Database { .. } => None,
+            Origin::Table { .. } => None,
         }
     }
 }
 
-/// Where a source reads from. A database source has no `location` or `exists`:
-/// those would show its connection.
+/// Where a source reads from. A table of a connector has no `location` or `exists`: those
+/// would show its connection.
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Origin {
     File {
-        format: &'static str,
+        format: String,
         compression: Option<&'static str>,
         /// Excel only, as configured.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -121,10 +121,10 @@ enum Origin {
         location: Option<String>,
         exists: Option<bool>,
     },
-    Database {
+    Table {
         format: Option<&'static str>,
         #[serde(rename = "type")]
-        kind: &'static str,
+        kind: String,
         table: String,
     },
 }
@@ -320,8 +320,7 @@ async fn source_entry(
 ) -> SourceEntry {
     match source {
         Source::File(file) => file_entry(ctx, project, cfg, name, file).await,
-        Source::Database(database) => database_entry(ctx, project, cfg, name, database).await,
-        Source::Sheet(sheet) => sheet_entry(ctx, cfg, name, sheet).await,
+        Source::Connector(connector) => connector_entry(ctx, project, cfg, name, connector).await,
     }
 }
 
@@ -333,7 +332,7 @@ async fn file_entry(
     file: &FileSource,
 ) -> SourceEntry {
     let origin = Origin::File {
-        format: file.format.name(),
+        format: file.format.name().to_string(),
         compression: Some(file.configured(true).name()),
         sheet: file.sheet.clone(),
         location: None,
@@ -368,44 +367,31 @@ async fn file_entry(
     entry.with_columns(registered)
 }
 
-async fn database_entry(
+/// A source with a `type`: what it says it reads, and its columns once it is opened.
+async fn connector_entry(
     ctx: &SessionContext,
     project: &Path,
     cfg: &Config,
     name: &str,
-    database: &Database,
+    connector: &Connector,
 ) -> SourceEntry {
-    let origin = Origin::Database {
-        format: None,
-        kind: database.kind.name,
-        table: database.table.clone(),
+    let kind = connector.kind.clone();
+    let origin = match connector.source.place() {
+        Place::Table(table) => Origin::Table {
+            format: None,
+            kind,
+            table,
+        },
+        Place::Url(url) => Origin::File {
+            format: kind,
+            compression: None,
+            sheet: None,
+            location: Some(url),
+            exists: None,
+        },
     };
     let registered = async {
-        database::register(ctx, project, name, database)
-            .await
-            .with_context(|| format!("registering source '{name}'"))?;
-        columns(ctx, name).await
-    }
-    .await;
-    SourceEntry::new(cfg, name, origin).with_columns(registered)
-}
-
-/// A Google Sheet source: its url as written, and its columns once fetched.
-async fn sheet_entry(
-    ctx: &SessionContext,
-    cfg: &Config,
-    name: &str,
-    sheet: &SheetSource,
-) -> SourceEntry {
-    let origin = Origin::File {
-        format: "google_sheet",
-        compression: None,
-        sheet: None,
-        location: Some(sheet.url.clone()),
-        exists: None,
-    };
-    let registered = async {
-        sheet_source::register(ctx, cfg, name).await?;
+        register_connector(ctx, project, cfg, name, connector).await?;
         columns(ctx, name).await
     }
     .await;
@@ -433,8 +419,9 @@ async fn register_for_plans(
                 register_file(ctx, name, file, &loc.url(), single_file).await?;
             }
         }
-        Source::Database(database) => database::register(ctx, project, name, database).await?,
-        Source::Sheet(_) => sheet_source::register(ctx, cfg, name).await?,
+        Source::Connector(connector) => {
+            register_connector(ctx, project, cfg, name, connector).await?;
+        }
     }
     Ok(())
 }

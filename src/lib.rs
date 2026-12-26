@@ -89,9 +89,10 @@ pub mod sample {
 /// change in any version.
 #[doc(hidden)]
 pub mod internals {
+    pub use crate::connectors::built_in::built_in;
     #[cfg(feature = "google-sheets")]
-    pub use crate::connectors::google_sheets;
-    pub use crate::connectors::sheet_source;
+    pub use crate::connectors::google_sheet::api as google_sheets;
+    pub use crate::connectors::{google_sheet, sources};
     pub use crate::describe::{catalog, inspect, lineage};
     pub use crate::engine::load::{load_project, Loading};
     pub use crate::engine::{
@@ -100,7 +101,7 @@ pub mod internals {
     };
     pub use crate::events::{event, outcomes, report};
     pub use crate::outputs::{compact, remote_output, snapshot, state};
-    pub use crate::project::{config, dag, settings, vars};
+    pub use crate::project::{config, connector, dag, settings, vars};
     pub use crate::storage::{location, lock, web};
     pub use crate::util::expand;
 

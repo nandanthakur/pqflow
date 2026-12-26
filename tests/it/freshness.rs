@@ -1,8 +1,7 @@
 use crate::common::TempProject;
 use pqflow::internals::checks::{self, FreshnessOutcome};
-use pqflow::internals::config::{Config, Freshness};
-use pqflow::internals::event::Events;
-use pqflow::internals::load_project;
+use pqflow::internals::config::Freshness;
+use pqflow::internals::{load_project, Loading};
 use std::fs::File;
 use std::time::{Duration, SystemTime};
 
@@ -26,7 +25,7 @@ fn project(sources: &str, tests: &str) -> TempProject {
 }
 
 async fn freshness(project: &TempProject) -> Vec<FreshnessOutcome> {
-    let cfg = Config::load(project.path(), &Events::default()).unwrap();
+    let cfg = Loading::of(project.path()).config().unwrap();
     checks::run_freshness(project.path(), &cfg, SystemTime::now())
         .await
         .unwrap()
@@ -37,17 +36,22 @@ fn lines(project_outcomes: &[FreshnessOutcome]) -> String {
 }
 
 fn load_err(toml: &str) -> String {
-    toml::from_str::<Config>(toml).unwrap_err().to_string()
+    let p = TempProject::new();
+    p.write("pqflow.toml", toml);
+    let error = Loading::of(p.path()).config().unwrap_err();
+    error.root_cause().to_string()
 }
 
 #[test]
 fn plain_and_table_sources_load() {
-    let cfg: Config = toml::from_str(
+    let p = TempProject::new();
+    p.write(
+        "pqflow.toml",
         "[sources]\norders = \"data/orders.parquet\"\n\
          customers = { path = \"data/customers.parquet\", freshness = \"24h\" }\n\
          [sources.items]\npath = \"data/items.parquet\"\n",
-    )
-    .unwrap();
+    );
+    let cfg = Loading::of(p.path()).config().unwrap();
     assert_eq!(cfg.sources["orders"].path().unwrap(), "data/orders.parquet");
     assert_eq!(cfg.sources["orders"].file().unwrap().freshness, None);
     assert_eq!(
@@ -137,10 +141,7 @@ fn rejects_non_string_values() {
 #[test]
 fn config_load_error_names_the_source() {
     let p = project("c = { path = \"c.parquet\", freshness = \"soon\" }", "");
-    let err = format!(
-        "{:#}",
-        Config::load(p.path(), &Events::default()).unwrap_err()
-    );
+    let err = format!("{:#}", Loading::of(p.path()).config().unwrap_err());
     assert!(err.contains("source 'c'"), "{err}");
 }
 

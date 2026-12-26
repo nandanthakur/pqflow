@@ -2,13 +2,11 @@
 //!
 //! A bad one is kept as its error, because only `settings` knows the model's name.
 
-use super::is_table_name;
 use crate::database::{postgres, Connection};
+use crate::util::sql::is_table_name;
 
 /// The longest name Postgres keeps; it silently cuts a longer one.
 pub(crate) const MAX_NAME: usize = 63;
-
-const DEFAULT_SCHEMA: &str = "public";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Publish {
@@ -51,10 +49,6 @@ impl Publish {
 
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     pub(crate) fn schema_and_table(&self) -> (&str, &str) {
-        schema_and_table(&self.table)
+        postgres::schema_and_table(&self.table)
     }
-}
-
-pub(crate) fn schema_and_table(name: &str) -> (&str, &str) {
-    name.split_once('.').unwrap_or((DEFAULT_SCHEMA, name))
 }

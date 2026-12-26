@@ -1,6 +1,7 @@
 //! Loading a project: its config, the DAG with its settings, and every check that
 //! needs no data.
 
+use crate::connectors::built_in::built_in;
 use crate::engine::checks;
 use crate::engine::cluster;
 use crate::engine::metrics;
@@ -8,6 +9,7 @@ use crate::engine::publish;
 use crate::engine::unit_tests;
 use crate::events::event::Events;
 use crate::project::config::Config;
+use crate::project::connector::Connectors;
 use crate::project::dag::Dag;
 use crate::project::settings;
 use crate::project::vars;
@@ -20,16 +22,20 @@ pub struct Loading {
     pub project: PathBuf,
     /// `--vars key=value` arguments, on top of the `[vars]` defaults.
     pub vars: Vec<String>,
+    /// The types of source the project can name.
+    pub connectors: Connectors,
     /// Where the warnings go.
     pub events: Events,
 }
 
 impl Loading {
-    /// The project in the directory `project`, with no variables; its events are dropped.
+    /// The project in the directory `project`, with pqflow's own connectors and no variables;
+    /// its events are dropped.
     pub fn of(project: impl Into<PathBuf>) -> Self {
         Self {
             project: project.into(),
             vars: Vec::new(),
+            connectors: built_in(),
             events: Events::default(),
         }
     }
@@ -40,7 +46,7 @@ impl Loading {
     }
 
     pub fn config(&self) -> Result<Config> {
-        Config::load(&self.project, &self.events)
+        Config::load(&self.project, &self.connectors, &self.events)
     }
 
     /// Load pqflow.toml and build the model DAG with its settings applied.

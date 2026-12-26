@@ -19,6 +19,19 @@ pub(crate) fn quote_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+/// Whether `text` names a table without quotes, with or without one schema.
+pub(crate) fn is_table_name(text: &str) -> bool {
+    let identifier = |part: &str| {
+        part.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let mut parts = text.split('.');
+    let (first, second, rest) = (parts.next(), parts.next(), parts.next());
+    rest.is_none() && first.is_some_and(identifier) && second.is_none_or(identifier)
+}
+
 /// The rows of `column` past `watermark`, the largest value in the output
 /// (`inclusive` keeps the rows at it). A NULL watermark means the output has
 /// no timestamps yet, so any non-NULL one is new.

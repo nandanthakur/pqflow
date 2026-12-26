@@ -5,9 +5,8 @@ use crate::common::{
 };
 use datafusion::prelude::SessionContext;
 use pqflow::internals::checks::{self, FreshnessStatus};
-use pqflow::internals::config::Config;
-use pqflow::internals::event::Events;
 use pqflow::internals::state::STATE_FILE;
+use pqflow::internals::Loading;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -233,10 +232,7 @@ fn stderr(out: &Output) -> String {
 }
 
 fn load_err(project: &TempProject) -> String {
-    format!(
-        "{:#}",
-        Config::load(project.path(), &Events::default()).unwrap_err()
-    )
+    format!("{:#}", Loading::of(project.path()).config().unwrap_err())
 }
 
 #[tokio::test]
@@ -340,7 +336,7 @@ fn a_500_names_the_source_and_the_url() {
 
 async fn freshness_of(server: &Server, project: &TempProject) -> FreshnessStatus {
     let _ = server;
-    let cfg = Config::load(project.path(), &Events::default()).unwrap();
+    let cfg = Loading::of(project.path()).config().unwrap();
     let mut outcomes = checks::run_freshness(project.path(), &cfg, SystemTime::now())
         .await
         .unwrap();
@@ -380,7 +376,7 @@ async fn freshness_without_a_date_fails() {
     let server = Server::start();
     server.put("undated.csv", b"id\n1\n", None);
     let project = fresh_project(&server, "undated.csv");
-    let cfg = Config::load(project.path(), &Events::default()).unwrap();
+    let cfg = Loading::of(project.path()).config().unwrap();
     let outcomes = checks::run_freshness(project.path(), &cfg, SystemTime::now())
         .await
         .unwrap();
@@ -455,10 +451,7 @@ fn urls_the_config_refuses_name_the_source() {
 fn http_is_accepted_for_localhost_only() {
     for host in ["localhost:8080", "127.0.0.1:8080", "LOCALHOST"] {
         let project = project(&format!("orders = \"http://{host}/x.parquet\""));
-        assert!(
-            Config::load(project.path(), &Events::default()).is_ok(),
-            "{host}"
-        );
+        assert!(Loading::of(project.path()).config().is_ok(), "{host}");
     }
 }
 

@@ -6,15 +6,17 @@
 
 use crate::connectors::arrow_source;
 use crate::connectors::excel;
-use crate::connectors::sheet_source;
 use crate::connectors::source_columns::{self, Folder};
-use crate::database;
-use crate::project::config::{Compression, Config, FileSource, MemoryLimit, Source, SourceFormat};
+use crate::project::config::{
+    Compression, Config, Connector, FileSource, MemoryLimit, Source, SourceFormat,
+};
+use crate::project::connector::Opening;
 use crate::project::dag::{reads, Dag, Model};
 use crate::project::output_paths::output_root;
 use crate::project::session::session_with;
 use crate::storage::location::{list_meta, register_object_stores, Location, Scheme};
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
+use datafusion::catalog::TableProvider;
 use datafusion::datasource::file_format::options::ArrowReadOptions;
 use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::error::DataFusionError;
@@ -44,7 +46,7 @@ pub(crate) fn output_context(
     Ok(ctx)
 }
 
-/// Where each source's files are. A table on a server and a sheet have none.
+/// Where each source's files are. A connector that reads no file has none.
 pub(crate) fn source_locations<'a>(
     project: &Path,
     cfg: &'a Config,
@@ -119,12 +121,9 @@ async fn register(
 ) -> Result<()> {
     let file = match source {
         Source::File(file) => file,
-        Source::Database(database) => {
-            return database::register(ctx, project, name, database)
-                .await
-                .with_context(|| format!("registering source '{name}'"));
+        Source::Connector(connector) => {
+            return register_connector(ctx, project, cfg, name, connector).await;
         }
-        Source::Sheet(_) => return sheet_source::register(ctx, cfg, name).await,
     };
     let loc = Location::parse(project, &file.path).with_context(|| format!("source '{name}'"))?;
     register_object_stores(ctx, [&loc])?;
@@ -148,6 +147,42 @@ async fn register(
                 format!("registering source '{name}'")
             }
         })
+}
+
+/// Opens a source with a `type` and registers its table.
+pub(crate) async fn register_connector(
+    ctx: &SessionContext,
+    project: &Path,
+    cfg: &Config,
+    name: &str,
+    connector: &Connector,
+) -> Result<()> {
+    let table = table_of(project, cfg, name, connector)
+        .await
+        .with_context(|| format!("registering source '{name}'"))?;
+    ctx.register_table(name, table)?;
+    Ok(())
+}
+
+/// The table of a source with a `type`. One that reads all its rows is opened on the first
+/// ask, and the others get what that one got.
+pub async fn table_of(
+    project: &Path,
+    cfg: &Config,
+    name: &str,
+    connector: &Connector,
+) -> Result<Arc<dyn TableProvider>> {
+    let source = &connector.source;
+    let opening = Opening::new(name, project);
+    if !source.reads_on_open() {
+        return source.open(opening).await;
+    }
+    let mut opened = cfg.sources.opened.0.lock().await;
+    if !opened.contains_key(name) {
+        let result = source.open(opening).await.map_err(|e| format!("{e:#}"));
+        opened.insert(name.to_string(), result);
+    }
+    opened[name].clone().map_err(|message| anyhow!(message))
 }
 
 /// The compression `register_file` reads a source with. A single file, or a

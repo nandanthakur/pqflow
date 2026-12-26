@@ -9,11 +9,10 @@
 #[cfg(feature = "postgres")]
 mod postgres;
 
-use crate::database::postgres::TYPE as POSTGRES;
-use crate::database::{Connection, DatabaseAt};
+use crate::database::postgres::target;
 use crate::events::event::Event;
 use crate::outputs::state::Published;
-use crate::project::config::{schema_and_table, Config, Publish};
+use crate::project::config::{Config, Publish};
 use crate::project::dag::{Dag, Model};
 use crate::project::settings::Materialization;
 use crate::project::vars;
@@ -29,15 +28,15 @@ use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
 impl Publish {
-    fn target(&self) -> Target<'_> {
-        Target::of(&self.connection, &self.table)
+    fn target(&self) -> String {
+        target(&self.connection, &self.table)
     }
 
     /// Differs when the table, the server or the key differs, and holds no
     /// part of the login.
     fn target_id(&self, unique_key: &[String]) -> String {
         let mut hasher = DefaultHasher::new();
-        format!("{:?} {unique_key:?}", self.target()).hash(&mut hasher);
+        format!("{} {unique_key:?}", self.target()).hash(&mut hasher);
         format!("{:016x}", hasher.finish())
     }
 
@@ -47,26 +46,6 @@ impl Publish {
             table: self.table.clone(),
             target: self.target_id(&model.unique_key),
             output,
-        }
-    }
-}
-
-/// One table of one server, whoever logs in.
-#[derive(Debug, PartialEq, Eq)]
-struct Target<'a> {
-    host: String,
-    port: u16,
-    database: &'a str,
-    table: (&'a str, &'a str),
-}
-
-impl<'a> Target<'a> {
-    fn of(connection: &'a Connection, table: &'a str) -> Self {
-        Self {
-            host: connection.host.to_ascii_lowercase(),
-            port: connection.port,
-            database: &connection.database,
-            table: schema_and_table(table),
         }
     }
 }
@@ -90,11 +69,8 @@ pub(crate) fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
                 publish.table
             );
         }
-        for (name, database) in cfg.sources.databases() {
-            let DatabaseAt::Server(connection) = &database.at else {
-                continue;
-            };
-            if *database.kind == POSTGRES && Target::of(connection, &database.table) == target {
+        for (name, source) in cfg.sources.connectors() {
+            if source.target().as_ref() == Some(&target) {
                 bail!(
                     "model '{}' publishes to the table {}, which is source '{name}'",
                     model.name,

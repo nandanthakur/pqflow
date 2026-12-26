@@ -3,7 +3,7 @@
 use crate::connectors::sources::{self, output_context, reads_of};
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::state::{self, State};
-use crate::project::config::Config;
+use crate::project::config::{Config, Source};
 use crate::project::dag::{models_read, statement_refs, Dag, Model};
 use crate::project::output_paths::output_root;
 use crate::project::vars;
@@ -129,7 +129,7 @@ pub async fn context_with_models(
     dag: &Dag,
 ) -> Result<SessionContext> {
     let mut tables = reads_of(dag.models());
-    tables.extend(unfetched_sources(cfg));
+    tables.extend(listed_sources(cfg));
     tables.extend(outputs(dag));
     context_with_models_for(project, cfg, dag, &tables).await
 }
@@ -144,9 +144,10 @@ pub async fn context_with_models_for(
     Reader::new(project, cfg, dag).context(tables).await
 }
 
-/// Every source but the sheets, which would be fetched.
-fn unfetched_sources(cfg: &Config) -> BTreeSet<String> {
-    let sources = cfg.sources.iter().filter(|(_, s)| s.sheet().is_none());
+/// Every source but those that opening would read whole.
+fn listed_sources(cfg: &Config) -> BTreeSet<String> {
+    let reads_all = |s: &Source| s.connector().is_some_and(|c| c.source.reads_on_open());
+    let sources = cfg.sources.iter().filter(|(_, s)| !reads_all(s));
     sources.map(|(name, _)| name.clone()).collect()
 }
 
@@ -166,7 +167,7 @@ pub(crate) fn tables_of_query(cfg: &Config, dag: &Dag, sql: &str) -> Result<BTre
     for statement in &statements {
         let shows = matches!(statement, Statement::Statement(s) if matches!(**s, SqlStatement::ShowTables { .. }));
         if shows {
-            tables.extend(unfetched_sources(cfg));
+            tables.extend(listed_sources(cfg));
             tables.extend(outputs(dag));
         }
         tables.extend(statement_refs(statement)?);

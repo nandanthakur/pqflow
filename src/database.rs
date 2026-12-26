@@ -57,7 +57,6 @@ use connection::ServerUrl;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::catalog::TableProvider;
 use datafusion::error::{DataFusionError, Result};
-use datafusion::prelude::SessionContext;
 use std::fmt;
 use std::future::Future;
 use std::path::Path;
@@ -210,7 +209,7 @@ pub enum DatabaseAt {
 
 impl Database {
     /// The database's file, if it is known to be one.
-    pub fn path(&self) -> Option<&str> {
+    pub(crate) fn path(&self) -> Option<&str> {
         match &self.at {
             DatabaseAt::File(path) => Some(path),
             DatabaseAt::Server(_) | DatabaseAt::Raw(_) => None,
@@ -218,13 +217,12 @@ impl Database {
     }
 }
 
-/// Registers the table of a database source under `name`.
-pub(crate) async fn register(
-    ctx: &SessionContext,
+/// Connects to the database of the source `name` and gives its table.
+pub(crate) async fn open(
     project: &Path,
     name: &str,
     database: &Database,
-) -> Result<()> {
+) -> Result<Arc<dyn TableProvider>> {
     let Database {
         kind,
         table,
@@ -238,28 +236,26 @@ pub(crate) async fn register(
             kind.name, kind.title, kind.name
         ))
     };
-    let provider = match (&kind.form, at) {
+    match (&kind.form, at) {
         (Form::File { open }, DatabaseAt::File(written)) => {
             let open = open.ok_or_else(unsupported)?;
             let path = project.join(written);
-            open(name, table, &path.to_string_lossy(), written).await?
+            open(name, table, &path.to_string_lossy(), written).await
         }
         (Form::Server { open, .. }, DatabaseAt::Server(connection)) => {
             let open = open.ok_or_else(unsupported)?;
-            open(name, table, connection).await?
+            open(name, table, connection).await
         }
         (Form::Raw { open, .. }, DatabaseAt::Raw(connection)) => {
             let open = open.ok_or_else(unsupported)?;
-            open(name, table, connection).await?
+            open(name, table, connection).await
         }
         (Form::Documents { open, .. }, DatabaseAt::Raw(connection)) => {
             let open = open.ok_or_else(unsupported)?;
-            open(name, table, connection, columns).await?
+            open(name, table, connection, columns).await
         }
         _ => unreachable!("source '{name}' was located by its own type"),
-    };
-    ctx.register_table(name, provider)?;
-    Ok(())
+    }
 }
 
 #[cfg(test)]

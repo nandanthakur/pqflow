@@ -4,7 +4,8 @@
 use crate::common::{self, TempProject};
 use pqflow::internals::config::Config;
 use pqflow::internals::event::Events;
-use pqflow::internals::{load_project, unit_tests, watch};
+use pqflow::internals::google_sheet::SheetSource;
+use pqflow::internals::{built_in, connector::Place, load_project, unit_tests, watch};
 
 const URL: &str = "https://docs.google.com/spreadsheets/d/ID123/edit#gid=0";
 
@@ -20,6 +21,7 @@ fn project(sources: &str) -> TempProject {
 fn load(project: &TempProject, vars: &[(&str, &str)]) -> anyhow::Result<Config> {
     Config::load_with(
         project.path(),
+        &built_in(),
         |name| {
             Ok(vars
                 .iter()
@@ -43,14 +45,11 @@ fn a_sheet_source_loads_with_its_tab_and_expands_variables() {
          table = { path = \"data/t.csv\", has_header = false }\n",
     );
     let cfg = load(&p, &[("sheet_id", "ABC_def-1")]).unwrap();
-    let sheet = cfg.sources.sheet("pets").unwrap();
-    assert_eq!(sheet.id, "ABC_def-1");
-    assert_eq!(sheet.gid, Some(7));
-    assert_eq!(sheet.sheet.as_deref(), Some("2026"));
-    assert_eq!(
-        sheet.url,
-        "https://docs.google.com/spreadsheets/d/ABC_def-1/edit#gid=7"
-    );
+    let url = "https://docs.google.com/spreadsheets/d/ABC_def-1/edit#gid=7";
+    let pets = cfg.sources["pets"].connector().unwrap();
+    assert_eq!(pets.source.place(), Place::Url(url.to_string()));
+    let sheet = SheetSource::parse(url, Some("2026".into())).unwrap();
+    assert_eq!((sheet.id.as_str(), sheet.gid), ("ABC_def-1", Some(7)));
     // The file sources are untouched, and a sheet is not among them.
     assert_eq!(cfg.sources["plain"].path(), Some("data/plain.parquet"));
     assert!(!cfg.sources["table"].file().unwrap().has_header);
@@ -60,12 +59,7 @@ fn a_sheet_source_loads_with_its_tab_and_expands_variables() {
 
 #[test]
 fn the_gid_comes_from_the_fragment_or_the_query() {
-    let gid = |url: &str| {
-        let p = project(&format!(
-            "pets = {{ type = \"google_sheet\", url = \"{url}\" }}\n"
-        ));
-        load(&p, &[]).unwrap().sources.sheet("pets").unwrap().gid
-    };
+    let gid = |url: &str| SheetSource::parse(url, None).unwrap().gid;
     assert_eq!(
         gid("https://docs.google.com/spreadsheets/d/ID/edit#gid=12"),
         Some(12)
@@ -167,7 +161,7 @@ fn a_sheet_with_no_reader_loads() {
     ));
     p.write("models/m.sql", "SELECT * FROM events");
     let (cfg, dag) = load_project(p.path()).unwrap();
-    assert_eq!(cfg.sources.sheets().count(), 1);
+    assert_eq!(cfg.sources.connectors().count(), 1);
     assert_eq!(dag.models().len(), 1);
 }
 

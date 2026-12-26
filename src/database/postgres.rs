@@ -1,6 +1,6 @@
 //! Postgres: the connection, and how each column type is selected and compared.
 
-use super::{DatabaseType, Form, ServerUrl};
+use super::{Connection, DatabaseType, Form, ServerUrl};
 
 pub(crate) const TYPE: DatabaseType = DatabaseType {
     name: "postgres",
@@ -30,11 +30,31 @@ pub(crate) const URL: ServerUrl = ServerUrl {
     cluster: false,
 };
 
+/// The schema of a table that is named without one.
+const DEFAULT_SCHEMA: &str = "public";
+
+pub(crate) fn schema_and_table(name: &str) -> (&str, &str) {
+    name.split_once('.').unwrap_or((DEFAULT_SCHEMA, name))
+}
+
+/// One table of one server, whoever logs in: the same text however its connection is written.
+/// The run state holds a hash of it, so another text publishes every model again.
+pub(crate) fn target(connection: &Connection, table: &str) -> String {
+    format!(
+        "Target {{ host: {:?}, port: {}, database: {:?}, table: {:?} }}",
+        connection.host.to_ascii_lowercase(),
+        connection.port,
+        connection.database,
+        schema_and_table(table)
+    )
+}
+
 #[cfg(feature = "postgres")]
 pub(crate) use read::{columns_sql, connect};
 
 #[cfg(feature = "postgres")]
 mod read {
+    use super::DEFAULT_SCHEMA;
     use crate::database::server::{self, decimal, Server};
     use crate::database::table::{Column, Comparable, LibraryError, Pool};
     use crate::database::Connection;
@@ -43,8 +63,6 @@ mod read {
     use datafusion_table_providers::sql::db_connection_pool::postgrespool::PostgresConnectionPool;
     use datafusion_table_providers::util::secrets::to_secret_map;
     use std::collections::HashMap;
-
-    const DEFAULT_SCHEMA: &str = "public";
 
     /// The digits after the point of a `numeric` declared without any.
     const BARE_NUMERIC: (u8, i8) = (38, 20);
@@ -200,5 +218,23 @@ mod read {
                 assert_eq!(literal.as_deref(), Some(expected), "{value:?}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_target_keeps_the_text_that_state_files_hold() {
+        let text = |url, table| target(&Connection::parse(&URL, url).unwrap(), table);
+        let expected = "Target { host: \"db\", port: 5432, database: \"shop\", \
+                        table: (\"public\", \"orders\") }";
+        assert_eq!(text("postgres://bob:pw@DB/shop", "orders"), expected);
+        assert_eq!(
+            text("postgresql://al@db:5432/shop", "public.orders"),
+            expected
+        );
+        assert_ne!(text("postgres://bob:pw@db/shop", "bi.orders"), expected);
     }
 }

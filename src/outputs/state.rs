@@ -725,9 +725,9 @@ pub async fn measure(
             .with_context(|| format!("model '{}' reads unknown source '{name}'", model.name))?;
         let file = match source {
             Source::File(file) => file,
-            // A sheet has no files to stamp and is never fetched just to measure
-            // it. Changes inside a database can't be seen from its file's stamp.
-            Source::Sheet(_) | Source::Database(_) => {
+            // Most have no files to stamp, and are never opened just to measure them. Changes
+            // inside a database can't be seen from its file's stamp.
+            Source::Connector(_) => {
                 inputs.remote = true;
                 continue;
             }
