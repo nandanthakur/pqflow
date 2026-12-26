@@ -8,6 +8,7 @@ results as values and the progress as events, and the library prints nothing.
 - [Errors](#errors)
 - [Events](#events)
 - [Other commands](#other-commands)
+- [Your own sources and destinations](connectors.md)
 - [What to expect](#what-to-expect)
 
 ## Add it

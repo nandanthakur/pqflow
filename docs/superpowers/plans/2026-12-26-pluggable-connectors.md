@@ -13,7 +13,7 @@
 ## Before you start
 
 - Work on the branch `pluggable-connectors`, which starts from `library-interface` at `24b2902`. Its pull request must be merged before this one can be.
-- **The code is in patches**, one per task, in [`2026-12-26-pluggable-connectors/`](2026-12-26-pluggable-connectors/). Every one was written and tried in a copy of the repository, in this order. A task describes its patch, so that you can review it; it doesn't repeat it.
+- **The code is in patches**, one per task, in `2026-12-26-pluggable-connectors/`, which the last task removed. Every one was written and tried in a copy of the repository, in this order. A task describes its patch, so that you can review it; it doesn't repeat it.
 - If the branch below has moved and a patch doesn't apply, use `git apply --3way`, and solve what is left from the task's description.
 - **Checks** in a task means all four, and each must pass:
 
@@ -83,15 +83,15 @@ impl Loading {
 - `has_written_password` and what it needs move from `database/` to `util/connection_text.rs`. `project/config` uses it, and must not import `database` after task 2.
 - The tests change in how they call these.
 
-- [ ] **Step 1: Apply the patch**
+- [x] **Step 1: Apply the patch**
 
 ```bash
 git apply --index docs/superpowers/plans/2026-12-26-pluggable-connectors/1-loading.patch
 ```
 
-- [ ] **Step 2: Run the checks.** Expected: the numbers of row 1.
+- [x] **Step 2: Run the checks.** Expected: the numbers of row 1.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git commit -m "refactor: load a project from one value, Loading"
@@ -112,20 +112,20 @@ The largest patch. Read `project/connector.rs` first, then `connectors/built_in.
 - `database/postgres.rs` gets `target()`, the text whose hash the run state keeps. **It must stay exactly what `Debug` gave**; `Target { host: "db", port: 5432, … }` is pinned by a test there.
 - In the tests, `Config::load(path, events)` becomes `Loading::of(path).config()`. Two assertions about the inside of a database source become one about its `place()` and a unit test of its columns.
 
-- [ ] **Step 1: Apply the patch**
+- [x] **Step 1: Apply the patch**
 
 ```bash
 git apply --index docs/superpowers/plans/2026-12-26-pluggable-connectors/2-sources.patch
 ```
 
-- [ ] **Step 2: See that the config doesn't know the databases.**
+- [x] **Step 2: See that the config doesn't know the databases.**
 
 Run: `grep -rn 'crate::database' src/project`
 Expected: only lines in `src/project/config/publish.rs`, which task 3 changes.
 
-- [ ] **Step 3: Run the checks and the feature tests.** Expected: the numbers of row 2, and no failure with the features.
+- [x] **Step 3: Run the checks and the feature tests.** Expected: the numbers of row 2, and no failure with the features.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git commit -m "refactor: open sources through the Source trait"
@@ -142,20 +142,20 @@ git commit -m "refactor: open sources through the Source trait"
 - `Model` is no longer `PartialEq`, and `ModelSettings` no longer `Eq`, because a destination can't be compared.
 - The error texts of the design's [first two differences](../specs/2026-12-26-pluggable-connectors-design.md#what-a-user-sees) change here.
 
-- [ ] **Step 1: Apply the patch**
+- [x] **Step 1: Apply the patch**
 
 ```bash
 git apply --index docs/superpowers/plans/2026-12-26-pluggable-connectors/3-destinations.patch
 ```
 
-- [ ] **Step 2: See that nothing below `connectors` or in `engine` uses a database.**
+- [x] **Step 2: See that nothing below `connectors` or in `engine` uses a database.**
 
 Run: `grep -rnE 'crate::database|postgres::' src/project src/engine src/describe src/outputs`
 Expected: no output.
 
-- [ ] **Step 3: Run the checks and the feature tests.** Expected: the numbers of row 3, and no failure with the features.
+- [x] **Step 3: Run the checks and the feature tests.** Expected: the numbers of row 3, and no failure with the features.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git commit -m "refactor: publish through the Destination trait"
@@ -167,15 +167,15 @@ git commit -m "refactor: publish through the Destination trait"
 
 Only moves and paths: `src/database.rs` and `src/database/` go to `src/connectors/`, and `crate::database` becomes `crate::connectors::database`. `tests/it/layers.rs` loses the layer, and three comments in `Cargo.toml` name the new paths.
 
-- [ ] **Step 1: Apply the patch**
+- [x] **Step 1: Apply the patch**
 
 ```bash
 git apply --index docs/superpowers/plans/2026-12-26-pluggable-connectors/4-database.patch
 ```
 
-- [ ] **Step 2: Run the checks and the feature tests.** Expected: the numbers of row 4, and no failure with the features.
+- [x] **Step 2: Run the checks and the feature tests.** Expected: the numbers of row 4, and no failure with the features.
 
-- [ ] **Step 3: Compare with the program from before.** Each program works on its own project, both read the same data, and the last commands have a database and a sheet, which this build can't open:
+- [x] **Step 3: Compare with the program from before.** Each program works on its own project, both read the same data, and the last commands have a database and a sheet, which this build can't open:
 
 ```bash
 cargo build --locked
@@ -196,7 +196,7 @@ diff "$c/pqflow-before.txt" "$c/pqflow.txt"
 
 Expected: only times, run ids and the folder's name differ, and `registering source 'pets':` is new in the errors about the sheet.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git commit -m "refactor: move the database types into connectors"
@@ -210,20 +210,20 @@ git commit -m "refactor: move the database types into connectors"
 - `Loader` gets `source_type` and `destination_type`.
 - `tests/it/connectors.rs` has 8 tests with a source `count` and a destination `shelf`, on public names alone.
 
-- [ ] **Step 1: Apply the patch**
+- [x] **Step 1: Apply the patch**
 
 ```bash
 git apply --index docs/superpowers/plans/2026-12-26-pluggable-connectors/5-interface.patch
 ```
 
-- [ ] **Step 2: Run the checks.** Expected: the numbers of row 5.
+- [x] **Step 2: Run the checks.** Expected: the numbers of row 5.
 
-- [ ] **Step 3: See that the tests notice a source that is opened too often.** In `src/connectors/sources.rs`, change `if !source.reads_on_open() {` to `if true {`.
+- [x] **Step 3: See that the tests notice a source that is opened too often.** In `src/connectors/sources.rs`, change `if !source.reads_on_open() {` to `if true {`.
 
 Run: `cargo test --locked --test it connectors::`
 Expected: `the_catalog_shows_the_source_and_the_destination` fails and 7 pass. Change it back, and see with `git diff` that nothing is left.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git commit -m "feat: take source and destination types from other crates"
@@ -237,7 +237,7 @@ git commit -m "feat: take source and destination types from other crates"
 - `CLAUDE.md` gets the new layout. M59 moves to `docs/roadmap.md`.
 - The patches have done their work and go; they stay in the history of the branch.
 
-- [ ] **Step 1: Apply the patch, and remove the patches**
+- [x] **Step 1: Apply the patch, and remove the patches**
 
 ```bash
 git apply --index docs/superpowers/plans/2026-12-26-pluggable-connectors/6-docs.patch
@@ -246,14 +246,14 @@ git rm -rq docs/superpowers/plans/2026-12-26-pluggable-connectors
 
 In this plan, change "in [`2026-12-26-pluggable-connectors/`](2026-12-26-pluggable-connectors/)" to "in `2026-12-26-pluggable-connectors/`, which the last task removed", because the link would lead nowhere.
 
-- [ ] **Step 2: Check the links.**
+- [x] **Step 2: Check the links.**
 
 Run: `scripts/docs-test.sh`
 Expected: 2 tests pass.
 
-- [ ] **Step 3: Run the checks.** Expected: the numbers of row 6.
+- [x] **Step 3: Run the checks.** Expected: the numbers of row 6.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add docs/superpowers/plans/2026-12-26-pluggable-connectors.md
