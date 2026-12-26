@@ -6,7 +6,7 @@
 use super::facts::{ColumnFacts, FileFacts};
 use super::{Column, SortEntry, Suggestion, Totals};
 use crate::dag::Model;
-use crate::report::{human_bytes, thousands};
+use crate::units::{human_bytes, thousands};
 use std::collections::BTreeMap;
 
 /// A smaller output gets no suggestion: it has nothing worth tuning.

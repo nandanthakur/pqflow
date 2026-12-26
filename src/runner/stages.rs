@@ -2,7 +2,7 @@
 
 use crate::cluster::{self, Job};
 use crate::config::Config;
-use crate::dag::{Dag, Model};
+use crate::dag::{reads, Dag, Model};
 use crate::executed_plans::Plans;
 use crate::location::Location;
 use crate::output_paths::output_root;
@@ -257,7 +257,7 @@ impl<'a> Run<'a> {
     /// Register the `unread` outputs that `model` reads, through views too. What
     /// plans the model's SQL needs them.
     async fn register_read(&mut self, model: &Model) -> Result<()> {
-        for table in state::reads(self.dag, model).tables.into_values() {
+        for table in reads(self.dag, model).tables.into_values() {
             self.register(table).await?;
         }
         Ok(())
@@ -372,7 +372,7 @@ impl<'a> Run<'a> {
     }
 
     fn reads_any(&self, model: &Model, names: &BTreeSet<String>) -> bool {
-        let read = state::reads(self.dag, model).tables;
+        let read = reads(self.dag, model).tables;
         read.keys().any(|t| names.contains(*t))
     }
 
@@ -492,7 +492,7 @@ impl<'a> Run<'a> {
     /// for when they are not built in this run.
     fn mark_readers(&mut self, name: &str) {
         for model in self.dag.models() {
-            if state::reads(self.dag, model).tables.contains_key(name) {
+            if reads(self.dag, model).tables.contains_key(name) {
                 self.state.mark_vars_changed(&model.name);
             }
         }

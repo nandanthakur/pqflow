@@ -10,11 +10,10 @@
 //! the models that don't use it. The hashes are pinned in this module's tests.
 
 use crate::config::{Compression, Config, FileSource, Source, SourceFormat};
-use crate::dag::{Dag, Model};
+use crate::dag::{reads, Dag, Model, Reads};
 use crate::files::{record, Snapshot};
 use crate::location::{Location, Scheme};
 use crate::output_paths::model_output;
-use crate::publish::Published;
 use crate::settings::{Materialization, ParquetWrite};
 use crate::sql::without_layout;
 use anyhow::{anyhow, bail, Context, Result};
@@ -25,7 +24,7 @@ use object_store::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::{DefaultHasher, RandomState};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -134,6 +133,16 @@ struct Entry {
     /// The variable values the model was built with, as `type=text`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     vars: BTreeMap<String, String>,
+}
+
+/// One successful publish: which output went to which table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Published {
+    /// For whoever reads the file; `target` also covers the server.
+    pub table: String,
+    pub target: String,
+    /// `output_id` of the output that was published.
+    pub output: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -467,31 +476,6 @@ fn fingerprint(model: &Model) -> String {
         format!("{:?}", canonical_vars(model)).hash(&mut hasher);
     }
     format!("{:016x}", hasher.finish())
-}
-
-/// What a model reads, looking through views.
-pub(crate) struct Reads<'a> {
-    pub sources: BTreeSet<&'a str>,
-    /// The models with an output that it reads, by name.
-    pub tables: BTreeMap<&'a str, &'a Model>,
-}
-
-pub(crate) fn reads<'a>(dag: &'a Dag, model: &'a Model) -> Reads<'a> {
-    let mut sources = BTreeSet::new();
-    let mut tables = BTreeMap::new();
-    let mut seen = BTreeSet::new();
-    let mut todo = vec![model];
-    while let Some(next) = todo.pop() {
-        sources.extend(next.sources.iter().map(String::as_str));
-        for dep in next.deps.iter().filter_map(|d| dag.get(d)) {
-            if dep.has_output() {
-                tables.insert(dep.name.as_str(), dep);
-            } else if seen.insert(dep.name.as_str()) {
-                todo.push(dep);
-            }
-        }
-    }
-    Reads { sources, tables }
 }
 
 /// The state file of one `output_dir` during a run: where it is and, for a
@@ -863,6 +847,7 @@ mod tests {
     use object_store::memory::InMemory;
     use object_store::path::Path as ObjectPath;
     use std::collections::BTreeMap as Map;
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     fn model(name: &str, sql: &str) -> Model {

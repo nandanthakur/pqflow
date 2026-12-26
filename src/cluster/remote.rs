@@ -3,10 +3,10 @@
 use super::QueryFailed;
 use crate::column_types::portable_type;
 use crate::config::Config;
-use crate::dag::{Dag, Model};
+use crate::dag::{reads, Dag, Model};
 use crate::outputs::{register_view, Output};
 use crate::remote_output::objects;
-use crate::state::{reads, State};
+use crate::state::State;
 use crate::vars;
 use anyhow::{Context, Result};
 use ballista::prelude::{SessionConfigExt, SessionContextExt};

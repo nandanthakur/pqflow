@@ -6,7 +6,7 @@
 
 use crate::arrow_source;
 use crate::config::{Compression, Config, FileSource, MemoryLimit, Source, SourceFormat};
-use crate::dag::{Dag, Model};
+use crate::dag::{reads, Dag, Model};
 use crate::database;
 use crate::excel;
 use crate::location::{list_meta, register_object_stores, Location, Scheme};
@@ -14,7 +14,6 @@ use crate::output_paths::output_root;
 use crate::session::session_with;
 use crate::sheet_source;
 use crate::source_columns::{self, Folder};
-use crate::state::reads;
 use anyhow::{bail, Context, Result};
 use datafusion::datasource::file_format::options::ArrowReadOptions;
 use datafusion::datasource::listing::ListingTableUrl;

@@ -441,6 +441,31 @@ pub(crate) fn statement_refs(statement: &Statement) -> Result<BTreeSet<String>> 
     Ok(tables.iter().map(|t| t.table().to_string()).collect())
 }
 
+/// What a model reads, looking through views.
+pub(crate) struct Reads<'a> {
+    pub sources: BTreeSet<&'a str>,
+    /// The models with an output that it reads, by name.
+    pub tables: BTreeMap<&'a str, &'a Model>,
+}
+
+pub(crate) fn reads<'a>(dag: &'a Dag, model: &'a Model) -> Reads<'a> {
+    let mut sources = BTreeSet::new();
+    let mut tables = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![model];
+    while let Some(next) = todo.pop() {
+        sources.extend(next.sources.iter().map(String::as_str));
+        for dep in next.deps.iter().filter_map(|d| dag.get(d)) {
+            if dep.has_output() {
+                tables.insert(dep.name.as_str(), dep);
+            } else if seen.insert(dep.name.as_str()) {
+                todo.push(dep);
+            }
+        }
+    }
+    Reads { sources, tables }
+}
+
 /// The models that reading `tables` reads, in run order: those named and, for a view,
 /// what is behind it.
 pub(crate) fn models_read<'a>(dag: &'a Dag, tables: &BTreeSet<String>) -> Vec<&'a Model> {

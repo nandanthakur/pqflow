@@ -13,16 +13,16 @@ use crate::config::{schema_and_table, Config, Publish};
 use crate::dag::{Dag, Model};
 use crate::database::postgres::TYPE as POSTGRES;
 use crate::database::{Connection, DatabaseAt};
-use crate::report::{duration, thousands};
 use crate::settings::Materialization;
 use crate::sql::newer_than;
+use crate::state::Published;
+use crate::units::{duration, thousands};
 use crate::vars;
 use anyhow::{bail, Context, Result};
 use datafusion::common::ScalarValue;
 use datafusion::prelude::{cast, ident, DataFrame, Expr, SessionContext};
 #[cfg(feature = "postgres")]
 use postgres::write_rows;
-use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -49,16 +49,6 @@ impl Publish {
             output,
         }
     }
-}
-
-/// One successful publish: which output went to which table.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Published {
-    /// For whoever reads the file; `target` also covers the server.
-    pub table: String,
-    pub target: String,
-    /// `output_id` of the output that was published.
-    pub output: String,
 }
 
 /// One table of one server, whoever logs in.

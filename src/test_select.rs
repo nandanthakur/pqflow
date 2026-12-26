@@ -2,9 +2,8 @@
 //! taken out before anything runs, so nothing they read is opened.
 
 use crate::config::Config;
-use crate::dag::{models_read, Dag};
+use crate::dag::{models_read, reads, Dag};
 use crate::data_tests::SqlTest;
-use crate::state::reads;
 use std::collections::BTreeSet;
 
 /// `cfg` and `sql_tests` with only the tests of the models `selected`:
