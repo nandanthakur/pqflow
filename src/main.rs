@@ -6,8 +6,11 @@ use clap::{Parser, Subcommand};
 use pqflow::{
     as_of, catalog, checks, compact, compile,
     dag::{Dag, Selector},
-    data_tests, gen, inspect, load_project, load_project_with, metrics,
+    data_tests,
+    event::Events,
+    gen, inspect, load_project, load_project_with, metrics,
     query::Reader,
+    report::{Line, Lines},
     results, runner, snapshot, test_select, unit_tests, vars,
 };
 use results::{Results, TestResult, TestStatus};
@@ -164,6 +167,16 @@ fn finish(
     }
 }
 
+/// Events that are printed as they come.
+fn printed() -> Events {
+    let lines = Lines::default();
+    Events::to(move |event| match lines.line(&event) {
+        Some(Line::Out(text)) => println!("{text}"),
+        Some(Line::Err(text)) => eprintln!("{text}"),
+        None => {}
+    })
+}
+
 fn unit_result(o: &unit_tests::Outcome) -> TestResult {
     TestResult {
         kind: "unit".to_string(),
@@ -252,7 +265,7 @@ async fn main() -> Result<()> {
                 if let Ok((_, dag)) = load_project_with(project, &vars) {
                     warn_unused_vars(&vars, &dag, &tests_of_run(project, test)?);
                 }
-                return pqflow::watch::watch_with(project, jobs, test, &vars).await;
+                return pqflow::watch::watch(project, jobs, test, &vars, &printed()).await;
             }
             let started = (SystemTime::now(), Instant::now());
             let (cfg, dag) = load_project_with(project, &vars)?;
@@ -272,6 +285,7 @@ async fn main() -> Result<()> {
                     now: None,
                     analyze,
                     test,
+                    events: printed(),
                     stop: None,
                 };
                 runner::run_recorded(project, &cfg, &dag, &options, &mut records, &mut tests)

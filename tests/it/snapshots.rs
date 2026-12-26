@@ -577,7 +577,7 @@ async fn rollback_drops_the_state_so_only_that_model_rebuilds() {
         skip_up_to_date: true,
         ..RunOptions::default()
     };
-    assert!(run_with(&p, up_to_date).await.unwrap().is_empty());
+    assert!(run_with(&p, up_to_date.clone()).await.unwrap().is_empty());
 
     rollback(&p, "m").await.unwrap();
     let state_text = std::fs::read_to_string(out(&p).join(state::STATE_FILE)).unwrap();

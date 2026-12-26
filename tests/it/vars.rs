@@ -1,4 +1,5 @@
 use crate::common::{ids, write_events, TempProject};
+use pqflow::event::Events;
 use pqflow::runner::{self, RunOptions};
 use pqflow::state::STATE_FILE;
 use pqflow::vars;
@@ -513,12 +514,20 @@ async fn watch_keeps_the_cli_value_over_changed_defaults() {
     let p = project("country = \"US\"\nother = \"a\"").await;
     p.write("models/us.sql", BY_COUNTRY);
     let cli = args(&["country=DE"]);
-    let (snap, ran) = step_with(p.path(), &Snapshot::new(), 0, false, &cli).await;
+    let (snap, ran) = step_with(
+        p.path(),
+        &Snapshot::new(),
+        0,
+        false,
+        &cli,
+        &Events::default(),
+    )
+    .await;
     ran.unwrap().unwrap();
     assert_eq!(output_ids(&p, "us").await, [2]);
     p.write("pqflow.toml", &toml("country = \"FR\"\nother = \"b\""));
     p.write("models/us.sql", &format!("{BY_COUNTRY} OR id = 1"));
-    let (_, ran) = step_with(p.path(), &snap, 0, false, &cli).await;
+    let (_, ran) = step_with(p.path(), &snap, 0, false, &cli, &Events::default()).await;
     ran.unwrap().unwrap();
     assert_eq!(output_ids(&p, "us").await, [1, 2]);
 }

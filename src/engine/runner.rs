@@ -23,6 +23,7 @@ use crate::engine::cluster;
 use crate::engine::publish;
 use crate::engine::runner::stages::Run;
 use crate::engine::runner::testing::Gate;
+use crate::events::event::Events;
 use crate::events::outcomes::{ModelResult, ModelStats, ModelStatus, TestResult};
 use crate::outputs::output::Output;
 use crate::outputs::remote_output::Stop;
@@ -42,13 +43,13 @@ use std::time::Duration;
 /// Run the models in `selected` (all of them when `None`) in DAG order.
 /// Unselected models are not rebuilt, but their existing outputs are
 /// registered so selected models can read them.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub struct RunOptions<'a> {
     /// Models to run; all of them when `None`.
     pub selected: Option<&'a BTreeSet<String>>,
     /// Rebuild incremental models from scratch instead of appending.
     pub full_refresh: bool,
-    /// Print each model's physical plan before running it.
+    /// Report each model's physical plan before running it.
     pub explain: bool,
     /// Most models to build at the same time; 0 means one per CPU.
     pub jobs: usize,
@@ -60,11 +61,13 @@ pub struct RunOptions<'a> {
     pub include_frozen: bool,
     /// The time `refresh` models use, in unix seconds; the system clock when `None`.
     pub now: Option<i64>,
-    /// Print each built model's executed plan with its metrics after it writes.
+    /// Report each built model's executed plan with its metrics after it writes.
     pub analyze: bool,
     /// Run the tests of the selected models, and neither publish nor build on a model
     /// that fails one.
     pub test: bool,
+    /// What is told of the run while it goes on.
+    pub events: Events,
     /// Fail a write to a remote directory output at this point, for tests that
     /// look at the store as a crash there would leave it. Not reachable from
     /// the config, the command line or the environment.
@@ -141,8 +144,7 @@ fn check_outputs_apart_from_sources(project: &Path, cfg: &Config, dag: &Dag) -> 
     Ok(())
 }
 
-/// Run the selected models in DAG order, printing a line per model as it
-/// finishes and a summary at the end. Returns the per-model stats.
+/// Run the selected models in DAG order and return the stats of each that was built.
 pub async fn run_with(
     project: &Path,
     cfg: &Config,

@@ -1,9 +1,12 @@
-//! How `pqflow run` prints what became of a model.
+//! The text of events: `Lines` turns each into what `pqflow` prints for it. It prints
+//! nothing itself.
 
-use crate::events::outcomes::Compaction;
+use crate::events::event::Event;
 pub use crate::events::outcomes::ModelStats;
+use crate::events::outcomes::{Compaction, TestCounts};
 pub use crate::util::files::disk_size;
 pub use crate::util::units::{duration, human_bytes, thousands};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 impl ModelStats {
@@ -42,6 +45,132 @@ impl ModelStats {
             self.location,
             if self.cluster { "  (cluster)" } else { "" }
         )
+    }
+}
+
+impl TestCounts {
+    /// `tests: 4 passed, 1 warning`, for the end of a run.
+    fn of_run(&self) -> String {
+        if self.ran() + self.not_run == 0 {
+            return "no tests selected".to_string();
+        }
+        let warnings = if self.warned == 1 {
+            "warning"
+        } else {
+            "warnings"
+        };
+        let mut line = format!("tests: {} passed", self.passed);
+        for (n, what) in [
+            (self.warned, warnings),
+            (self.failed, "failed"),
+            (self.not_run, "not run"),
+        ] {
+            if n > 0 {
+                line.push_str(&format!(", {n} {what}"));
+            }
+        }
+        line
+    }
+
+    /// `, 2 warnings`, or nothing.
+    pub(crate) fn warnings(&self) -> String {
+        match self.warned {
+            0 => String::new(),
+            1 => ", 1 warning".to_string(),
+            w => format!(", {w} warnings"),
+        }
+    }
+}
+
+/// What `pqflow` prints for an event, without the newline at its end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Line {
+    Out(String),
+    Err(String),
+}
+
+/// Turns the events of a command into the lines `pqflow` prints. It remembers how long the
+/// names of a run's models are, to align them.
+#[derive(Debug, Default)]
+pub struct Lines {
+    name_width: AtomicUsize,
+}
+
+impl Lines {
+    /// `None` for an event the command line says nothing about.
+    pub fn line(&self, event: &Event) -> Option<Line> {
+        let width = self.name_width.load(Ordering::Relaxed);
+        let text = match event {
+            Event::Warning(text) => return Some(Line::Err(format!("warning: {text}"))),
+            Event::Waiting(text) => return Some(Line::Err(text.clone())),
+            Event::Retrying { why, .. } => {
+                return Some(Line::Err(format!("{why}; trying once more")))
+            }
+            Event::RunFailed { error } => return Some(Line::Err(format!("error: {error}"))),
+            Event::RunStarted { run_id, models } => {
+                let longest = models.iter().map(String::len).max().unwrap_or(0);
+                self.name_width.store(longest, Ordering::Relaxed);
+                format!("run id: {run_id}")
+            }
+            Event::Planned { model, plan } => format!("── plan: {model} ──\n{plan}"),
+            Event::Placed {
+                model,
+                on_cluster,
+                why,
+            } => {
+                let side = match on_cluster {
+                    true => "on the cluster",
+                    false => "here",
+                };
+                format!("{model} runs {side}: {why}")
+            }
+            Event::UpToDate { model } => skipped_line(model, width),
+            Event::NotBuilt { model, why } => format!("- {model:<width$}  not built: {why}"),
+            Event::Built(stats) => stats.line(width),
+            Event::Analyzed { model, label, plan } => {
+                format!("── analyze: {model} · {label} ──\n{plan}")
+            }
+            Event::SnapshotKept { model, path } => format!("snapshot {model} -> {path}"),
+            Event::Published {
+                model,
+                table,
+                rows,
+                replaced,
+                elapsed,
+            } => {
+                let rows = thousands(*rows);
+                let what = match replaced {
+                    true => format!("published {rows} rows to {table}"),
+                    false => format!("updated {rows} rows in {table}"),
+                };
+                format!("→ {model:<width$}  {what}  {}", duration(*elapsed))
+            }
+            Event::NotPublished { model, why } => {
+                format!("- {model:<width$}  not published: {why}")
+            }
+            Event::Tested { text, .. } => text.clone()?,
+            Event::NoTests { why } => why.clone(),
+            // The command's error says how many failed.
+            Event::TestsFinished(counts) if counts.failed > 0 => return None,
+            Event::TestsFinished(counts) => {
+                format!("all {} tests passed{}", counts.ran(), counts.warnings())
+            }
+            Event::RunFinished {
+                built,
+                skipped,
+                elapsed,
+                tests,
+            } => {
+                let summary = summary(built, *skipped, *elapsed);
+                match tests {
+                    Some(counts) => format!("{}\n{summary}", counts.of_run()),
+                    None => summary,
+                }
+            }
+            Event::Compacted(compaction) => compaction.line(),
+            Event::Watching => "watching for changes (Ctrl-C to stop)".to_string(),
+        };
+        Some(Line::Out(text))
     }
 }
 
@@ -130,5 +259,48 @@ mod tests {
     #[test]
     fn skipped_line_is_aligned_with_the_model_lines() {
         assert_eq!(skipped_line("a", 4), "- a     up to date");
+    }
+
+    #[test]
+    fn lines_align_with_the_longest_model_of_the_run() {
+        let lines = Lines::default();
+        let up_to_date = Event::UpToDate { model: "a".into() };
+        let out = |text: &str| Some(Line::Out(text.to_string()));
+        assert_eq!(lines.line(&up_to_date), out("- a  up to date"));
+        let started = Event::RunStarted {
+            run_id: "7".into(),
+            models: vec!["a".into(), "long".into()],
+        };
+        assert_eq!(lines.line(&started), out("run id: 7"));
+        assert_eq!(lines.line(&up_to_date), out("- a     up to date"));
+    }
+
+    #[test]
+    fn warnings_and_errors_go_to_stderr() {
+        let lines = Lines::default();
+        let err = |text: &str| Some(Line::Err(text.to_string()));
+        let warning = Event::Warning("look".into());
+        assert_eq!(lines.line(&warning), err("warning: look"));
+        let failed = Event::RunFailed { error: "no".into() };
+        assert_eq!(lines.line(&failed), err("error: no"));
+    }
+
+    #[test]
+    fn counts_of_tests_are_named_when_there_are_any() {
+        let counts = |passed, warned, failed, not_run| TestCounts {
+            passed,
+            warned,
+            failed,
+            not_run,
+        };
+        assert_eq!(counts(0, 0, 0, 0).of_run(), "no tests selected");
+        assert_eq!(counts(4, 1, 0, 0).of_run(), "tests: 4 passed, 1 warning");
+        let all = "tests: 1 passed, 2 warnings, 3 failed, 4 not run";
+        assert_eq!(counts(1, 2, 3, 4).of_run(), all);
+        let lines = Lines::default();
+        let finished = |counts| lines.line(&Event::TestsFinished(counts));
+        let passed = Line::Out("all 3 tests passed, 1 warning".to_string());
+        assert_eq!(finished(counts(2, 1, 0, 0)), Some(passed));
+        assert_eq!(finished(counts(2, 0, 1, 0)), None);
     }
 }

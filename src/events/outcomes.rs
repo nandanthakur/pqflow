@@ -96,6 +96,24 @@ pub struct TestResult {
     pub error: Option<String>,
 }
 
+/// How many tests ended which way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TestCounts {
+    pub passed: usize,
+    /// Found rows, with the severity `warn`.
+    pub warned: usize,
+    pub failed: usize,
+    /// Only in `run --test`: a model they read has not been built.
+    pub not_run: usize,
+}
+
+impl TestCounts {
+    /// Those that ran.
+    pub fn ran(&self) -> usize {
+        self.passed + self.warned + self.failed
+    }
+}
+
 /// What `compact` did with one model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Compaction {

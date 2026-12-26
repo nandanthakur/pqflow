@@ -10,7 +10,8 @@
 use crate::engine::checks::{self, ensure_readable, Case};
 use crate::engine::data_tests::{self, SqlTest};
 use crate::engine::runner::RunOptions;
-use crate::events::outcomes::{ModelResult, ModelStatus, TestResult, TestStatus};
+use crate::events::event::Event;
+use crate::events::outcomes::{ModelResult, ModelStatus, TestCounts, TestResult, TestStatus};
 use crate::project::config::{Config, Severity};
 use crate::project::dag::{models_read, Dag, Model};
 use anyhow::{bail, Result};
@@ -107,10 +108,7 @@ pub(super) struct Gate<'a> {
     held: BTreeMap<&'a str, Held>,
     not_built: BTreeSet<String>,
     results: &'a mut Vec<TestResult>,
-    passed: usize,
-    warned: usize,
-    failed: usize,
-    not_run: usize,
+    counts: TestCounts,
 }
 
 impl<'a> Gate<'a> {
@@ -160,10 +158,7 @@ impl<'a> Gate<'a> {
             held: BTreeMap::new(),
             not_built: BTreeSet::new(),
             results,
-            passed: 0,
-            warned: 0,
-            failed: 0,
-            not_run: 0,
+            counts: TestCounts::default(),
         })
     }
 
@@ -199,7 +194,7 @@ impl<'a> Gate<'a> {
         models.find(|m| self.not_built.contains(&m.name))
     }
 
-    /// Print and record what came of a test, and hold back what it says to.
+    /// Report and record what came of a test, and hold back what it says to.
     pub(super) fn record(
         &mut self,
         planned: Planned<'a>,
@@ -219,17 +214,18 @@ impl<'a> Gate<'a> {
             failing_rows: None,
             error: None,
         };
+        let mut text = None;
         match outcome {
             Outcome::Rows(rows) => {
                 result.status = TestStatus::from_passed(rows == 0);
                 result.failing_rows = Some(rows as u64);
                 let warns = test.severity() == Severity::Warn;
                 if rows == 0 {
-                    self.passed += 1;
+                    self.counts.passed += 1;
                 } else {
-                    print!("{}", report(test, rows));
+                    text = Some(report(test, rows));
                     if warns {
-                        self.warned += 1;
+                        self.counts.warned += 1;
                     } else {
                         let noun = if rows == 1 { "row" } else { "rows" };
                         self.fail(&reads, &format!("{label}: {rows} failing {noun}"), records);
@@ -237,31 +233,35 @@ impl<'a> Gate<'a> {
                 }
             }
             Outcome::CannotRun(error) => {
-                println!("✗ {printed}  could not run\n    {error}");
+                text = Some(format!("✗ {printed}  could not run\n    {error}"));
                 self.fail(&reads, &format!("{label} could not run: {error}"), records);
                 result.error = Some(error);
             }
             Outcome::Blocked(why) => {
-                // Not printed: the line of the model that was not built says it.
+                // No text: the line of the model that was not built says it.
                 self.hold(&reads, &format!("{label} did not run: {why}"));
                 self.leave_out(why, &mut result);
             }
             Outcome::Unbuilt(why) => {
-                println!("- {printed}  not run: {why}");
+                text = Some(format!("- {printed}  not run: {why}"));
                 self.leave_out(why, &mut result);
             }
         }
+        self.options.events.send(Event::Tested {
+            result: result.clone(),
+            text,
+        });
         self.results.push(result);
     }
 
     fn leave_out(&mut self, why: String, result: &mut TestResult) {
-        self.not_run += 1;
+        self.counts.not_run += 1;
         result.status = TestStatus::NotRun;
         result.error = Some(why);
     }
 
     fn fail(&mut self, reads: &[&'a Model], why: &str, records: &mut [ModelResult]) {
-        self.failed += 1;
+        self.counts.failed += 1;
         for model in reads.iter().filter(|m| self.options.selects(&m.name)) {
             let earlier = self.held.get(model.name.as_str()).filter(|h| h.failed);
             let why = match earlier {
@@ -310,39 +310,20 @@ impl<'a> Gate<'a> {
         }
     }
 
-    /// `tests: 4 passed, 1 warning`, for the end of the run.
-    pub(super) fn summary(&self) -> String {
-        if self.passed + self.warned + self.failed + self.not_run == 0 {
-            return "no tests selected".to_string();
-        }
-        let warnings = if self.warned == 1 {
-            "warning"
-        } else {
-            "warnings"
-        };
-        let mut line = format!("tests: {} passed", self.passed);
-        for (n, what) in [
-            (self.warned, warnings),
-            (self.failed, "failed"),
-            (self.not_run, "not run"),
-        ] {
-            if n > 0 {
-                line.push_str(&format!(", {n} {what}"));
-            }
-        }
-        line
+    pub(super) fn counts(&self) -> TestCounts {
+        self.counts
     }
 
     /// The error a run with failed tests ends with.
     pub(super) fn failure(&self) -> Option<String> {
-        let ran = self.passed + self.warned + self.failed;
-        (self.failed > 0).then(|| format!("{} of {ran} tests failed", self.failed))
+        let (failed, ran) = (self.counts.failed, self.counts.ran());
+        (failed > 0).then(|| format!("{failed} of {ran} tests failed"))
     }
 }
 
 /// The lines `pqflow test` prints for a test that found rows.
 fn report(test: Test, rows: usize) -> String {
-    match test {
+    let lines = match test {
         Test::Column(case) => checks::report(&[checks::Outcome {
             case,
             failing_rows: rows,
@@ -351,7 +332,8 @@ fn report(test: Test, rows: usize) -> String {
             test,
             result: Ok(rows),
         }]),
-    }
+    };
+    lines.trim_end().to_string()
 }
 
 /// For each model, the last stage after which a test of it, or of a model it is made

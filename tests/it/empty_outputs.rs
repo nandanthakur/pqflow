@@ -187,8 +187,8 @@ async fn an_unchanged_empty_model_is_skipped() {
     };
     for (layout, header) in LAYOUTS.into_iter().filter(|(l, _)| *l != "refresh") {
         let project = project(header).await;
-        assert_eq!(run_with(&project, options).await.len(), 2);
-        let again = run_with(&project, options).await;
+        assert_eq!(run_with(&project, options.clone()).await.len(), 2);
+        let again = run_with(&project, options.clone()).await;
         assert!(again.is_empty(), "{layout}");
     }
 }
