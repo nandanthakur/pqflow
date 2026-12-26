@@ -13,7 +13,7 @@
 ## Before you start
 
 - Work on the branch `library-interface`, which starts from `main` at `b50d158`.
-- **The code is in patches**, one per task, in [`2026-12-26-library-interface/`](2026-12-26-library-interface/). Every one was written and tried in a copy of the repository, in this order. A task describes its patch, so that you can review it; it doesn't repeat it.
+- **The code is in patches**, one per task, in `2026-12-26-library-interface/`, which the last task removed. Every one was written and tried in a copy of the repository, in this order. A task describes its patch, so that you can review it; it doesn't repeat it.
 - If `main` has moved and a patch doesn't apply, use `git apply --3way`, and solve what is left from the task's description.
 - **Checks** in a task means all four, and each must pass:
 
@@ -63,15 +63,15 @@ cargo build --locked && cp target/debug/pqflow target/pqflow-before
 - `ModelStats::location` becomes a `String`. `Location` is in `storage`, which is above `events`.
 - `tests/it/layers.rs` learns the layer.
 
-- [ ] **Step 1: Apply the patch**
+- [x] **Step 1: Apply the patch**
 
 ```bash
 git apply --index docs/superpowers/plans/2026-12-26-library-interface/1-outcomes.patch
 ```
 
-- [ ] **Step 2: Run the checks.** Expected: the numbers of row 1.
+- [x] **Step 2: Run the checks.** Expected: the numbers of row 1.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git commit -m "refactor: put results and their text in a layer of their own"
@@ -102,20 +102,20 @@ impl Events {
 - `watch` and `watch_with` become one function that takes `&Events`.
 - `main.rs` gets `printed()`, the handler that prints each event's line.
 
-- [ ] **Step 1: Apply the patch**
+- [x] **Step 1: Apply the patch**
 
 ```bash
 git apply --index docs/superpowers/plans/2026-12-26-library-interface/2-events.patch
 ```
 
-- [ ] **Step 2: See that the run loop prints nothing.**
+- [x] **Step 2: See that the run loop prints nothing.**
 
 Run: `grep -rnE '\be?print(ln)?!' src/engine/runner src/engine/runner.rs src/engine/watch.rs src/engine/publish.rs`
 Expected: no output.
 
-- [ ] **Step 3: Run the checks.** Expected: the numbers of row 2.
+- [x] **Step 3: Run the checks.** Expected: the numbers of row 2.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git commit -m "refactor: report a run as events, which main prints"
@@ -131,20 +131,20 @@ git commit -m "refactor: report a run as events, which main prints"
 - `gen::generate` returns the files it wrote as `Vec<SampleFile>`.
 - Most of the patch is tests: `Config::load`, `compact` and `rollback` get `&Events::default()`.
 
-- [ ] **Step 1: Apply the patch**
+- [x] **Step 1: Apply the patch**
 
 ```bash
 git apply --index docs/superpowers/plans/2026-12-26-library-interface/3-lower-layers.patch
 ```
 
-- [ ] **Step 2: See that the lower layers print nothing.**
+- [x] **Step 2: See that the lower layers print nothing.**
 
 Run: `grep -rnE '\be?print(ln)?!' src/storage src/database src/project src/connectors src/outputs`
 Expected: no output.
 
-- [ ] **Step 3: Run the checks.** Expected: the numbers of row 3.
+- [x] **Step 3: Run the checks.** Expected: the numbers of row 3.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git commit -m "refactor: send warnings and progress of the lower layers as events"
@@ -161,20 +161,20 @@ git commit -m "refactor: send warnings and progress of the lower layers as event
 - `Config` can be cloned. A cloned Google Sheets cache starts empty.
 - New test: `freshness_is_printed_when_the_column_checks_cannot_run`. It fails before this task.
 
-- [ ] **Step 1: Apply the patch**
+- [x] **Step 1: Apply the patch**
 
 ```bash
 git apply --index docs/superpowers/plans/2026-12-26-library-interface/4-commands.patch
 ```
 
-- [ ] **Step 2: See that only `main.rs` prints.**
+- [x] **Step 2: See that only `main.rs` prints.**
 
 Run: `grep -rnE '\be?print(ln)?!|\.show(_limit)?\(' src | grep -v '^src/main.rs'`
 Expected: no output.
 
-- [ ] **Step 3: Run the checks.** Expected: the numbers of row 4.
+- [x] **Step 3: Run the checks.** Expected: the numbers of row 4.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git commit -m "refactor: return the rows and test results that commands printed"
@@ -190,27 +190,27 @@ git commit -m "refactor: return the rows and test results that commands printed"
 - `main.rs` uses the public names alone. The warning about unused `--vars` moves from there into `Loader`.
 - `tests/it/library.rs` has 8 tests on public names. `tests/it/layers.rs` learns the layer and gets one test, that `main.rs` doesn't use `internals`.
 
-- [ ] **Step 1: Point the tests at `internals`.** This changes about 80 files and nothing but paths:
+- [x] **Step 1: Point the tests at `internals`.** This changes about 80 files and nothing but paths:
 
 ```bash
 grep -rl 'pqflow::' tests | xargs perl -pi -e 's/(?<![\w])pqflow::/pqflow::internals::/g'
 cargo fmt
 ```
 
-- [ ] **Step 2: Apply the patch**
+- [x] **Step 2: Apply the patch**
 
 ```bash
 git apply docs/superpowers/plans/2026-12-26-library-interface/5-interface.patch
 ```
 
-- [ ] **Step 3: Run the checks.** Expected: the numbers of row 5.
+- [x] **Step 3: Run the checks.** Expected: the numbers of row 5.
 
-- [ ] **Step 4: See that Clippy refuses a print.** Add `pub fn printing() { println!("x"); }` at the end of `src/engine/gen.rs`.
+- [x] **Step 4: See that Clippy refuses a print.** Add `pub fn printing() { println!("x"); }` at the end of `src/engine/gen.rs`.
 
 Run: `cargo clippy --lib --locked`
 Expected: ``error: use of `println!` ``. Remove the line again.
 
-- [ ] **Step 5: Compare with the program from before.** Each program works on its own project, and both read the same data:
+- [x] **Step 5: Compare with the program from before.** Each program works on its own project, and both read the same data:
 
 ```bash
 cargo build --locked
@@ -227,7 +227,7 @@ diff target/compare/pqflow-before.txt target/compare/pqflow.txt
 
 Expected: only times, run ids and the folder's name differ.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add -A clippy.toml src tests
@@ -243,7 +243,7 @@ git commit -m "feat: add Project, the library interface"
 - `docs/development.md` says how a command reports, and what `internals` is for.
 - The patches have done their work and go; they stay in the history of the branch.
 
-- [ ] **Step 1: Apply the patch, and remove the patches**
+- [x] **Step 1: Apply the patch, and remove the patches**
 
 ```bash
 git apply --index docs/superpowers/plans/2026-12-26-library-interface/6-docs.patch
@@ -252,14 +252,14 @@ git rm -rq docs/superpowers/plans/2026-12-26-library-interface
 
 In this plan, change "in [`2026-12-26-library-interface/`](2026-12-26-library-interface/)" to "in `2026-12-26-library-interface/`, which the last task removed", because the link would lead nowhere.
 
-- [ ] **Step 2: Check the links.**
+- [x] **Step 2: Check the links.**
 
 Run: `scripts/docs-test.sh`
 Expected: 2 tests pass.
 
-- [ ] **Step 3: Run the checks.** Expected: the numbers of row 6.
+- [x] **Step 3: Run the checks.** Expected: the numbers of row 6.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add docs/superpowers/plans/2026-12-26-library-interface.md

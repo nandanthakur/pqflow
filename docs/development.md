@@ -97,3 +97,7 @@ it; without building DataFusion, so does
 ```bash
 mkdir -p target/layers && CARGO_MANIFEST_DIR="$PWD" rustc --test --edition 2021 -o target/layers/test tests/it/layers.rs && target/layers/test
 ```
+
+Only `src/main.rs` prints. Clippy refuses it in the library, where a command returns its result and
+reports progress as an `Event`. Tests that need more than the [public names](library.md) take them
+from `pqflow::internals`.
