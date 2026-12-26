@@ -1,0 +1,61 @@
+# The container pqflow is built and tested in, next to the servers of docker-compose.yml.
+# `dev/run` puts the two files together; don't start this one by hand.
+#
+# No server is reachable from the machine itself, so nothing here needs a free port and several
+# checkouts can run at once. dev/container.sh makes each server answer on `localhost`, at the port
+# that docker-compose.yml publishes, which is where scripts/ and the tests look for it.
+services:
+  dev:
+    image: ${PQFLOW_DEV_IMAGE}
+    init: true
+    command: ["${PQFLOW_DEV_DIR}/dev/container.sh"]
+    working_dir: ${PQFLOW_DEV_DIR}
+    environment:
+      # Every optional feature. All the suites use this one build: another set of features would
+      # compile DataFusion again. tests/it/structure.rs compares it with Cargo.toml.
+      FEATURES: substrait,cluster,google-sheets,sqlite,duckdb,clickhouse,postgres,mysql,mssql,flight_sql,odbc,oracle,mongodb,cassandra
+      CARGO_BUILD_JOBS: ${PQFLOW_DEV_JOBS:-6}
+    # Docker names `::1` localhost and then turns IPv6 off, so a client that tries both addresses
+    # would report the second error instead of the server's.
+    sysctls:
+      net.ipv6.conf.lo.disable_ipv6: 0
+    volumes:
+      # A path of its own for each checkout: Cargo compares times, and would take one checkout's
+      # build for another's.
+      - .:${PQFLOW_DEV_DIR}
+      - target:/cache/target
+      - cargo:/cache/cargo
+
+  minio:
+    image: ${PQFLOW_DEV_MINIO_IMAGE}
+    ports: !reset []
+  fake-gcs-server:
+    ports: !reset []
+  azurite:
+    ports: !reset []
+  postgres:
+    ports: !reset []
+  mysql:
+    ports: !reset []
+  clickhouse:
+    ports: !reset []
+  mssql:
+    ports: !reset []
+    environment:
+      # It takes most of the memory it sees otherwise.
+      MSSQL_MEMORY_LIMIT_MB: "1024"
+  mongodb:
+    ports: !reset []
+  cassandra:
+    ports: !reset []
+  oracle:
+    ports: !reset []
+
+# `external`, so that `down --volumes` removes the servers' data and keeps these two.
+volumes:
+  target:
+    name: pqflow-dev-target
+    external: true
+  cargo:
+    name: pqflow-dev-cargo
+    external: true

@@ -192,7 +192,9 @@ services:
     ports:
       - "1522:1521"
     volumes:
-      - ./tests/fixtures/oracle.sql:/container-entrypoint-initdb.d/oracle.sql:ro
+      # They run in the order of their names.
+      - ./tests/fixtures/oracle-processes.sql:/container-entrypoint-initdb.d/1-processes.sql:ro
+      - ./tests/fixtures/oracle.sql:/container-entrypoint-initdb.d/2-fixture.sql:ro
     healthcheck:
       # The fixture's last view, because the server answers before the fixture is loaded.
       test:

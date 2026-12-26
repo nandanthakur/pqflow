@@ -16,4 +16,5 @@ export PQFLOW_GCS_TEST_BUCKET="${PQFLOW_GCS_TEST_BUCKET:-pqflow-test}"
 [[ -d "$HOME/.cargo/bin" ]] && export PATH="$HOME/.cargo/bin:$PATH"
 # Arguments replace this filter: `$0 gcs::<test>` runs one test.
 [[ $# -gt 0 ]] || set -- gcs::
-cargo test --test it -- --ignored "$@"
+# FEATURES builds with those features, to share a build that has them.
+cargo test --locked ${FEATURES:+--features "$FEATURES"} --test it -- --ignored "$@"
