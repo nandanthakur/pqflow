@@ -249,3 +249,78 @@ fn clean_file(to: &DatabaseTable, project: &Path, error: &str) -> String {
         .iter()
         .fold(error.to_string(), |text, path| text.replace(path, "(file)"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The state file holds a hash of a destination's target, so another text publishes every
+    /// model again. That of Postgres is pinned in its own module.
+    #[test]
+    fn the_targets_keep_the_texts_that_state_files_hold() {
+        let text = |kind: &str, connection: &str, table: &str| {
+            let kind = TYPES.into_iter().find(|t| t.kind.name == kind).unwrap();
+            (kind.target)(&kind.kind.locate(connection).unwrap(), table)
+        };
+        for (kind, connections, table, expected) in [
+            (
+                "mysql",
+                ["mysql://bob:pw@DB/shop", "mysql://al@db:3306/shop"],
+                "Orders",
+                r#"mysql "db" 3306 "shop" "Orders""#,
+            ),
+            (
+                "mysql",
+                ["mysql://bob:pw@db/shop", "mysql://bob:pw@db/other"],
+                "bi.orders",
+                r#"mysql "db" 3306 "bi" "orders""#,
+            ),
+            (
+                "sqlite",
+                ["./out/shop.db", "out/shop.db"],
+                "Orders",
+                r#"sqlite "out/shop.db" "main.orders""#,
+            ),
+            (
+                "duckdb",
+                ["./out/shop.duckdb", "out/shop.duckdb"],
+                "bi.orders",
+                r#"duckdb "out/shop.duckdb" "bi.orders""#,
+            ),
+            (
+                "clickhouse",
+                [
+                    "clickhouse://bob:pw@DB/shop",
+                    "clickhouse://al:pw@db:8443/shop",
+                ],
+                "Orders",
+                r#"clickhouse "db" 8443 "shop" "Orders""#,
+            ),
+            (
+                "mssql",
+                ["mssql://bob:pw@DB/shop", "mssql://al:pw@db:1433/shop"],
+                "Orders",
+                r#"mssql "db" 1433 "shop" "dbo.orders""#,
+            ),
+            (
+                "oracle",
+                ["oracle://bob:pw@DB/shop", "oracle://bob:other@db:1521/shop"],
+                "orders",
+                r#"oracle "db" 1521 "shop" "BOB.ORDERS""#,
+            ),
+            (
+                "mongodb",
+                [
+                    "mongodb://bob:pw@DB:27017/shop?tls=true",
+                    "mongodb://db:27017/shop",
+                ],
+                "Orders",
+                r#"mongodb "db:27017" "shop" "Orders""#,
+            ),
+        ] {
+            for connection in connections {
+                assert_eq!(text(kind, connection, table), expected);
+            }
+        }
+    }
+}
