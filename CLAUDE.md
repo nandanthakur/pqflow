@@ -41,7 +41,7 @@ never a later one, and the modules of a layer don't import each other in a loop;
 - `sources.rs` — opens the sources a command reads; `source_columns.rs` — folders whose files differ; `arrow_source.rs` — remote Arrow files; `excel.rs`
 - `built_in.rs` — the list of pqflow's own types: a new one is a file here and a line there
 - `database.rs` + `database/` — what a database type is, and one file per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `mongodb`, `cassandra`, a feature each), `scan` (what DataFusion sees and which filters are pushed down), `join_keys` (sends the keys of a join to Postgres and MySQL), `table` (the SELECT, filters and casts of those pqflow writes a SELECT for), `server` (what those that take SQL share), `connection` (the URLs)
-- `database_source.rs` — the database types as sources; `google_sheet.rs` + `google_sheet/api.rs` (feature `google-sheets`); `database_destination.rs` + `database_destination/` (publishing to a database: `table`, what they share, `swap`, for those without a transaction, and one file per type); `file_destination.rs` (publishing to a file) and `http_destination.rs` (over HTTP), which share `encoded_file.rs` (the formats)
+- `database_source.rs` — the database types as sources; `google_sheet.rs` + `google_sheet/` (`publish`, and with the feature `google-sheets` `client`, the requests, `api`, reading, and `write`); `database_destination.rs` + `database_destination/` (publishing to a database: `table`, what they share, `swap`, for those without a transaction, and one file per type); `file_destination.rs` (publishing to a file) and `http_destination.rs` (over HTTP), which share `encoded_file.rs` (the formats)
 
 `outputs/` — the Parquet outputs:
 - `output.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `parquet_write.rs` — the only writer of outputs; `write_checks.rs` — column checks before a write
@@ -90,7 +90,7 @@ Outside `src/`:
 - Object storage tests: `scripts/storage-test.sh` starts the emulators and runs all three; with them running, `scripts/s3-test.sh` (MinIO), `scripts/gcs-test.sh` (fake-gcs-server) or `scripts/azure-test.sh` (Azurite) runs one
 - Cluster tests: `scripts/cluster-test.sh` (MinIO running, `ballista-scheduler` and `ballista-executor` 56.0.0 installed)
 - Database servers: `docker compose up -d --wait clickhouse && scripts/db-test.sh clickhouse` (or `postgres`, `mysql`, `mssql`, `mongodb`, `cassandra`, `oracle`; no name means all but `oracle`, which needs Oracle Instant Client); SQLite: `cargo test --features sqlite`; DuckDB: `cargo test --features duckdb` (its first build compiles DuckDB); Flight SQL: `cargo test --features flight_sql flight_sources::` (a server in the test); ODBC: `scripts/odbc-test.sh` (needs unixODBC and its SQLite driver)
-- Google Sheets reader: `cargo test --features google-sheets` (a local fake API; `-- --ignored` reads a real sheet from `PQFLOW_TEST_SHEET_URL`)
+- Google Sheets: `cargo test --features google-sheets` (local fake APIs; the ignored tests of `tests/google_sheets.rs` use a real sheet: `docs/development.md`)
 - Timings: `scripts/bench.sh` prints a table, to compare before and after a change to how outputs are read or written
 - Before you call a task done: `cargo fmt && cargo clippy -- -D warnings && cargo test`
 
@@ -105,8 +105,8 @@ Outside `src/`:
 - Imports go one way, towards the start of the list of layers (see Layout). `tests/it/layers.rs` names an import that breaks this. To fix it, move the shared item to an earlier layer; don't add an exception.
 
 ## Roadmap
-M52 is GitHub issue 127: ADBC sources. M64 and M65 are issues 209 and 210: publishing to
-Google Sheets, and to Cassandra, Flight SQL and ODBC. The finished ones (M1–M51 and M53–M63) are in `docs/roadmap.md`. Write a new one here as
+M52 is GitHub issue 127: ADBC sources. M65 is issue 210: publishing to
+Cassandra, Flight SQL and ODBC. The finished ones (M1–M51 and M53–M64) are in `docs/roadmap.md`. Write a new one here as
 `- [ ] **M66 — Name.** What to build and its limits`, work through them one at a time (finish it,
 test it, then commit), and move it to `docs/roadmap.md` when it is done.
 

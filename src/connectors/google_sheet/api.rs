@@ -13,7 +13,7 @@
 //! The spreadsheet's `url` in `pqflow.toml` is only read for its id and `gid`;
 //! `client` makes the requests.
 
-use super::client::Client;
+use super::client::{Access, Client};
 use super::SheetSource;
 use anyhow::{anyhow, bail, Result};
 use datafusion::arrow::array::{
@@ -53,7 +53,7 @@ struct SpreadsheetValues {
 /// Fetch the tab `sheet` names (see [`pick_tab`]) as a table.
 pub async fn fetch(name: &str, sheet: &SheetSource) -> Result<RecordBatch> {
     let named = |e| anyhow!("source '{name}': {e:#}");
-    let api = Client::open(&sheet.id).await.map_err(named)?;
+    let api = Client::open(&sheet.id, Access::Read).await.map_err(named)?;
     let spreadsheet: Spreadsheet = api
         .get("?fields=sheets.properties%28sheetId%2Ctitle%2Cindex%29")
         .await

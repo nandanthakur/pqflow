@@ -349,8 +349,9 @@ a model that copies most of its input gains nothing.
   account key file: keep the file in a secret store and mount it into the container (a
   Kubernetes secret, ECS or Cloud Run secret, a key vault), never in the image, the repository
   or `pqflow.toml`, which has no key setting for it. pqflow asks only for the read-only
-  `spreadsheets.readonly` scope and sends the token only to Google's Sheets API. Share each
-  sheet with the service account's email address and nobody else, with view access.
+  `spreadsheets.readonly` scope, unless it [publishes to a sheet](outputs.md#publishing-to-a-google-sheet),
+  and sends the token only to Google's Sheets API. Share each sheet with the service account's email
+  address and nobody else, with view access, or as an editor for one that a model is published to.
 - **A database URL is a secret.** Write `connection = "${ORDERS_DB_URL}"` and set the variable
   from a secret store; pqflow warns about a password written in `pqflow.toml` and never prints
   one. Give pqflow its own login that may only `SELECT` the tables or views it reads. TLS with

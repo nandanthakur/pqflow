@@ -15,6 +15,7 @@ How outputs are written, kept, tuned and copied elsewhere.
 - [Publishing to other databases](#publishing-to-other-databases)
 - [Publishing to a file](#publishing-to-a-file)
 - [Publishing over HTTP](#publishing-over-http)
+- [Publishing to a Google Sheet](#publishing-to-a-google-sheet)
 
 ## Output safety
 A model is written to `<output_dir>/.<name>.staging` first and moved into place only
@@ -503,3 +504,40 @@ answer's text is not shown.
 
 Two models can't send to one URL, nor `put` to the URL of a source. Changing `url`, `method` or the
 format publishes again without a build.
+
+## Publishing to a Google Sheet
+`publish` can also put a model's result in a tab of a Google Sheet:
+
+```toml
+[models.mart_daily_revenue]
+publish = { type = "google_sheet", url = "${REPORT_SHEET_URL}", sheet = "Daily revenue" }
+```
+
+It needs a build with the `google-sheets` feature, which the release image has, and the
+[service account](sources.md#google-sheets) that reads sheets. Share the spreadsheet with that account's
+email address **as an editor**. When a model is published, and what happens when that fails, is the same
+as for Postgres.
+
+- **`sheet`** is the title of the tab. pqflow creates it on the first publish, and marks it with
+  developer metadata that nobody sees. A tab without that mark, or of another model, fails the publish,
+  so pqflow never overwrites what somebody typed. A `gid` in the URL means nothing here.
+- **In one step.** The rows go to a hidden second tab first, `pqflow_staging_...`. One request, of which
+  Google applies all or nothing, then copies them over the old ones. The tab itself stays, and so do
+  its formats and the charts and formulas in other tabs that point to it. A run that is killed can leave
+  the hidden tab; the next publish deletes it.
+- **Everything in the tab is replaced**, and its size becomes that of the rows. Keep notes and formulas in
+  other tabs.
+- **Rows.** Every publish writes all the rows, also with `unique_key`, below a header with the names of
+  the columns.
+- **Values** are written as they are: a text that starts with `=` is no formula. Whole numbers above
+  2^53, and decimals of more than 15 digits, are written as text, because a cell would round them; so
+  are `NaN` and infinities. Dates and times are text, as `2026-01-02`; in a sheet, `DATEVALUE` makes a
+  date of one. An empty text is an empty cell, as is `NULL`. Lists and structs fail the publish, naming
+  the column, and so does a text of more than 50,000 characters.
+- **Size.** Google allows 10 million cells in a spreadsheet, and for a moment the new rows are there twice.
+  pqflow counts first and changes nothing when they don't fit. A view is therefore read twice, and fails
+  if it gives another number of rows the second time.
+- **Speed.** One request has about 2 MB. Google allows 60 a minute; after an answer that says so, pqflow
+  waits and tries again for up to a minute.
+- Two models can't publish to one tab, nor a model to one that a source names by its `sheet`. pqflow can't
+  tell that for a source that names its tab by `gid`.
