@@ -137,17 +137,7 @@ async fn runs_a_pipeline_on_s3() {
     assert_eq!(names, ["all_customers", "by_country", "inc"]);
     for s in &stats {
         assert_eq!(s.rows_written, 8, "{}", s.name);
-        assert!(
-            matches!(
-                s.location,
-                Location::Remote {
-                    scheme: Scheme::S3,
-                    ..
-                }
-            ),
-            "{}",
-            s.location
-        );
+        assert!(s.location.starts_with("s3://"), "{}", s.location);
     }
 
     // Objects landed where expected, and reported sizes match S3.

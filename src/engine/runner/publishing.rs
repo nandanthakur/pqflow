@@ -1,7 +1,7 @@
 //! Publishing what a stage built or skipped, when its table is behind.
 
 use crate::engine::publish;
-use crate::engine::results::{ModelResult, ModelStatus};
+use crate::events::outcomes::{ModelResult, ModelStatus};
 use crate::outputs::output::Output;
 use crate::outputs::state::{self, State};
 use crate::project::dag::Model;

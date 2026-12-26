@@ -4,8 +4,8 @@
 //! `step` is one look at the files, so tests need no timing.
 
 use crate::engine::load::load_project_with;
-use crate::engine::report::ModelStats;
 use crate::engine::runner::{self, RunOptions};
+use crate::events::outcomes::ModelStats;
 use crate::project::config::Config;
 use crate::project::dag::{Dag, Selector};
 use crate::storage::location::Location;

@@ -3,11 +3,10 @@
 //! The models of a stage are tokio tasks on one `SessionContext`.
 
 use crate::engine::cluster::{query_failure, Job};
-use crate::engine::report::ModelStats;
-use crate::engine::results::ModelResult;
 use crate::engine::runner::partitions::RefreshRun;
 use crate::engine::runner::write::{write_model, ReplaceRun, Written};
 use crate::engine::runner::{record_built, record_failure, RunOptions};
+use crate::events::outcomes::{ModelResult, ModelStats};
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::remote_output::Commits;
 use crate::project::config::MemoryLimit;
@@ -42,7 +41,7 @@ pub(super) async fn build_view(
     file.remove(ctx).await?;
     Ok(ModelStats {
         name: name.clone(),
-        location: file,
+        location: file.to_string(),
         rows_written: 0,
         total_rows: None,
         bytes: 0,
@@ -130,7 +129,13 @@ pub(super) async fn build_stage(
         };
         let origin = spawned.remove(&id);
         let finished = match outcome {
-            Ok((Build { model, refresh, .. }, built)) => {
+            Ok((build, built)) => {
+                let Build {
+                    model,
+                    refresh,
+                    out,
+                    ..
+                } = build;
                 println!("{}", built.stats.line(name_width));
                 for (label, plan) in &refresh.plans.take() {
                     println!(
@@ -140,7 +145,7 @@ pub(super) async fn build_stage(
                     );
                 }
                 record_built(records, &built.stats);
-                let output = Output::recorded(&model, &built.stats.location, commits).await;
+                let output = Output::recorded(&model, &out, commits).await;
                 let registered = output.register(ctx, true).await;
                 done.push(built);
                 registered
@@ -233,7 +238,7 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
     let bytes = output.size(ctx).await?;
     let stats = ModelStats {
         name: model.name.clone(),
-        location: out.clone(),
+        location: out.to_string(),
         rows_written,
         total_rows,
         bytes,

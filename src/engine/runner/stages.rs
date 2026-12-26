@@ -3,8 +3,6 @@
 use crate::connectors::sources::{self, output_context, reads_of};
 use crate::engine::cluster::{self, Job};
 use crate::engine::query::explain_model;
-use crate::engine::report::{skipped_line, summary, ModelStats};
-use crate::engine::results::{ModelResult, ModelStatus};
 use crate::engine::runner::build::{build_stage, build_view, Build};
 use crate::engine::runner::partitions::RefreshRun;
 use crate::engine::runner::publishing::{
@@ -13,6 +11,8 @@ use crate::engine::runner::publishing::{
 use crate::engine::runner::testing::{Gate, Outcome, Planned};
 use crate::engine::runner::write::ReplaceRun;
 use crate::engine::runner::{check_upstream_built, record_built, record_failure, RunOptions};
+use crate::events::outcomes::{ModelResult, ModelStatus};
+use crate::events::report::{skipped_line, summary, ModelStats};
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::remote_output::Commits;

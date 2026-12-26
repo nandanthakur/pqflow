@@ -5,6 +5,7 @@
 //! sorted by `sort_by`.
 
 use crate::connectors::sources::base_context;
+use crate::events::outcomes::Compaction;
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::local_output;
 use crate::outputs::output_write::OutputWrite;
@@ -17,41 +18,9 @@ use crate::project::dag::{Dag, Model};
 use crate::project::output_paths::{model_output, output_root};
 use crate::storage::location::Location;
 use crate::storage::lock;
-use crate::util::units::thousands;
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::*;
 use std::path::Path;
-
-/// What compacting one model did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Outcome {
-    Compacted {
-        name: String,
-        files_before: usize,
-        files_after: usize,
-        rows: u64,
-    },
-    /// Nothing was changed, and why.
-    Skipped { name: String, reason: String },
-}
-
-impl Outcome {
-    /// `✓ name  3 -> 1 files  75 rows`, or `- name  nothing to compact (why)`.
-    pub fn line(&self) -> String {
-        match self {
-            Self::Compacted {
-                name,
-                files_before,
-                files_after,
-                rows,
-            } => format!(
-                "✓ {name}  {files_before} -> {files_after} files  {} rows",
-                thousands(*rows)
-            ),
-            Self::Skipped { name, reason } => format!("- {name}  nothing to compact ({reason})"),
-        }
-    }
-}
 
 /// Compact `only` (a model name), or every model, in DAG order, printing a
 /// line as each finishes. Upstream and downstream models are not touched.
@@ -60,7 +29,7 @@ pub async fn compact(
     cfg: &Config,
     dag: &Dag,
     only: Option<&str>,
-) -> Result<Vec<Outcome>> {
+) -> Result<Vec<Compaction>> {
     if let Some(name) = only {
         if dag.get(name).is_none() {
             bail!("unknown model '{name}'");
@@ -101,9 +70,9 @@ async fn compact_model(
     out: &Location,
     named: bool,
     commits: Option<&Commits>,
-) -> Result<Outcome> {
+) -> Result<Compaction> {
     let name = model.name.clone();
-    let skipped = |reason: &str| Outcome::Skipped {
+    let skipped = |reason: &str| Compaction::Skipped {
         name: name.clone(),
         reason: reason.to_string(),
     };
@@ -144,7 +113,7 @@ async fn compact_model(
         .await
         .with_context(|| format!("replacing the output of model '{name}'"))?;
     let output = write.current().await;
-    Ok(Outcome::Compacted {
+    Ok(Compaction::Compacted {
         files_before,
         files_after: output.files(ctx).await?.len(),
         rows: output.count(ctx).await?,

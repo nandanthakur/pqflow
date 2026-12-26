@@ -181,11 +181,8 @@ pub async fn runs_a_pipeline(remote: &Remote) {
     assert_eq!(names, ["all_customers", "by_country", "inc"]);
     for s in &stats {
         assert_eq!(s.rows_written, 8, "{}", s.name);
-        assert!(
-            matches!(&s.location, Location::Remote { scheme, .. } if *scheme == remote.scheme),
-            "{}",
-            s.location
-        );
+        let scheme = format!("{}://", remote.scheme.as_str());
+        assert!(s.location.starts_with(&scheme), "{}", s.location);
     }
 
     assert!(remote.exists("out/all_customers.parquet").await);

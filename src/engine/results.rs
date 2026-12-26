@@ -6,76 +6,11 @@
 //! writes the file when the command is over, whether it succeeded or not. A project
 //! that doesn't load writes no file.
 
+pub use crate::events::outcomes::{ModelResult, ModelStatus, TestResult, TestStatus};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModelStatus {
-    Built,
-    Skipped,
-    Failed,
-    /// Built or skipped, and then one of its tests failed (`run --test`).
-    TestsFailed,
-    NotRun,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ModelResult {
-    pub name: String,
-    pub status: ModelStatus,
-    pub rows: Option<u64>,
-    pub bytes: Option<u64>,
-    pub elapsed_ms: Option<u64>,
-    pub error: Option<String>,
-    /// What the run printed about a model it built, such as rows its old SQL wrote or
-    /// why it was not published.
-    pub warning: Option<String>,
-}
-
-impl ModelResult {
-    pub fn not_run(name: &str) -> Self {
-        ModelResult {
-            name: name.to_string(),
-            status: ModelStatus::NotRun,
-            rows: None,
-            bytes: None,
-            elapsed_ms: None,
-            error: None,
-            warning: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TestStatus {
-    Passed,
-    Failed,
-    /// Only in `run --test`: a model it reads has not been built.
-    NotRun,
-}
-
-impl TestStatus {
-    pub fn from_passed(passed: bool) -> Self {
-        if passed {
-            TestStatus::Passed
-        } else {
-            TestStatus::Failed
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct TestResult {
-    pub kind: String,
-    pub name: String,
-    pub status: TestStatus,
-    pub failing_rows: Option<u64>,
-    pub error: Option<String>,
-}
 
 #[derive(Debug, Serialize)]
 pub struct Results {

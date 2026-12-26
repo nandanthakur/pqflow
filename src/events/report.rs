@@ -1,33 +1,10 @@
-//! Per-model run statistics and how `pqflow run` prints them.
+//! How `pqflow run` prints what became of a model.
 
-use crate::storage::location::Location;
+use crate::events::outcomes::Compaction;
+pub use crate::events::outcomes::ModelStats;
 pub use crate::util::files::disk_size;
 pub use crate::util::units::{duration, human_bytes, thousands};
 use std::time::Duration;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelStats {
-    pub name: String,
-    pub location: Location,
-    /// Rows this run wrote.
-    pub rows_written: u64,
-    /// Rows in the output after an incremental append; `None` for a full build,
-    /// where it equals `rows_written`.
-    pub total_rows: Option<u64>,
-    /// Bytes on disk, summed over every file for directory outputs.
-    pub bytes: u64,
-    pub elapsed: Duration,
-    /// A view writes nothing; `location` is where a table would be written.
-    pub view: bool,
-    /// `(rewritten, total)` partitions of a lookback model's incremental run;
-    /// `None` for every other run.
-    pub partitions: Option<(u64, u64)>,
-    /// `(checked, rewritten)` partitions of a `refresh` model's run; `None`
-    /// for every other run.
-    pub refresh: Option<(u64, u64)>,
-    /// The SELECT ran on the cluster.
-    pub cluster: bool,
-}
 
 impl ModelStats {
     /// `✓ name   97,994 rows   1.9 MB   133ms  -> path`, or `✓ name   view   133ms`
@@ -68,6 +45,24 @@ impl ModelStats {
     }
 }
 
+impl Compaction {
+    /// `✓ name  3 -> 1 files  75 rows`, or `- name  nothing to compact (why)`.
+    pub fn line(&self) -> String {
+        match self {
+            Self::Compacted {
+                name,
+                files_before,
+                files_after,
+                rows,
+            } => format!(
+                "✓ {name}  {files_before} -> {files_after} files  {} rows",
+                thousands(*rows)
+            ),
+            Self::Skipped { name, reason } => format!("- {name}  nothing to compact ({reason})"),
+        }
+    }
+}
+
 /// `- name  up to date`, for a model `run` did not rebuild.
 pub fn skipped_line(name: &str, name_width: usize) -> String {
     format!("- {name:<name_width$}  up to date")
@@ -99,7 +94,7 @@ mod tests {
     fn stats(view: bool, rows: u64, bytes: u64) -> ModelStats {
         ModelStats {
             name: "v".into(),
-            location: Location::Local("out/v.parquet".into()),
+            location: "out/v.parquet".into(),
             rows_written: rows,
             total_rows: None,
             bytes,

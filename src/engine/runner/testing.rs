@@ -9,8 +9,8 @@
 
 use crate::engine::checks::{self, ensure_readable, Case};
 use crate::engine::data_tests::{self, SqlTest};
-use crate::engine::results::{ModelResult, ModelStatus, TestResult, TestStatus};
 use crate::engine::runner::RunOptions;
+use crate::events::outcomes::{ModelResult, ModelStatus, TestResult, TestStatus};
 use crate::project::config::{Config, Severity};
 use crate::project::dag::{models_read, Dag, Model};
 use anyhow::{bail, Result};

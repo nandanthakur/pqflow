@@ -10,7 +10,6 @@ pub(crate) mod load;
 pub mod metrics;
 pub mod publish;
 pub mod query;
-pub mod report;
 pub mod results;
 pub mod runner;
 pub mod test_select;

@@ -2,11 +2,11 @@ use crate::common::TempProject;
 use datafusion::arrow::array::AsArray;
 use datafusion::arrow::datatypes::Int64Type;
 use datafusion::prelude::*;
-use pqflow::compact::{compact, Outcome};
 use pqflow::config::Config;
 use pqflow::dag::Dag;
 use pqflow::load_project;
 use pqflow::runner::{self, RunOptions};
+use pqflow::{compact::compact, outcomes::Compaction};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -59,7 +59,10 @@ async fn run(project: &TempProject) -> anyhow::Result<Vec<pqflow::report::ModelS
     runner::run_with(project.path(), &cfg, &dag, &RunOptions::default()).await
 }
 
-async fn compact_models(project: &TempProject, only: Option<&str>) -> anyhow::Result<Vec<Outcome>> {
+async fn compact_models(
+    project: &TempProject,
+    only: Option<&str>,
+) -> anyhow::Result<Vec<Compaction>> {
     let (cfg, dag) = load_project(project.path())?;
     compact(project.path(), &cfg, &dag, only).await
 }
@@ -156,11 +159,11 @@ async fn compact_all_skips_single_file_tables() {
     let outcomes = compact_models(&project, None).await.unwrap();
 
     assert_eq!(outcomes.len(), 3);
-    assert!(matches!(&outcomes[2], Outcome::Skipped { name, .. } if name == "tbl"));
+    assert!(matches!(&outcomes[2], Compaction::Skipped { name, .. } if name == "tbl"));
     assert!(outcomes[2]
         .line()
         .starts_with("- tbl  nothing to compact ("));
-    assert!(matches!(&outcomes[0], Outcome::Compacted { name, .. } if name == "inc"));
+    assert!(matches!(&outcomes[0], Compaction::Compacted { name, .. } if name == "inc"));
     assert_eq!(std::fs::read(&tbl).unwrap(), before);
 }
 
@@ -206,7 +209,7 @@ async fn compact_merges_incremental_files() {
     assert_eq!(before, [1, 2, 3]);
     assert_eq!(
         outcomes[0],
-        Outcome::Compacted {
+        Compaction::Compacted {
             name: "m".into(),
             files_before: 3,
             files_after: 1,
@@ -218,7 +221,7 @@ async fn compact_merges_incremental_files() {
 
 #[tokio::test]
 async fn compact_line_shows_files_and_rows() {
-    let outcome = Outcome::Compacted {
+    let outcome = Compaction::Compacted {
         name: "m".into(),
         files_before: 3,
         files_after: 1,
@@ -259,7 +262,7 @@ async fn compact_single_file_is_a_note() {
 
     let outcomes = compact_models(&project, Some("t")).await.unwrap();
 
-    assert!(matches!(outcomes[0], Outcome::Skipped { .. }));
+    assert!(matches!(outcomes[0], Compaction::Skipped { .. }));
     assert_eq!(listing(&out), before);
 }
 
@@ -276,7 +279,7 @@ async fn compact_unbuilt_model_fails() {
     );
     // Without a name, an unbuilt model is a note.
     let outcomes = compact_models(&project, None).await.unwrap();
-    assert!(matches!(outcomes[0], Outcome::Skipped { .. }));
+    assert!(matches!(outcomes[0], Compaction::Skipped { .. }));
 }
 
 #[tokio::test]
@@ -518,7 +521,7 @@ fn oversized_target_is_rejected() {
 
 #[test]
 fn compact_line_uses_thousands_separators() {
-    let outcome = Outcome::Compacted {
+    let outcome = Compaction::Compacted {
         name: "m".into(),
         files_before: 14,
         files_after: 3,
@@ -615,7 +618,7 @@ async fn compacting_an_empty_output_keeps_its_files() {
 
     let outcomes = compact_models(&project, Some("m")).await.unwrap();
 
-    assert!(matches!(outcomes[0], Outcome::Skipped { .. }));
+    assert!(matches!(outcomes[0], Compaction::Skipped { .. }));
     assert_eq!(listing(&out), before);
     run(&project).await.unwrap();
     assert_eq!(rows_in(&project.path().join("out/d.parquet")).await, 0);
