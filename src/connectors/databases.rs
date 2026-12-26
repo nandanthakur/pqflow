@@ -1,8 +1,9 @@
 //! Database sources: one table each, only ever read. Each type needs the Cargo
 //! feature of its name; a build without it still loads the project.
 //!
-//! A database type is one file. Its `TYPE` says what the config needs in every build, and
-//! how to open a table in a build with the feature. A new type is that file, its `mod`
+//! A database type is one module. Its `TYPE` says what the config needs in every build, and
+//! how to open a table in a build with the feature, which its `read` does. One that can be
+//! published to has a `WRITE` and a `write`. A new type is that module, its `mod`
 //! line, its line in `TYPES` and its feature in `Cargo.toml`; a server that takes SQL
 //! implements `shared::server::Server`, and its feature turns on `database-server`. So does DuckDB,
 //! a file. One that lists its columns another way calls `shared::select::provider`, and its feature

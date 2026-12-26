@@ -14,18 +14,6 @@ const ISSUES: &str = "https://github.com/nandanthakur/pqflow/issues";
 /// Functions that take a project, its config and its DAG as three arguments.
 const LOOSE_PROJECTS: usize = 36;
 
-/// Databases described in `connectors/databases/` and again in `connectors/databases/destination/`.
-const SPLIT_DATABASES: [&str; 8] = [
-    "clickhouse",
-    "duckdb",
-    "mongodb",
-    "mssql",
-    "mysql",
-    "oracle",
-    "postgres",
-    "sqlite",
-];
-
 /// The one file outside `connectors/` that imports it: it lists pqflow's own types.
 const IMPORT_CONNECTORS: [&str; 1] = ["engine/load.rs"];
 
@@ -116,18 +104,6 @@ fn no_more_functions_take_a_project_in_pieces() {
          see {ISSUES}/221"
     );
     assert_eq!(count, LOOSE_PROJECTS, "better: lower LOOSE_PROJECTS");
-}
-
-#[test]
-fn no_more_databases_are_in_two_places() {
-    let files: BTreeSet<String> = sources().into_iter().map(|(name, _)| name).collect();
-    let both = files
-        .iter()
-        .filter_map(|name| name.strip_prefix("connectors/databases/"))
-        .filter(|name| files.contains(&format!("connectors/databases/destination/{name}")))
-        .map(|name| name.trim_end_matches(".rs").to_string())
-        .collect();
-    same_as_listed(&both, &SPLIT_DATABASES, "SPLIT_DATABASES", 219);
 }
 
 #[test]

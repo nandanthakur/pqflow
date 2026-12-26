@@ -1,21 +1,12 @@
 //! Publishing to a table of a database. The settings are read in every build; writing needs the
 //! Cargo feature of the database's type, as reading it does.
 //!
-//! A type that can be written is one file here and its line in `TYPES`. The file says how the
-//! connection's table is told from any other, and implements `replace::Writer`, or `swap::Swapper`
-//! when the database can't replace a table's rows in one transaction. `shared::replace` has what all
+//! A type that can be written has a `WRITE`, with its line in `TYPES`: how the connection's table
+//! is told from any other, and what its `write` module implements, `replace::Writer`, or
+//! `swap::Swapper` when the database can't replace a table's rows in one transaction. `shared::replace` has what all
 //! of them share, such as which tables pqflow may write to.
 //!
 //! Tests: `tests/it/publish.rs` (Postgres, and what needs no database), `publish_databases.rs`.
-
-mod clickhouse;
-mod duckdb;
-mod mongodb;
-mod mssql;
-mod mysql;
-mod oracle;
-mod postgres;
-mod sqlite;
 
 use crate::connectors::databases::{Connection, Database, DatabaseAt, DatabaseType};
 use crate::project::config::PUBLISH_SHAPE;
@@ -27,14 +18,14 @@ use std::sync::Arc;
 
 /// Every type, in the order messages list them.
 pub(crate) static TYPES: [&WritableType; 8] = [
-    &postgres::TYPE,
-    &mysql::TYPE,
-    &sqlite::TYPE,
-    &duckdb::TYPE,
-    &clickhouse::TYPE,
-    &mssql::TYPE,
-    &oracle::TYPE,
-    &mongodb::TYPE,
+    &super::postgres::WRITE,
+    &super::mysql::WRITE,
+    &super::sqlite::WRITE,
+    &super::duckdb::WRITE,
+    &super::clickhouse::WRITE,
+    &super::mssql::WRITE,
+    &super::oracle::WRITE,
+    &super::mongodb::WRITE,
 ];
 
 pub(crate) struct WritableType {
@@ -43,11 +34,11 @@ pub(crate) struct WritableType {
     pub(super) max_name: usize,
     /// One table of one database, whoever logs in: the same text however its connection is
     /// written.
-    target: fn(&DatabaseAt, &str) -> String,
+    pub(super) target: fn(&DatabaseAt, &str) -> String,
     /// Whether the database is a file that nothing else in the process may have open.
-    alone: bool,
+    pub(super) alone: bool,
     /// `None` in a build without the feature.
-    write: Option<Write>,
+    pub(super) write: Option<Write>,
 }
 
 type Write = for<'a> fn(&'a DatabaseTable, Rows<'a>) -> BoxFuture<'a, Result<Written>>;
@@ -60,7 +51,7 @@ pub(crate) fn target(source: &Database) -> Option<String> {
 
 /// The `target` of a table on a server. `schema` is that of a table named without one, and `fold`
 /// makes the names one that the server takes for the same.
-fn server_target(
+pub(super) fn server_target(
     kind: &DatabaseType,
     at: &DatabaseAt,
     table: &str,
@@ -81,7 +72,7 @@ fn server_target(
 
 /// The `target` of a table on a server whose schemas are its databases: the login may be to
 /// another one than the table's.
-fn database_target(kind: &DatabaseType, at: &DatabaseAt, table: &str) -> String {
+pub(super) fn database_target(kind: &DatabaseType, at: &DatabaseAt, table: &str) -> String {
     let DatabaseAt::Server(connection) = at else {
         unreachable!("{} is a server", kind.title);
     };
@@ -92,7 +83,12 @@ fn database_target(kind: &DatabaseType, at: &DatabaseAt, table: &str) -> String 
 }
 
 /// The `target` of a table in a file. These databases ignore the case of names.
-fn file_target(kind: &DatabaseType, at: &DatabaseAt, table: &str, schema: &str) -> String {
+pub(super) fn file_target(
+    kind: &DatabaseType,
+    at: &DatabaseAt,
+    table: &str,
+    schema: &str,
+) -> String {
     let path: PathBuf = Path::new(file(at))
         .components()
         .filter(|part| *part != Component::CurDir)
@@ -116,8 +112,8 @@ fn file(at: &DatabaseAt) -> &str {
 pub(crate) struct DatabaseTable {
     pub(super) kind: &'static WritableType,
     /// As written, with or without a schema.
-    table: String,
-    at: DatabaseAt,
+    pub(super) table: String,
+    pub(super) at: DatabaseAt,
 }
 
 impl DestinationType for &'static WritableType {
@@ -159,7 +155,7 @@ impl DestinationType for &'static WritableType {
 impl DatabaseTable {
     /// The path of the database's file.
     #[cfg(any(feature = "sqlite", feature = "duckdb"))]
-    fn path(&self, project: &Path) -> PathBuf {
+    pub(super) fn path(&self, project: &Path) -> PathBuf {
         project.join(file(&self.at))
     }
 
@@ -171,7 +167,7 @@ impl DatabaseTable {
         feature = "oracle",
         feature = "clickhouse"
     ))]
-    fn server(&self) -> &Connection {
+    pub(super) fn server(&self) -> &Connection {
         match &self.at {
             DatabaseAt::Server(connection) => connection,
             _ => unreachable!("the type's databases are servers"),
@@ -215,7 +211,7 @@ impl Destination for DatabaseTable {
 
 /// An error about a file without its path, which a connection hides like any other.
 #[cfg(any(feature = "sqlite", feature = "duckdb"))]
-fn clean_file(to: &DatabaseTable, project: &Path, error: &str) -> String {
+pub(super) fn clean_file(to: &DatabaseTable, project: &Path, error: &str) -> String {
     let path = to.path(project);
     let mut paths = vec![path.display().to_string(), file(&to.at).to_string()];
     // The database may print the path it resolved itself.

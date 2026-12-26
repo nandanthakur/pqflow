@@ -27,6 +27,7 @@ src/project.rs                         docs/architecture.md
 
 src/inputs*                            docs/sources.md
 
+src/connectors/databases/*/write.rs    docs/outputs.md
 src/connectors/*destination*           docs/outputs.md docs/connectors.md
 src/connectors/encoded_file.rs         docs/outputs.md
 src/connectors/google_sheet*           docs/sources.md docs/outputs.md
