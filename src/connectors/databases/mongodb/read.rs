@@ -8,8 +8,8 @@
 
 use super::values::{self, Builder};
 use crate::connectors::databases::shared::connection::without_login;
+use crate::connectors::databases::shared::connection::RawConnection;
 use crate::connectors::databases::shared::scan::{self, failure, Filters, LibraryError};
-use crate::connectors::databases::RawConnection;
 use datafusion::arrow::array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::catalog::TableProvider;

@@ -70,8 +70,10 @@ impl ClickHouse {
 }
 
 impl Swapper for ClickHouse {
-    async fn connect(to: &DatabaseTable) -> Result<Self> {
-        let connection = to.server();
+    type Of = super::Clickhouse;
+
+    async fn connect(to: &DatabaseTable<Self::Of>) -> Result<Self> {
+        let connection = &to.at;
         let (database, table) = match to.table.split_once('.') {
             Some((database, table)) => (database, table),
             None => (connection.database.as_str(), to.table.as_str()),
@@ -102,8 +104,8 @@ impl Swapper for ClickHouse {
         })
     }
 
-    fn clean(to: &DatabaseTable, error: &str) -> String {
-        clean(to.server(), error)
+    fn clean(to: &DatabaseTable<Self::Of>, error: &str) -> String {
+        clean(&to.at, error)
     }
 
     fn table(&self) -> &str {

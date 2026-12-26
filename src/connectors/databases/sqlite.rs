@@ -7,31 +7,49 @@ mod read;
 #[cfg(feature = "sqlite")]
 mod write;
 
-use super::{DatabaseType, Form};
-use crate::connectors::databases::destination::{file_target, WritableType};
+use super::destination::{file_target, Writable};
+use super::shared::file::File;
+#[cfg(feature = "sqlite")]
+use super::shared::replace;
+#[cfg(feature = "sqlite")]
+use super::source::Open;
+use super::Database;
 
-pub(crate) const TYPE: DatabaseType = DatabaseType {
-    name: "sqlite",
-    title: "SQLite",
-    form: Form::File {
-        #[cfg(feature = "sqlite")]
-        open: Some(|source, table, url, written| Box::pin(read::open(source, table, url, written))),
-        #[cfg(not(feature = "sqlite"))]
-        open: None,
-    },
-};
+pub(crate) struct Sqlite;
 
-pub(super) const WRITE: WritableType = WritableType {
-    kind: &TYPE,
-    max_name: usize::MAX,
-    target: |at, table| file_target(&TYPE, at, table, "main"),
-    alone: false,
+impl Database for Sqlite {
+    const NAME: &'static str = "sqlite";
+    const TITLE: &'static str = "SQLite";
     #[cfg(feature = "sqlite")]
-    write: Some(|to, rows| {
-        Box::pin(super::shared::replace::write_rows::<write::Sqlite>(
-            to, rows,
-        ))
-    }),
-    #[cfg(not(feature = "sqlite"))]
-    write: None,
-};
+    const OPEN: Option<Open<Self>> = Some(|from, opening| {
+        Box::pin(async move {
+            let path = from.at.path(opening.project);
+            read::open(
+                opening.name,
+                &from.table,
+                &path.to_string_lossy(),
+                from.at.written(),
+            )
+            .await
+        })
+    });
+    const WRITE: Option<&'static Writable<Self>> = Some(&Writable {
+        max_name: usize::MAX,
+        target: |at, table| file_target(Self::NAME, at, table, "main"),
+        alone: false,
+        #[cfg(feature = "sqlite")]
+        write: Some(|to, rows| Box::pin(replace::write_rows::<write::Sqlite>(to, rows))),
+        #[cfg(not(feature = "sqlite"))]
+        write: None,
+    });
+
+    type At = File;
+
+    fn locate(connection: &str) -> Result<File, String> {
+        File::parse(connection)
+    }
+
+    fn file(at: &File) -> Option<&str> {
+        Some(at.written())
+    }
+}

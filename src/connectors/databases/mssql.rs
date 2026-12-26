@@ -7,29 +7,47 @@ mod read;
 #[cfg(feature = "mssql")]
 mod write;
 
-use super::{Connection, DatabaseType, Form, ServerUrl};
-use crate::connectors::databases::destination::{server_target, WritableType};
+use super::destination::{server_target, Writable};
+#[cfg(feature = "mssql")]
+use super::shared::replace;
+#[cfg(feature = "mssql")]
+use super::source::Open;
+use super::{Connection, Database, ServerUrl};
 
-pub(crate) const TYPE: DatabaseType = DatabaseType {
-    name: "mssql",
-    title: "SQL Server",
-    form: Form::Server {
-        url: URL,
+pub struct Mssql;
+
+impl Database for Mssql {
+    const NAME: &'static str = "mssql";
+    const TITLE: &'static str = "SQL Server";
+    const SCHEMES: &'static [&'static str] = URL.schemes;
+    #[cfg(feature = "mssql")]
+    const OPEN: Option<Open<Self>> = Some(|from, opening| {
+        let server = read::Mssql(from.at.clone());
+        Box::pin(super::shared::server::open(
+            server,
+            Self::NAME,
+            opening.name,
+            &from.table,
+        ))
+    });
+    const WRITE: Option<&'static Writable<Self>> = Some(&Writable {
+        max_name: 128,
+        target: |at, table| server_target(Self::NAME, at, table, "dbo", str::to_ascii_lowercase),
+        alone: false,
         #[cfg(feature = "mssql")]
-        open: Some(|source, table, connection| {
-            Box::pin(super::shared::server::open(
-                read::Mssql(connection.clone()),
-                TYPE.name,
-                source,
-                table,
-            ))
-        }),
+        write: Some(|to, rows| Box::pin(replace::write_rows::<write::Mssql>(to, rows))),
         #[cfg(not(feature = "mssql"))]
-        open: None,
-    },
-};
+        write: None,
+    });
 
-pub(super) const URL: ServerUrl = ServerUrl {
+    type At = Connection;
+
+    fn locate(connection: &str) -> Result<Connection, String> {
+        Connection::parse(&URL, connection)
+    }
+}
+
+pub const URL: ServerUrl = ServerUrl {
     schemes: &["mssql"],
     default_port: 1433,
     ssl_modes: &["disable", "require", "verify-full"],
@@ -40,17 +58,3 @@ pub(super) const URL: ServerUrl = ServerUrl {
 
 #[cfg(feature = "mssql")]
 pub(crate) use read::connect;
-
-pub(super) const WRITE: WritableType = WritableType {
-    kind: &TYPE,
-    max_name: 128,
-    target: |at, table| {
-        let schema = |_: &Connection| "dbo".to_string();
-        server_target(&TYPE, at, table, schema, str::to_ascii_lowercase)
-    },
-    alone: false,
-    #[cfg(feature = "mssql")]
-    write: Some(|to, rows| Box::pin(super::shared::replace::write_rows::<write::Mssql>(to, rows))),
-    #[cfg(not(feature = "mssql"))]
-    write: None,
-};

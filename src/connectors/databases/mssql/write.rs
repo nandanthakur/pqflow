@@ -40,17 +40,19 @@ impl Mssql {
 }
 
 impl Writer for Mssql {
-    async fn connect(to: &DatabaseTable, _: &Path) -> Result<Self> {
+    type Of = super::Mssql;
+
+    async fn connect(to: &DatabaseTable<Self::Of>, _: &Path) -> Result<Self> {
         let quoted: Vec<String> = to.table.split('.').map(quote).collect();
         Ok(Self {
-            connection: mssql::connect(to.server()).await?.connect_direct().await?,
+            connection: mssql::connect(&to.at).await?.connect_direct().await?,
             table: to.table.rsplit('.').next().unwrap_or_default().to_string(),
             target: quoted.join("."),
         })
     }
 
-    fn clean(to: &DatabaseTable, _: &Path, error: &str) -> String {
-        to.server().explain(error)
+    fn clean(to: &DatabaseTable<Self::Of>, _: &Path, error: &str) -> String {
+        to.at.explain(error)
     }
 
     fn column_type(data_type: &DataType, key: bool) -> Option<(String, DataType)> {

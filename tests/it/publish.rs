@@ -313,7 +313,7 @@ mod server {
     use datafusion_table_providers::sql::db_connection_pool::dbconnection::postgresconn::PostgresConnection;
     use datafusion_table_providers::sql::db_connection_pool::postgrespool::PostgresConnectionPool;
     use datafusion_table_providers::util::secrets::to_secret_map;
-    use pqflow::internals::database::{DatabaseAt, DatabaseType};
+    use pqflow::internals::database::{postgres, Connection};
     use std::collections::HashMap;
     use std::time::Duration;
 
@@ -326,10 +326,7 @@ mod server {
     impl Db {
         /// Connected as the login that publishes, so it owns the tables.
         async fn connect() -> Self {
-            let postgres = DatabaseType::find("postgres").unwrap();
-            let DatabaseAt::Server(c) = postgres.locate(&url()).unwrap() else {
-                panic!("a Postgres connection is a server");
-            };
+            let c = Connection::parse(&postgres::URL, &url()).unwrap();
             let params = HashMap::from([
                 ("host".to_string(), c.host),
                 ("port".to_string(), c.port.to_string()),

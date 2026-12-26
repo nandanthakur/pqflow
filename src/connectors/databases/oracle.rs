@@ -7,24 +7,40 @@ mod read;
 #[cfg(feature = "oracle")]
 mod write;
 
-use super::{Connection, DatabaseType, Form, ServerUrl};
-use crate::connectors::databases::destination::{server_target, WritableType};
+use super::destination::{server_target, Writable};
+#[cfg(feature = "oracle")]
+use super::shared::replace;
+#[cfg(feature = "oracle")]
+use super::source::Open;
+use super::{Connection, Database, ServerUrl};
 
-pub(crate) const TYPE: DatabaseType = DatabaseType {
-    name: "oracle",
-    title: "Oracle",
-    form: Form::Server {
-        url: URL,
+pub struct Oracle;
+
+impl Database for Oracle {
+    const NAME: &'static str = "oracle";
+    const TITLE: &'static str = "Oracle";
+    const SCHEMES: &'static [&'static str] = URL.schemes;
+    #[cfg(feature = "oracle")]
+    const OPEN: Option<Open<Self>> =
+        Some(|from, opening| Box::pin(read::open(opening.name, Self::NAME, &from.table, &from.at)));
+    const WRITE: Option<&'static Writable<Self>> = Some(&Writable {
+        max_name: 128,
+        target: |at, table| server_target(Self::NAME, at, table, &at.user, str::to_ascii_uppercase),
+        alone: false,
         #[cfg(feature = "oracle")]
-        open: Some(|source, table, connection| {
-            Box::pin(read::open(source, TYPE.name, table, connection))
-        }),
+        write: Some(|to, rows| Box::pin(replace::write_rows::<write::Oracle>(to, rows))),
         #[cfg(not(feature = "oracle"))]
-        open: None,
-    },
-};
+        write: None,
+    });
 
-pub(super) const URL: ServerUrl = ServerUrl {
+    type At = Connection;
+
+    fn locate(connection: &str) -> Result<Connection, String> {
+        Connection::parse(&URL, connection)
+    }
+}
+
+pub const URL: ServerUrl = ServerUrl {
     schemes: &["oracle"],
     default_port: 1521,
     ssl_modes: &["disable", "verify-full"],
@@ -35,21 +51,3 @@ pub(super) const URL: ServerUrl = ServerUrl {
 
 #[cfg(feature = "oracle")]
 pub(crate) use read::{connect, first_line, quoted};
-
-pub(super) const WRITE: WritableType = WritableType {
-    kind: &TYPE,
-    max_name: 128,
-    target: |at, table| {
-        let schema = |connection: &Connection| connection.user.clone();
-        server_target(&TYPE, at, table, schema, str::to_ascii_uppercase)
-    },
-    alone: false,
-    #[cfg(feature = "oracle")]
-    write: Some(|to, rows| {
-        Box::pin(super::shared::replace::write_rows::<write::Oracle>(
-            to, rows,
-        ))
-    }),
-    #[cfg(not(feature = "oracle"))]
-    write: None,
-};

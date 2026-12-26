@@ -4,18 +4,18 @@
 use std::fmt;
 
 /// What a type of server takes as its connection.
-pub(crate) struct ServerUrl {
+pub struct ServerUrl {
     /// The first is the one messages show.
-    pub(crate) schemes: &'static [&'static str],
-    pub(crate) default_port: u16,
-    pub(crate) ssl_modes: &'static [&'static str],
+    pub schemes: &'static [&'static str],
+    pub default_port: u16,
+    pub ssl_modes: &'static [&'static str],
     /// Whether `sslrootcert` may name a certificate authority.
-    pub(crate) root_cert: bool,
+    pub root_cert: bool,
     /// `http(s)://[user:password@]host[:port]`, with no database. `http` is `sslmode`
     /// `disable`, for this machine only.
-    pub(crate) web: bool,
+    pub web: bool,
     /// `host[:port],host[:port]`, a login only if the servers ask for one, and `datacenter`.
-    pub(crate) cluster: bool,
+    pub cluster: bool,
 }
 
 /// Never printed: `Debug` hides every field.
@@ -41,20 +41,13 @@ impl fmt::Debug for Connection {
     }
 }
 
-/// A connection only its type can read. Never printed.
-#[derive(Clone, PartialEq, Eq)]
-pub struct RawConnection(pub String);
-
-impl fmt::Debug for RawConnection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("RawConnection(hidden)")
-    }
-}
+/// A connection only its type can read. It has no `Debug`, so that nothing prints it.
+pub(crate) struct RawConnection(pub(crate) String);
 
 impl Connection {
     /// Parses `<scheme>://user[:password]@host[:port]/database[?sslmode=..&sslrootcert=..]`.
     /// The error never quotes the URL.
-    pub(crate) fn parse(form: &ServerUrl, url: &str) -> Result<Self, String> {
+    pub fn parse(form: &ServerUrl, url: &str) -> Result<Self, String> {
         let shape = || {
             format!(
                 "connection must look like {}://user:password@host:{}{}",

@@ -4,6 +4,7 @@
 
 use crate::connectors::databases::shared::select::{Column, Comparable, LibraryError, Pool};
 use crate::connectors::databases::shared::server::{self, decimal, Server};
+use crate::connectors::databases::Database;
 use datafusion::arrow::datatypes::{DataType, TimeUnit};
 use datafusion::catalog::TableProvider;
 use datafusion::error::DataFusionError;
@@ -42,7 +43,7 @@ pub(super) async fn open(
         written: written.to_string(),
         catalog: String::new(),
     };
-    server::open(file, super::NAME, name, table).await
+    server::open(file, super::Duckdb::NAME, name, table).await
 }
 
 /// Where DuckDB may put rows that don't fit in memory; by default that is next to the

@@ -6,7 +6,7 @@
 //! A column has a type SQLite reads the value back as: whole numbers and floats are bound as
 //! such, and what SQLite has no type for is text.
 
-use crate::connectors::databases::destination::{clean_file, DatabaseTable};
+use crate::connectors::databases::destination::DatabaseTable;
 use crate::connectors::databases::shared::replace::{
     next_batch, strict_cast, texts_of, Column, Result, Writer,
 };
@@ -52,8 +52,10 @@ impl Sqlite {
 }
 
 impl Writer for Sqlite {
-    async fn connect(to: &DatabaseTable, project: &Path) -> Result<Self> {
-        let path = to.path(project).display().to_string();
+    type Of = super::Sqlite;
+
+    async fn connect(to: &DatabaseTable<Self::Of>, project: &Path) -> Result<Self> {
+        let path = to.at.path(project).display().to_string();
         // `connect` clones the connection the pool opens, so there is one.
         let pool =
             SqliteConnectionPool::new(&path, Mode::File, JoinPushDown::Disallow, vec![], BUSY)
@@ -79,8 +81,8 @@ impl Writer for Sqlite {
         })
     }
 
-    fn clean(to: &DatabaseTable, project: &Path, error: &str) -> String {
-        clean_file(to, project, error)
+    fn clean(to: &DatabaseTable<Self::Of>, project: &Path, error: &str) -> String {
+        to.at.clean(project, error)
     }
 
     fn column_type(data_type: &DataType, _: bool) -> Option<(String, DataType)> {

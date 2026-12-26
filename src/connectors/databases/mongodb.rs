@@ -9,26 +9,51 @@ mod values;
 #[cfg(feature = "mongodb")]
 mod write;
 
-use super::{DatabaseAt, DatabaseType, Form};
-use crate::connectors::databases::destination::WritableType;
+use super::destination::Writable;
+use super::shared::connection::RawConnection;
+#[cfg(feature = "mongodb")]
+use super::shared::swap;
+#[cfg(feature = "mongodb")]
+use super::source::Open;
+use super::{ColumnType, Database};
 use datafusion::arrow::datatypes::{DataType, Field, TimeUnit};
 use std::sync::Arc;
 
-pub(crate) const TYPE: DatabaseType = DatabaseType {
-    name: "mongodb",
-    title: "MongoDB",
-    form: Form::Documents {
-        schemes: &["mongodb", "mongodb+srv"],
-        check,
-        column_type,
+pub(crate) struct Mongodb;
+
+impl Database for Mongodb {
+    const NAME: &'static str = "mongodb";
+    const TITLE: &'static str = "MongoDB";
+    const SCHEMES: &'static [&'static str] = &["mongodb", "mongodb+srv"];
+    const COLUMN_TYPE: Option<ColumnType> = Some(column_type);
+    #[cfg(feature = "mongodb")]
+    const OPEN: Option<Open<Self>> = Some(|from, opening| {
+        Box::pin(read::open(
+            opening.name,
+            Self::NAME,
+            &from.table,
+            &from.at,
+            &from.columns,
+        ))
+    });
+    const WRITE: Option<&'static Writable<Self>> = Some(&Writable {
+        // With the database's name and the second collection's, below the 255 bytes MongoDB allows.
+        max_name: 128,
+        target,
+        alone: false,
         #[cfg(feature = "mongodb")]
-        open: Some(|source, table, connection, columns| {
-            Box::pin(read::open(source, TYPE.name, table, connection, columns))
-        }),
+        write: Some(|to, rows| Box::pin(swap::write_rows::<write::Mongo>(to, rows))),
         #[cfg(not(feature = "mongodb"))]
-        open: None,
-    },
-};
+        write: None,
+    });
+
+    type At = RawConnection;
+
+    fn locate(connection: &str) -> Result<RawConnection, String> {
+        check(connection)?;
+        Ok(RawConnection(connection.to_string()))
+    }
+}
 
 /// The types a source may declare for a column, as messages list them.
 pub(super) const COLUMN_TYPES: &str =
@@ -87,34 +112,15 @@ fn column_type(text: &str) -> Result<DataType, String> {
 #[cfg(feature = "mongodb")]
 pub(crate) use read::{connect, explained, Login};
 
-pub(super) const WRITE: WritableType = WritableType {
-    kind: &TYPE,
-    // With the database's name and the second collection's, below the 255 bytes MongoDB allows.
-    max_name: 128,
-    target,
-    alone: false,
-    #[cfg(feature = "mongodb")]
-    write: Some(|to, rows| Box::pin(super::shared::swap::write_rows::<write::Mongo>(to, rows))),
-    #[cfg(not(feature = "mongodb"))]
-    write: None,
-};
-
 /// The hosts and the database of the URL, without its login and options.
-fn target(at: &DatabaseAt, collection: &str) -> String {
-    let url = connection(at);
+fn target(at: &RawConnection, collection: &str) -> String {
+    let url = at.0.as_str();
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let rest = rest.split_once('?').map_or(rest, |(rest, _)| rest);
     let (servers, database) = rest.split_once('/').unwrap_or((rest, ""));
     let hosts = servers.split_once('@').map_or(servers, |(_, hosts)| hosts);
     let hosts = hosts.to_ascii_lowercase();
     format!("mongodb {hosts:?} {database:?} {collection:?}")
-}
-
-fn connection(at: &DatabaseAt) -> &str {
-    match at {
-        DatabaseAt::Raw(connection) => &connection.0,
-        _ => unreachable!("MongoDB reads its own URL"),
-    }
 }
 
 #[cfg(test)]

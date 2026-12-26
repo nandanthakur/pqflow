@@ -36,10 +36,11 @@ impl Mysql {
 }
 
 impl Writer for Mysql {
+    type Of = super::Mysql;
     const DDL_COMMITS: bool = true;
 
-    async fn connect(to: &DatabaseTable, _: &Path) -> Result<Self> {
-        let connection = mysql::connect(to.server()).await?.connect_direct().await?;
+    async fn connect(to: &DatabaseTable<Self::Of>, _: &Path) -> Result<Self> {
+        let connection = mysql::connect(&to.at).await?.connect_direct().await?;
         let (schema, table) = match to.table.split_once('.') {
             Some((schema, table)) => (Some(schema), table),
             None => (None, to.table.as_str()),
@@ -60,8 +61,8 @@ impl Writer for Mysql {
         Ok(writer)
     }
 
-    fn clean(to: &DatabaseTable, _: &Path, error: &str) -> String {
-        to.server().explain(error)
+    fn clean(to: &DatabaseTable<Self::Of>, _: &Path, error: &str) -> String {
+        to.at.explain(error)
     }
 
     fn column_type(data_type: &DataType, key: bool) -> Option<(String, DataType)> {

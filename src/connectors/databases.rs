@@ -1,17 +1,17 @@
-//! Database sources: one table each, only ever read. Each type needs the Cargo
-//! feature of its name; a build without it still loads the project.
+//! Databases: a source is one table of one, only ever read, and a model can be published to a
+//! table of most. Each type needs the Cargo feature of its name; a build without it still loads
+//! the project.
 //!
-//! A database type is one module. Its `TYPE` says what the config needs in every build, and
-//! how to open a table in a build with the feature, which its `read` does. One that can be
-//! published to has a `WRITE` and a `write`. A new type is that module, its `mod`
-//! line, its line in `TYPES` and its feature in `Cargo.toml`; a server that takes SQL
-//! implements `shared::server::Server`, and its feature turns on `database-server`. So does DuckDB,
-//! a file. One that lists its columns another way calls `shared::select::provider`, and its feature
-//! turns on `database-table`. One with a query language of its own implements `shared::scan::Source`,
-//! and its feature turns on `database-scan`.
+//! A type is one module with a `Database`: its names, what its `connection` says, how a table is
+//! opened, and how one is written if it can be. The code behind the feature is in the module's
+//! `read` and `write`. A new type is that module, its `mod` line, its line in `with_databases`
+//! and its feature in `Cargo.toml`; a server that takes SQL implements `shared::server::Server`,
+//! and its feature turns on `database-server`. So does DuckDB, a file. One that lists its columns
+//! another way calls `shared::select::provider`, and its feature turns on `database-table`. One
+//! with a query language of its own implements `shared::scan::Source`, and its feature turns on
+//! `database-scan`.
 //!
-//! `source` makes the types ones that `[sources]` can name, and `destination` those that `publish`
-//! can.
+//! `source` reads what `[sources]` sets for a type, and `destination` what `publish` does.
 //!
 //! A table on a server has no path, so it is in none of the lists of source
 //! locations. Changes in a database can't be seen from outside, so a model that reads
@@ -24,243 +24,75 @@
 //! `tests/it/cassandra_sources.rs` need the server `scripts/db-test.sh` is given.
 
 mod cassandra;
-pub(crate) mod clickhouse;
+pub mod clickhouse;
 pub(crate) mod destination;
-pub(crate) mod duckdb;
+mod duckdb;
 mod flight_sql;
-pub(crate) mod mongodb;
-pub(crate) mod mssql;
-pub(crate) mod mysql;
+mod mongodb;
+pub mod mssql;
+pub mod mysql;
 mod odbc;
-pub(crate) mod oracle;
-pub(crate) mod postgres;
+pub mod oracle;
+pub mod postgres;
 mod shared;
-mod source;
-pub(crate) mod sqlite;
+pub(crate) mod source;
+mod sqlite;
 
-pub use shared::connection::{Connection, RawConnection};
+pub use shared::connection::{Connection, ServerUrl};
 
+use crate::project::connector::Connectors;
 use datafusion::arrow::datatypes::DataType;
-use datafusion::catalog::TableProvider;
-use datafusion::error::{DataFusionError, Result};
-use shared::connection::ServerUrl;
-use std::fmt;
-use std::future::Future;
-use std::path::Path;
-use std::pin::Pin;
-use std::sync::Arc;
+use destination::{PublishesTo, Writable};
+use source::{Open, ReadsFrom};
 
-/// Every type, in the order messages list them.
-pub(crate) static TYPES: [&DatabaseType; 11] = [
-    &postgres::TYPE,
-    &mysql::TYPE,
-    &sqlite::TYPE,
-    &duckdb::TYPE,
-    &clickhouse::TYPE,
-    &mssql::TYPE,
-    &oracle::TYPE,
-    &flight_sql::TYPE,
-    &odbc::TYPE,
-    &mongodb::TYPE,
-    &cassandra::TYPE,
-];
+/// Every type of database, in the order messages list them.
+pub(crate) fn with_databases(connectors: Connectors) -> Connectors {
+    let connectors = with::<postgres::Postgres>(connectors);
+    let connectors = with::<mysql::Mysql>(connectors);
+    let connectors = with::<sqlite::Sqlite>(connectors);
+    let connectors = with::<duckdb::Duckdb>(connectors);
+    let connectors = with::<clickhouse::Clickhouse>(connectors);
+    let connectors = with::<mssql::Mssql>(connectors);
+    let connectors = with::<oracle::Oracle>(connectors);
+    let connectors = with::<flight_sql::FlightSql>(connectors);
+    let connectors = with::<odbc::Odbc>(connectors);
+    let connectors = with::<mongodb::Mongodb>(connectors);
+    with::<cassandra::Cassandra>(connectors)
+}
 
-pub struct DatabaseType {
+fn with<D: Database>(connectors: Connectors) -> Connectors {
+    let connectors = connectors.with_source(ReadsFrom::<D>::new());
+    match D::WRITE {
+        Some(how) => connectors.with_destination(PublishesTo::<D>(how)),
+        None => connectors,
+    }
+}
+
+/// One type of database.
+pub(crate) trait Database: Sized + Send + Sync + 'static {
     /// The `type` value, which is also the Cargo feature.
-    pub name: &'static str,
-    pub title: &'static str,
-    form: Form,
-}
-
-/// Where a type's databases are, and how one of their tables is opened. `open` is
-/// `None` in a build without the feature.
-enum Form {
-    /// A local file.
-    File { open: Option<OpenFile> },
-    Server {
-        url: ServerUrl,
-        open: Option<OpenServer>,
-    },
-    /// Whatever the type itself makes sense of. `check` never quotes it in its error.
-    Raw {
-        check: fn(&str) -> std::result::Result<(), String>,
-        open: Option<OpenRaw>,
-    },
-    /// A server of documents: a table may have any name, and the source may declare its
-    /// columns. `check` never quotes the connection in its error.
-    Documents {
-        schemes: &'static [&'static str],
-        check: fn(&str) -> std::result::Result<(), String>,
-        column_type: ColumnType,
-        open: Option<OpenDocuments>,
-    },
-}
-
-/// Takes the source's name, the table, and the file's path as resolved and as written.
-type OpenFile = for<'a> fn(&'a str, &'a str, &'a str, &'a str) -> Opening<'a>;
-
-/// Takes the source's name, the table and the connection.
-type OpenServer = for<'a> fn(&'a str, &'a str, &'a Connection) -> Opening<'a>;
-
-/// Takes the source's name, the table and the connection.
-type OpenRaw = for<'a> fn(&'a str, &'a str, &'a RawConnection) -> Opening<'a>;
-
-/// Takes the source's name, the table, the connection and the declared columns.
-type OpenDocuments =
-    for<'a> fn(&'a str, &'a str, &'a RawConnection, &'a [(String, DataType)]) -> Opening<'a>;
-
-/// Reads the type a source declares for a column.
-type ColumnType = fn(&str) -> std::result::Result<DataType, String>;
-
-type Opening<'a> = Pin<Box<dyn Future<Output = Result<Arc<dyn TableProvider>>> + Send + 'a>>;
-
-impl DatabaseType {
-    pub fn find(name: &str) -> Option<&'static Self> {
-        TYPES.into_iter().find(|t| t.name == name)
-    }
-
+    const NAME: &'static str;
+    const TITLE: &'static str;
     /// The URL schemes that are this type's alone.
-    pub(crate) fn schemes(&self) -> &'static [&'static str] {
-        match &self.form {
-            Form::File { .. } | Form::Raw { .. } => &[],
-            Form::Server { url, .. } if url.web => &[],
-            Form::Server { url, .. } => url.schemes,
-            Form::Documents { schemes, .. } => schemes,
-        }
-    }
+    const SCHEMES: &'static [&'static str] = &[];
+    /// Reads the type that a source declares for a column. Only a database of documents has it:
+    /// its tables have no columns of their own, and may have any name.
+    const COLUMN_TYPE: Option<ColumnType> = None;
+    /// `None` in a build without the feature.
+    const OPEN: Option<Open<Self>> = None;
+    /// `None` for a type that is only read.
+    const WRITE: Option<&'static Writable<Self>> = None;
 
-    /// Whether a table may have any name.
-    pub(crate) fn takes_any_name(&self) -> bool {
-        matches!(self.form, Form::Documents { .. })
-    }
-
-    /// Reads a type a source declares for a column; `None` when this type's tables have
-    /// columns of their own.
-    pub(crate) fn column_type(&self) -> Option<ColumnType> {
-        match self.form {
-            Form::Documents { column_type, .. } => Some(column_type),
-            _ => None,
-        }
-    }
+    /// Where a database is: a file, a server, or a text that only this type can read.
+    type At: Send + Sync;
 
     /// Reads a `connection`. The error never quotes it.
-    pub fn locate(&self, connection: &str) -> std::result::Result<DatabaseAt, String> {
-        match &self.form {
-            Form::File { .. } if connection.contains("://") => {
-                Err("connection must be a local file path, not a URL".into())
-            }
-            Form::File { .. } => Ok(DatabaseAt::File(connection.to_string())),
-            Form::Server { url, .. } => Connection::parse(url, connection).map(DatabaseAt::Server),
-            Form::Raw { check, .. } | Form::Documents { check, .. } => {
-                check(connection)?;
-                Ok(DatabaseAt::Raw(RawConnection(connection.to_string())))
-            }
-        }
+    fn locate(connection: &str) -> Result<Self::At, String>;
+
+    /// The path of the database's file, as written, if it is one.
+    fn file(_: &Self::At) -> Option<&str> {
+        None
     }
 }
 
-impl fmt::Debug for DatabaseType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.title)
-    }
-}
-
-impl PartialEq for DatabaseType {
-    fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
-    }
-}
-
-impl Eq for DatabaseType {}
-
-/// One table of a database.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Database {
-    pub kind: &'static DatabaseType,
-    /// An identifier, optionally prefixed with `schema.`; any name where `kind` takes one.
-    pub table: String,
-    /// As the source declares them; empty when the database is asked.
-    pub columns: Vec<(String, DataType)>,
-    /// As `kind` located it.
-    pub at: DatabaseAt,
-}
-
-/// Where a database is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DatabaseAt {
-    /// A local file, as written.
-    File(String),
-    Server(Connection),
-    Raw(RawConnection),
-}
-
-impl Database {
-    /// The database's file, if it is known to be one.
-    pub(crate) fn path(&self) -> Option<&str> {
-        match &self.at {
-            DatabaseAt::File(path) => Some(path),
-            DatabaseAt::Server(_) | DatabaseAt::Raw(_) => None,
-        }
-    }
-}
-
-/// Connects to the database of the source `name` and gives its table.
-pub(crate) async fn open(
-    project: &Path,
-    name: &str,
-    database: &Database,
-) -> Result<Arc<dyn TableProvider>> {
-    let Database {
-        kind,
-        table,
-        columns,
-        at,
-    } = database;
-    let unsupported = || {
-        DataFusionError::Plan(format!(
-            "source '{name}' is a {} source, but this build has no {} support; \
-             rebuild with `cargo build --features {}`",
-            kind.name, kind.title, kind.name
-        ))
-    };
-    match (&kind.form, at) {
-        (Form::File { open }, DatabaseAt::File(written)) => {
-            let open = open.ok_or_else(unsupported)?;
-            let path = project.join(written);
-            open(name, table, &path.to_string_lossy(), written).await
-        }
-        (Form::Server { open, .. }, DatabaseAt::Server(connection)) => {
-            let open = open.ok_or_else(unsupported)?;
-            open(name, table, connection).await
-        }
-        (Form::Raw { open, .. }, DatabaseAt::Raw(connection)) => {
-            let open = open.ok_or_else(unsupported)?;
-            open(name, table, connection).await
-        }
-        (Form::Documents { open, .. }, DatabaseAt::Raw(connection)) => {
-            let open = open.ok_or_else(unsupported)?;
-            open(name, table, connection, columns).await
-        }
-        _ => unreachable!("source '{name}' was located by its own type"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_type_has_a_feature_and_shares_no_name_or_scheme() {
-        let manifest: toml::Table = include_str!("../../Cargo.toml").parse().unwrap();
-        for (i, kind) in TYPES.iter().enumerate() {
-            assert!(manifest["features"].get(kind.name).is_some(), "{kind:?}");
-            for other in &TYPES[..i] {
-                assert_ne!(kind.name, other.name);
-                assert!(
-                    !kind.schemes().iter().any(|s| other.schemes().contains(s)),
-                    "{kind:?} and {other:?}"
-                );
-            }
-        }
-    }
-}
+type ColumnType = fn(&str) -> Result<DataType, String>;

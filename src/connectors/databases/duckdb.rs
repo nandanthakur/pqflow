@@ -7,39 +7,53 @@ mod read;
 #[cfg(feature = "duckdb")]
 mod write;
 
-use super::{DatabaseType, Form};
-use crate::connectors::databases::destination::{file_target, WritableType};
+use super::destination::{file_target, Writable};
+use super::shared::file::File;
+#[cfg(feature = "duckdb")]
+use super::shared::replace;
+#[cfg(feature = "duckdb")]
+use super::source::Open;
+use super::Database;
 
-const NAME: &str = "duckdb";
+pub(crate) struct Duckdb;
 
-pub(crate) const TYPE: DatabaseType = DatabaseType {
-    name: NAME,
-    title: "DuckDB",
-    form: Form::File {
+impl Database for Duckdb {
+    const NAME: &'static str = "duckdb";
+    const TITLE: &'static str = "DuckDB";
+    #[cfg(feature = "duckdb")]
+    const OPEN: Option<Open<Self>> = Some(|from, opening| {
+        Box::pin(async move {
+            let path = from.at.path(opening.project);
+            read::open(
+                opening.name,
+                &from.table,
+                &path.to_string_lossy(),
+                from.at.written(),
+            )
+            .await
+        })
+    });
+    const WRITE: Option<&'static Writable<Self>> = Some(&Writable {
+        max_name: usize::MAX,
+        target: |at, table| file_target(Self::NAME, at, table, "main"),
+        // DuckDB's lock on the file is the process's, so it would not see a source of this project.
+        alone: true,
         #[cfg(feature = "duckdb")]
-        open: Some(|source, table, path, written| {
-            Box::pin(read::open(source, table, path, written))
-        }),
+        write: Some(|to, rows| Box::pin(replace::write_rows::<write::DuckDb>(to, rows))),
         #[cfg(not(feature = "duckdb"))]
-        open: None,
-    },
-};
+        write: None,
+    });
+
+    type At = File;
+
+    fn locate(connection: &str) -> Result<File, String> {
+        File::parse(connection)
+    }
+
+    fn file(at: &File) -> Option<&str> {
+        Some(at.written())
+    }
+}
 
 #[cfg(feature = "duckdb")]
 pub(crate) use read::{locked, spill_directory};
-
-pub(super) const WRITE: WritableType = WritableType {
-    kind: &TYPE,
-    max_name: usize::MAX,
-    target: |at, table| file_target(&TYPE, at, table, "main"),
-    // DuckDB's lock on the file is the process's, so it would not see a source of this project.
-    alone: true,
-    #[cfg(feature = "duckdb")]
-    write: Some(|to, rows| {
-        Box::pin(super::shared::replace::write_rows::<write::DuckDb>(
-            to, rows,
-        ))
-    }),
-    #[cfg(not(feature = "duckdb"))]
-    write: None,
-};

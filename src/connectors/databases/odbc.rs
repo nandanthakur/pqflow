@@ -5,22 +5,28 @@
 #[cfg(feature = "odbc")]
 mod read;
 
-use super::{DatabaseType, Form};
+use super::shared::connection::RawConnection;
+#[cfg(feature = "odbc")]
+use super::source::Open;
+use super::Database;
 use crate::util::connection_text::attributes;
 
-pub(super) const TYPE: DatabaseType = DatabaseType {
-    name: "odbc",
-    title: "ODBC",
-    form: Form::Raw {
-        check,
-        #[cfg(feature = "odbc")]
-        open: Some(|source, table, connection| {
-            Box::pin(read::open(source, TYPE.name, table, connection))
-        }),
-        #[cfg(not(feature = "odbc"))]
-        open: None,
-    },
-};
+pub(crate) struct Odbc;
+
+impl Database for Odbc {
+    const NAME: &'static str = "odbc";
+    const TITLE: &'static str = "ODBC";
+    #[cfg(feature = "odbc")]
+    const OPEN: Option<Open<Self>> =
+        Some(|from, opening| Box::pin(read::open(opening.name, Self::NAME, &from.table, &from.at)));
+
+    type At = RawConnection;
+
+    fn locate(connection: &str) -> Result<RawConnection, String> {
+        check(connection)?;
+        Ok(RawConnection(connection.to_string()))
+    }
+}
 
 /// The error never quotes the connection string.
 fn check(connection: &str) -> Result<(), String> {

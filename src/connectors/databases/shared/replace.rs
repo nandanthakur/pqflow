@@ -5,6 +5,7 @@
 //! failure leaves them.
 
 use crate::connectors::databases::destination::DatabaseTable;
+use crate::connectors::databases::Database;
 use crate::project::connector::{Rows, Written};
 use datafusion::arrow::array::{Array, ArrayRef, RecordBatch};
 use datafusion::arrow::compute::{cast_with_options, CastOptions};
@@ -28,16 +29,21 @@ pub(crate) struct Column {
 
 /// One table of one database, and the connection that writes to it.
 pub(crate) trait Writer: Send + Sized {
+    type Of: Database;
+
     /// Creating or altering a table commits by itself, so it comes before the transaction. A
     /// publish that fails after it leaves an empty table or a new column of NULLs, and the old
     /// rows.
     const DDL_COMMITS: bool = false;
 
     /// `project` is what a relative path starts from.
-    fn connect(to: &DatabaseTable, project: &Path) -> impl Future<Output = Result<Self>> + Send;
+    fn connect(
+        to: &DatabaseTable<Self::Of>,
+        project: &Path,
+    ) -> impl Future<Output = Result<Self>> + Send;
 
     /// An error's text with nothing of the connection in it.
-    fn clean(to: &DatabaseTable, project: &Path, error: &str) -> String;
+    fn clean(to: &DatabaseTable<Self::Of>, project: &Path, error: &str) -> String;
 
     /// The name of a column in the table.
     fn stored_name(name: &str) -> String {
@@ -97,7 +103,7 @@ pub(crate) trait Writer: Send + Sized {
 }
 
 pub(crate) async fn write_rows<W: Writer>(
-    to: &DatabaseTable,
+    to: &DatabaseTable<W::Of>,
     rows: Rows<'_>,
 ) -> anyhow::Result<Written> {
     let project = rows.project;
@@ -120,7 +126,7 @@ pub(crate) fn message(error: &(dyn std::error::Error + 'static)) -> String {
     text
 }
 
-async fn write<W: Writer>(to: &DatabaseTable, rows: Rows<'_>) -> Result<Written> {
+async fn write<W: Writer>(to: &DatabaseTable<W::Of>, rows: Rows<'_>) -> Result<Written> {
     let schema = rows.all.schema().inner();
     let mut columns = columns(to, schema, rows.unique_key, W::column_type)?;
     for column in &mut columns {
@@ -262,13 +268,13 @@ pub(crate) fn added<'a>(
 }
 
 /// The columns of the table a model's rows go in; `column_type` is as `Writer` has it.
-pub(crate) fn columns(
-    to: &DatabaseTable,
+pub(crate) fn columns<D: Database>(
+    to: &DatabaseTable<D>,
     schema: &SchemaRef,
     keys: &[String],
     column_type: fn(&DataType, bool) -> Option<(String, DataType)>,
 ) -> Result<Vec<Column>, String> {
-    let (title, max_name) = (to.kind.kind.title, to.kind.max_name);
+    let (title, max_name) = (D::TITLE, to.how.max_name);
     schema
         .fields()
         .iter()

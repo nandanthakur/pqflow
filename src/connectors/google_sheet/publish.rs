@@ -3,6 +3,8 @@
 
 use super::{GoogleSheet, SheetSource};
 use crate::project::connector::{BoxFuture, Destination, DestinationType, Rows, Settings, Written};
+#[cfg(not(feature = "google-sheets"))]
+use anyhow::anyhow;
 use anyhow::{bail, Context, Error, Result};
 use std::sync::Arc;
 
@@ -40,6 +42,14 @@ impl DestinationType for GoogleSheet {
     }
 }
 
+#[cfg(not(feature = "google-sheets"))]
+fn unsupported() -> Error {
+    anyhow!(
+        "this build has no Google Sheets support; rebuild with `cargo build --features \
+         google-sheets`"
+    )
+}
+
 /// The `target` of the tab with this title. Google takes titles that differ only in case for one.
 pub(super) fn target(id: &str, title: &str) -> String {
     format!("google_sheet {id:?} {:?}", title.to_lowercase())
@@ -56,15 +66,12 @@ impl Destination for SheetTab {
 
     #[cfg(not(feature = "google-sheets"))]
     fn check(&self) -> Result<()> {
-        bail!(
-            "this build has no Google Sheets support; rebuild with `cargo build --features \
-             google-sheets`"
-        )
+        Err(unsupported())
     }
 
     #[cfg(not(feature = "google-sheets"))]
     fn write<'a>(&'a self, _: Rows<'a>) -> BoxFuture<'a, Result<Written>> {
-        Box::pin(async { self.check().map(|()| unreachable!("check fails")) })
+        Box::pin(async { Err(unsupported()) })
     }
 
     #[cfg(feature = "google-sheets")]

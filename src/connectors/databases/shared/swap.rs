@@ -7,6 +7,7 @@
 
 use super::replace::{check_mark, columns, mark, message, Column, Result};
 use crate::connectors::databases::destination::DatabaseTable;
+use crate::connectors::databases::Database;
 use crate::project::connector::{Rows, Written};
 use datafusion::arrow::datatypes::DataType;
 use datafusion::execution::SendableRecordBatchStream;
@@ -19,10 +20,12 @@ const ASIDE: &str = "__pqflow_";
 /// One database, and the connection that writes to one of its tables. Tables are named without
 /// their schema.
 pub(crate) trait Swapper: Send + Sized {
-    fn connect(to: &DatabaseTable) -> impl Future<Output = Result<Self>> + Send;
+    type Of: Database;
+
+    fn connect(to: &DatabaseTable<Self::Of>) -> impl Future<Output = Result<Self>> + Send;
 
     /// An error's text with nothing of the connection in it.
-    fn clean(to: &DatabaseTable, error: &str) -> String;
+    fn clean(to: &DatabaseTable<Self::Of>, error: &str) -> String;
 
     /// The table that is published to.
     fn table(&self) -> &str;
@@ -65,7 +68,7 @@ pub(crate) trait Swapper: Send + Sized {
 }
 
 pub(crate) async fn write_rows<S: Swapper>(
-    to: &DatabaseTable,
+    to: &DatabaseTable<S::Of>,
     rows: Rows<'_>,
 ) -> anyhow::Result<Written> {
     write::<S>(to, rows)
@@ -73,7 +76,7 @@ pub(crate) async fn write_rows<S: Swapper>(
         .map_err(|e| anyhow::anyhow!(S::clean(to, &message(e.as_ref()))))
 }
 
-async fn write<S: Swapper>(to: &DatabaseTable, rows: Rows<'_>) -> Result<Written> {
+async fn write<S: Swapper>(to: &DatabaseTable<S::Of>, rows: Rows<'_>) -> Result<Written> {
     let schema = rows.all.schema().inner();
     let columns = columns(to, schema, rows.unique_key, S::column_type)?;
     let mark = mark(rows.model);

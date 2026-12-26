@@ -62,10 +62,11 @@ impl Oracle {
 }
 
 impl Writer for Oracle {
+    type Of = super::Oracle;
     const DDL_COMMITS: bool = true;
 
-    async fn connect(to: &DatabaseTable, _: &Path) -> Result<Self> {
-        let login = to.server().clone();
+    async fn connect(to: &DatabaseTable<Self::Of>, _: &Path) -> Result<Self> {
+        let login = to.at.clone();
         let connection = blocking(move || server::connect(&login)).await?;
         let name = to.table.to_ascii_uppercase();
         let (owner, table) = match name.split_once('.') {
@@ -85,8 +86,8 @@ impl Writer for Oracle {
         Ok(writer)
     }
 
-    fn clean(to: &DatabaseTable, _: &Path, error: &str) -> String {
-        to.server().clean(error)
+    fn clean(to: &DatabaseTable<Self::Of>, _: &Path, error: &str) -> String {
+        to.at.clean(error)
     }
 
     fn stored_name(name: &str) -> String {
