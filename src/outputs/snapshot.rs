@@ -353,7 +353,10 @@ pub async fn rollback(
     events.send(Event::RolledBack {
         model: name.to_string(),
         snapshot: restored.clone(),
-        published: model.publish.as_ref().map(|p| p.table.clone()),
+        published: model
+            .publish
+            .as_ref()
+            .map(|p| p.destination.table().to_string()),
     });
     Ok(restored.clone())
 }

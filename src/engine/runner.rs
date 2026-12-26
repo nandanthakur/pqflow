@@ -224,7 +224,7 @@ async fn run_stages(
         vars::check(dag, model)?;
     }
     snapshot::check_run_local(cfg, &root, selected())?;
-    publish::check_supported(selected())?;
+    publish::check(selected())?;
     let gate = match options.test {
         true => Some(Gate::new(project, cfg, dag, options, tests)?),
         false => None,

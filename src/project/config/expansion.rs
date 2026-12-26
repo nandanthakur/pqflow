@@ -41,20 +41,18 @@ fn expand_secret(
     expand_value(secret, label, true, lookup)
 }
 
-/// A file source has variables in its `path`, and a connector in the keys its type names.
-fn expand_source(
-    name: &str,
-    source: &mut toml::Table,
-    connectors: &Connectors,
+/// Expands each of `keys` that `table` sets; `owner` starts their labels.
+fn expand_keys(
+    table: &mut toml::Table,
+    keys: &[&str],
+    owner: &str,
     lookup: &impl Fn(&str) -> Result<Option<String>, VarError>,
 ) -> Result<()> {
-    let kind = source.get("type").and_then(toml::Value::as_str);
-    let connector = kind.and_then(|kind| connectors.source(kind));
-    for key in connector.map_or(&["path"][..], |c| c.variables()) {
-        let Some(value) = source.get_mut(*key) else {
+    for key in keys {
+        let Some(value) = table.get_mut(*key) else {
             continue;
         };
-        let label = format!("source '{name}' {key}");
+        let label = format!("{owner} {key}");
         match *key {
             "path" | "url" => expand_value(value, &label, true, lookup)?,
             _ => expand_secret(value, &label, lookup)?,
@@ -84,7 +82,13 @@ pub(super) fn expand_table(
     if let Some(toml::Value::Table(sources)) = table.get_mut("sources") {
         for (name, value) in sources.iter_mut() {
             match value {
-                toml::Value::Table(source) => expand_source(name, source, connectors, lookup)?,
+                toml::Value::Table(source) => {
+                    // A file source has variables in its path, a connector in those of its type.
+                    let kind = source.get("type").and_then(toml::Value::as_str);
+                    let kind = kind.and_then(|kind| connectors.source(kind));
+                    let keys = kind.map_or(&["path"][..], |kind| kind.variables());
+                    expand_keys(source, keys, &format!("source '{name}'"), lookup)?;
+                }
                 path => expand_value(path, &format!("source '{name}' path"), true, lookup)?,
             }
         }
@@ -96,12 +100,11 @@ pub(super) fn expand_table(
                 expand_value(limit, &label, false, lookup)?;
             }
             let publish = value.as_table_mut().and_then(|m| m.get_mut("publish"));
-            if let Some(connection) = publish
-                .and_then(toml::Value::as_table_mut)
-                .and_then(|p| p.get_mut("connection"))
-            {
-                let label = format!("model '{name}' publish connection");
-                expand_secret(connection, &label, lookup)?;
+            if let Some(publish) = publish.and_then(toml::Value::as_table_mut) {
+                let kind = publish.get("type").and_then(toml::Value::as_str);
+                let keys = kind.and_then(|kind| connectors.destination(kind));
+                let keys = keys.map_or(&[][..], |kind| kind.variables());
+                expand_keys(publish, keys, &format!("model '{name}' publish"), lookup)?;
             }
         }
     }

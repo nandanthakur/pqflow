@@ -22,7 +22,7 @@ pub struct Loading {
     pub project: PathBuf,
     /// `--vars key=value` arguments, on top of the `[vars]` defaults.
     pub vars: Vec<String>,
-    /// The types of source the project can name.
+    /// The types of source and destination the project can name.
     pub connectors: Connectors,
     /// Where the warnings go.
     pub events: Events,
@@ -56,6 +56,7 @@ impl Loading {
         let defaults = settings::ParquetWrite::of_config(&cfg)?;
         let dag = Dag::load(&self.project, &cfg.source_names())?
             .with_settings(&cfg.models.settings)?
+            .with_destinations(&cfg.models.settings, &self.connectors)?
             .with_parquet_defaults(&defaults)
             .with_vars(&cfg.resolved_vars);
         metrics::validate(&cfg, &dag)?;

@@ -7,7 +7,7 @@
 
 use super::cluster::ClusterRule;
 use super::header::HeaderValue;
-use super::publish::Publish;
+use super::publish::RawPublish;
 use super::values::{RawLimit, RawRows, RawText};
 use anyhow::{bail, Result};
 use serde::de::Error as _;
@@ -72,7 +72,7 @@ macro_rules! model_settings {
 model_settings! {
     /// Settings for one model, from `[models.<name>]` or the model's
     /// `-- pqflow:` header.
-    #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+    #[derive(Debug, Default, Clone, PartialEq, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub struct ModelSettings {
         /// Write Hive-style `<col>=<value>/` directories instead of one file.
@@ -136,17 +136,10 @@ model_settings! {
         /// Always or never use the cluster, whatever the model reads.
         #[serde(default)]
         pub cluster: Option<ClusterRule>,
-        /// The database table a run copies the output into, or what is wrong with
-        /// the setting; `settings` adds the model's name.
-        #[serde(default, deserialize_with = "publish")]
-        pub publish: Option<Result<Publish, String>>,
+        /// Where a run copies the output; read by `Dag::with_destinations`.
+        #[serde(default)]
+        pub publish: Option<RawPublish>,
     }
-}
-
-fn publish<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Result<Publish, String>>, D::Error> {
-    // Through `Value`: serde's own error would quote a connection given alone.
-    let value = toml::Value::deserialize(d)?;
-    Ok(Some(Publish::parse(&value)))
 }
 
 /// One `refresh` tier as written: partitions up to `within` days old are

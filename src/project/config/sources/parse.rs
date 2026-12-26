@@ -1,18 +1,8 @@
 //! Reads a `[sources]` entry: a file here, and a connector with the type that it names.
 
 use super::{Compression, Connector, FileSource, Freshness, Opened, Source, SourceFormat, Sources};
-use crate::project::connector::{Connectors, Settings, SourceType};
+use crate::project::connector::{quoted_list, Connectors, Settings, SourceType};
 use std::collections::BTreeMap;
-
-/// `"a", "b" <word> "c"`.
-fn quoted_list<'a>(names: impl Iterator<Item = &'a str>, word: &str) -> String {
-    let mut names: Vec<String> = names.map(|name| format!("\"{name}\"")).collect();
-    let last = names.pop().unwrap_or_default();
-    match names.is_empty() {
-        true => last,
-        false => format!("{} {word} {last}", names.join(", ")),
-    }
-}
 
 /// One `[sources]` entry. Errors name the source.
 fn parse_source(name: &str, value: toml::Value, types: &Connectors) -> Result<Source, String> {

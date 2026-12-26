@@ -7,7 +7,6 @@
 //! files are compressed in different ways has no `compression`, only a `reason`.
 
 use crate::connectors::sources::{register_connector, register_file, resolve_compression};
-use crate::database::postgres;
 use crate::describe::lineage::{self, Boundaries, ColumnRef, Lineage};
 use crate::engine::checks::cases;
 use crate::engine::data_tests;
@@ -192,7 +191,7 @@ struct Settings {
 #[derive(Serialize)]
 struct PublishEntry {
     #[serde(rename = "type")]
-    kind: &'static str,
+    kind: String,
     table: String,
 }
 
@@ -581,8 +580,8 @@ fn settings_entry(model: &Model) -> Settings {
         unique_key: (!model.unique_key.is_empty()).then(|| model.unique_key.clone()),
         cluster: model.cluster.map(ClusterRule::name),
         publish: model.publish.as_ref().map(|p| PublishEntry {
-            kind: postgres::TYPE.name,
-            table: p.table.clone(),
+            kind: p.kind.clone(),
+            table: p.destination.table().to_string(),
         }),
     }
 }

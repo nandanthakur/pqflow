@@ -6,8 +6,8 @@
 //! `tests/it/model_settings.rs`.
 
 use super::{
-    ClusterRule, Materialized, ModelSettings, OnSchemaChange, Publish, RawLimit, RawRows, RawText,
-    RefreshTier,
+    ClusterRule, Materialized, ModelSettings, OnSchemaChange, RawLimit, RawPublish, RawRows,
+    RawText, RefreshTier,
 };
 use anyhow::{bail, Context, Result};
 use serde::de::DeserializeOwned;
@@ -207,7 +207,7 @@ impl HeaderValue for ClusterRule {
     }
 }
 
-impl HeaderValue for Result<Publish, String> {
+impl HeaderValue for RawPublish {
     fn read(key: &str, _: &str) -> Result<Self> {
         bail!("{key} can be set only in pqflow.toml, under [models.<name>]")
     }

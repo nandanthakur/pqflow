@@ -18,9 +18,8 @@ pub use cluster::{Cluster, ClusterRule};
 pub(crate) use header::header_lines;
 pub use header::{header_keys, parse_header};
 pub use models::{Materialized, ModelSettings, Models, OnSchemaChange, RefreshTier};
-pub use publish::Publish;
-#[cfg(feature = "postgres")]
-pub(crate) use publish::MAX_NAME;
+pub(crate) use publish::SHAPE as PUBLISH_SHAPE;
+pub use publish::{Publish, RawPublish};
 pub use sources::{Compression, Connector, FileSource, Freshness, Source, SourceFormat, Sources};
 pub use tests::{Check, Metric, Severity, TestCheck, Tests, UnitTest};
 pub use values::{bad_memory_limit, MemoryLimit, RawLimit, RawRows, RawText};

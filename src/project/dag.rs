@@ -5,13 +5,14 @@ pub use crate::project::settings::SortKey;
 
 use crate::project::config::vars::Values;
 use crate::project::config::{ClusterRule, MemoryLimit, ModelSettings, OnSchemaChange, Publish};
+use crate::project::connector::Connectors;
 use crate::project::settings::{
     cluster, keep_snapshots, lookback_days, materialization, memory_limit, merge, parse_header,
-    partition_by, publish, refresh_tiers, sort_by, unique_key, Materialization, ParquetWrite, Tier,
+    partition_by, refresh_tiers, sort_by, unique_key, Materialization, ParquetWrite, Tier,
 };
 use crate::util::files::sql_files;
 use crate::util::sql::placeholders;
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use datafusion::logical_expr::SortExpr;
 use datafusion::sql::parser::Statement;
 use datafusion::sql::resolve::resolve_table_references;
@@ -21,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::str::FromStr;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Model {
     pub name: String,
     pub sql: String,
@@ -54,7 +55,7 @@ pub struct Model {
     /// Columns that identify a row of an incremental model; a run merges
     /// changed rows by them. Empty means it appends.
     pub unique_key: Vec<String>,
-    /// The database table every run copies the output into.
+    /// Where every run copies the output; set by `with_destinations`.
     pub publish: Option<Publish>,
     /// The `$key` variables this model's own SQL uses, sorted.
     pub variables: Vec<String>,
@@ -97,7 +98,6 @@ impl Model {
         let parquet = ParquetWrite::of_model(&self.name, &settings)?;
         let sort_by = sort_by(&self.name, &settings)?;
         let unique_key = unique_key(&self.name, &settings)?;
-        let publish = publish(&self.name, &settings)?;
         Ok(Self {
             partition_by,
             materialization,
@@ -111,7 +111,6 @@ impl Model {
             parquet,
             sort_by,
             unique_key,
-            publish,
             ..self
         })
     }
@@ -223,6 +222,23 @@ impl Dag {
             );
         }
         Ok(Self { models })
+    }
+
+    /// Read where each model is published, with the types of destination in `connectors`. The
+    /// setting is only in `[models.<name>]`, never in a header.
+    pub fn with_destinations(
+        mut self,
+        settings: &BTreeMap<String, ModelSettings>,
+        connectors: &Connectors,
+    ) -> Result<Self> {
+        for model in &mut self.models {
+            let publish = settings.get(&model.name).and_then(|s| s.publish.as_ref());
+            model.publish = publish
+                .map(|publish| publish.read(connectors))
+                .transpose()
+                .map_err(|e| anyhow!("model '{}': publish: {e}", model.name))?;
+        }
+        Ok(self)
     }
 
     /// Fill the Parquet settings a model leaves unset from the top-level ones.
