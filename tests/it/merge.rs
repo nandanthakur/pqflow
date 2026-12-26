@@ -292,6 +292,26 @@ async fn a_composite_key_matches_only_when_every_column_does() {
 }
 
 #[tokio::test]
+async fn a_key_column_named_n_merges_and_reports_a_tie() {
+    let header = "-- pqflow: unique_key=n\n";
+    let model = format!("{INCREMENTAL}{header}SELECT id AS n, id, sub, ts, val FROM src");
+    let project = project(&model, &[t("1", "a", 1, "one"), t("2", "a", 2, "two")]).await;
+    run(&project).await.unwrap();
+    assert_eq!(rows(&project, false).await, ["1|a|one", "2|a|two"]);
+
+    write_src(&project, &[t("2", "a", 3, "two-new")]).await;
+    run(&project).await.unwrap();
+    assert_eq!(rows(&project, false).await, ["1|a|one", "2|a|two-new"]);
+
+    write_src(&project, &[t("2", "a", 4, "x"), t("2", "a", 4, "y")]).await;
+    let err = format!("{:#}", run(&project).await.unwrap_err());
+    assert!(
+        err.contains("different rows with the same unique_key (n)"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
 async fn a_row_at_the_watermark_replaces_its_copy_and_an_older_correction_is_missed() {
     let project = project(
         &merge_model(""),
