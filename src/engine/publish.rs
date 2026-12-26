@@ -6,9 +6,9 @@
 //! which table, so a rollback, a crash or a new target shows as not published. The
 //! update by key is used only when the table holds the output a merge started from.
 
-use crate::connectors::sources::source_locations;
 use crate::engine::data_tests;
 use crate::events::event::Event;
+use crate::inputs::sources::source_locations;
 use crate::outputs::state::Published;
 use crate::project::config::{Config, Publish};
 use crate::project::connector::{Destination, Rows};

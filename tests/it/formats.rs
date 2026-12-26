@@ -126,7 +126,7 @@ async fn output_columns(project: &TempProject) -> String {
 }
 
 /// Not the order of the file, which the features of a build would decide: see
-/// `connectors/json_source.rs`.
+/// `inputs/json_source.rs`.
 #[tokio::test]
 async fn json_columns_have_the_same_order_in_every_build() {
     const FIRST: &str = concat!(

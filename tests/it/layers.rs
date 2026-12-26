@@ -5,17 +5,26 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Lowest first. `src/lib.rs` and `src/main.rs` are above them all.
-const LAYERS: [&str; 9] = [
+const LAYERS: [&str; 10] = [
     "util",
     "events",
     "storage",
     "project",
+    "inputs",
     "connectors",
     "outputs",
     "engine",
     "describe",
     "interface",
 ];
+
+/// The layers that don't know each other: a project's sources are opened through the traits in
+/// `project::connector`, so a type of source needs nothing of a project.
+const APART: [&str; 2] = ["inputs", "connectors"];
+
+fn are_apart(layer: &str, other: &str) -> bool {
+    APART.contains(&layer) && APART.contains(&other)
+}
 
 /// Every Rust file of `src/` but the two roots, as the path of its module (`["outputs",
 /// "state"]`) and its text.
@@ -70,6 +79,10 @@ fn upward_imports(module: &[String], text: &str) -> Vec<String> {
     crate_paths(text)
         .into_iter()
         .filter_map(|(first, _)| match rank(&first) {
+            Some(layer) if layer != own && are_apart(&module[0], &first) => Some(format!(
+                "{file} is in `{}` and imports `{first}`; use the traits of `project::connector`",
+                module[0]
+            )),
             Some(layer) if layer <= own => None,
             Some(_) => Some(format!(
                 "{file} is in `{}` and imports `{first}`, a higher layer",
@@ -140,6 +153,11 @@ fn an_import_from_a_higher_layer_is_reported() {
     let wrong = upward_imports(&module, "    crate::engine::runner::run();\n");
     assert_eq!(wrong.len(), 1, "{wrong:?}");
     assert!(wrong[0].contains("src/outputs/state.rs"), "{}", wrong[0]);
+    for (own, other) in [("inputs", "connectors"), ("connectors", "inputs")] {
+        let module = [own.to_string(), "module".to_string()];
+        let text = format!("use crate::{other}::module;\n");
+        assert_eq!(upward_imports(&module, &text).len(), 1, "{own}");
+    }
     // The names `lib.rs` exports would hide the layer.
     for text in ["use crate::runner;", "use crate::{project, engine};"] {
         assert_eq!(upward_imports(&module, text).len(), 1, "{text}");

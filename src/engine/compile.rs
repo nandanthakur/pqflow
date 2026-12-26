@@ -7,8 +7,8 @@
 //! for the ones after it, and one that doesn't plan has its error in its place. A
 //! model whose Substrait plan can't be written keeps the file it had.
 
-use crate::connectors::sources::{self, output_context, reads_of};
 use crate::engine::query::plan_as_view;
+use crate::inputs::sources::{self, output_context, reads_of};
 use crate::project::config::Config;
 use crate::project::dag::{name_width, reads_line, Dag, Model};
 use crate::project::output_paths::output_root;

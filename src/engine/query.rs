@@ -1,6 +1,6 @@
 //! Reading what is built: ad-hoc queries and plans over sources and model outputs.
 
-use crate::connectors::sources::{self, output_context, reads_of};
+use crate::inputs::sources::{self, output_context, reads_of};
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::state::{self, State};
 use crate::project::config::{Config, Source};

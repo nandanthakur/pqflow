@@ -17,7 +17,7 @@
 //! folder one schema for the in-memory table. Errors name the sheet and cell. The
 //! tests make their workbooks with `tests/common/workbook.rs`.
 
-use crate::connectors::source_columns::combine;
+use crate::inputs::source_columns::combine;
 use crate::project::config::FileSource;
 use crate::storage::location::list_meta;
 use calamine::{

@@ -34,7 +34,7 @@ flowchart LR
 | The library, a method per command | [`interface/project.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/interface/project.rs) |
 | Loading and checking a project | [`load.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/load.rs), [`config.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/project/config.rs), [`settings.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/project/settings.rs) |
 | The graph | [`dag.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/project/dag.rs) |
-| Sources | [`sources.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/sources.rs), [`database.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/database.rs) |
+| Sources | [`sources.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/inputs/sources.rs), [`database.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/database.rs) |
 | Running models | [`runner/stages.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/stages.rs), then [`build.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/build.rs) and [`write.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/write.rs) |
 | Types of source and destination | [`connector.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/project/connector.rs), the traits, and [`built_in.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/built_in.rs), the list |
 | Publishing | [`publish.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/publish.rs), [`database_destination.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/database_destination.rs) |
@@ -54,7 +54,7 @@ The full list, one line per module, and where new code goes are in [Architecture
 - `connectors/built_in.rs` is the one list of pqflow's own types of source and destination. A program that uses pqflow as a library adds its own in the same way.
 - `object_copy::copy` is the one way to copy a remote object, so every copy handles files over 5 GB on S3 and copies Azure finishes later.
 
-**Imports go one way.** The code is in layers: `util`, `events`, `storage`, `project`, `connectors`, `outputs`, `engine`, `describe` and `interface`. A module imports its own layer and earlier ones, never a later one, and a test checks it.
+**Imports go one way.** The code is in layers: `util`, `events`, `storage`, `project`, `inputs`, `connectors`, `outputs`, `engine`, `describe` and `interface`. A module imports its own layer and earlier ones, never a later one, and a test checks it. `inputs`, which opens the sources of a project, and `connectors`, the types of source and destination, know each other only by the traits in `project/connector.rs`.
 
 **Known problems only shrink.** A test counts what isn't where it should be yet, and fails when a change adds to it. [Issue 231](https://github.com/nandanthakur/pqflow/issues/231) has the plan.
 

@@ -28,6 +28,8 @@ mod storage;
 
 mod project;
 
+mod inputs;
+
 mod connectors;
 
 mod outputs;
@@ -142,9 +144,9 @@ pub mod sample {
 #[doc(hidden)]
 pub mod internals {
     pub use crate::connectors::built_in::built_in;
+    pub use crate::connectors::google_sheet;
     #[cfg(feature = "google-sheets")]
     pub use crate::connectors::google_sheet::client as google_sheets;
-    pub use crate::connectors::{google_sheet, sources};
     pub use crate::describe::{catalog, inspect, lineage};
     pub use crate::engine::load::{load_project, Loading};
     pub use crate::engine::{
@@ -152,6 +154,7 @@ pub mod internals {
         test_run, test_select, unit_tests, watch,
     };
     pub use crate::events::{event, outcomes, report};
+    pub use crate::inputs::sources;
     pub use crate::outputs::{compact, remote_output, snapshot, state};
     pub use crate::project::{config, dag, settings, vars};
     pub use crate::storage::{location, lock, web};

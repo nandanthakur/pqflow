@@ -1,0 +1,8 @@
+//! Opening what a project reads: its files, and the sources with a `type`, which it knows only
+//! by the traits in `project::connector`.
+
+mod arrow_source;
+mod excel;
+mod json_source;
+mod source_columns;
+pub mod sources;

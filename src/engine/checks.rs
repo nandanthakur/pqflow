@@ -5,8 +5,8 @@
 //! Source freshness (`run_freshness`) is here too: the age of a source's newest file
 //! against its limit.
 
-use crate::connectors::sources::base_context;
 use crate::engine::query::Reader;
+use crate::inputs::sources::base_context;
 use crate::project::config::{Check, Config, Freshness, Severity};
 use crate::project::dag::{Dag, Model};
 use crate::storage::location::Location;

@@ -7,8 +7,8 @@
 //! aren't known, and only the tested model's SQL runs: the models it reads are given
 //! as rows too. Rows are compared as text, in any order unless `ordered` is set.
 
-use crate::connectors::sources::{base_context, register_file};
 use crate::engine::query::plan_as_view;
+use crate::inputs::sources::{base_context, register_file};
 use crate::project::config::{Config, Source, UnitTest};
 use crate::project::dag::{Dag, Model, Selector};
 use crate::project::session::session;
