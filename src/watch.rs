@@ -7,6 +7,7 @@ use crate::config::Config;
 use crate::dag::{Dag, Selector};
 pub use crate::files::Snapshot;
 use crate::files::{record, sql_files_below};
+use crate::load::load_project_with;
 use crate::location::Location;
 use crate::lock::LockHeld;
 use crate::report::ModelStats;
@@ -154,7 +155,7 @@ pub async fn step_with(
     test: bool,
     cli_vars: &[String],
 ) -> (Snapshot, Option<Result<Vec<ModelStats>>>) {
-    let loaded = crate::load_project_with(project, cli_vars);
+    let loaded = load_project_with(project, cli_vars);
     let after = snapshot(project, loaded.as_ref().ok().map(|(cfg, _)| cfg));
     if changed_paths(before, &after).is_empty() {
         return (after, None);

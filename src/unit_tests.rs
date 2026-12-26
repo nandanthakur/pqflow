@@ -7,10 +7,10 @@
 //! aren't known, and only the tested model's SQL runs: the models it reads are given
 //! as rows too. Rows are compared as text, in any order unless `ordered` is set.
 
-use crate::compile;
 use crate::config::{Config, Source, UnitTest};
 use crate::dag::{Dag, Model, Selector};
 use crate::location::Location;
+use crate::query::plan_as_view;
 use crate::session::session;
 use crate::sources::{base_context, register_file};
 use crate::vars;
@@ -158,7 +158,7 @@ async fn schemas(project: &Path, cfg: &Config, dag: &Dag) -> Result<HashMap<Stri
     }
     for model in models() {
         // A model that does not plan is typed from the TOML values instead.
-        let entry = match compile::plan(&ctx, model).await {
+        let entry = match plan_as_view(&ctx, model).await {
             Ok(_) => match ctx.table(model.name.as_str()).await {
                 Ok(df) => Known::Schema(df.schema().inner().clone()),
                 Err(_) => Known::Nothing,

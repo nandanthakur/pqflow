@@ -31,6 +31,24 @@ pub(crate) async fn explain_model(ctx: &SessionContext, model: &Model) -> Result
     Ok(text)
 }
 
+/// The model's optimised logical plan, indented. The model is registered as a
+/// view afterwards so later models read it by name.
+pub(crate) async fn plan_as_view(ctx: &SessionContext, model: &Model) -> Result<String> {
+    let df = vars::bind(
+        ctx.sql(&model.sql)
+            .await
+            .with_context(|| format!("planning model '{}'", model.name))?,
+        model,
+    )?;
+    let plan = df
+        .clone()
+        .into_optimized_plan()
+        .with_context(|| format!("optimising model '{}'", model.name))?;
+    ctx.register_table(model.name.as_str(), df.into_view())
+        .with_context(|| format!("registering view '{}'", model.name))?;
+    Ok(format!("{}\n", plan.display_indent()))
+}
+
 /// A model's physical plan, planned against sources and the model outputs
 /// built so far (its inputs must exist).
 pub async fn explain(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Result<String> {

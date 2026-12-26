@@ -9,10 +9,13 @@
 
 use crate::dag::Model;
 use crate::dag::{name_width, reads_line};
+use crate::load::load_project_with;
 use crate::output_paths::output_root;
+use crate::query::plan_as_view;
 use crate::sources::{self, output_context, reads_of};
-use crate::{load_project_with, vars};
-use anyhow::{bail, Context, Result};
+#[cfg(feature = "substrait")]
+use anyhow::Context;
+use anyhow::{bail, Result};
 use datafusion::prelude::SessionContext;
 use std::fmt::Write;
 use std::path::Path;
@@ -49,7 +52,7 @@ pub async fn compile_with(project: &Path, substrait: bool, cli_vars: &[String]) 
     let mut failed = 0;
     for model in dag.models() {
         text.push_str(&reads_line(model, width));
-        let planned = plan(&ctx, model).await;
+        let planned = plan_as_view(&ctx, model).await;
         let mut ok = planned.is_ok();
         match planned {
             Ok(plan) => text.push_str(&plan),
@@ -70,24 +73,6 @@ pub async fn compile_with(project: &Path, substrait: bool, cli_vars: &[String]) 
     })
 }
 
-/// The model's optimised logical plan, indented. The model is registered as a
-/// view afterwards so later models read it by name.
-pub(crate) async fn plan(ctx: &SessionContext, model: &Model) -> Result<String> {
-    let df = vars::bind(
-        ctx.sql(&model.sql)
-            .await
-            .with_context(|| format!("planning model '{}'", model.name))?,
-        model,
-    )?;
-    let plan = df
-        .clone()
-        .into_optimized_plan()
-        .with_context(|| format!("optimising model '{}'", model.name))?;
-    ctx.register_table(model.name.as_str(), df.into_view())
-        .with_context(|| format!("registering view '{}'", model.name))?;
-    Ok(format!("{}\n", plan.display_indent()))
-}
-
 fn substrait_line(model: &Model, dir: &Path, status: Result<usize>) -> String {
     let file = dir.join(format!("{}.substrait", model.name));
     match status {
@@ -106,7 +91,7 @@ fn substrait_line(model: &Model, dir: &Path, status: Result<usize>) -> String {
 #[cfg(feature = "substrait")]
 async fn write_substrait(ctx: &SessionContext, model: &Model, dir: &Path) -> Result<usize> {
     let name = &model.name;
-    // `plan` registered the model as a view over its bound plan; `serialize_bytes`
+    // `plan_as_view` registered the model as a view over its bound plan; `serialize_bytes`
     // takes SQL, so read that view rather than the model's unbound SQL.
     let sql = format!("SELECT * FROM {}", crate::sql::quote_ident(name));
     let bytes = datafusion_substrait::serializer::serialize_bytes(&sql, ctx)
