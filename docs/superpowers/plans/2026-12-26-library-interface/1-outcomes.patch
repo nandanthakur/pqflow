@@ -1,0 +1,742 @@
+diff --git a/src/engine.rs b/src/engine.rs
+index 9592661..7acc5d8 100644
+--- a/src/engine.rs
++++ b/src/engine.rs
+@@ -10,7 +10,6 @@ pub(crate) mod load;
+ pub mod metrics;
+ pub mod publish;
+ pub mod query;
+-pub mod report;
+ pub mod results;
+ pub mod runner;
+ pub mod test_select;
+diff --git a/src/engine/results.rs b/src/engine/results.rs
+index c17a996..ed60868 100644
+--- a/src/engine/results.rs
++++ b/src/engine/results.rs
+@@ -6,77 +6,12 @@
+ //! writes the file when the command is over, whether it succeeded or not. A project
+ //! that doesn't load writes no file.
+ 
++pub use crate::events::outcomes::{ModelResult, ModelStatus, TestResult, TestStatus};
+ use anyhow::{Context, Result};
+ use serde::Serialize;
+ use std::path::Path;
+ use std::time::{Duration, SystemTime, UNIX_EPOCH};
+ 
+-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+-#[serde(rename_all = "snake_case")]
+-pub enum ModelStatus {
+-    Built,
+-    Skipped,
+-    Failed,
+-    /// Built or skipped, and then one of its tests failed (`run --test`).
+-    TestsFailed,
+-    NotRun,
+-}
+-
+-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+-pub struct ModelResult {
+-    pub name: String,
+-    pub status: ModelStatus,
+-    pub rows: Option<u64>,
+-    pub bytes: Option<u64>,
+-    pub elapsed_ms: Option<u64>,
+-    pub error: Option<String>,
+-    /// What the run printed about a model it built, such as rows its old SQL wrote or
+-    /// why it was not published.
+-    pub warning: Option<String>,
+-}
+-
+-impl ModelResult {
+-    pub fn not_run(name: &str) -> Self {
+-        ModelResult {
+-            name: name.to_string(),
+-            status: ModelStatus::NotRun,
+-            rows: None,
+-            bytes: None,
+-            elapsed_ms: None,
+-            error: None,
+-            warning: None,
+-        }
+-    }
+-}
+-
+-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+-#[serde(rename_all = "snake_case")]
+-pub enum TestStatus {
+-    Passed,
+-    Failed,
+-    /// Only in `run --test`: a model it reads has not been built.
+-    NotRun,
+-}
+-
+-impl TestStatus {
+-    pub fn from_passed(passed: bool) -> Self {
+-        if passed {
+-            TestStatus::Passed
+-        } else {
+-            TestStatus::Failed
+-        }
+-    }
+-}
+-
+-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+-pub struct TestResult {
+-    pub kind: String,
+-    pub name: String,
+-    pub status: TestStatus,
+-    pub failing_rows: Option<u64>,
+-    pub error: Option<String>,
+-}
+-
+ #[derive(Debug, Serialize)]
+ pub struct Results {
+     pub version: u32,
+diff --git a/src/engine/runner.rs b/src/engine/runner.rs
+index 4ecc327..237cb82 100644
+--- a/src/engine/runner.rs
++++ b/src/engine/runner.rs
+@@ -21,10 +21,9 @@ pub use crate::project::dag::render_dag;
+ use crate::connectors::sources::source_locations;
+ use crate::engine::cluster;
+ use crate::engine::publish;
+-use crate::engine::report::ModelStats;
+-use crate::engine::results::{ModelResult, ModelStatus, TestResult};
+ use crate::engine::runner::stages::Run;
+ use crate::engine::runner::testing::Gate;
++use crate::events::outcomes::{ModelResult, ModelStats, ModelStatus, TestResult};
+ use crate::outputs::output::Output;
+ use crate::outputs::remote_output::Stop;
+ use crate::outputs::snapshot;
+diff --git a/src/engine/runner/build.rs b/src/engine/runner/build.rs
+index 78c73d3..915466e 100644
+--- a/src/engine/runner/build.rs
++++ b/src/engine/runner/build.rs
+@@ -3,11 +3,10 @@
+ //! The models of a stage are tokio tasks on one `SessionContext`.
+ 
+ use crate::engine::cluster::{query_failure, Job};
+-use crate::engine::report::ModelStats;
+-use crate::engine::results::ModelResult;
+ use crate::engine::runner::partitions::RefreshRun;
+ use crate::engine::runner::write::{write_model, ReplaceRun, Written};
+ use crate::engine::runner::{record_built, record_failure, RunOptions};
++use crate::events::outcomes::{ModelResult, ModelStats};
+ use crate::outputs::output::{register_view, Output};
+ use crate::outputs::remote_output::Commits;
+ use crate::project::config::MemoryLimit;
+@@ -42,7 +41,7 @@ pub(super) async fn build_view(
+     file.remove(ctx).await?;
+     Ok(ModelStats {
+         name: name.clone(),
+-        location: file,
++        location: file.to_string(),
+         rows_written: 0,
+         total_rows: None,
+         bytes: 0,
+@@ -130,7 +129,13 @@ pub(super) async fn build_stage(
+         };
+         let origin = spawned.remove(&id);
+         let finished = match outcome {
+-            Ok((Build { model, refresh, .. }, built)) => {
++            Ok((build, built)) => {
++                let Build {
++                    model,
++                    refresh,
++                    out,
++                    ..
++                } = build;
+                 println!("{}", built.stats.line(name_width));
+                 for (label, plan) in &refresh.plans.take() {
+                     println!(
+@@ -140,7 +145,7 @@ pub(super) async fn build_stage(
+                     );
+                 }
+                 record_built(records, &built.stats);
+-                let output = Output::recorded(&model, &built.stats.location, commits).await;
++                let output = Output::recorded(&model, &out, commits).await;
+                 let registered = output.register(ctx, true).await;
+                 done.push(built);
+                 registered
+@@ -233,7 +238,7 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
+     let bytes = output.size(ctx).await?;
+     let stats = ModelStats {
+         name: model.name.clone(),
+-        location: out.clone(),
++        location: out.to_string(),
+         rows_written,
+         total_rows,
+         bytes,
+diff --git a/src/engine/runner/publishing.rs b/src/engine/runner/publishing.rs
+index 1f0fee5..04bc6ce 100644
+--- a/src/engine/runner/publishing.rs
++++ b/src/engine/runner/publishing.rs
+@@ -1,7 +1,7 @@
+ //! Publishing what a stage built or skipped, when its table is behind.
+ 
+ use crate::engine::publish;
+-use crate::engine::results::{ModelResult, ModelStatus};
++use crate::events::outcomes::{ModelResult, ModelStatus};
+ use crate::outputs::output::Output;
+ use crate::outputs::state::{self, State};
+ use crate::project::dag::Model;
+diff --git a/src/engine/runner/stages.rs b/src/engine/runner/stages.rs
+index 181d8bb..f22d613 100644
+--- a/src/engine/runner/stages.rs
++++ b/src/engine/runner/stages.rs
+@@ -3,8 +3,6 @@
+ use crate::connectors::sources::{self, output_context, reads_of};
+ use crate::engine::cluster::{self, Job};
+ use crate::engine::query::explain_model;
+-use crate::engine::report::{skipped_line, summary, ModelStats};
+-use crate::engine::results::{ModelResult, ModelStatus};
+ use crate::engine::runner::build::{build_stage, build_view, Build};
+ use crate::engine::runner::partitions::RefreshRun;
+ use crate::engine::runner::publishing::{
+@@ -13,6 +11,8 @@ use crate::engine::runner::publishing::{
+ use crate::engine::runner::testing::{Gate, Outcome, Planned};
+ use crate::engine::runner::write::ReplaceRun;
+ use crate::engine::runner::{check_upstream_built, record_built, record_failure, RunOptions};
++use crate::events::outcomes::{ModelResult, ModelStatus};
++use crate::events::report::{skipped_line, summary, ModelStats};
+ use crate::outputs::executed_plans::Plans;
+ use crate::outputs::output::{register_view, Output};
+ use crate::outputs::remote_output::Commits;
+diff --git a/src/engine/runner/testing.rs b/src/engine/runner/testing.rs
+index edc21d1..0f419e0 100644
+--- a/src/engine/runner/testing.rs
++++ b/src/engine/runner/testing.rs
+@@ -9,8 +9,8 @@
+ 
+ use crate::engine::checks::{self, ensure_readable, Case};
+ use crate::engine::data_tests::{self, SqlTest};
+-use crate::engine::results::{ModelResult, ModelStatus, TestResult, TestStatus};
+ use crate::engine::runner::RunOptions;
++use crate::events::outcomes::{ModelResult, ModelStatus, TestResult, TestStatus};
+ use crate::project::config::{Config, Severity};
+ use crate::project::dag::{models_read, Dag, Model};
+ use anyhow::{bail, Result};
+diff --git a/src/engine/watch.rs b/src/engine/watch.rs
+index 92e472e..f99fb40 100644
+--- a/src/engine/watch.rs
++++ b/src/engine/watch.rs
+@@ -4,8 +4,8 @@
+ //! `step` is one look at the files, so tests need no timing.
+ 
+ use crate::engine::load::load_project_with;
+-use crate::engine::report::ModelStats;
+ use crate::engine::runner::{self, RunOptions};
++use crate::events::outcomes::ModelStats;
+ use crate::project::config::Config;
+ use crate::project::dag::{Dag, Selector};
+ use crate::storage::location::Location;
+diff --git a/src/events.rs b/src/events.rs
+new file mode 100644
+index 0000000..a519f51
+--- /dev/null
++++ b/src/events.rs
+@@ -0,0 +1,5 @@
++//! What pqflow says while it works, as values that the caller gets: nothing in the library
++//! prints. Any layer above `util` may report an event.
++
++pub mod outcomes;
++pub mod report;
+diff --git a/src/events/outcomes.rs b/src/events/outcomes.rs
+new file mode 100644
+index 0000000..940346d
+--- /dev/null
++++ b/src/events/outcomes.rs
+@@ -0,0 +1,110 @@
++//! What became of each model, test and compacted output: the entries of a results file
++//! and of the reports that commands return.
++
++use serde::Serialize;
++use std::time::Duration;
++
++/// What a run did with one model it built.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct ModelStats {
++    pub name: String,
++    /// The path or URL of the output.
++    pub location: String,
++    /// Rows this run wrote.
++    pub rows_written: u64,
++    /// Rows in the output after an incremental append; `None` for a full build,
++    /// where it equals `rows_written`.
++    pub total_rows: Option<u64>,
++    /// Bytes on disk, summed over every file for directory outputs.
++    pub bytes: u64,
++    pub elapsed: Duration,
++    /// A view writes nothing; `location` is where a table would be written.
++    pub view: bool,
++    /// `(rewritten, total)` partitions of a lookback model's incremental run;
++    /// `None` for every other run.
++    pub partitions: Option<(u64, u64)>,
++    /// `(checked, rewritten)` partitions of a `refresh` model's run; `None`
++    /// for every other run.
++    pub refresh: Option<(u64, u64)>,
++    /// The SELECT ran on the cluster.
++    pub cluster: bool,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "snake_case")]
++pub enum ModelStatus {
++    Built,
++    Skipped,
++    Failed,
++    /// Built or skipped, and then one of its tests failed (`run --test`).
++    TestsFailed,
++    NotRun,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
++pub struct ModelResult {
++    pub name: String,
++    pub status: ModelStatus,
++    pub rows: Option<u64>,
++    pub bytes: Option<u64>,
++    pub elapsed_ms: Option<u64>,
++    pub error: Option<String>,
++    /// What the run printed about a model it built, such as rows its old SQL wrote or
++    /// why it was not published.
++    pub warning: Option<String>,
++}
++
++impl ModelResult {
++    pub fn not_run(name: &str) -> Self {
++        ModelResult {
++            name: name.to_string(),
++            status: ModelStatus::NotRun,
++            rows: None,
++            bytes: None,
++            elapsed_ms: None,
++            error: None,
++            warning: None,
++        }
++    }
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "snake_case")]
++pub enum TestStatus {
++    Passed,
++    Failed,
++    /// Only in `run --test`: a model it reads has not been built.
++    NotRun,
++}
++
++impl TestStatus {
++    pub fn from_passed(passed: bool) -> Self {
++        if passed {
++            TestStatus::Passed
++        } else {
++            TestStatus::Failed
++        }
++    }
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
++pub struct TestResult {
++    pub kind: String,
++    pub name: String,
++    pub status: TestStatus,
++    pub failing_rows: Option<u64>,
++    pub error: Option<String>,
++}
++
++/// What `compact` did with one model.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum Compaction {
++    Compacted {
++        name: String,
++        files_before: usize,
++        files_after: usize,
++        rows: u64,
++    },
++    /// Nothing was changed, and why.
++    Skipped { name: String, reason: String },
++}
+diff --git a/src/engine/report.rs b/src/events/report.rs
+similarity index 78%
+rename from src/engine/report.rs
+rename to src/events/report.rs
+index ec77fd0..98f19c2 100644
+--- a/src/engine/report.rs
++++ b/src/events/report.rs
+@@ -1,34 +1,11 @@
+-//! Per-model run statistics and how `pqflow run` prints them.
++//! How `pqflow run` prints what became of a model.
+ 
+-use crate::storage::location::Location;
++use crate::events::outcomes::Compaction;
++pub use crate::events::outcomes::ModelStats;
+ pub use crate::util::files::disk_size;
+ pub use crate::util::units::{duration, human_bytes, thousands};
+ use std::time::Duration;
+ 
+-#[derive(Debug, Clone, PartialEq, Eq)]
+-pub struct ModelStats {
+-    pub name: String,
+-    pub location: Location,
+-    /// Rows this run wrote.
+-    pub rows_written: u64,
+-    /// Rows in the output after an incremental append; `None` for a full build,
+-    /// where it equals `rows_written`.
+-    pub total_rows: Option<u64>,
+-    /// Bytes on disk, summed over every file for directory outputs.
+-    pub bytes: u64,
+-    pub elapsed: Duration,
+-    /// A view writes nothing; `location` is where a table would be written.
+-    pub view: bool,
+-    /// `(rewritten, total)` partitions of a lookback model's incremental run;
+-    /// `None` for every other run.
+-    pub partitions: Option<(u64, u64)>,
+-    /// `(checked, rewritten)` partitions of a `refresh` model's run; `None`
+-    /// for every other run.
+-    pub refresh: Option<(u64, u64)>,
+-    /// The SELECT ran on the cluster.
+-    pub cluster: bool,
+-}
+-
+ impl ModelStats {
+     /// `✓ name   97,994 rows   1.9 MB   133ms  -> path`, or `✓ name   view   133ms`
+     /// for a view.
+@@ -68,6 +45,24 @@ impl ModelStats {
+     }
+ }
+ 
++impl Compaction {
++    /// `✓ name  3 -> 1 files  75 rows`, or `- name  nothing to compact (why)`.
++    pub fn line(&self) -> String {
++        match self {
++            Self::Compacted {
++                name,
++                files_before,
++                files_after,
++                rows,
++            } => format!(
++                "✓ {name}  {files_before} -> {files_after} files  {} rows",
++                thousands(*rows)
++            ),
++            Self::Skipped { name, reason } => format!("- {name}  nothing to compact ({reason})"),
++        }
++    }
++}
++
+ /// `- name  up to date`, for a model `run` did not rebuild.
+ pub fn skipped_line(name: &str, name_width: usize) -> String {
+     format!("- {name:<name_width$}  up to date")
+@@ -99,7 +94,7 @@ mod tests {
+     fn stats(view: bool, rows: u64, bytes: u64) -> ModelStats {
+         ModelStats {
+             name: "v".into(),
+-            location: Location::Local("out/v.parquet".into()),
++            location: "out/v.parquet".into(),
+             rows_written: rows,
+             total_rows: None,
+             bytes,
+diff --git a/src/lib.rs b/src/lib.rs
+index df9ced9..33701a4 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,6 +6,8 @@
+ 
+ mod util;
+ 
++mod events;
++
+ mod storage;
+ 
+ pub mod database;
+@@ -26,9 +28,10 @@ pub use connectors::sheet_source;
+ pub use describe::{catalog, inspect, lineage};
+ pub use engine::load::{load_project, load_project_with};
+ pub use engine::{
+-    as_of, checks, cluster, compile, data_tests, gen, metrics, publish, query, report, results,
+-    runner, test_select, unit_tests, watch,
++    as_of, checks, cluster, compile, data_tests, gen, metrics, publish, query, results, runner,
++    test_select, unit_tests, watch,
+ };
++pub use events::{outcomes, report};
+ pub use outputs::{compact, remote_output, snapshot, state};
+ pub use project::{config, dag, settings, vars};
+ pub use storage::{location, lock, web};
+diff --git a/src/outputs/compact.rs b/src/outputs/compact.rs
+index 40f23e7..a1d2b96 100644
+--- a/src/outputs/compact.rs
++++ b/src/outputs/compact.rs
+@@ -5,6 +5,7 @@
+ //! sorted by `sort_by`.
+ 
+ use crate::connectors::sources::base_context;
++use crate::events::outcomes::Compaction;
+ use crate::outputs::executed_plans::Plans;
+ use crate::outputs::local_output;
+ use crate::outputs::output_write::OutputWrite;
+@@ -17,42 +18,10 @@ use crate::project::dag::{Dag, Model};
+ use crate::project::output_paths::{model_output, output_root};
+ use crate::storage::location::Location;
+ use crate::storage::lock;
+-use crate::util::units::thousands;
+ use anyhow::{bail, Context, Result};
+ use datafusion::prelude::*;
+ use std::path::Path;
+ 
+-/// What compacting one model did.
+-#[derive(Debug, Clone, PartialEq, Eq)]
+-pub enum Outcome {
+-    Compacted {
+-        name: String,
+-        files_before: usize,
+-        files_after: usize,
+-        rows: u64,
+-    },
+-    /// Nothing was changed, and why.
+-    Skipped { name: String, reason: String },
+-}
+-
+-impl Outcome {
+-    /// `✓ name  3 -> 1 files  75 rows`, or `- name  nothing to compact (why)`.
+-    pub fn line(&self) -> String {
+-        match self {
+-            Self::Compacted {
+-                name,
+-                files_before,
+-                files_after,
+-                rows,
+-            } => format!(
+-                "✓ {name}  {files_before} -> {files_after} files  {} rows",
+-                thousands(*rows)
+-            ),
+-            Self::Skipped { name, reason } => format!("- {name}  nothing to compact ({reason})"),
+-        }
+-    }
+-}
+-
+ /// Compact `only` (a model name), or every model, in DAG order, printing a
+ /// line as each finishes. Upstream and downstream models are not touched.
+ pub async fn compact(
+@@ -60,7 +29,7 @@ pub async fn compact(
+     cfg: &Config,
+     dag: &Dag,
+     only: Option<&str>,
+-) -> Result<Vec<Outcome>> {
++) -> Result<Vec<Compaction>> {
+     if let Some(name) = only {
+         if dag.get(name).is_none() {
+             bail!("unknown model '{name}'");
+@@ -101,9 +70,9 @@ async fn compact_model(
+     out: &Location,
+     named: bool,
+     commits: Option<&Commits>,
+-) -> Result<Outcome> {
++) -> Result<Compaction> {
+     let name = model.name.clone();
+-    let skipped = |reason: &str| Outcome::Skipped {
++    let skipped = |reason: &str| Compaction::Skipped {
+         name: name.clone(),
+         reason: reason.to_string(),
+     };
+@@ -144,7 +113,7 @@ async fn compact_model(
+         .await
+         .with_context(|| format!("replacing the output of model '{name}'"))?;
+     let output = write.current().await;
+-    Ok(Outcome::Compacted {
++    Ok(Compaction::Compacted {
+         files_before,
+         files_after: output.files(ctx).await?.len(),
+         rows: output.count(ctx).await?,
+diff --git a/tests/common/remote.rs b/tests/common/remote.rs
+index 4316a93..614fa61 100644
+--- a/tests/common/remote.rs
++++ b/tests/common/remote.rs
+@@ -181,11 +181,8 @@ pub async fn runs_a_pipeline(remote: &Remote) {
+     assert_eq!(names, ["all_customers", "by_country", "inc"]);
+     for s in &stats {
+         assert_eq!(s.rows_written, 8, "{}", s.name);
+-        assert!(
+-            matches!(&s.location, Location::Remote { scheme, .. } if *scheme == remote.scheme),
+-            "{}",
+-            s.location
+-        );
++        let scheme = format!("{}://", remote.scheme.as_str());
++        assert!(s.location.starts_with(&scheme), "{}", s.location);
+     }
+ 
+     assert!(remote.exists("out/all_customers.parquet").await);
+diff --git a/tests/it/compact.rs b/tests/it/compact.rs
+index ed17aa0..69a6d12 100644
+--- a/tests/it/compact.rs
++++ b/tests/it/compact.rs
+@@ -2,11 +2,11 @@ use crate::common::TempProject;
+ use datafusion::arrow::array::AsArray;
+ use datafusion::arrow::datatypes::Int64Type;
+ use datafusion::prelude::*;
+-use pqflow::compact::{compact, Outcome};
+ use pqflow::config::Config;
+ use pqflow::dag::Dag;
+ use pqflow::load_project;
+ use pqflow::runner::{self, RunOptions};
++use pqflow::{compact::compact, outcomes::Compaction};
+ use std::collections::{BTreeMap, BTreeSet};
+ use std::path::{Path, PathBuf};
+ 
+@@ -59,7 +59,10 @@ async fn run(project: &TempProject) -> anyhow::Result<Vec<pqflow::report::ModelS
+     runner::run_with(project.path(), &cfg, &dag, &RunOptions::default()).await
+ }
+ 
+-async fn compact_models(project: &TempProject, only: Option<&str>) -> anyhow::Result<Vec<Outcome>> {
++async fn compact_models(
++    project: &TempProject,
++    only: Option<&str>,
++) -> anyhow::Result<Vec<Compaction>> {
+     let (cfg, dag) = load_project(project.path())?;
+     compact(project.path(), &cfg, &dag, only).await
+ }
+@@ -156,11 +159,11 @@ async fn compact_all_skips_single_file_tables() {
+     let outcomes = compact_models(&project, None).await.unwrap();
+ 
+     assert_eq!(outcomes.len(), 3);
+-    assert!(matches!(&outcomes[2], Outcome::Skipped { name, .. } if name == "tbl"));
++    assert!(matches!(&outcomes[2], Compaction::Skipped { name, .. } if name == "tbl"));
+     assert!(outcomes[2]
+         .line()
+         .starts_with("- tbl  nothing to compact ("));
+-    assert!(matches!(&outcomes[0], Outcome::Compacted { name, .. } if name == "inc"));
++    assert!(matches!(&outcomes[0], Compaction::Compacted { name, .. } if name == "inc"));
+     assert_eq!(std::fs::read(&tbl).unwrap(), before);
+ }
+ 
+@@ -206,7 +209,7 @@ async fn compact_merges_incremental_files() {
+     assert_eq!(before, [1, 2, 3]);
+     assert_eq!(
+         outcomes[0],
+-        Outcome::Compacted {
++        Compaction::Compacted {
+             name: "m".into(),
+             files_before: 3,
+             files_after: 1,
+@@ -218,7 +221,7 @@ async fn compact_merges_incremental_files() {
+ 
+ #[tokio::test]
+ async fn compact_line_shows_files_and_rows() {
+-    let outcome = Outcome::Compacted {
++    let outcome = Compaction::Compacted {
+         name: "m".into(),
+         files_before: 3,
+         files_after: 1,
+@@ -259,7 +262,7 @@ async fn compact_single_file_is_a_note() {
+ 
+     let outcomes = compact_models(&project, Some("t")).await.unwrap();
+ 
+-    assert!(matches!(outcomes[0], Outcome::Skipped { .. }));
++    assert!(matches!(outcomes[0], Compaction::Skipped { .. }));
+     assert_eq!(listing(&out), before);
+ }
+ 
+@@ -276,7 +279,7 @@ async fn compact_unbuilt_model_fails() {
+     );
+     // Without a name, an unbuilt model is a note.
+     let outcomes = compact_models(&project, None).await.unwrap();
+-    assert!(matches!(outcomes[0], Outcome::Skipped { .. }));
++    assert!(matches!(outcomes[0], Compaction::Skipped { .. }));
+ }
+ 
+ #[tokio::test]
+@@ -518,7 +521,7 @@ fn oversized_target_is_rejected() {
+ 
+ #[test]
+ fn compact_line_uses_thousands_separators() {
+-    let outcome = Outcome::Compacted {
++    let outcome = Compaction::Compacted {
+         name: "m".into(),
+         files_before: 14,
+         files_after: 3,
+@@ -615,7 +618,7 @@ async fn compacting_an_empty_output_keeps_its_files() {
+ 
+     let outcomes = compact_models(&project, Some("m")).await.unwrap();
+ 
+-    assert!(matches!(outcomes[0], Outcome::Skipped { .. }));
++    assert!(matches!(outcomes[0], Compaction::Skipped { .. }));
+     assert_eq!(listing(&out), before);
+     run(&project).await.unwrap();
+     assert_eq!(rows_in(&project.path().join("out/d.parquet")).await, 0);
+diff --git a/tests/it/layers.rs b/tests/it/layers.rs
+index 571b5f6..bf8f7d3 100644
+--- a/tests/it/layers.rs
++++ b/tests/it/layers.rs
+@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
+ use std::path::{Path, PathBuf};
+ 
+ /// Lowest first. `src/lib.rs` and `src/main.rs` are above them all.
+-const LAYERS: [&str; 8] = [
++const LAYERS: [&str; 9] = [
+     "util",
++    "events",
+     "storage",
+     "database",
+     "project",
+diff --git a/tests/it/observability.rs b/tests/it/observability.rs
+index 8eebee2..7dd404c 100644
+--- a/tests/it/observability.rs
++++ b/tests/it/observability.rs
+@@ -1,9 +1,8 @@
+ use crate::common::TempProject;
+-use pqflow::location::Location;
+ use pqflow::report::{disk_size, duration, human_bytes, summary, thousands, ModelStats};
+ use pqflow::runner::{self, RunOptions};
+ use pqflow::{dag::Selector, gen, load_project};
+-use std::path::PathBuf;
++use std::path::Path;
+ use std::time::Duration;
+ 
+ #[test]
+@@ -41,7 +40,7 @@ fn formats_durations() {
+ fn stats(name: &str, rows: u64, total: Option<u64>, bytes: u64, ms: u64) -> ModelStats {
+     ModelStats {
+         name: name.into(),
+-        location: Location::Local(PathBuf::from(format!("out/{name}"))),
++        location: format!("out/{name}"),
+         rows_written: rows,
+         total_rows: total,
+         bytes,
+@@ -99,12 +98,12 @@ async fn returns_stats_for_selected_models() {
+     for s in &all {
+         assert_eq!(s.rows_written, 8, "{}", s.name);
+         assert_eq!(s.total_rows, None);
+-        let path = s.location.local_path().unwrap();
++        let path = Path::new(&s.location);
+         assert_eq!(s.bytes, disk_size(path).unwrap());
+         assert!(s.bytes > 0);
+     }
+     // The partitioned model's size covers every partition file.
+-    assert!(all[1].location.local_path().unwrap().is_dir());
++    assert!(Path::new(&all[1].location).is_dir());
+ 
+     let picked = dag
+         .select(&"by_country".parse::<Selector>().unwrap())
+diff --git a/tests/it/s3.rs b/tests/it/s3.rs
+index 7c90443..916ff2d 100644
+--- a/tests/it/s3.rs
++++ b/tests/it/s3.rs
+@@ -137,17 +137,7 @@ async fn runs_a_pipeline_on_s3() {
+     assert_eq!(names, ["all_customers", "by_country", "inc"]);
+     for s in &stats {
+         assert_eq!(s.rows_written, 8, "{}", s.name);
+-        assert!(
+-            matches!(
+-                s.location,
+-                Location::Remote {
+-                    scheme: Scheme::S3,
+-                    ..
+-                }
+-            ),
+-            "{}",
+-            s.location
+-        );
++        assert!(s.location.starts_with("s3://"), "{}", s.location);
+     }
+ 
+     // Objects landed where expected, and reported sizes match S3.

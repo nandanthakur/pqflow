@@ -1,0 +1,1140 @@
+diff --git a/src/engine.rs b/src/engine.rs
+index 7acc5d8..795c031 100644
+--- a/src/engine.rs
++++ b/src/engine.rs
+@@ -12,6 +12,7 @@ pub mod publish;
+ pub mod query;
+ pub mod results;
+ pub mod runner;
++pub mod test_run;
+ pub mod test_select;
+ pub mod unit_tests;
+ pub mod watch;
+diff --git a/src/engine/as_of.rs b/src/engine/as_of.rs
+index 70920f0..9f84db6 100644
+--- a/src/engine/as_of.rs
++++ b/src/engine/as_of.rs
+@@ -12,7 +12,7 @@ use crate::project::output_paths::{model_output, output_root};
+ use crate::project::vars;
+ use crate::storage::location::Location;
+ use anyhow::{bail, Context, Result};
+-use datafusion::prelude::{ParquetReadOptions, SessionContext};
++use datafusion::prelude::{DataFrame, ParquetReadOptions, SessionContext};
+ use std::collections::BTreeSet;
+ use std::path::Path;
+ 
+@@ -85,19 +85,16 @@ async fn register_stored(
+         .with_context(|| format!("registering model '{}' from its snapshot", model.name))
+ }
+ 
+-/// `pqflow query --as-of <run-id>`: run `sql` against `context_as_of` and print the result.
++/// `pqflow query --as-of <run-id>`: the rows of `sql` in `context_as_of`, not
++/// computed yet.
+ pub async fn query_as_of(
+     project: &Path,
+     cfg: &Config,
+     dag: &Dag,
+     run_id: &str,
+     sql: &str,
+-) -> Result<()> {
++) -> Result<DataFrame> {
+     let tables = tables_of_query(cfg, dag, sql)?;
+     let ctx = context_as_of_for(project, cfg, dag, run_id, &tables).await?;
+-    vars::plan_query(&ctx, sql, &cfg.resolved_vars)
+-        .await?
+-        .show()
+-        .await?;
+-    Ok(())
++    vars::plan_query(&ctx, sql, &cfg.resolved_vars).await
+ }
+diff --git a/src/engine/checks.rs b/src/engine/checks.rs
+index 10dd892..4f17161 100644
+--- a/src/engine/checks.rs
++++ b/src/engine/checks.rs
+@@ -200,8 +200,8 @@ pub(crate) async fn ensure_readable(ctx: &SessionContext, dag: &Dag, model: &Mod
+     Ok(())
+ }
+ 
+-/// One line per check, plus the query under each failure.
+-pub fn report(outcomes: &[Outcome]) -> String {
++/// The text of each check, aligned with the others: a line, and the query under a failure.
++pub fn lines(outcomes: &[Outcome]) -> Vec<String> {
+     let kind_w = outcomes
+         .iter()
+         .map(|o| o.case.kind().len())
+@@ -209,8 +209,7 @@ pub fn report(outcomes: &[Outcome]) -> String {
+         .unwrap_or(0);
+     let target = |o: &Outcome| format!("{}.{}", o.case.table, o.case.column);
+     let target_w = outcomes.iter().map(|o| target(o).len()).max().unwrap_or(0);
+-    let mut out = String::new();
+-    for o in outcomes {
++    let line = |o: &Outcome| {
+         let mark = match (o.passed(), o.is_warning()) {
+             (true, _) => '✓',
+             (false, true) => '⚠',
+@@ -222,19 +221,14 @@ pub fn report(outcomes: &[Outcome]) -> String {
+             target(o)
+         );
+         if o.passed() {
+-            out.push_str(line.trim_end());
+-            out.push('\n');
+-        } else {
+-            let rows = if o.failing_rows == 1 { "row" } else { "rows" };
+-            let warn = if o.is_warning() { " (warn)" } else { "" };
+-            out.push_str(&format!(
+-                "{line}  {} failing {rows}{warn}\n",
+-                o.failing_rows
+-            ));
+-            out.push_str(&format!("    {}\n", o.case.sql()));
++            return line.trim_end().to_string();
+         }
+-    }
+-    out
++        let rows = if o.failing_rows == 1 { "row" } else { "rows" };
++        let warn = if o.is_warning() { " (warn)" } else { "" };
++        let (failing, sql) = (o.failing_rows, o.case.sql());
++        format!("{line}  {failing} failing {rows}{warn}\n    {sql}")
++    };
++    outcomes.iter().map(line).collect()
+ }
+ 
+ #[derive(Debug, PartialEq, Eq)]
+@@ -319,13 +313,11 @@ pub async fn run_freshness(
+     Ok(outcomes)
+ }
+ 
+-/// Freshness lines first, then the column-check report.
+-pub fn full_report(freshness: &[FreshnessOutcome], outcomes: &[Outcome]) -> String {
+-    let mut out = String::new();
+-    for o in freshness {
++/// The line of each freshness check.
++pub fn freshness_lines(outcomes: &[FreshnessOutcome]) -> Vec<String> {
++    let line = |o: &FreshnessOutcome| {
+         let mark = if o.passed() { '✓' } else { '✗' };
+-        out.push_str(&format!("{mark} freshness  {}  {}\n", o.source, o.detail()));
+-    }
+-    out.push_str(&report(outcomes));
+-    out
++        format!("{mark} freshness  {}  {}", o.source, o.detail())
++    };
++    outcomes.iter().map(line).collect()
+ }
+diff --git a/src/engine/compile.rs b/src/engine/compile.rs
+index 879f9a8..82169db 100644
+--- a/src/engine/compile.rs
++++ b/src/engine/compile.rs
+@@ -1,18 +1,16 @@
+ //! `pqflow compile`: plan every model in run order without reading built
+-//! outputs, and print its reads and optimised plan. With `--substrait` (needs
++//! outputs, and describe its reads and optimised plan. With `--substrait` (needs
+ //! the `substrait` feature) each plan is also written to
+ //! `<output_dir>/substrait/<model>.substrait`. Writes nothing otherwise.
+ //!
+-//! All models share one context: each is planned, printed and registered as a view
+-//! for the ones after it, and one that doesn't plan prints its error in its place. A
++//! All models share one context: each is planned, described and registered as a view
++//! for the ones after it, and one that doesn't plan has its error in its place. A
+ //! model whose Substrait plan can't be written keeps the file it had.
+ 
+ use crate::connectors::sources::{self, output_context, reads_of};
+-use crate::engine::load::load_project_with;
+ use crate::engine::query::plan_as_view;
+-use crate::events::event::Events;
+-use crate::project::dag::Model;
+-use crate::project::dag::{name_width, reads_line};
++use crate::project::config::Config;
++use crate::project::dag::{name_width, reads_line, Dag, Model};
+ use crate::project::output_paths::output_root;
+ #[cfg(feature = "substrait")]
+ use anyhow::Context;
+@@ -27,18 +25,12 @@ pub struct Report {
+     pub total: usize,
+ }
+ 
+-pub async fn compile(project: &Path, substrait: bool) -> Result<Report> {
+-    compile_with(project, substrait, &[]).await
+-}
+-
+-/// `compile` with `--vars key=value` arguments bound in every plan.
+-pub async fn compile_with(project: &Path, substrait: bool, cli_vars: &[String]) -> Result<Report> {
++pub async fn compile(project: &Path, cfg: &Config, dag: &Dag, substrait: bool) -> Result<Report> {
+     if substrait && !cfg!(feature = "substrait") {
+         bail!("Substrait plans need a build with --features substrait");
+     }
+-    let (cfg, dag) = load_project_with(project, cli_vars, &Events::default())?;
+     let out_dir = if substrait {
+-        let root = output_root(project, &cfg)?;
++        let root = output_root(project, cfg)?;
+         let Some(local) = root.local_path() else {
+             bail!("Substrait output is local only for now; output_dir {root} is not a local path");
+         };
+@@ -46,9 +38,9 @@ pub async fn compile_with(project: &Path, substrait: bool, cli_vars: &[String])
+     } else {
+         None
+     };
+-    let ctx = output_context(project, &cfg, None)?;
+-    sources::open(&ctx, project, &cfg, &dag, &reads_of(dag.models())).await?;
+-    let width = name_width(&dag);
++    let ctx = output_context(project, cfg, None)?;
++    sources::open(&ctx, project, cfg, dag, &reads_of(dag.models())).await?;
++    let width = name_width(dag);
+     let mut text = String::new();
+     let mut failed = 0;
+     for model in dag.models() {
+diff --git a/src/engine/data_tests.rs b/src/engine/data_tests.rs
+index f56b2c2..1fa1881 100644
+--- a/src/engine/data_tests.rs
++++ b/src/engine/data_tests.rs
+@@ -179,31 +179,24 @@ pub(crate) async fn failing_rows(
+     Ok(df.count().await?)
+ }
+ 
+-/// One line per test, plus the file or the error under each failure.
+-pub fn report(outcomes: &[Outcome]) -> String {
+-    let mut out = String::new();
+-    for o in outcomes {
+-        let name = &o.test.name;
++/// The text of each test: a line, and the file or the error under a failure.
++pub fn lines(outcomes: &[Outcome]) -> Vec<String> {
++    let line = |o: &Outcome| {
++        let (name, path) = (&o.test.name, o.test.path());
+         match &o.result {
+-            Ok(0) => out.push_str(&format!("✓ sql  {name}\n")),
++            Ok(0) => format!("✓ sql  {name}"),
+             Ok(n) => {
+                 let rows = if *n == 1 { "row" } else { "rows" };
+                 let (mark, warn) = match o.is_warning() {
+                     true => ('⚠', " (warn)"),
+                     false => ('✗', ""),
+                 };
+-                out.push_str(&format!(
+-                    "{mark} sql  {name}  {n} failing {rows}{warn}\n    {}\n",
+-                    o.test.path()
+-                ));
++                format!("{mark} sql  {name}  {n} failing {rows}{warn}\n    {path}")
+             }
+-            Err(e) => out.push_str(&format!(
+-                "✗ sql  {name}  could not run\n    {}: {e}\n",
+-                o.test.path()
+-            )),
++            Err(e) => format!("✗ sql  {name}  could not run\n    {path}: {e}"),
+         }
+-    }
+-    out
++    };
++    outcomes.iter().map(line).collect()
+ }
+ 
+ #[cfg(test)]
+diff --git a/src/engine/metrics.rs b/src/engine/metrics.rs
+index 5b46a15..ebe55b9 100644
+--- a/src/engine/metrics.rs
++++ b/src/engine/metrics.rs
+@@ -5,6 +5,7 @@ use crate::project::config::{Config, Metric};
+ use crate::project::dag::Dag;
+ use crate::util::sql::quote_ident;
+ use anyhow::{bail, Result};
++use datafusion::prelude::DataFrame;
+ use std::collections::BTreeSet;
+ use std::path::Path;
+ 
+@@ -92,7 +93,14 @@ pub fn sql(name: &str, metric: &Metric, by: &[String]) -> Result<String> {
+     ))
+ }
+ 
+-pub async fn run(project: &Path, cfg: &Config, dag: &Dag, name: &str, by: &[String]) -> Result<()> {
++/// The rows of the metric `name` grouped by `by`, not computed yet.
++pub async fn run(
++    project: &Path,
++    cfg: &Config,
++    dag: &Dag,
++    name: &str,
++    by: &[String],
++) -> Result<DataFrame> {
+     let metric = lookup(cfg, name)?;
+     let query = sql(name, metric, by)?;
+     // A built output is read as data, so its model's variables don't apply.
+diff --git a/src/engine/query.rs b/src/engine/query.rs
+index f60333c..e8ab6cd 100644
+--- a/src/engine/query.rs
++++ b/src/engine/query.rs
+@@ -174,12 +174,9 @@ pub(crate) fn tables_of_query(cfg: &Config, dag: &Dag, sql: &str) -> Result<BTre
+     Ok(tables)
+ }
+ 
+-pub async fn query(project: &Path, cfg: &Config, dag: &Dag, sql: &str) -> Result<()> {
++/// The rows of `sql` over the sources and the built outputs, not computed yet.
++pub async fn query(project: &Path, cfg: &Config, dag: &Dag, sql: &str) -> Result<DataFrame> {
+     let tables = tables_of_query(cfg, dag, sql)?;
+     let ctx = context_with_models_for(project, cfg, dag, &tables).await?;
+-    vars::plan_query(&ctx, sql, &cfg.resolved_vars)
+-        .await?
+-        .show()
+-        .await?;
+-    Ok(())
++    vars::plan_query(&ctx, sql, &cfg.resolved_vars).await
+ }
+diff --git a/src/engine/runner/testing.rs b/src/engine/runner/testing.rs
+index 4d606d3..b3fd8c3 100644
+--- a/src/engine/runner/testing.rs
++++ b/src/engine/runner/testing.rs
+@@ -223,7 +223,7 @@ impl<'a> Gate<'a> {
+                 if rows == 0 {
+                     self.counts.passed += 1;
+                 } else {
+-                    text = Some(report(test, rows));
++                    text = Some(self::text(test, rows));
+                     if warns {
+                         self.counts.warned += 1;
+                     } else {
+@@ -321,19 +321,19 @@ impl<'a> Gate<'a> {
+     }
+ }
+ 
+-/// The lines `pqflow test` prints for a test that found rows.
+-fn report(test: Test, rows: usize) -> String {
++/// What `pqflow test` prints for a test that found rows.
++fn text(test: Test, rows: usize) -> String {
+     let lines = match test {
+-        Test::Column(case) => checks::report(&[checks::Outcome {
++        Test::Column(case) => checks::lines(&[checks::Outcome {
+             case,
+             failing_rows: rows,
+         }]),
+-        Test::Sql(test) => data_tests::report(&[data_tests::Outcome {
++        Test::Sql(test) => data_tests::lines(&[data_tests::Outcome {
+             test,
+             result: Ok(rows),
+         }]),
+     };
+-    lines.trim_end().to_string()
++    lines.concat()
+ }
+ 
+ /// For each model, the last stage after which a test of it, or of a model it is made
+diff --git a/src/engine/test_run.rs b/src/engine/test_run.rs
+new file mode 100644
+index 0000000..6c9d4ff
+--- /dev/null
++++ b/src/engine/test_run.rs
+@@ -0,0 +1,148 @@
++//! `pqflow test`: the unit tests, then source freshness, the column checks and the SQL tests.
++//! Each group is reported when all of it is done, as its lines are aligned.
++
++use crate::engine::checks;
++use crate::engine::data_tests::{self, SqlTest};
++use crate::engine::query::Reader;
++use crate::engine::test_select::{is_empty, narrow};
++use crate::engine::unit_tests;
++use crate::events::event::{Event, Events};
++use crate::events::outcomes::{TestCounts, TestResult, TestStatus};
++use crate::project::config::Config;
++use crate::project::dag::Dag;
++use anyhow::{bail, Result};
++use std::collections::BTreeSet;
++use std::path::Path;
++use std::time::SystemTime;
++
++/// Run the unit tests and, unless `unit`, the others with `sql_tests`; of all of them only
++/// those that belong to the models `selected`, if given. What came of each is in `results`,
++/// also when this fails: because a test did, or because the tests could not run.
++pub async fn run(
++    project: &Path,
++    cfg: &Config,
++    dag: &Dag,
++    (unit, selected): (bool, Option<&BTreeSet<String>>),
++    sql_tests: Vec<SqlTest>,
++    results: &mut Vec<TestResult>,
++    events: &Events,
++) -> Result<()> {
++    let tally = Tally {
++        results,
++        events,
++        counts: TestCounts::default(),
++    };
++    let Some(selected) = selected else {
++        return run_all(project, cfg, dag, unit, sql_tests, tally).await;
++    };
++    let (cfg, sql_tests) = narrow(cfg.clone(), sql_tests, dag, selected);
++    if is_empty(&cfg, &sql_tests, unit) {
++        let why = "no tests selected".to_string();
++        events.send(Event::NoTests { why });
++        return Ok(());
++    }
++    run_all(project, &cfg, dag, unit, sql_tests, tally).await
++}
++
++async fn run_all(
++    project: &Path,
++    cfg: &Config,
++    dag: &Dag,
++    unit: bool,
++    sql_tests: Vec<SqlTest>,
++    mut tally: Tally<'_>,
++) -> Result<()> {
++    let units = unit_tests::run(project, cfg, dag).await?;
++    if unit && units.is_empty() {
++        let why = "no unit tests defined".to_string();
++        tally.events.send(Event::NoTests { why });
++        return Ok(());
++    }
++    for (o, text) in units.iter().zip(unit_tests::lines(&units)) {
++        tally.add(unit_result(o), false, text);
++    }
++    if !unit {
++        let fresh = checks::run_freshness(project, cfg, SystemTime::now()).await?;
++        for (o, text) in fresh.iter().zip(checks::freshness_lines(&fresh)) {
++            tally.add(freshness_result(o), false, text);
++        }
++        // Shared, so that no source is opened twice.
++        let mut reader = Reader::new(project, cfg, dag);
++        let columns = checks::run_with(&mut reader).await?;
++        for (o, text) in columns.iter().zip(checks::lines(&columns)) {
++            tally.add(column_result(o), o.is_warning(), text);
++        }
++        let sql = data_tests::run_with(&mut reader, sql_tests).await?;
++        for (o, text) in sql.iter().zip(data_tests::lines(&sql)) {
++            tally.add(sql_result(o), o.is_warning(), text);
++        }
++    }
++    let counts = tally.counts;
++    tally.events.send(Event::TestsFinished(counts));
++    if counts.failed > 0 {
++        let (failed, ran) = (counts.failed, counts.ran());
++        bail!("{failed} of {ran} tests failed{}", counts.warnings());
++    }
++    Ok(())
++}
++
++/// Counts and reports the tests as they are done.
++struct Tally<'a> {
++    results: &'a mut Vec<TestResult>,
++    events: &'a Events,
++    counts: TestCounts,
++}
++
++impl Tally<'_> {
++    /// `is_warning` is for a test that found rows and has the severity `warn`.
++    fn add(&mut self, result: TestResult, is_warning: bool, text: String) {
++        match (result.status, is_warning) {
++            (TestStatus::Passed, _) => self.counts.passed += 1,
++            (_, true) => self.counts.warned += 1,
++            (_, false) => self.counts.failed += 1,
++        }
++        self.results.push(result.clone());
++        let text = Some(text);
++        self.events.send(Event::Tested { result, text });
++    }
++}
++
++fn unit_result(o: &unit_tests::Outcome) -> TestResult {
++    TestResult {
++        kind: "unit".to_string(),
++        name: o.name.clone(),
++        status: TestStatus::from_passed(o.passed()),
++        failing_rows: None,
++        error: o.failure.clone(),
++    }
++}
++
++fn freshness_result(o: &checks::FreshnessOutcome) -> TestResult {
++    TestResult {
++        kind: "freshness".to_string(),
++        name: o.source.clone(),
++        status: TestStatus::from_passed(o.passed()),
++        failing_rows: None,
++        error: (!o.passed()).then(|| o.detail()),
++    }
++}
++
++fn column_result(o: &checks::Outcome) -> TestResult {
++    TestResult {
++        kind: "column".to_string(),
++        name: o.case.name(),
++        status: TestStatus::from_passed(o.passed()),
++        failing_rows: Some(o.failing_rows as u64),
++        error: None,
++    }
++}
++
++fn sql_result(o: &data_tests::Outcome) -> TestResult {
++    TestResult {
++        kind: "sql".to_string(),
++        name: o.test.name.clone(),
++        status: TestStatus::from_passed(o.passed()),
++        failing_rows: o.result.as_ref().ok().map(|rows| *rows as u64),
++        error: o.result.as_ref().err().cloned(),
++    }
++}
+diff --git a/src/engine/unit_tests.rs b/src/engine/unit_tests.rs
+index 37f764c..1c167f2 100644
+--- a/src/engine/unit_tests.rs
++++ b/src/engine/unit_tests.rs
+@@ -466,17 +466,15 @@ fn multiset_minus(a: &[String], b: &[String]) -> Vec<String> {
+         .collect()
+ }
+ 
+-/// One line per test, plus the detail under each failure.
+-pub fn report(outcomes: &[Outcome]) -> String {
+-    let mut out = String::new();
+-    for o in outcomes {
++/// The text of each test: a line, and the detail under a failure.
++pub fn lines(outcomes: &[Outcome]) -> Vec<String> {
++    let line = |o: &Outcome| {
+         let mark = if o.passed() { '✓' } else { '✗' };
+-        out.push_str(&format!("{mark} unit  {}  ({})\n", o.name, o.model));
+-        if let Some(detail) = &o.failure {
+-            for line in detail.lines() {
+-                out.push_str(&format!("    {line}\n"));
+-            }
++        let mut text = format!("{mark} unit  {}  ({})", o.name, o.model);
++        for detail in o.failure.iter().flat_map(|f| f.lines()) {
++            text.push_str(&format!("\n    {detail}"));
+         }
+-    }
+-    out
++        text
++    };
++    outcomes.iter().map(line).collect()
+ }
+diff --git a/src/lib.rs b/src/lib.rs
+index a3266de..d244268 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -29,7 +29,7 @@ pub use describe::{catalog, inspect, lineage};
+ pub use engine::load::{load_project, load_project_with};
+ pub use engine::{
+     as_of, checks, cluster, compile, data_tests, gen, metrics, publish, query, results, runner,
+-    test_select, unit_tests, watch,
++    test_run, test_select, unit_tests, watch,
+ };
+ pub use events::{event, outcomes, report};
+ pub use outputs::{compact, remote_output, snapshot, state};
+diff --git a/src/main.rs b/src/main.rs
+index 0b4dd8a..2964b60 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -4,16 +4,15 @@
+ use anyhow::{bail, Result};
+ use clap::{Parser, Subcommand};
+ use pqflow::{
+-    as_of, catalog, checks, compact, compile,
++    as_of, catalog, compact, compile,
+     dag::{Dag, Selector},
+     data_tests,
+     event::Events,
+     gen, inspect, load_project_with, metrics,
+-    query::Reader,
+     report::{Line, Lines},
+-    results, runner, snapshot, test_select, unit_tests, vars,
++    results, runner, snapshot, test_run, vars,
+ };
+-use results::{Results, TestResult, TestStatus};
++use results::Results;
+ use std::path::{Path, PathBuf};
+ use std::time::{Instant, SystemTime};
+ 
+@@ -177,46 +176,6 @@ fn printed() -> Events {
+     })
+ }
+ 
+-fn unit_result(o: &unit_tests::Outcome) -> TestResult {
+-    TestResult {
+-        kind: "unit".to_string(),
+-        name: o.name.clone(),
+-        status: TestStatus::from_passed(o.passed()),
+-        failing_rows: None,
+-        error: o.failure.clone(),
+-    }
+-}
+-
+-fn freshness_result(o: &checks::FreshnessOutcome) -> TestResult {
+-    TestResult {
+-        kind: "freshness".to_string(),
+-        name: o.source.clone(),
+-        status: TestStatus::from_passed(o.passed()),
+-        failing_rows: None,
+-        error: (!o.passed()).then(|| o.detail()),
+-    }
+-}
+-
+-fn column_result(o: &checks::Outcome) -> TestResult {
+-    TestResult {
+-        kind: "column".to_string(),
+-        name: o.case.name(),
+-        status: TestStatus::from_passed(o.passed()),
+-        failing_rows: Some(o.failing_rows as u64),
+-        error: None,
+-    }
+-}
+-
+-fn sql_result(o: &data_tests::Outcome) -> TestResult {
+-    TestResult {
+-        kind: "sql".to_string(),
+-        name: o.test.name.clone(),
+-        status: TestStatus::from_passed(o.passed()),
+-        failing_rows: o.result.as_ref().ok().map(|rows| *rows as u64),
+-        error: o.result.as_ref().err().cloned(),
+-    }
+-}
+-
+ /// The SQL tests `pqflow run` runs: none without `--test`.
+ fn tests_of_run(project: &Path, test: bool) -> Result<Vec<data_tests::SqlTest>> {
+     match test {
+@@ -312,10 +271,12 @@ async fn main() -> Result<()> {
+         Cmd::Query { sql, as_of, vars } => {
+             let (cfg, dag) = load_project_with(project, &vars, &events)?;
+             vars::warn_unused(&vars, &dag, Some(&sql), &events);
+-            match as_of {
+-                Some(run_id) => as_of::query_as_of(project, &cfg, &dag, &run_id, &sql).await,
+-                None => runner::query(project, &cfg, &dag, &sql).await,
+-            }
++            let rows = match as_of {
++                Some(run_id) => as_of::query_as_of(project, &cfg, &dag, &run_id, &sql).await?,
++                None => runner::query(project, &cfg, &dag, &sql).await?,
++            };
++            println!("{}", rows.to_string().await?);
++            Ok(())
+         }
+         Cmd::Rollback { model } => {
+             let (cfg, dag) = load_project_with(project, &[], &events)?;
+@@ -324,7 +285,9 @@ async fn main() -> Result<()> {
+         }
+         Cmd::Metric { name, by } => {
+             let (cfg, dag) = load_project_with(project, &[], &events)?;
+-            metrics::run(project, &cfg, &dag, &name, &by).await
++            let rows = metrics::run(project, &cfg, &dag, &name, &by).await?;
++            println!("{}", rows.to_string().await?);
++            Ok(())
+         }
+         Cmd::Dag => {
+             let (_, dag) = load_project_with(project, &[], &events)?;
+@@ -348,9 +311,9 @@ async fn main() -> Result<()> {
+             Ok(())
+         }
+         Cmd::Compile { substrait, vars } => {
+-            let (_, dag) = load_project_with(project, &vars, &events)?;
++            let (cfg, dag) = load_project_with(project, &vars, &events)?;
+             vars::warn_unused(&vars, &dag, None, &events);
+-            let report = compile::compile_with(project, substrait, &vars).await?;
++            let report = compile::compile(project, &cfg, &dag, substrait).await?;
+             print!("{}", report.text);
+             if report.failed > 0 {
+                 bail!("{} of {} models failed", report.failed, report.total);
+@@ -377,16 +340,9 @@ async fn main() -> Result<()> {
+             warn_unused_vars(&vars, &dag, &sql_tests, &events);
+             let mut tests = Vec::new();
+             let result = async {
+-                let Some(selector) = select else {
+-                    return run_tests(project, &cfg, &dag, unit, sql_tests, &mut tests).await;
+-                };
+-                let selected = dag.select(&selector)?;
+-                let (cfg, sql_tests) = test_select::narrow(cfg, sql_tests, &dag, &selected);
+-                if test_select::is_empty(&cfg, &sql_tests, unit) {
+-                    println!("no tests selected");
+-                    return Ok(());
+-                }
+-                run_tests(project, &cfg, &dag, unit, sql_tests, &mut tests).await
++                let selected = select.map(|s| dag.select(&s)).transpose()?;
++                let which = (unit, selected.as_ref());
++                test_run::run(project, &cfg, &dag, which, sql_tests, &mut tests, &events).await
+             }
+             .await;
+             finish(results.as_deref(), result, |error| {
+@@ -395,59 +351,3 @@ async fn main() -> Result<()> {
+         }
+     }
+ }
+-
+-/// Run the unit tests, then (unless `unit`) freshness, column checks and
+-/// `sql_tests`, printing each group and recording its entries in `tests` as it finishes.
+-async fn run_tests(
+-    project: &Path,
+-    cfg: &pqflow::config::Config,
+-    dag: &Dag,
+-    unit: bool,
+-    sql_tests: Vec<data_tests::SqlTest>,
+-    tests: &mut Vec<TestResult>,
+-) -> Result<()> {
+-    let units = unit_tests::run(project, cfg, dag).await?;
+-    tests.extend(units.iter().map(unit_result));
+-    if unit && units.is_empty() {
+-        println!("no unit tests defined");
+-        return Ok(());
+-    }
+-    print!("{}", unit_tests::report(&units));
+-    let mut warned = 0;
+-    let mut total = units.len();
+-    let mut failed = units.iter().filter(|o| !o.passed()).count();
+-    if !unit {
+-        let fresh = checks::run_freshness(project, cfg, SystemTime::now()).await?;
+-        tests.extend(fresh.iter().map(freshness_result));
+-        // Shared, so that no source is opened twice.
+-        let mut reader = Reader::new(project, cfg, dag);
+-        let outcomes = checks::run_with(&mut reader).await?;
+-        tests.extend(outcomes.iter().map(column_result));
+-        print!("{}", checks::full_report(&fresh, &outcomes));
+-        let sql = data_tests::run_with(&mut reader, sql_tests).await?;
+-        tests.extend(sql.iter().map(sql_result));
+-        print!("{}", data_tests::report(&sql));
+-        total += fresh.len() + outcomes.len() + sql.len();
+-        warned = outcomes.iter().filter(|o| o.is_warning()).count()
+-            + sql.iter().filter(|o| o.is_warning()).count();
+-        failed += fresh.iter().filter(|o| !o.passed()).count()
+-            + outcomes
+-                .iter()
+-                .filter(|o| !o.passed() && !o.is_warning())
+-                .count()
+-            + sql
+-                .iter()
+-                .filter(|o| !o.passed() && !o.is_warning())
+-                .count();
+-    }
+-    let warnings = match warned {
+-        0 => String::new(),
+-        1 => ", 1 warning".to_string(),
+-        w => format!(", {w} warnings"),
+-    };
+-    if failed > 0 {
+-        bail!("{failed} of {total} tests failed{warnings}");
+-    }
+-    println!("all {total} tests passed{warnings}");
+-    Ok(())
+-}
+diff --git a/src/project/config.rs b/src/project/config.rs
+index ea7bd02..956ac8d 100644
+--- a/src/project/config.rs
++++ b/src/project/config.rs
+@@ -42,7 +42,7 @@ use std::path::Path;
+ use tests::tests;
+ use values::memory_limit;
+ 
+-#[derive(Debug, Deserialize)]
++#[derive(Debug, Clone, Deserialize)]
+ pub struct Config {
+     #[serde(default = "default_output_dir")]
+     pub output_dir: String,
+diff --git a/src/project/config/models.rs b/src/project/config/models.rs
+index aae0105..837b110 100644
+--- a/src/project/config/models.rs
++++ b/src/project/config/models.rs
+@@ -14,7 +14,7 @@ use serde::de::Error as _;
+ use serde::{Deserialize, Deserializer};
+ use std::collections::BTreeMap;
+ 
+-#[derive(Debug, Default, Deserialize)]
++#[derive(Debug, Clone, Default, Deserialize)]
+ pub struct Models {
+     /// Pre-M2 configs listed the run order here; it is now inferred and ignored.
+     #[serde(default)]
+diff --git a/src/project/config/sources.rs b/src/project/config/sources.rs
+index 249eb5f..663a9b2 100644
+--- a/src/project/config/sources.rs
++++ b/src/project/config/sources.rs
+@@ -166,7 +166,7 @@ impl Compression {
+ }
+ 
+ /// Every `[sources]` entry, by name.
+-#[derive(Debug, Default)]
++#[derive(Debug, Clone, Default)]
+ pub struct Sources {
+     all: BTreeMap<String, Source>,
+     /// The sheets fetched so far by this command (one fetch per sheet).
+@@ -280,6 +280,13 @@ pub struct SheetCache(
+     pub tokio::sync::Mutex<BTreeMap<String, Result<datafusion::arrow::array::RecordBatch, String>>>,
+ );
+ 
++/// Empty: a copy of the config is for another command, which fetches the sheets again.
++impl Clone for SheetCache {
++    fn clone(&self) -> Self {
++        Self::default()
++    }
++}
++
+ /// How a source's files are read.
+ #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(rename_all = "lowercase")]
+diff --git a/tests/common/remote.rs b/tests/common/remote.rs
+index 614fa61..5cf61fb 100644
+--- a/tests/common/remote.rs
++++ b/tests/common/remote.rs
+@@ -267,7 +267,7 @@ pub async fn checks_freshness(remote: &Remote) {
+         .unwrap();
+     assert!(matches!(outcomes[0].status, FreshnessStatus::Fresh(_)));
+     assert_eq!(
+-        checks::full_report(&outcomes, &[]),
++        checks::freshness_lines(&outcomes).join("\n"),
+         "✓ freshness  customers  age 0h, limit 24h\n"
+     );
+ 
+@@ -277,7 +277,9 @@ pub async fn checks_freshness(remote: &Remote) {
+         .await
+         .unwrap();
+     assert!(matches!(outcomes[0].status, FreshnessStatus::Missing(_)));
+-    assert!(checks::full_report(&outcomes, &[]).contains("missing at"));
++    assert!(checks::freshness_lines(&outcomes)
++        .join("\n")
++        .contains("missing at"));
+ }
+ 
+ /// A CSV folder whose files order their columns differently is read by
+diff --git a/tests/google_sheets.rs b/tests/google_sheets.rs
+index acbdef0..9faa0c4 100644
+--- a/tests/google_sheets.rs
++++ b/tests/google_sheets.rs
+@@ -830,11 +830,17 @@ async fn a_sheet_is_fetched_only_by_commands_that_read_it() {
+         .await
+         .unwrap();
+     runner::query(p.path(), &cfg, &dag, "SELECT * FROM unrelated")
++        .await
++        .unwrap()
++        .collect()
+         .await
+         .unwrap();
+     assert_eq!(fake.targets().len(), 0);
+     // A query that names it fetches it once.
+     runner::query(p.path(), &cfg, &dag, "SELECT n FROM pets")
++        .await
++        .unwrap()
++        .collect()
+         .await
+         .unwrap();
+     assert_eq!(fake.values_requests(), 1);
+diff --git a/tests/it/checks.rs b/tests/it/checks.rs
+index 7f874ba..df46212 100644
+--- a/tests/it/checks.rs
++++ b/tests/it/checks.rs
+@@ -129,7 +129,7 @@ async fn reports_failing_rows_per_check() {
+         ]
+     );
+ 
+-    let report = checks::report(&outcomes);
++    let report = checks::lines(&outcomes).join("\n");
+     assert!(report.contains("✗ not_null"), "{report}");
+     assert!(report.contains("1 failing row\n"), "{report}");
+     assert!(
+@@ -332,7 +332,7 @@ async fn relationships_count_distinct_missing_values() {
+     let (p, cfg, dag) = rel_project("(1), (2)", "(1), (7), (7), (8)", REL).await;
+     let out = checks::run(p.path(), &cfg, &dag).await.unwrap();
+     assert_eq!(out[0].failing_rows, 2);
+-    assert!(checks::report(&out).contains(&out[0].case.sql()));
++    assert!(checks::lines(&out).join("\n").contains(&out[0].case.sql()));
+     let ctx = pqflow::runner::context_with_models(p.path(), &cfg, &dag)
+         .await
+         .unwrap();
+diff --git a/tests/it/compile.rs b/tests/it/compile.rs
+index 248c1fd..05d4e13 100644
+--- a/tests/it/compile.rs
++++ b/tests/it/compile.rs
+@@ -1,8 +1,14 @@
+ use crate::common::{write_events, TempProject};
+-use pqflow::compile::compile;
++use pqflow::compile::{self, Report};
++use pqflow::load_project;
+ use std::collections::BTreeMap;
+ use std::path::Path;
+ 
++async fn compile(project: &Path, substrait: bool) -> anyhow::Result<Report> {
++    let (cfg, dag) = load_project(project)?;
++    compile::compile(project, &cfg, &dag, substrait).await
++}
++
+ async fn project(models: &[(&str, &str)]) -> TempProject {
+     let project = TempProject::new();
+     project.write(
+diff --git a/tests/it/examples.rs b/tests/it/examples.rs
+index e41fdee..04383be 100644
+--- a/tests/it/examples.rs
++++ b/tests/it/examples.rs
+@@ -37,7 +37,7 @@ async fn unit_tests_pass_without_data_files() {
+     assert!(
+         units.iter().all(|o| o.passed()),
+         "{}",
+-        unit_tests::report(&units)
++        unit_tests::lines(&units).join("\n")
+     );
+ }
+ 
+@@ -63,16 +63,18 @@ async fn production_example_runs_and_its_tests_pass() {
+     assert!(
+         !sql.is_empty() && sql.iter().all(|o| o.passed()),
+         "{}",
+-        data_tests::report(&sql)
++        data_tests::lines(&sql).join("\n")
+     );
+ 
+     assert_eq!(stats.len(), dag.models().len());
+     assert!(
+         units.iter().all(|o| o.passed()),
+         "{}",
+-        unit_tests::report(&units)
++        unit_tests::lines(&units).join("\n")
+     );
+-    let report = checks::full_report(&fresh, &outcomes);
++    let report = [checks::freshness_lines(&fresh), checks::lines(&outcomes)]
++        .concat()
++        .join("\n");
+     assert!(
+         !fresh.is_empty() && fresh.iter().all(|o| o.passed()),
+         "{report}"
+diff --git a/tests/it/freshness.rs b/tests/it/freshness.rs
+index 4bf2f7f..29eb85b 100644
+--- a/tests/it/freshness.rs
++++ b/tests/it/freshness.rs
+@@ -33,7 +33,7 @@ async fn freshness(project: &TempProject) -> Vec<FreshnessOutcome> {
+ }
+ 
+ fn lines(project_outcomes: &[FreshnessOutcome]) -> String {
+-    checks::full_report(project_outcomes, &[])
++    checks::freshness_lines(project_outcomes).join("\n")
+ }
+ 
+ fn load_err(toml: &str) -> String {
+@@ -153,7 +153,7 @@ async fn a_recent_file_passes() {
+     touch(&p, "data/orders.parquet", 2 * HOUR);
+     let out = freshness(&p).await;
+     assert!(out[0].passed());
+-    assert_eq!(lines(&out), "✓ freshness  orders  age 2h, limit 24h\n");
++    assert_eq!(lines(&out), "✓ freshness  orders  age 2h, limit 24h");
+ }
+ 
+ #[tokio::test]
+@@ -165,7 +165,7 @@ async fn an_old_file_fails() {
+     touch(&p, "data/c.parquet", 48 * HOUR);
+     let out = freshness(&p).await;
+     assert!(!out[0].passed());
+-    assert_eq!(lines(&out), "✗ freshness  customers  age 48h, limit 24h\n");
++    assert_eq!(lines(&out), "✗ freshness  customers  age 48h, limit 24h");
+ }
+ 
+ #[tokio::test]
+@@ -215,7 +215,7 @@ async fn a_future_mtime_counts_as_age_zero() {
+         .unwrap();
+     let out = freshness(&p).await;
+     assert!(out[0].passed());
+-    assert_eq!(lines(&out), "✓ freshness  e  age 0h, limit 1h\n");
++    assert_eq!(lines(&out), "✓ freshness  e  age 0h, limit 1h");
+ }
+ 
+ #[tokio::test]
+@@ -290,3 +290,22 @@ fn pqflow_test_passes_a_fresh_source() {
+     let stdout = String::from_utf8_lossy(&out.stdout);
+     assert!(stdout.ends_with("all 1 tests passed\n"), "{stdout}");
+ }
++
++/// The column checks can't run before the models are built; the freshness lines still show.
++#[tokio::test]
++async fn freshness_is_printed_when_the_column_checks_cannot_run() {
++    let p = TempProject::new();
++    pqflow::gen::generate(p.path(), 10, 8).await.unwrap();
++    p.write(
++        "pqflow.toml",
++        "[sources]\norders = { path = \"data/orders.parquet\", freshness = \"24h\" }\n\
++         [tests.m]\ncustomer_id = [\"not_null\"]\n",
++    );
++    p.write("models/m.sql", "SELECT customer_id FROM orders");
++    let out = cli_test(&p);
++    assert!(!out.status.success());
++    let stdout = String::from_utf8(out.stdout).unwrap();
++    assert_eq!(stdout, "✓ freshness  orders  age 0h, limit 24h\n");
++    let stderr = String::from_utf8(out.stderr).unwrap();
++    assert!(stderr.contains("has not been built"), "{stderr}");
++}
+diff --git a/tests/it/lock.rs b/tests/it/lock.rs
+index c24c68c..f248150 100644
+--- a/tests/it/lock.rs
++++ b/tests/it/lock.rs
+@@ -205,6 +205,9 @@ async fn query_ignores_the_lock() {
+     let _held = hold(&project);
+     let (cfg, dag) = load_project(project.path()).unwrap();
+     runner::query(project.path(), &cfg, &dag, "SELECT * FROM m")
++        .await
++        .unwrap()
++        .collect()
+         .await
+         .unwrap();
+ }
+diff --git a/tests/it/remote_requests.rs b/tests/it/remote_requests.rs
+index 595ad8f..d543703 100644
+--- a/tests/it/remote_requests.rs
++++ b/tests/it/remote_requests.rs
+@@ -156,8 +156,10 @@ async fn requests_for_a_small_model(days: u32) -> [u32; 3] {
+     let mut requests = [0; 3];
+     for (i, table) in ["tiny", "v"].iter().enumerate() {
+         let sql = format!("SELECT * FROM {table}");
+-        let done = runner::query(project.path(), &cfg, &dag, &sql).await;
+-        done.unwrap();
++        let rows = runner::query(project.path(), &cfg, &dag, &sql)
++            .await
++            .unwrap();
++        rows.collect().await.unwrap();
+         requests[i] = remote.store.take_requests();
+     }
+     let outcomes = checks::run(project.path(), &cfg, &dag).await.unwrap();
+diff --git a/tests/it/s3.rs b/tests/it/s3.rs
+index 916ff2d..553c150 100644
+--- a/tests/it/s3.rs
++++ b/tests/it/s3.rs
+@@ -340,7 +340,7 @@ async fn checks_freshness_of_s3_sources() {
+         .unwrap();
+     assert!(outcomes[0].passed());
+     assert_eq!(
+-        checks::full_report(&outcomes, &[]),
++        checks::freshness_lines(&outcomes).join("\n"),
+         "✓ freshness  customers  age 0h, limit 24h\n"
+     );
+ 
+@@ -358,7 +358,9 @@ async fn checks_freshness_of_s3_sources() {
+         .await
+         .unwrap();
+     assert!(!outcomes[0].passed());
+-    assert!(checks::full_report(&outcomes, &[]).contains("missing at"));
++    assert!(checks::freshness_lines(&outcomes)
++        .join("\n")
++        .contains("missing at"));
+ }
+ 
+ #[tokio::test]
+diff --git a/tests/it/sheet_config.rs b/tests/it/sheet_config.rs
+index 5f40ab8..03c4f1a 100644
+--- a/tests/it/sheet_config.rs
++++ b/tests/it/sheet_config.rs
+@@ -289,7 +289,8 @@ mod without_the_feature {
+     #[tokio::test]
+     async fn compile_names_the_source_and_the_feature() {
+         let p = reading_project();
+-        let err = compile::compile_with(p.path(), false, &[])
++        let (cfg, dag) = load_project(p.path()).unwrap();
++        let err = compile::compile(p.path(), &cfg, &dag, false)
+             .await
+             .err()
+             .expect("compile fails");
+@@ -339,13 +340,24 @@ async fn an_unread_sheet_is_not_fetched_by_any_command() {
+         .await
+         .unwrap();
+     runner::query(p.path(), &cfg, &dag, "SELECT * FROM events")
++        .await
++        .unwrap()
++        .collect()
+         .await
+         .unwrap();
+     runner::query(p.path(), &cfg, &dag, "SELECT * FROM m")
++        .await
++        .unwrap()
++        .collect()
++        .await
++        .unwrap();
++    metrics::run(p.path(), &cfg, &dag, "n", &[])
++        .await
++        .unwrap()
++        .collect()
+         .await
+         .unwrap();
+-    metrics::run(p.path(), &cfg, &dag, "n", &[]).await.unwrap();
+     let outcomes = checks::run(p.path(), &cfg, &dag).await.unwrap();
+     assert!(outcomes.iter().all(|o| o.passed()));
+-    compile::compile_with(p.path(), false, &[]).await.unwrap();
++    compile::compile(p.path(), &cfg, &dag, false).await.unwrap();
+ }
+diff --git a/tests/it/substrait.rs b/tests/it/substrait.rs
+index 9609168..5784d36 100644
+--- a/tests/it/substrait.rs
++++ b/tests/it/substrait.rs
+@@ -4,7 +4,15 @@ use crate::common::{write_events, TempProject};
+ use datafusion::prelude::*;
+ use datafusion_substrait::logical_plan::consumer::from_substrait_plan;
+ use datafusion_substrait::serializer::deserialize_bytes;
+-use pqflow::compile::compile;
++use pqflow::compile::{self, Report};
++use pqflow::event::Events;
++use pqflow::{load_project, load_project_with};
++use std::path::Path;
++
++async fn compile(project: &Path, substrait: bool) -> anyhow::Result<Report> {
++    let (cfg, dag) = load_project(project)?;
++    compile::compile(project, &cfg, &dag, substrait).await
++}
+ 
+ const BY_COUNTRY: &str = "SELECT country, COUNT(*) AS n FROM events GROUP BY country";
+ const VIEW: &str = "-- pqflow: materialized=view\nSELECT * FROM totals WHERE n > 1";
+@@ -125,9 +133,9 @@ async fn a_plan_with_variables_is_written_from_the_bound_plan() {
+         "output_dir = \"out\"\n[sources]\nevents = \"data/events.parquet\"\n[vars]\ncountry = \"SE\"\n",
+     );
+ 
+-    let report = pqflow::compile::compile_with(p.path(), true, &["country=DK".to_string()])
+-        .await
+-        .unwrap();
++    let vars = ["country=DK".to_string()];
++    let (cfg, dag) = load_project_with(p.path(), &vars, &Events::default()).unwrap();
++    let report = compile::compile(p.path(), &cfg, &dag, true).await.unwrap();
+ 
+     assert_eq!((report.failed, report.total), (0, 1));
+     let bytes = std::fs::read(p.path().join("out/substrait/us.substrait")).unwrap();
+diff --git a/tests/it/unit_tests.rs b/tests/it/unit_tests.rs
+index 2bf636f..2571ad2 100644
+--- a/tests/it/unit_tests.rs
++++ b/tests/it/unit_tests.rs
+@@ -70,7 +70,7 @@ async fn passes_and_reports_two_cases_for_one_model() {
+     let outcomes = run(&p).await;
+     assert_eq!(outcomes.len(), 2);
+     assert!(outcomes.iter().all(|o| o.passed()), "{outcomes:?}");
+-    let out = unit_tests::report(&outcomes);
++    let out = unit_tests::lines(&outcomes).join("\n");
+     assert!(out.contains("✓ unit  a  (stg)"), "{out}");
+     assert!(!p.path().join("out").exists());
+ }
+@@ -81,7 +81,7 @@ async fn failing_case_shows_differing_rows() {
+         "[unit_tests.bad]\nmodel = \"stg\"\n{GIVEN}expect = [{{ id = 1, amount = 99, day = 2026-01-05 }}, {{ id = 2, amount = 3, day = 2026-01-06 }}]\n"
+     ));
+     let outcomes = run(&p).await;
+-    let out = unit_tests::report(&outcomes);
++    let out = unit_tests::lines(&outcomes).join("\n");
+     assert!(!outcomes[0].passed());
+     assert!(out.contains("✗ unit  bad  (stg)"), "{out}");
+     assert!(
+diff --git a/tests/it/vars.rs b/tests/it/vars.rs
+index ae04805..67a4aea 100644
+--- a/tests/it/vars.rs
++++ b/tests/it/vars.rs
+@@ -227,16 +227,17 @@ async fn unused_and_invalid_cli_keys() {
+ async fn compile_binds_values_and_names_a_missing_one() {
+     let p = project("country = \"US\"").await;
+     p.write("models/us.sql", BY_COUNTRY);
+-    let report = compile::compile_with(p.path(), false, &args(&["country=DE"]))
+-        .await
+-        .unwrap();
++    let (cfg, dag) =
++        load_project_with(p.path(), &args(&["country=DE"]), &Events::default()).unwrap();
++    let report = compile::compile(p.path(), &cfg, &dag, false).await.unwrap();
+     assert!(report.text.contains("\"DE\""), "{}", report.text);
+     assert!(!report.text.contains('$'), "{}", report.text);
+     p.write(
+         "models/needs.sql",
+         "SELECT id FROM events WHERE id > $start",
+     );
+-    let report = compile::compile(p.path(), false).await.unwrap();
++    let (cfg, dag) = load_project(p.path()).unwrap();
++    let report = compile::compile(p.path(), &cfg, &dag, false).await.unwrap();
+     assert_eq!(report.failed, 1);
+     assert!(report.text.contains("model 'needs'") && report.text.contains("$start"));
+ }
+@@ -412,6 +413,9 @@ async fn a_metric_over_a_built_table_needs_no_value() {
+     built(&p, &["country=DE"]).await.unwrap();
+     let (cfg, dag) = load_project(p.path()).unwrap();
+     pqflow::metrics::run(p.path(), &cfg, &dag, "n", &[])
++        .await
++        .unwrap()
++        .collect()
+         .await
+         .unwrap();
+     let sql = pqflow::metrics::sql("n", pqflow::metrics::lookup(&cfg, "n").unwrap(), &[]).unwrap();
+@@ -435,6 +439,9 @@ async fn a_metric_over_a_built_incremental_model_needs_no_value() {
+     built(&p, &["country=DE"]).await.unwrap();
+     let (cfg, dag) = load_project(p.path()).unwrap();
+     pqflow::metrics::run(p.path(), &cfg, &dag, "n", &[])
++        .await
++        .unwrap()
++        .collect()
+         .await
+         .unwrap();
+     let sql = pqflow::metrics::sql("n", pqflow::metrics::lookup(&cfg, "n").unwrap(), &[]).unwrap();

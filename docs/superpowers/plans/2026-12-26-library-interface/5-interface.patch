@@ -1,0 +1,1064 @@
+diff --git a/clippy.toml b/clippy.toml
+new file mode 100644
+index 0000000..5185b1e
+--- /dev/null
++++ b/clippy.toml
+@@ -0,0 +1,4 @@
++disallowed-methods = [
++    { path = "datafusion::dataframe::DataFrame::show", reason = "it prints; only the command line does" },
++    { path = "datafusion::dataframe::DataFrame::show_limit", reason = "it prints; only the command line does" },
++]
+diff --git a/src/engine/watch.rs b/src/engine/watch.rs
+index 80dea07..add5487 100644
+--- a/src/engine/watch.rs
++++ b/src/engine/watch.rs
+@@ -15,6 +15,7 @@ pub use crate::util::files::Snapshot;
+ use crate::util::files::{record, sql_files_below};
+ use anyhow::Result;
+ use std::collections::{BTreeMap, BTreeSet};
++use std::convert::Infallible;
+ use std::path::{Path, PathBuf};
+ use std::time::Duration;
+ 
+@@ -197,7 +198,7 @@ pub async fn watch(
+     test: bool,
+     cli_vars: &[String],
+     events: &Events,
+-) -> Result<()> {
++) -> Result<Infallible> {
+     // An empty snapshot makes the first step see every file as new.
+     let mut last = Snapshot::new();
+     loop {
+diff --git a/src/interface.rs b/src/interface.rs
+new file mode 100644
+index 0000000..8c31079
+--- /dev/null
++++ b/src/interface.rs
+@@ -0,0 +1,6 @@
++//! The library interface: a loaded `Project` and what can be done with it. The command line
++//! is written on it alone. The highest layer.
++
++pub mod options;
++pub mod project;
++pub mod report;
+diff --git a/src/interface/options.rs b/src/interface/options.rs
+new file mode 100644
+index 0000000..7b7d847
+--- /dev/null
++++ b/src/interface/options.rs
+@@ -0,0 +1,47 @@
++//! What a run and a test run are asked to do. Later versions add fields, so start from the
++//! default and set what you need.
++
++use crate::project::dag::Selector;
++
++/// The default is what a plain `pqflow run` does: every model that is not up to date.
++#[derive(Debug, Clone, Default)]
++#[non_exhaustive]
++pub struct RunOptions {
++    /// Run only part of the DAG: `"model+".parse()?`. All of it when `None`.
++    pub select: Option<Selector>,
++    /// Run models that are up to date too, and start the run state over.
++    pub full: bool,
++    /// Rebuild incremental models from scratch instead of appending.
++    pub full_refresh: bool,
++    /// Rebuild the frozen partitions of `refresh` models too.
++    pub include_frozen: bool,
++    /// Run the tests of the selected models, and neither publish nor build on a model that
++    /// fails one.
++    pub test: bool,
++    /// Most models to build at the same time; 0 means one per CPU.
++    pub jobs: usize,
++    /// Send each model's physical plan (`Event::Planned`) before it is built.
++    pub explain: bool,
++    /// Send each built model's executed plan (`Event::Analyzed`) with its metrics.
++    pub analyze: bool,
++}
++
++/// The default runs every test.
++#[derive(Debug, Clone, Default)]
++#[non_exhaustive]
++pub struct TestOptions {
++    /// Run only the tests of part of the DAG and of the sources it reads.
++    pub select: Option<Selector>,
++    /// Run only the unit tests, which need no data.
++    pub unit: bool,
++}
++
++/// The default builds one model per CPU and runs no tests.
++#[derive(Debug, Clone, Default)]
++#[non_exhaustive]
++pub struct WatchOptions {
++    /// As in `RunOptions`.
++    pub test: bool,
++    /// As in `RunOptions`.
++    pub jobs: usize,
++}
+diff --git a/src/interface/project.rs b/src/interface/project.rs
+new file mode 100644
+index 0000000..958be3e
+--- /dev/null
++++ b/src/interface/project.rs
+@@ -0,0 +1,259 @@
++//! `Project`: a project that was loaded and checked, with a method per command, and `Loader`,
++//! which loads one with variables and an event handler.
++
++use crate::describe::catalog::{self, Catalog};
++use crate::describe::inspect;
++use crate::engine::compile;
++use crate::engine::data_tests::{self, SqlTest};
++use crate::engine::load::load_project_with;
++use crate::engine::runner;
++use crate::engine::{as_of, metrics, query, test_run, watch};
++use crate::events::event::{Event, Events};
++use crate::events::outcomes::{Compaction, ModelResult, TestResult};
++use crate::interface::options::{RunOptions, TestOptions, WatchOptions};
++use crate::interface::report::{reported, Failed, RunReport, TestReport};
++use crate::outputs::{compact, snapshot};
++use crate::project::config::Config;
++use crate::project::dag::{render_dag, Dag};
++use crate::project::vars;
++use anyhow::Result;
++use datafusion::prelude::DataFrame;
++use std::convert::Infallible;
++use std::fmt;
++use std::path::{Path, PathBuf};
++
++/// How a project is loaded: `Project::loader(path).vars(["country=DE"]).load()?`.
++#[derive(Clone)]
++pub struct Loader {
++    path: PathBuf,
++    vars: Vec<String>,
++    events: Events,
++}
++
++impl Loader {
++    /// Set model variables, each as `key=value`, over the defaults in `[vars]`.
++    pub fn vars<V: Into<String>>(mut self, vars: impl IntoIterator<Item = V>) -> Self {
++        self.vars.extend(vars.into_iter().map(Into::into));
++        self
++    }
++
++    /// Call `handler` with every event of the loading and of what the project then does. The
++    /// command waits for it, so a slow one should pass the event on; models that are built at
++    /// the same time can call it from several threads. Without a handler, events are dropped,
++    /// warnings too.
++    pub fn on_event(mut self, handler: impl Fn(Event) + Send + Sync + 'static) -> Self {
++        self.events = Events::to(handler);
++        self
++    }
++
++    /// Read `pqflow.toml` and the models, and check all that can be checked without data.
++    pub fn load(self) -> Result<Project> {
++        let (cfg, dag) = load_project_with(&self.path, &self.vars, &self.events)?;
++        Ok(Project {
++            loader: self,
++            cfg,
++            dag,
++        })
++    }
++
++    /// Run every model, then rerun what changes, loading the project again each time. It
++    /// ends only with a variable that can't be set, or when the caller drops the future: a
++    /// failed run is an event (`Event::RunFailed`).
++    pub async fn watch(&self, options: &WatchOptions) -> Result<Infallible> {
++        let quiet = Events::default();
++        // A pqflow.toml that doesn't load may be repaired while this watches; variables can't.
++        if let Ok(cfg) = Config::load(&self.path, &quiet) {
++            vars::resolve(&vars::from_config(&cfg.vars)?, &self.vars)?;
++        }
++        if let Ok((_, dag)) = load_project_with(&self.path, &self.vars, &quiet) {
++            let sql_tests = tests_of_run(&self.path, options.test)?;
++            self.warn_unused_vars(&dag, &sql_tests, None);
++        }
++        let (jobs, test) = (options.jobs, options.test);
++        watch::watch(&self.path, jobs, test, &self.vars, &self.events).await
++    }
++
++    /// Warn about each variable that was set and that no model, none of `sql_tests` and not
++    /// `query` uses.
++    fn warn_unused_vars(&self, dag: &Dag, sql_tests: &[SqlTest], query: Option<&str>) {
++        for key in vars::unused_keys(&self.vars, dag, query) {
++            if !sql_tests.iter().any(|t| t.variables.contains(&key)) {
++                let warning = format!("--vars key '{key}' is not used by any model");
++                self.events.warn(warning);
++            }
++        }
++    }
++}
++
++/// The SQL tests a run needs: none unless it tests.
++fn tests_of_run(path: &Path, test: bool) -> Result<Vec<SqlTest>> {
++    match test {
++        true => data_tests::load(path),
++        false => Ok(Vec::new()),
++    }
++}
++
++/// A project as its files were when it was loaded: to see changes in `pqflow.toml` or
++/// `models/`, load it again. Data is read by each command.
++///
++/// Commands that write take a lock on the output directory, so two at the same time on one
++/// project don't mix: the second fails with `LockHeld`. The others can run at any time.
++pub struct Project {
++    loader: Loader,
++    cfg: Config,
++    dag: Dag,
++}
++
++impl Project {
++    /// Load the project in the directory `path`, dropping its events.
++    pub fn load(path: impl Into<PathBuf>) -> Result<Self> {
++        Self::loader(path).load()
++    }
++
++    pub fn loader(path: impl Into<PathBuf>) -> Loader {
++        Loader {
++            path: path.into(),
++            vars: Vec::new(),
++            events: Events::default(),
++        }
++    }
++
++    /// Build the models and write each to Parquet.
++    pub async fn run(&self, options: &RunOptions) -> Result<RunReport, Failed<RunReport>> {
++        let (mut models, mut tests) = (Vec::new(), Vec::new());
++        let result = self.run_models(options, &mut models, &mut tests).await;
++        let tests = options.test.then_some(tests);
++        reported(result, RunReport { models, tests })
++    }
++
++    async fn run_models(
++        &self,
++        options: &RunOptions,
++        models: &mut Vec<ModelResult>,
++        tests: &mut Vec<TestResult>,
++    ) -> Result<()> {
++        let sql_tests = tests_of_run(self.path(), options.test)?;
++        self.loader.warn_unused_vars(&self.dag, &sql_tests, None);
++        let selected = options.select.as_ref();
++        let selected = selected.map(|s| self.dag.select(s)).transpose()?;
++        let options = runner::RunOptions {
++            selected: selected.as_ref(),
++            full_refresh: options.full_refresh,
++            explain: options.explain,
++            jobs: options.jobs,
++            skip_up_to_date: !options.full,
++            reset_state: options.full,
++            include_frozen: options.include_frozen,
++            now: None,
++            analyze: options.analyze,
++            test: options.test,
++            events: self.events().clone(),
++            stop: None,
++        };
++        let (path, cfg) = (self.path(), self.config());
++        runner::run_recorded(path, &cfg, &self.dag, &options, models, tests).await?;
++        Ok(())
++    }
++
++    /// Run the unit tests, the freshness and column checks and the SQL tests. The last
++    /// three read the outputs of an earlier run.
++    pub async fn test(&self, options: &TestOptions) -> Result<TestReport, Failed<TestReport>> {
++        let mut tests = Vec::new();
++        let result = self.run_tests(options, &mut tests).await;
++        reported(result, TestReport { tests })
++    }
++
++    async fn run_tests(&self, options: &TestOptions, tests: &mut Vec<TestResult>) -> Result<()> {
++        let sql_tests = tests_of_run(self.path(), !options.unit)?;
++        self.loader.warn_unused_vars(&self.dag, &sql_tests, None);
++        let selected = options.select.as_ref();
++        let selected = selected.map(|s| self.dag.select(s)).transpose()?;
++        let which = (options.unit, selected.as_ref());
++        let (path, cfg, events) = (self.path(), self.config(), self.events());
++        test_run::run(path, &cfg, &self.dag, which, sql_tests, tests, events).await
++    }
++
++    /// The rows of `sql` over the sources and the built outputs. They are read when the
++    /// `DataFrame` is collected or streamed.
++    pub async fn query(&self, sql: &str) -> Result<DataFrame> {
++        self.loader.warn_unused_vars(&self.dag, &[], Some(sql));
++        query::query(self.path(), &self.config(), &self.dag, sql).await
++    }
++
++    /// `query`, reading each model from its snapshot of the run `run_id` where it has one.
++    pub async fn query_as_of(&self, run_id: &str, sql: &str) -> Result<DataFrame> {
++        self.loader.warn_unused_vars(&self.dag, &[], Some(sql));
++        as_of::query_as_of(self.path(), &self.config(), &self.dag, run_id, sql).await
++    }
++
++    /// The rows of the metric `name`, grouped by the dimensions `by`.
++    pub async fn metric(&self, name: &str, by: &[String]) -> Result<DataFrame> {
++        metrics::run(self.path(), &self.config(), &self.dag, name, by).await
++    }
++
++    /// Rewrite directory outputs into fewer files: that of `model`, or all of them.
++    pub async fn compact(&self, model: Option<&str>) -> Result<Vec<Compaction>> {
++        let (path, cfg, events) = (self.path(), self.config(), self.events());
++        compact::compact(path, &cfg, &self.dag, model, events).await
++    }
++
++    /// Restore the newest snapshot of `model` as its output, and return that snapshot's run id.
++    pub async fn rollback(&self, model: &str) -> Result<String> {
++        let (path, cfg, events) = (self.path(), self.config(), self.events());
++        snapshot::rollback(path, &cfg, &self.dag, model, events).await
++    }
++
++    /// Plan every model without reading outputs; `substrait` also writes Substrait plans.
++    pub async fn compile(&self, substrait: bool) -> Result<compile::Report> {
++        self.loader.warn_unused_vars(&self.dag, &[], None);
++        compile::compile(self.path(), &self.config(), &self.dag, substrait).await
++    }
++
++    /// Every source and model with its columns, settings and lineage.
++    pub async fn catalog(&self) -> Result<Catalog> {
++        catalog::catalog(self.path(), &self.config(), &self.dag).await
++    }
++
++    /// The Parquet layout of a built output and the settings it points to.
++    pub async fn inspect(&self, model: &str) -> Result<inspect::Report> {
++        inspect::inspect(self.path(), &self.config(), &self.dag, model).await
++    }
++
++    /// The names of the models, in run order.
++    pub fn models(&self) -> impl Iterator<Item = &str> {
++        self.dag.models().iter().map(|m| m.name.as_str())
++    }
++
++    /// A line for each model, in run order, with the tables it reads.
++    pub fn render_dag(&self) -> String {
++        render_dag(&self.dag)
++    }
++
++    pub fn path(&self) -> &Path {
++        &self.loader.path
++    }
++
++    fn events(&self) -> &Events {
++        &self.loader.events
++    }
++
++    /// The config for one command: the copy has fetched no sheets yet.
++    fn config(&self) -> Config {
++        self.cfg.clone()
++    }
++}
++
++// The config can hold passwords, and so can variables: neither is shown.
++impl fmt::Debug for Project {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        let mut project = f.debug_struct("Project");
++        project.field("path", &self.path()).finish_non_exhaustive()
++    }
++}
++
++impl fmt::Debug for Loader {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        let mut loader = f.debug_struct("Loader");
++        loader.field("path", &self.path).finish_non_exhaustive()
++    }
++}
+diff --git a/src/interface/report.rs b/src/interface/report.rs
+new file mode 100644
+index 0000000..01ef4bf
+--- /dev/null
++++ b/src/interface/report.rs
+@@ -0,0 +1,55 @@
++//! What commands return. One that can fail halfway returns `Failed`, which has the report of
++//! what was done until then.
++
++use crate::events::outcomes::{ModelResult, TestResult};
++use std::fmt;
++
++/// What a run did.
++#[derive(Debug, Clone, Default)]
++#[non_exhaustive]
++pub struct RunReport {
++    /// Every selected model, in run order. Those the run did not get to are `NotRun`.
++    pub models: Vec<ModelResult>,
++    /// The tests, in the order they ran; `None` unless `RunOptions::test` was set.
++    pub tests: Option<Vec<TestResult>>,
++}
++
++/// What the tests found.
++#[derive(Debug, Clone, Default)]
++#[non_exhaustive]
++pub struct TestReport {
++    /// A failed test with the severity `warn` is here as failed, but doesn't fail the command.
++    pub tests: Vec<TestResult>,
++}
++
++/// Why a command failed, and its report until then. `?` turns it into an `anyhow::Error`.
++#[derive(Debug)]
++pub struct Failed<R> {
++    /// The command's own error. Downcast it to `LockHeld` to see whether another command had
++    /// the output directory.
++    pub error: anyhow::Error,
++    pub report: Box<R>,
++}
++
++impl<R> fmt::Display for Failed<R> {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        fmt::Display::fmt(&self.error, f)
++    }
++}
++
++impl<R: fmt::Debug> std::error::Error for Failed<R> {
++    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
++        self.error.source()
++    }
++}
++
++/// `result`, with `report` if it is an error.
++pub(crate) fn reported<R>(result: anyhow::Result<()>, report: R) -> Result<R, Failed<R>> {
++    match result {
++        Ok(()) => Ok(report),
++        Err(error) => Err(Failed {
++            error,
++            report: Box::new(report),
++        }),
++    }
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index d244268..98bcc64 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,8 +1,24 @@
+ //! pqflow — Parquet -> SQL -> Parquet, dbt-style, on Apache DataFusion.
+ //!
+-//! The code is in layers, and each imports only itself and those above it in this list
+-//! (`tests/it/layers.rs` checks it). Code in `src/` names a module by its layer; the names
+-//! below are for the command line in `main.rs` and for `tests/`.
++//! Load a [`Project`] and call a method for each command of the `pqflow` program:
++//!
++//! ```no_run
++//! # async fn example() -> anyhow::Result<()> {
++//! let project = pqflow::Project::load("path/to/project")?;
++//! let report = project.run(&pqflow::RunOptions::default()).await?;
++//! for model in &report.models {
++//!     println!("{}: {:?}", model.name, model.status);
++//! }
++//! # Ok(())
++//! # }
++//! ```
++//!
++//! The library prints nothing: what `pqflow` prints as it works arrives as
++//! [`Event`](event::Event)s at the handler given to [`Loader::on_event`].
++
++// The code is in layers, and each imports only itself and those above it in this list
++// (`tests/it/layers.rs` checks it). Code in `src/` names a module by its layer.
++#![deny(clippy::print_stdout, clippy::print_stderr)]
+ 
+ mod util;
+ 
+@@ -10,7 +26,7 @@ mod events;
+ 
+ mod storage;
+ 
+-pub mod database;
++mod database;
+ 
+ mod project;
+ 
+@@ -22,17 +38,73 @@ mod engine;
+ 
+ mod describe;
+ 
+-#[cfg(feature = "google-sheets")]
+-pub use connectors::google_sheets;
+-pub use connectors::sheet_source;
+-pub use describe::{catalog, inspect, lineage};
+-pub use engine::load::{load_project, load_project_with};
+-pub use engine::{
+-    as_of, checks, cluster, compile, data_tests, gen, metrics, publish, query, results, runner,
+-    test_run, test_select, unit_tests, watch,
+-};
+-pub use events::{event, outcomes, report};
+-pub use outputs::{compact, remote_output, snapshot, state};
+-pub use project::{config, dag, settings, vars};
+-pub use storage::{location, lock, web};
+-pub use util::expand;
++mod interface;
++
++pub use interface::options::{RunOptions, TestOptions, WatchOptions};
++pub use interface::project::{Loader, Project};
++pub use interface::report::{Failed, RunReport, TestReport};
++pub use project::dag::Selector;
++pub use storage::lock::LockHeld;
++
++/// The DataFusion that `Project::query` returns a `DataFrame` of.
++pub use datafusion;
++
++/// What happens during a command, and the lines `pqflow` prints for it.
++pub mod event {
++    pub use crate::events::event::Event;
++    pub use crate::events::outcomes::{
++        Compaction, ModelResult, ModelStats, ModelStatus, TestCounts, TestResult, TestStatus,
++    };
++    pub use crate::events::report::{Line, Lines};
++}
++
++/// What `Project::catalog` returns, and its JSON.
++pub mod catalog {
++    pub use crate::describe::catalog::{to_json, Catalog};
++}
++
++/// What `Project::inspect` returns, and its text and JSON.
++pub mod inspect {
++    pub use crate::describe::inspect::{
++        render, to_json, Column, Overlap, Report, SortEntry, SortLayout, Suggestion, Totals,
++    };
++}
++
++/// What `Project::compile` returns.
++pub mod compile {
++    pub use crate::engine::compile::Report;
++}
++
++/// The JSON file that `--results` writes.
++pub mod results {
++    pub use crate::engine::results::{check_path, write, Results};
++}
++
++/// The sample inputs that `pqflow gen-data` writes.
++pub mod sample {
++    pub use crate::engine::gen::{generate, SampleFile};
++}
++
++/// The modules, for the tests in `tests/`. Not part of the interface: anything here can
++/// change in any version.
++#[doc(hidden)]
++pub mod internals {
++    #[cfg(feature = "google-sheets")]
++    pub use crate::connectors::google_sheets;
++    pub use crate::connectors::sheet_source;
++    pub use crate::describe::{catalog, inspect, lineage};
++    pub use crate::engine::load::{load_project, load_project_with};
++    pub use crate::engine::{
++        as_of, checks, cluster, compile, data_tests, gen, metrics, publish, query, results, runner,
++        test_run, test_select, unit_tests, watch,
++    };
++    pub use crate::events::{event, outcomes, report};
++    pub use crate::outputs::{compact, remote_output, snapshot, state};
++    pub use crate::project::{config, dag, settings, vars};
++    pub use crate::storage::{location, lock, web};
++    pub use crate::util::expand;
++
++    pub mod database {
++        pub use crate::database::*;
++    }
++}
+diff --git a/src/main.rs b/src/main.rs
+index 2964b60..2474a25 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,18 +1,12 @@
+-//! The command line. Each command loads the project, calls the module that does the
+-//! work and prints what it returns; `finish` writes the `--results` file.
++//! The command line, on the public interface of the library alone: each command loads the
++//! project, calls the method for it and prints. Only this file prints.
+ 
+ use anyhow::{bail, Result};
+ use clap::{Parser, Subcommand};
+-use pqflow::{
+-    as_of, catalog, compact, compile,
+-    dag::{Dag, Selector},
+-    data_tests,
+-    event::Events,
+-    gen, inspect, load_project_with, metrics,
+-    report::{Line, Lines},
+-    results, runner, snapshot, test_run, vars,
+-};
+-use results::Results;
++use pqflow::event::{Line, Lines};
++use pqflow::results::{self, Results};
++use pqflow::{catalog, inspect, sample};
++use pqflow::{Failed, Loader, Project, RunOptions, Selector, TestOptions, WatchOptions};
+ use std::path::{Path, PathBuf};
+ use std::time::{Instant, SystemTime};
+ 
+@@ -166,49 +160,34 @@ fn finish(
+     }
+ }
+ 
+-/// Events that are printed as they come.
+-fn printed() -> Events {
++/// The project at `path`, whose events are printed as they come.
++fn printed(path: &Path, vars: Vec<String>) -> Loader {
+     let lines = Lines::default();
+-    Events::to(move |event| match lines.line(&event) {
+-        Some(Line::Out(text)) => println!("{text}"),
+-        Some(Line::Err(text)) => eprintln!("{text}"),
+-        None => {}
+-    })
++    Project::loader(path)
++        .vars(vars)
++        .on_event(move |event| match lines.line(&event) {
++            Some(Line::Out(text)) => println!("{text}"),
++            Some(Line::Err(text)) => eprintln!("{text}"),
++            None => {}
++        })
+ }
+ 
+-/// The SQL tests `pqflow run` runs: none without `--test`.
+-fn tests_of_run(project: &Path, test: bool) -> Result<Vec<data_tests::SqlTest>> {
+-    match test {
+-        true => data_tests::load(project),
+-        false => Ok(Vec::new()),
++/// What a command reports whether or not it failed, and its error.
++fn parts<R>(result: Result<R, Failed<R>>) -> (Result<()>, R) {
++    match result {
++        Ok(report) => (Ok(()), report),
++        Err(failed) => (Err(failed.error), *failed.report),
+     }
+ }
+ 
+-/// Warn about each `--vars` key that no model and none of `sql_tests` uses.
+-fn warn_unused_vars(
+-    vars: &[String],
+-    dag: &Dag,
+-    sql_tests: &[data_tests::SqlTest],
+-    events: &Events,
+-) {
+-    let in_a_test = |arg: &str| {
+-        let key = arg.split_once('=').map_or(arg, |(key, _)| key);
+-        sql_tests
+-            .iter()
+-            .any(|t| t.variables.iter().any(|v| v == key))
+-    };
+-    let model_vars: Vec<String> = vars.iter().filter(|a| !in_a_test(a)).cloned().collect();
+-    vars::warn_unused(&model_vars, dag, None, events);
+-}
+-
+ #[tokio::main]
+ async fn main() -> Result<()> {
+     let cli = Cli::parse();
+-    let project = cli.project.as_path();
+-    let events = printed();
++    let path = cli.project.as_path();
++    let load = || printed(path, Vec::new()).load();
+     match cli.cmd {
+         Cmd::GenData { orders, customers } => {
+-            for file in gen::generate(project, orders, customers).await? {
++            for file in sample::generate(path, orders, customers).await? {
+                 println!("wrote {} ({} rows)", file.path.display(), file.rows);
+             }
+             Ok(())
+@@ -226,83 +205,59 @@ async fn main() -> Result<()> {
+             results,
+             vars,
+         } => {
++            let loader = printed(path, vars);
+             let jobs = jobs.map_or(0, usize::from);
+             if watch {
+-                // A broken pqflow.toml is tolerated at start, bad `--vars` are not.
+-                if let Ok(cfg) = pqflow::config::Config::load(project, &events) {
+-                    vars::resolve(&vars::from_config(&cfg.vars)?, &vars)?;
+-                }
+-                if let Ok((_, dag)) = load_project_with(project, &vars, &events) {
+-                    warn_unused_vars(&vars, &dag, &tests_of_run(project, test)?, &events);
+-                }
+-                return pqflow::watch::watch(project, jobs, test, &vars, &events).await;
++                let mut options = WatchOptions::default();
++                options.jobs = jobs;
++                options.test = test;
++                match loader.watch(&options).await? {}
+             }
+             let started = (SystemTime::now(), Instant::now());
+-            let (cfg, dag) = load_project_with(project, &vars, &events)?;
+-            warn_unused_vars(&vars, &dag, &tests_of_run(project, test)?, &events);
+-            let mut records = Vec::new();
+-            let mut tests = Vec::new();
+-            let result = async {
+-                let selected = select.map(|s| dag.select(&s)).transpose()?;
+-                let options = runner::RunOptions {
+-                    selected: selected.as_ref(),
+-                    full_refresh,
+-                    explain,
+-                    jobs,
+-                    skip_up_to_date: !full,
+-                    reset_state: full,
+-                    include_frozen,
+-                    now: None,
+-                    analyze,
+-                    test,
+-                    events: events.clone(),
+-                    stop: None,
+-                };
+-                runner::run_recorded(project, &cfg, &dag, &options, &mut records, &mut tests)
+-                    .await?;
+-                Ok(())
+-            }
+-            .await;
++            let project = loader.load()?;
++            let mut options = RunOptions::default();
++            options.select = select;
++            options.full = full;
++            options.full_refresh = full_refresh;
++            options.include_frozen = include_frozen;
++            options.test = test;
++            options.jobs = jobs;
++            options.explain = explain;
++            options.analyze = analyze;
++            let (result, report) = parts(project.run(&options).await);
+             finish(results.as_deref(), result, |error| {
+-                let tests = test.then_some(tests);
+-                Results::run(started.0, started.1.elapsed(), error, records, tests)
++                let elapsed = started.1.elapsed();
++                Results::run(started.0, elapsed, error, report.models, report.tests)
+             })
+         }
+         Cmd::Query { sql, as_of, vars } => {
+-            let (cfg, dag) = load_project_with(project, &vars, &events)?;
+-            vars::warn_unused(&vars, &dag, Some(&sql), &events);
++            let project = printed(path, vars).load()?;
+             let rows = match as_of {
+-                Some(run_id) => as_of::query_as_of(project, &cfg, &dag, &run_id, &sql).await?,
+-                None => runner::query(project, &cfg, &dag, &sql).await?,
++                Some(run_id) => project.query_as_of(&run_id, &sql).await?,
++                None => project.query(&sql).await?,
+             };
+             println!("{}", rows.to_string().await?);
+             Ok(())
+         }
+         Cmd::Rollback { model } => {
+-            let (cfg, dag) = load_project_with(project, &[], &events)?;
+-            snapshot::rollback(project, &cfg, &dag, &model, &events).await?;
++            load()?.rollback(&model).await?;
+             Ok(())
+         }
+         Cmd::Metric { name, by } => {
+-            let (cfg, dag) = load_project_with(project, &[], &events)?;
+-            let rows = metrics::run(project, &cfg, &dag, &name, &by).await?;
++            let rows = load()?.metric(&name, &by).await?;
+             println!("{}", rows.to_string().await?);
+             Ok(())
+         }
+         Cmd::Dag => {
+-            let (_, dag) = load_project_with(project, &[], &events)?;
+-            print!("{}", runner::render_dag(&dag));
++            print!("{}", load()?.render_dag());
+             Ok(())
+         }
+         Cmd::Catalog => {
+-            let (cfg, dag) = load_project_with(project, &[], &events)?;
+-            let catalog = catalog::catalog(project, &cfg, &dag).await?;
+-            println!("{}", catalog::to_json(&catalog)?);
++            println!("{}", catalog::to_json(&load()?.catalog().await?)?);
+             Ok(())
+         }
+         Cmd::Inspect { model, json } => {
+-            let (cfg, dag) = load_project_with(project, &[], &events)?;
+-            let report = inspect::inspect(project, &cfg, &dag, &model).await?;
++            let report = load()?.inspect(&model).await?;
+             if json {
+                 println!("{}", inspect::to_json(&report)?);
+             } else {
+@@ -311,9 +266,7 @@ async fn main() -> Result<()> {
+             Ok(())
+         }
+         Cmd::Compile { substrait, vars } => {
+-            let (cfg, dag) = load_project_with(project, &vars, &events)?;
+-            vars::warn_unused(&vars, &dag, None, &events);
+-            let report = compile::compile(project, &cfg, &dag, substrait).await?;
++            let report = printed(path, vars).load()?.compile(substrait).await?;
+             print!("{}", report.text);
+             if report.failed > 0 {
+                 bail!("{} of {} models failed", report.failed, report.total);
+@@ -321,8 +274,7 @@ async fn main() -> Result<()> {
+             Ok(())
+         }
+         Cmd::Compact { model } => {
+-            let (cfg, dag) = load_project_with(project, &[], &events)?;
+-            compact::compact(project, &cfg, &dag, model.as_deref(), &events).await?;
++            load()?.compact(model.as_deref()).await?;
+             Ok(())
+         }
+         Cmd::Test {
+@@ -332,21 +284,13 @@ async fn main() -> Result<()> {
+             results,
+         } => {
+             let started = (SystemTime::now(), Instant::now());
+-            let (cfg, dag) = load_project_with(project, &vars, &events)?;
+-            let sql_tests = match unit {
+-                true => Vec::new(),
+-                false => data_tests::load(project)?,
+-            };
+-            warn_unused_vars(&vars, &dag, &sql_tests, &events);
+-            let mut tests = Vec::new();
+-            let result = async {
+-                let selected = select.map(|s| dag.select(&s)).transpose()?;
+-                let which = (unit, selected.as_ref());
+-                test_run::run(project, &cfg, &dag, which, sql_tests, &mut tests, &events).await
+-            }
+-            .await;
++            let project = printed(path, vars).load()?;
++            let mut options = TestOptions::default();
++            options.select = select;
++            options.unit = unit;
++            let (result, report) = parts(project.test(&options).await);
+             finish(results.as_deref(), result, |error| {
+-                Results::test(started.0, started.1.elapsed(), error, tests)
++                Results::test(started.0, started.1.elapsed(), error, report.tests)
+             })
+         }
+     }
+diff --git a/src/project/vars.rs b/src/project/vars.rs
+index e0dbf59..0651a06 100644
+--- a/src/project/vars.rs
++++ b/src/project/vars.rs
+@@ -12,7 +12,6 @@
+ pub use crate::project::config::vars::{from_config, resolve, Value, Values};
+ pub use crate::util::sql::placeholders;
+ 
+-use crate::events::event::Events;
+ use crate::project::dag::{Dag, Model};
+ use anyhow::{bail, Context, Result};
+ use datafusion::common::ParamValues;
+@@ -105,10 +104,3 @@ pub fn unused_keys(args: &[String], dag: &Dag, query: Option<&str>) -> Vec<Strin
+         .filter(|k| !used.contains(k))
+         .collect()
+ }
+-
+-/// Warn about each `--vars` key that nothing uses.
+-pub fn warn_unused(args: &[String], dag: &Dag, query: Option<&str>, events: &Events) {
+-    for key in unused_keys(args, dag, query) {
+-        events.warn(format!("--vars key '{key}' is not used by any model"));
+-    }
+-}
+diff --git a/tests/it/layers.rs b/tests/it/layers.rs
+index bf8f7d3..e3e9d8f 100644
+--- a/tests/it/layers.rs
++++ b/tests/it/layers.rs
+@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
+ use std::path::{Path, PathBuf};
+ 
+ /// Lowest first. `src/lib.rs` and `src/main.rs` are above them all.
+-const LAYERS: [&str; 9] = [
++const LAYERS: [&str; 10] = [
+     "util",
+     "events",
+     "storage",
+@@ -15,6 +15,7 @@ const LAYERS: [&str; 9] = [
+     "outputs",
+     "engine",
+     "describe",
++    "interface",
+ ];
+ 
+ /// Every Rust file of `src/` but the two roots, as the path of its module (`["outputs",
+@@ -125,6 +126,13 @@ fn no_modules_import_each_other_in_a_loop() {
+     assert!(looped.is_empty(), "{}", looped.join("\n"));
+ }
+ 
++/// What the command line needs, another program can need too.
++#[test]
++fn the_command_line_uses_the_public_interface() {
++    let main = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs");
++    assert!(!std::fs::read_to_string(main).unwrap().contains("internals"));
++}
++
+ #[test]
+ fn an_import_from_a_higher_layer_is_reported() {
+     let module = ["outputs".to_string(), "state".to_string()];
+diff --git a/tests/it/library.rs b/tests/it/library.rs
+new file mode 100644
+index 0000000..abb0acc
+--- /dev/null
++++ b/tests/it/library.rs
+@@ -0,0 +1,182 @@
++//! The library as another program uses it: only public names, no `internals`.
++
++use crate::common::{write_events, TempProject};
++use pqflow::event::{Event, ModelStatus, TestStatus};
++use pqflow::{LockHeld, Project, RunOptions, TestOptions};
++use std::sync::{Arc, Mutex};
++
++/// `ids` reads the source, `total` reads `ids`.
++async fn project() -> TempProject {
++    let p = TempProject::new();
++    p.write(
++        "pqflow.toml",
++        "[sources]\nevents = \"data/events.parquet\"\n",
++    );
++    p.write("models/ids.sql", "SELECT id FROM events");
++    p.write("models/total.sql", "SELECT count(*) AS n FROM ids");
++    write_events(&p, &[(1, 1, "DE"), (2, 2, "FR")]).await;
++    p
++}
++
++/// The project, and its events as they come.
++fn listened(p: &TempProject) -> (Project, Arc<Mutex<Vec<Event>>>) {
++    let events = Arc::new(Mutex::new(Vec::new()));
++    let seen = events.clone();
++    let loader = Project::loader(p.path()).on_event(move |e| seen.lock().unwrap().push(e));
++    (loader.load().unwrap(), events)
++}
++
++/// Each event as its variant's name, with the model where it is about one.
++fn names(events: &Mutex<Vec<Event>>) -> Vec<String> {
++    let name = |event: &Event| match event {
++        Event::RunStarted { models, .. } => format!("started {}", models.join(",")),
++        Event::Built(stats) => format!("built {}", stats.name),
++        Event::UpToDate { model } => format!("up to date {model}"),
++        Event::RunFinished { built, skipped, .. } => {
++            format!("finished {}+{skipped}", built.len())
++        }
++        other => format!("{other:?}"),
++    };
++    events.lock().unwrap().iter().map(name).collect()
++}
++
++#[tokio::test]
++async fn a_run_returns_its_results_and_sends_its_events_in_order() {
++    let p = project().await;
++    let (project, events) = listened(&p);
++    assert_eq!(project.models().collect::<Vec<_>>(), ["ids", "total"]);
++
++    let report = project.run(&RunOptions::default()).await.unwrap();
++    let statuses = report.models.iter().map(|m| (m.name.as_str(), m.status));
++    let built = [("ids", ModelStatus::Built), ("total", ModelStatus::Built)];
++    assert_eq!(statuses.collect::<Vec<_>>(), built);
++    assert_eq!(report.models[0].rows, Some(2));
++    assert!(report.tests.is_none());
++    assert_eq!(
++        names(&events),
++        [
++            "started ids,total",
++            "built ids",
++            "built total",
++            "finished 2+0"
++        ]
++    );
++
++    events.lock().unwrap().clear();
++    let again = project.run(&RunOptions::default()).await.unwrap();
++    assert!(again
++        .models
++        .iter()
++        .all(|m| m.status == ModelStatus::Skipped));
++    assert_eq!(names(&events).last().unwrap(), "finished 0+2");
++}
++
++#[tokio::test]
++async fn a_failed_run_returns_its_error_and_what_was_done() {
++    let p = project().await;
++    p.write(
++        "models/total.sql",
++        "SELECT CAST('a' || id AS INT) AS n FROM ids",
++    );
++    let project = Project::load(p.path()).unwrap();
++    let failed = project.run(&RunOptions::default()).await.unwrap_err();
++    assert!(format!("{:#}", failed.error).contains("total"), "{failed}");
++    let statuses: Vec<_> = failed.report.models.iter().map(|m| m.status).collect();
++    assert_eq!(statuses, [ModelStatus::Built, ModelStatus::Failed]);
++
++    // `?` keeps the whole chain of causes.
++    let chain = format!("{:#}", failed.error);
++    assert_eq!(format!("{:#}", anyhow::Error::from(failed)), chain);
++}
++
++#[tokio::test]
++async fn a_caller_can_tell_that_another_command_has_the_lock() {
++    let p = project().await;
++    let project = Project::load(p.path()).unwrap();
++    project.run(&RunOptions::default()).await.unwrap();
++
++    let lock = p.path().join("target/pqflow/.pqflow.lock");
++    let file = std::fs::File::options().write(true).open(lock).unwrap();
++    file.lock().unwrap();
++    let failed = project.run(&RunOptions::default()).await.unwrap_err();
++    assert!(failed.error.downcast_ref::<LockHeld>().is_some());
++    drop(file);
++    project.run(&RunOptions::default()).await.unwrap();
++}
++
++/// `spawn` needs futures that are `Send`, which a caller can't add.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn two_projects_run_at_the_same_time_with_their_own_events() {
++    let (a, b) = (project().await, project().await);
++    b.write("models/extra.sql", "SELECT 1 AS one");
++    let run = |p: &TempProject| {
++        let (project, events) = listened(p);
++        let run = tokio::spawn(async move { project.run(&RunOptions::default()).await });
++        (run, events)
++    };
++    let ((run_a, events_a), (run_b, events_b)) = (run(&a), run(&b));
++    assert_eq!(run_a.await.unwrap().unwrap().models.len(), 2);
++    assert_eq!(run_b.await.unwrap().unwrap().models.len(), 3);
++    assert_eq!(names(&events_a).last().unwrap(), "finished 2+0");
++    assert_eq!(names(&events_b).last().unwrap(), "finished 3+0");
++    assert_eq!((names(&events_a).len(), names(&events_b).len()), (4, 5));
++}
++
++#[tokio::test]
++async fn a_query_returns_its_rows() {
++    let p = project().await;
++    let project = Project::load(p.path()).unwrap();
++    project.run(&RunOptions::default()).await.unwrap();
++    let rows = project.query("SELECT id FROM ids").await.unwrap();
++    assert_eq!(rows.count().await.unwrap(), 2);
++}
++
++#[tokio::test]
++async fn tests_are_reported_whether_or_not_they_pass() {
++    let p = project().await;
++    std::fs::create_dir(p.path().join("data_tests")).unwrap();
++    p.write("data_tests/no_twos.sql", "SELECT id FROM ids WHERE id = 2");
++    p.write("data_tests/no_tens.sql", "SELECT id FROM ids WHERE id = 10");
++    let project = Project::load(p.path()).unwrap();
++    project.run(&RunOptions::default()).await.unwrap();
++    let failed = project.test(&TestOptions::default()).await.unwrap_err();
++    let tests = failed
++        .report
++        .tests
++        .iter()
++        .map(|t| (t.name.as_str(), t.status));
++    let expected = [
++        ("no_tens", TestStatus::Passed),
++        ("no_twos", TestStatus::Failed),
++    ];
++    assert_eq!(tests.collect::<Vec<_>>(), expected);
++}
++
++#[tokio::test]
++async fn a_variable_that_nothing_uses_is_a_warning() {
++    let p = project().await;
++    let events = Arc::new(Mutex::new(Vec::new()));
++    let seen = events.clone();
++    let project = Project::loader(p.path())
++        .vars(["nope=1"])
++        .on_event(move |e| seen.lock().unwrap().push(e))
++        .load()
++        .unwrap();
++    project.run(&RunOptions::default()).await.unwrap();
++    let warning = "--vars key 'nope' is not used by any model".to_string();
++    assert_eq!(events.lock().unwrap()[0], Event::Warning(warning));
++}
++
++#[test]
++fn debug_output_shows_no_values() {
++    let p = TempProject::new();
++    p.write(
++        "pqflow.toml",
++        "[sources]\n[vars]\npin = \"secret-default\"\n",
++    );
++    p.write("models/m.sql", "SELECT $pin AS x");
++    let loader = Project::loader(p.path()).vars(["pin=secret-given"]);
++    let project = loader.clone().load().unwrap();
++    let shown = format!("{loader:?} {project:?}");
++    assert!(!shown.contains("secret"), "{shown}");
++}
+diff --git a/tests/it/main.rs b/tests/it/main.rs
+index 8fec30d..61de2bc 100644
+--- a/tests/it/main.rs
++++ b/tests/it/main.rs
+@@ -47,6 +47,7 @@ mod incremental;
+ mod inspect;
+ mod large_copies;
+ mod layers;
++mod library;
+ mod lineage;
+ mod location;
+ mod lock;
