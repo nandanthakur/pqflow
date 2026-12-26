@@ -161,6 +161,16 @@ other code. Write a new one the same way. Dependabot moves them on once a week
 [`examples/production/`](../examples/production/) is run by `tests/it/examples.rs`, so a change that
 breaks it fails `cargo test`.
 
+## Releasing
+
+1. A pull request sets the version in `Cargo.toml`, `Cargo.lock` and every page and example that names the
+   last one: `git grep -nF 0.1.0`. A change that breaks something for users raises the middle number.
+2. Build a project with the last released image, then run the new code on it. The notes say what is rebuilt
+   once, and what going back takes.
+3. Once `main` is green, push an annotated tag: `git tag -a v0.2.0 -m "pqflow v0.2.0"`. `image.yml` tests and
+   pushes the image of that name.
+4. When the image is there, `gh release create v0.2.0 --verify-tag --title "pqflow v0.2.0" --notes-file <notes>`.
+
 ## The code
 
 [Architecture](architecture.md) maps the code, and [AGENTS.md](../AGENTS.md), which `CLAUDE.md` links to,
