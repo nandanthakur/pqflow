@@ -75,6 +75,7 @@ mod publish;
 mod publish_databases;
 mod publish_file;
 mod publish_http;
+mod publish_sheet;
 mod refresh;
 mod remote_arrow;
 mod remote_outputs;

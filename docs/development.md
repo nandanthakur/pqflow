@@ -11,10 +11,12 @@ cargo clippy --all-targets --features cluster -- -D warnings && cargo test --fea
 cargo clippy --all-targets --features substrait -- -D warnings && cargo test --features substrait   # needs protoc
 ```
 
-The second line builds the optional Google Sheets reader and runs its tests against a local fake
-of Google's API. One more test reads a real sheet and is `#[ignore]`d: set `PQFLOW_TEST_SHEET_URL`
-and `GOOGLE_APPLICATION_CREDENTIALS`, then run
-`cargo test --features google-sheets -- --ignored reads_a_real_sheet`. The third line needs the
+The second line builds the optional Google Sheets support and runs its tests against local fakes
+of Google's API. Two more tests use a real sheet and are `#[ignore]`d. Set
+`GOOGLE_APPLICATION_CREDENTIALS`, and `PQFLOW_TEST_SHEET_URL` for a sheet to read or
+`PQFLOW_TEST_PUBLISH_SHEET_URL` for one that the service account can edit, in which the test makes a tab
+`pqflow test`. Then run `cargo test --features google-sheets --test google_sheets -- --ignored
+reads_a_real_sheet` or `publishes_to_a_real_sheet`. The third line needs the
 `sqlite3` command and, on Linux, OpenSSL's headers (`libssl-dev`). The fourth compiles DuckDB from
 C++ the first time.
 

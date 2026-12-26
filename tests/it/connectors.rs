@@ -318,7 +318,7 @@ fn a_mistake_in_the_settings_names_its_place() {
         (
             &count,
             "[models.a]\npublish = { type = \"nope\" }\n",
-            "model 'a': publish: type must be \"postgres\", \"mysql\", \"sqlite\", \"duckdb\", \"clickhouse\", \"mssql\", \"oracle\", \"mongodb\", \"file\", \"http\" or \"shelf\"",
+            "model 'a': publish: type must be \"postgres\", \"mysql\", \"sqlite\", \"duckdb\", \"clickhouse\", \"mssql\", \"oracle\", \"mongodb\", \"google_sheet\", \"file\", \"http\" or \"shelf\"",
         ),
         (
             &count,

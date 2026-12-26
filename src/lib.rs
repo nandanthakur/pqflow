@@ -143,7 +143,7 @@ pub mod sample {
 pub mod internals {
     pub use crate::connectors::built_in::built_in;
     #[cfg(feature = "google-sheets")]
-    pub use crate::connectors::google_sheet::api as google_sheets;
+    pub use crate::connectors::google_sheet::client as google_sheets;
     pub use crate::connectors::{google_sheet, sources};
     pub use crate::describe::{catalog, inspect, lineage};
     pub use crate::engine::load::{load_project, Loading};
