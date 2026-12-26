@@ -68,7 +68,7 @@ concurrency:
 
 env:
   LOCAL_TAG: pqflow:ci
-  CACHE: ghcr.io/${{ github.repository_owner }}/pqflow-dev:release-cache
+  CACHE: ghcr.io/${{ github.repository_owner }}/pqflow-ci:release-cache
 
 jobs:
   image:

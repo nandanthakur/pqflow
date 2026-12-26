@@ -94,7 +94,7 @@ A change to behaviour, structure or components includes its documentation. `dev/
 ## Dependencies
 
 - Ask before you add one, and say in the commit message why it is needed and what else was considered. What only a connector needs goes behind that connector's feature.
-- `datafusion`, `datafusion-substrait`, `ballista` and `datafusion-table-providers` must agree on one version of DataFusion and Arrow. Upgrade them together, with the Ballista version in `dev/Dockerfile` and the workflows.
+- `datafusion`, `datafusion-substrait`, `ballista` and `datafusion-table-providers` must agree on one version of DataFusion and Arrow. Upgrade them together, with the Ballista version in `dev/ballista.Dockerfile` and `docker-compose.yml`.
 - A new feature goes into `FEATURES` in `dev/compose.yml`, or no suite tests it.
 - A known vulnerability that can't be fixed yet goes into `deny.toml`, with the reason and when it can go.
 

@@ -407,7 +407,7 @@ fn version(file: &str, key: &str) -> String {
 
 #[test]
 fn tools_have_one_version_everywhere() {
-    let ballista = version("dev/Dockerfile", "ARG BALLISTA_VERSION=");
+    let ballista = version("dev/ballista.Dockerfile", "ARG BALLISTA_VERSION=");
     let minio = version("dev/Dockerfile", "ARG MINIO_RELEASE=");
     for (wanted, file, key) in [
         (

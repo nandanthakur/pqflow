@@ -42,7 +42,8 @@ readonly DATABASES="postgres mysql clickhouse mssql mongodb cassandra oracle"
 readonly SUITES="$STORAGE $DATABASES odbc cluster"
 
 checkout="$(pwd -P | cksum | cut -d' ' -f1)"
-tools="$(cat dev/Dockerfile dev/ld.sh | cksum | cut -d' ' -f1)"
+ballista="$(cksum < dev/ballista.Dockerfile | cut -d' ' -f1)"
+tools="$(cat dev/Dockerfile dev/ld.sh dev/ballista.Dockerfile | cksum | cut -d' ' -f1)"
 # Containers of its own for each command, so that one never stops the server of another.
 readonly PROJECT="pqflow-dev-$checkout-$$"
 export PQFLOW_DEV_DIR="/work/$checkout"
@@ -68,17 +69,23 @@ inside() { compose exec -T dev "$@"; }
 
 free_gb() { awk 'NR == 2 { print int($4 / 1048576) }'; }
 
+# Whether there is nothing to build: the image is here, or in the registry.
+has_image() { # name:tag
+  local remote="${PQFLOW_DEV_REGISTRY:-}:${1/:/-}"
+  ! docker image inspect "$1" > /dev/null 2>&1 || return 0
+  [[ -n "${PQFLOW_DEV_REGISTRY:-}" ]] || return 1
+  # No need to have it here only to see that it is there.
+  if [[ "${PQFLOW_DEV_PUSH:-}" == yes ]]; then
+    docker manifest inspect "$remote" > /dev/null 2>&1
+    return
+  fi
+  docker pull --quiet "$remote" > /dev/null 2>&1 && docker tag "$remote" "$1"
+}
+
 # One image after the other: two at once would need more memory than Docker often has.
 image() { # name:tag docker-build-arguments...
   local name="$1" remote="${PQFLOW_DEV_REGISTRY:-}:${1/:/-}"
-  ! docker image inspect "$name" > /dev/null 2>&1 || return 0
-  if [[ "${PQFLOW_DEV_PUSH:-}" == yes ]] && docker manifest inspect "$remote" > /dev/null 2>&1; then
-    return
-  fi
-  if [[ -n "${PQFLOW_DEV_REGISTRY:-}" ]] && docker pull --quiet "$remote" > /dev/null 2>&1; then
-    docker tag "$remote" "$name"
-    return
-  fi
+  ! has_image "$name" || return 0
   say "building the image $name (once; the first one takes several minutes)"
   docker build --tag "$name" "${@:2}"
   if [[ "${PQFLOW_DEV_PUSH:-}" == yes ]]; then
@@ -89,7 +96,19 @@ image() { # name:tag docker-build-arguments...
   docker image ls --format '{{.Repository}}:{{.Tag}}' "${name%%:*}" | grep -vxF "$name" \
     | each docker image rm > /dev/null || true
 }
-dev_image() { image "$PQFLOW_DEV_IMAGE" --target dev dev; }
+# As a `FROM` finds it: an image that was only looked up in the registry isn't here.
+image_to_use() { # name:tag
+  if docker image inspect "$1" > /dev/null 2>&1; then
+    printf '%s' "$1"
+  else
+    printf '%s' "$PQFLOW_DEV_REGISTRY:${1/:/-}"
+  fi
+}
+dev_image() {
+  ! has_image "$PQFLOW_DEV_IMAGE" || return 0
+  image "pqflow-dev-ballista:$ballista" --file dev/ballista.Dockerfile dev
+  image "$PQFLOW_DEV_IMAGE" --target dev --build-arg BALLISTA_IMAGE="$(image_to_use "pqflow-dev-ballista:$ballista")" dev
+}
 minio_image() { image "$PQFLOW_DEV_MINIO_IMAGE" --target minio dev; }
 gcs_image() { image "$PQFLOW_DEV_GCS_IMAGE" "$gcs_source"; }
 
@@ -407,7 +426,8 @@ case "$command" in
   exec) begin; inside "$@" ;;
   shell) begin; compose exec dev bash ;;
   jobs) print_jobs "$@" ;;
-  images) dev_image; minio_image; gcs_image ;;
+  # The small ones first: a registry that refuses them does so before the long build.
+  images) gcs_image; minio_image; dev_image ;;
   disk)
     docker image ls --filter reference='pqflow-dev*' --format '{{.Repository}}:{{.Tag}}	{{.Size}}'
     docker system df -v --format '{{range .Volumes}}{{.Name}}	{{.Size}}{{println}}{{end}}' | grep '^pqflow-dev' || true

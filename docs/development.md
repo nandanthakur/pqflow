@@ -29,9 +29,10 @@ Ballista, and then DataFusion with every connector. Later runs compile only what
 
 `dev/run help` lists the commands. What they use is in `dev/`:
 
-- `Dockerfile` — the tools: Rust, the database clients, and Ballista's scheduler and executor, built from
-  source because its images are for amd64 only. MinIO is built from its release, as it has no public
-  images any more.
+- `Dockerfile` — the tools: Rust, the database clients and a linter for shell scripts. MinIO is built from
+  its release, as it has no public images any more.
+- `ballista.Dockerfile` — Ballista's scheduler and executor, built from source because its images are for
+  amd64 only. It is an image of its own, so a change to the other tools doesn't compile it again.
 - `compose.yml` — the build container, next to the servers of `docker-compose.yml`. It publishes no
   ports, so nothing on your machine is in its way.
 - `container.sh` — makes each server answer on `localhost` inside the build container, at the port that
@@ -134,8 +135,8 @@ workflow `tests` has these jobs:
 
 1. **`plan`** runs `dev/run jobs`, which looks the changed files up in `dev/affected.map` and answers with
    the jobs to run. For a change to documents only, that is none.
-2. **`images`** builds the images of `dev/` that `ghcr.io/nandanthakur/pqflow-dev` doesn't have yet, which is
-   only after a change to `dev/Dockerfile`. All the others pull them.
+2. **`images`** builds the images of `dev/` that `ghcr.io/nandanthakur/pqflow-ci` doesn't have yet, which is
+   only after a change to one of their Dockerfiles. All the others pull them.
 3. **The tests**, side by side, each a `dev/run` command that you can run as well:
    `dev/run changed --no-servers`, `dev/run features`, and the suites in three groups.
 4. **`checks`** passes when all of them did. A pull request can't be merged without it, so a failing

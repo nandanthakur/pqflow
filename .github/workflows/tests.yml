@@ -27,7 +27,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  PQFLOW_DEV_REGISTRY: ghcr.io/${{ github.repository_owner }}/pqflow-dev
+  PQFLOW_DEV_REGISTRY: ghcr.io/${{ github.repository_owner }}/pqflow-ci
   # As many as the machine has processors.
   PQFLOW_DEV_JOBS: 4
 
@@ -51,7 +51,7 @@ jobs:
           jobs="$(dev/run jobs ${BASE:+"$BASE"})"
           echo "jobs=$jobs" | tee -a "$GITHUB_OUTPUT"
 
-  # Builds the images that the registry doesn't have, which is only after a change to dev/Dockerfile.
+  # Builds the images that the registry doesn't have, which is only after a change to a Dockerfile of dev/.
   # A fork can't push there, so its jobs each build what they miss.
   images:
     needs: plan
@@ -86,6 +86,8 @@ jobs:
     permissions:
       contents: read
       packages: read
+    env:
+      BUILD: ${{ matrix.name == 'features' && 'features' || 'tests' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -96,15 +98,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      # The packages pqflow uses, compiled: the same for every job. A pull request with another
-      # Cargo.lock starts from the last one of main. main itself doesn't, or it would keep for ever
-      # what nothing uses any more.
+      # The packages pqflow uses, compiled: one build for all the tests, and one for `features`, which
+      # compiles DuckDB another time. A pull request with another Cargo.lock starts from the last one of
+      # main. main itself doesn't, or it would keep for ever what nothing uses any more.
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/pqflow-dev
-          key: dev-${{ hashFiles('dev/Dockerfile', 'dev/ld.sh', 'dev/compose.yml') }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ github.ref != 'refs/heads/main' && format('dev-{0}-', hashFiles('dev/Dockerfile', 'dev/ld.sh', 'dev/compose.yml')) || '' }}
+          key: ${{ env.BUILD }}-${{ hashFiles('dev/Dockerfile', 'dev/ld.sh', 'dev/compose.yml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-{1}-', env.BUILD, hashFiles('dev/Dockerfile', 'dev/ld.sh', 'dev/compose.yml')) || '' }}
       # In folders that the cache can read, instead of Docker's own. The user in the container is 1000.
       - name: Make the two volumes of dev/run
         run: |
@@ -125,7 +127,7 @@ jobs:
       # Only main saves, because a pull request can't read another's.
       - name: Remove pqflow's own programs, which every change compiles again
         id: prune
-        if: matrix.name == 'tests' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        if: matrix.name == env.BUILD && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo find ~/pqflow-dev/target/debug -mindepth 1 -path '*/debug/build/pqflow*' -delete
           sudo chown -R "$(id -u)" ~/pqflow-dev
