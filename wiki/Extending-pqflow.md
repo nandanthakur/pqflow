@@ -26,7 +26,7 @@ Tests are modules of one program in `tests/it/`, because every test program link
 
 1. **Declare it**: a field of `ModelSettings` in [`project/config/models.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/project/config/models.rs). That alone makes it readable from a header and from `[models.<name>]`.
 2. **Give it meaning**: its checks, and how it combines with other settings, in [`settings.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/project/settings.rs). An error names the model.
-3. **Decide on the fingerprint** in [`state.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/outputs/state.rs). `fingerprint` names every field of a model, so the code doesn't compile until you hash the new one or leave it out with a reason. Hash it if it changes the output, and only when it is set, so an upgrade doesn't rebuild models that don't use it.
+3. **Decide on the fingerprint** in [`state/fingerprint.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/outputs/state/fingerprint.rs). `fingerprint` names every field of a model, so the code doesn't compile until you hash the new one or leave it out with a reason. Hash it if it changes the output, and only when it is set, so an upgrade doesn't rebuild models that don't use it.
 4. **Show it** in the catalog, in [`catalog.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/describe/catalog.rs).
 5. **Use it** where it acts, often in `engine/runner/` or `outputs/parquet_write.rs`.
 6. **Document it**: the table in `docs/configuration.md`. A test fails if it lacks the name.
