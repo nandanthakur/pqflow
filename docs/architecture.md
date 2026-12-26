@@ -66,7 +66,7 @@ never a later one, and the modules of a layer don't import each other in a loop;
 `outputs/` — the Parquet outputs:
 - `output.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `parquet_write.rs` — the only writer of outputs; `write_checks.rs` — column checks before a write
 - `local_output.rs` — adding to and replacing directory outputs on a local disk; `remote_output.rs` — directory outputs in remote storage; `snapshot.rs` — keeping snapshots, rollback; `compact.rs`
-- `state.rs` — the run state and what makes a model up to date
+- `state.rs` + `state/` — the run state and what makes a model up to date: `fingerprint` (its definition, as a hash), `inputs` (what it read, measured), `file` (loading and saving the state)
 - `output_types.rs`, `partition_types.rs` — the types files are written and read with; `partition_case.rs` — partitions a disk that ignores case takes for one
 - `row_cache.rs` — rows computed once, read several times; `executed_plans.rs` — the plans `--analyze` prints
 
@@ -96,6 +96,7 @@ lists what is planned and in which order. Until then `tests/it/structure.rs` kee
 | functions that take the project, its config and its DAG as three arguments | [221](https://github.com/nandanthakur/pqflow/issues/221) |
 | databases whose reading and publishing are in two places | [219](https://github.com/nandanthakur/pqflow/issues/219) |
 | modules outside `connectors/` that import it | [220](https://github.com/nandanthakur/pqflow/issues/220) |
-| lines of a file before its tests, with `outputs/state.rs` as the one exception | [222](https://github.com/nandanthakur/pqflow/issues/222) |
 
 The test also fails when the code has become better than its limit. Lower the limit in the same change.
+
+It also keeps every file of `src/` to 750 lines before its tests. Split a longer one by what it does.
