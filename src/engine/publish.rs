@@ -78,7 +78,27 @@ pub(crate) fn validate(project: &Path, cfg: &Config, dag: &Dag) -> Result<()> {
             }
         }
     }
+    check_alone(project, cfg, &models)?;
     check_files(project, cfg, &models)
+}
+
+/// A database that must have its file to itself can't publish to one that a source keeps open.
+fn check_alone(project: &Path, cfg: &Config, models: &[(&Model, &Publish)]) -> Result<()> {
+    for (model, publish) in models {
+        let Some(file) = publish.destination.alone_in() else {
+            continue;
+        };
+        let place = Location::parse(project, file).with_context(|| at(model))?;
+        let sources = source_locations(project, cfg)?;
+        if let Some((name, _)) = sources.iter().find(|(_, source)| source.overlaps(&place)) {
+            bail!(
+                "model '{}' publishes to a table in the file of source '{name}', which can't be \
+                 open twice; publish to another file",
+                model.name
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The files that models publish to must be apart from each other, and from what a project reads

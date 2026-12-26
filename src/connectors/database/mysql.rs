@@ -2,7 +2,7 @@
 
 use super::{DatabaseType, Form, ServerUrl};
 
-pub(super) const TYPE: DatabaseType = DatabaseType {
+pub(crate) const TYPE: DatabaseType = DatabaseType {
     name: "mysql",
     title: "MySQL",
     form: Form::Server {
@@ -31,6 +31,9 @@ pub(super) const URL: ServerUrl = ServerUrl {
 };
 
 #[cfg(feature = "mysql")]
+pub(crate) use read::connect;
+
+#[cfg(feature = "mysql")]
 mod read {
     use crate::connectors::database::server::{self, decimal, Server};
     use crate::connectors::database::table::{Column, Comparable, LibraryError, Pool};
@@ -44,27 +47,7 @@ mod read {
 
     impl Server for Mysql {
         async fn connect(&mut self) -> Result<Box<dyn Pool>, LibraryError> {
-            let connection = &self.0;
-            let mut params = HashMap::from([
-                ("host".to_string(), connection.host.clone()),
-                ("tcp_port".to_string(), connection.port.to_string()),
-                ("user".to_string(), connection.user.clone()),
-                ("db".to_string(), connection.database.clone()),
-                // Nothing is kept open between queries.
-                ("pool_min".to_string(), "0".to_string()),
-                ("pool_max".to_string(), "10".to_string()),
-            ]);
-            for (key, value) in [
-                ("pass", &connection.password),
-                ("sslmode", &connection.sslmode),
-                ("sslrootcert", &connection.sslrootcert),
-            ] {
-                if let Some(value) = value {
-                    params.insert(key.to_string(), value.clone());
-                }
-            }
-            let pool = MySQLConnectionPool::new(to_secret_map(params)).await?;
-            Ok(server::pool(pool))
+            Ok(server::pool(connect(&self.0).await?))
         }
 
         fn clean(&self, error: &str) -> String {
@@ -154,5 +137,29 @@ mod read {
                 data_type,
             })
         }
+    }
+
+    pub(crate) async fn connect(
+        connection: &Connection,
+    ) -> Result<MySQLConnectionPool, LibraryError> {
+        let mut params = HashMap::from([
+            ("host".to_string(), connection.host.clone()),
+            ("tcp_port".to_string(), connection.port.to_string()),
+            ("user".to_string(), connection.user.clone()),
+            ("db".to_string(), connection.database.clone()),
+            // Nothing is kept open between queries.
+            ("pool_min".to_string(), "0".to_string()),
+            ("pool_max".to_string(), "10".to_string()),
+        ]);
+        for (key, value) in [
+            ("pass", &connection.password),
+            ("sslmode", &connection.sslmode),
+            ("sslrootcert", &connection.sslrootcert),
+        ] {
+            if let Some(value) = value {
+                params.insert(key.to_string(), value.clone());
+            }
+        }
+        Ok(MySQLConnectionPool::new(to_secret_map(params)).await?)
     }
 }

@@ -63,7 +63,7 @@ fn bad_settings_are_load_errors_that_name_the_model() {
     for (publish, wants) in [
         ("\"postgres://bob:hunter2@h/d\"", "must look like"),
         (
-            "{ type = \"mysql\", connection = \"${BI_DB_URL}\", table = \"a\" }",
+            "{ type = \"cassandra\", connection = \"${BI_DB_URL}\", table = \"a\" }",
             "type must be",
         ),
         (
@@ -139,6 +139,88 @@ fn a_model_cannot_publish_to_a_source() {
          [models.m]\npublish = { type = \"postgres\", connection = \"${BI_DB_URL}\", table = \"public.a\" }\n",
     );
     assert!(e.contains("which is source 's'"), "{e}");
+}
+
+/// However the same table is written: the schema of one named without any, the case where the
+/// database ignores it, the login and the default port.
+#[test]
+fn a_model_cannot_publish_to_a_source_of_any_type() {
+    for (kind, source, table, publish, same) in [
+        (
+            "mysql",
+            "mysql://al@db/shop",
+            "a",
+            "mysql://bob@DB:3306/other",
+            "shop.a",
+        ),
+        (
+            "mssql",
+            "mssql://al@db/shop",
+            "A",
+            "mssql://bob@db:1433/shop",
+            "dbo.a",
+        ),
+        (
+            "oracle",
+            "oracle://al@db/shop",
+            "A",
+            "oracle://bob@db/shop",
+            "al.a",
+        ),
+        ("sqlite", "data/shop.db", "A", "./data/shop.db", "main.a"),
+        ("duckdb", "data/shop.db", "A", "./data/shop.db", "main.a"),
+    ] {
+        let e = load_error(&format!(
+            "s = {{ type = \"{kind}\", connection = \"{source}\", table = \"{table}\" }}\n\
+             [models.m]\npublish = {{ type = \"{kind}\", connection = \"{publish}\", table = \"{same}\" }}\n"
+        ));
+        assert!(e.contains("which is source 's'"), "{kind}: {e}");
+    }
+}
+
+/// DuckDB can't write to a file that a source keeps open; SQLite can.
+#[test]
+fn only_duckdb_needs_a_file_that_no_source_reads() {
+    let config = |kind| {
+        format!(
+            "s = {{ type = \"{kind}\", connection = \"data/shop.db\", table = \"a\" }}\n\
+             [models.m]\npublish = {{ type = \"{kind}\", connection = \"data/shop.db\", table = \"b\" }}\n"
+        )
+    };
+    let e = load_error(&config("duckdb"));
+    assert!(
+        e.contains("model 'm'") && e.contains("the file of source 's'"),
+        "{e}"
+    );
+    let p = project(&config("sqlite"), "SELECT * FROM t");
+    let o = cli(&p, HOST, &["dag"]);
+    assert!(o.status.success(), "{}", text(&o));
+}
+
+/// Every type is known in every build; publishing with it stops before anything is built.
+#[test]
+fn a_build_without_a_database_names_its_feature() {
+    let missing: &[(&str, &str)] = &[
+        #[cfg(not(feature = "mysql"))]
+        ("mysql", "mysql://bob:hunter2@h/d"),
+        #[cfg(not(feature = "sqlite"))]
+        ("sqlite", "data/bi.db"),
+        #[cfg(not(feature = "duckdb"))]
+        ("duckdb", "data/bi.db"),
+        #[cfg(not(feature = "mssql"))]
+        ("mssql", "mssql://bob:hunter2@h/d"),
+        #[cfg(not(feature = "oracle"))]
+        ("oracle", "oracle://bob:hunter2@h/d"),
+    ];
+    for (kind, connection) in missing {
+        let publish = publish_to("m").replace("postgres", kind);
+        let p = project(&format!("[models.m]\n{publish}"), "SELECT * FROM t");
+        let o = cli(&p, connection, &["run"]);
+        let e = text(&o);
+        assert!(!o.status.success(), "{kind}: {e}");
+        assert!(e.contains(&format!("--features {kind}")), "{kind}: {e}");
+        assert!(!p.path().join("out/m.parquet").exists(), "{kind}");
+    }
 }
 
 #[test]

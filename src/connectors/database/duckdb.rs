@@ -6,7 +6,7 @@ use super::{DatabaseType, Form};
 
 const NAME: &str = "duckdb";
 
-pub(super) const TYPE: DatabaseType = DatabaseType {
+pub(crate) const TYPE: DatabaseType = DatabaseType {
     name: NAME,
     title: "DuckDB",
     form: Form::File {
@@ -18,6 +18,9 @@ pub(super) const TYPE: DatabaseType = DatabaseType {
         open: None,
     },
 };
+
+#[cfg(feature = "duckdb")]
+pub(crate) use read::{locked, spill_directory};
 
 #[cfg(feature = "duckdb")]
 mod read {
@@ -66,11 +69,18 @@ mod read {
 
     /// Where DuckDB may put rows that don't fit in memory; by default that is next to the
     /// file. Each open file needs its own, because the names in it repeat.
-    fn spill_directory() -> String {
+    pub(crate) fn spill_directory() -> String {
         static OPENED: AtomicUsize = AtomicUsize::new(0);
         let id = OPENED.fetch_add(1, Ordering::Relaxed);
         let name = format!("pqflow-duckdb-{}-{id}", std::process::id());
         std::env::temp_dir().join(name).display().to_string()
+    }
+
+    /// What to say instead of an error about the file's lock, which names the process.
+    pub(crate) fn locked(error: &str) -> Option<&'static str> {
+        error
+            .contains("Could not set lock")
+            .then_some("another process has the file open for writing; close it there first")
     }
 
     impl Server for DuckDb {
@@ -88,9 +98,8 @@ mod read {
         }
 
         fn clean(&self, error: &str) -> String {
-            if error.contains("Could not set lock") {
-                return "another process has the file open for writing; close it there first"
-                    .into();
+            if let Some(locked) = locked(error) {
+                return locked.into();
             }
             // What follows quotes pqflow's own SQL, which has the file's name in it.
             let error = error.split("\n\nLINE ").next().unwrap_or_default();

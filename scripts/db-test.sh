@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the tests that need a database server from docker-compose.yml: the sources
-# (tests/it/server_sources.rs, mongodb_sources.rs, cassandra_sources.rs) and, with postgres, publishing (tests/it/publish.rs).
+# (tests/it/server_sources.rs, mongodb_sources.rs, cassandra_sources.rs) and publishing (tests/it/publish.rs for postgres,
+# tests/it/publish_databases.rs for mysql, mssql and oracle).
 #
 #   docker compose up -d --wait postgres mysql && scripts/db-test.sh postgres mysql
 #
@@ -14,10 +15,13 @@ export PQFLOW_POSTGRES_TEST_URL="${PQFLOW_POSTGRES_TEST_URL:-postgres://pqflow_r
 export PQFLOW_POSTGRES_PUBLISH_URL="${PQFLOW_POSTGRES_PUBLISH_URL:-postgres://pqflow_writer:pq%2Fflow%40writer@localhost:5433/pqflow_test?sslmode=disable}"
 # The server makes its own certificate: `preferred` encrypts without checking it.
 export PQFLOW_MYSQL_TEST_URL="${PQFLOW_MYSQL_TEST_URL:-mysql://pqflow_reader:pq%2Fflow%40reader@127.0.0.1:3307/pqflow_test?sslmode=preferred}"
+export PQFLOW_MYSQL_PUBLISH_URL="${PQFLOW_MYSQL_PUBLISH_URL:-mysql://pqflow_writer:pq%2Fflow%40writer@127.0.0.1:3307/bi?sslmode=preferred}"
 export PQFLOW_CLICKHOUSE_TEST_URL="${PQFLOW_CLICKHOUSE_TEST_URL:-clickhouse://pqflow_reader:pq%2Fflow%40reader@localhost:8124/pqflow_test?sslmode=disable}"
 
 # `require` encrypts without checking the certificate, which the server makes itself.
 export PQFLOW_MSSQL_TEST_URL="${PQFLOW_MSSQL_TEST_URL:-mssql://pqflow_reader:pq%2Fflow%40reader1A@localhost:1434/pqflow_test?sslmode=require}"
+# A database of its own, which the publishing tests create.
+export PQFLOW_MSSQL_PUBLISH_URL="${PQFLOW_MSSQL_PUBLISH_URL:-mssql://pqflow_writer:pq%2Fflow%40writer1A@localhost:1434/pqflow_publish?sslmode=require}"
 export PQFLOW_MSSQL_ADMIN_PASSWORD="${PQFLOW_MSSQL_ADMIN_PASSWORD:-pqFlow-admin-1}"
 
 export PQFLOW_MONGODB_TEST_URL="${PQFLOW_MONGODB_TEST_URL:-mongodb://pqflow_reader:pq%2Fflow%40reader@localhost:27018/pqflow_test?tls=false}"
@@ -26,6 +30,7 @@ export PQFLOW_CASSANDRA_TEST_URL="${PQFLOW_CASSANDRA_TEST_URL:-cassandra://pqflo
 
 # Needs Oracle Instant Client where the system looks for libraries, or in LD_LIBRARY_PATH.
 export PQFLOW_ORACLE_TEST_URL="${PQFLOW_ORACLE_TEST_URL:-oracle://pqflow_reader:pq%2Fflow%40reader@localhost:1522/FREEPDB1?sslmode=disable}"
+export PQFLOW_ORACLE_PUBLISH_URL="${PQFLOW_ORACLE_PUBLISH_URL:-oracle://pqflow_writer:pq%2Fflow%40writer@localhost:1522/FREEPDB1?sslmode=disable}"
 
 [[ -d "$HOME/.cargo/bin" ]] && export PATH="$HOME/.cargo/bin:$PATH"
 
@@ -37,7 +42,7 @@ done
 [[ $# -eq 0 ]] || shift
 [[ ${#servers[@]} -gt 0 ]] || servers=(postgres mysql clickhouse mssql mongodb cassandra)
 if [[ $# -eq 0 ]]; then
-  set -- server_sources:: mongodb_sources:: cassandra_sources::
+  set -- server_sources:: mongodb_sources:: cassandra_sources:: publish_databases::
   [[ " ${servers[*]} " != *" postgres "* ]] || set -- "$@" publish::
 fi
 features="${FEATURES:-$(IFS=,; echo "${servers[*]}")}"

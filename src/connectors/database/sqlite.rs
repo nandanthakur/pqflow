@@ -2,7 +2,7 @@
 
 use super::{DatabaseType, Form};
 
-pub(super) const TYPE: DatabaseType = DatabaseType {
+pub(crate) const TYPE: DatabaseType = DatabaseType {
     name: "sqlite",
     title: "SQLite",
     form: Form::File {

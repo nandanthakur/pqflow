@@ -12,6 +12,7 @@ How outputs are written, kept, tuned and copied elsewhere.
 - [Column types other tools can read](#column-types-other-tools-can-read)
 - [Exact money](#exact-money)
 - [Publishing to Postgres](#publishing-to-postgres)
+- [Publishing to other databases](#publishing-to-other-databases)
 - [Publishing to a file](#publishing-to-a-file)
 
 ## Output safety
@@ -343,6 +344,48 @@ Parquet file stays the model's real output; the copy is made from it once it is 
   `timestamptz`. Lists, structs and intervals fail, naming the column: cast them in the SQL.
 - Two models can't publish to one table, nor a model to a table that is also a source. Hosts are
   compared as written, so `localhost` and `127.0.0.1` count as different.
+
+## Publishing to other databases
+`publish` also takes the `type`, `connection` and `table` of a MySQL, SQLite, DuckDB, SQL Server or
+Oracle [source](sources.md#databases):
+
+```toml
+[models.daily_revenue]
+publish = { type = "mysql", connection = "${BI_DB_URL}", table = "bi.daily_revenue" }
+
+[models.regions]
+publish = { type = "sqlite", connection = "exports/bi.db", table = "regions" }
+```
+
+Each needs the Cargo feature of its name; a build without it stops the run before it builds anything.
+Everything said for [Postgres](#publishing-to-postgres) holds, except:
+
+| `type` | pqflow's mark on the table | While a publish runs, readers | Differences in types |
+|---|---|---|---|
+| `mysql` | the table's comment | see the old rows | a timestamp with a time zone is a `datetime(6)` in UTC; a boolean is a `tinyint(1)` |
+| `sqlite` | a comment in its `CREATE TABLE`, which `.schema` shows | see the old rows, and may have to wait | see below |
+| `duckdb` | the table's comment | can't open the file from another process | none |
+| `mssql` | the table's description (`MS_Description`) | wait, unless the database has `READ_COMMITTED_SNAPSHOT` on | none |
+| `oracle` | the table's comment | see the old rows | a boolean is a `NUMBER(1)`; see below |
+
+- **MySQL and Oracle** commit by themselves when a table is created or gets a column. If the publish
+  then fails, a new empty table or a new column of `NULL`s stays, and the old rows do too. The next
+  run writes the rows.
+- **SQLite and DuckDB** create the file if it isn't there, but not its folder. The path is relative to
+  the project.
+- **DuckDB** can't have its file open twice, so a model can't publish to a file that a source of the
+  project reads, not even to another table in it.
+- **SQLite's types.** Dates and times are text, such as `2026-01-05T08:00:00Z`, and so is a decimal of
+  more than 15 digits, which SQLite would round. All floats have 64 bits. `NaN` fails the publish, because
+  SQLite would store `NULL`.
+- **MySQL and SQL Server** have no `NaN` or infinity either: the publish fails.
+- **Oracle's types.** A text has at most 4,000 bytes and a binary value 2,000; a longer one fails the
+  publish. An empty text becomes `NULL`, as always in Oracle. A time of day has no type: cast it to
+  text. A column whose name has no capitals is created as if unquoted, so a query finds it in any case.
+- **Text in `unique_key`** is compared exactly, `a` and `A` being two keys, and has a limit: 255
+  characters in MySQL, 450 in SQL Server and 1,000 bytes in Oracle.
+- **The login** needs to create, alter, read and write tables in that database or schema, and nothing
+  else.
 
 ## Publishing to a file
 `publish` can also copy a model's result into one file, on the local disk or in a bucket, for people
