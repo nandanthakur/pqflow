@@ -8,6 +8,7 @@ mod azure_copy;
 pub mod catalog;
 pub mod checks;
 pub mod cluster;
+mod column_types;
 pub mod compact;
 pub mod compile;
 pub mod config;

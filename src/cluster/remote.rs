@@ -1,9 +1,9 @@
 //! Running a model's SELECT on the cluster, through the Ballista client.
 
 use super::QueryFailed;
+use crate::column_types::portable_type;
 use crate::config::Config;
 use crate::dag::{Dag, Model};
-use crate::output_types::portable_type;
 use crate::outputs::{register_view, Output};
 use crate::remote_output::objects;
 use crate::state::{reads, State};

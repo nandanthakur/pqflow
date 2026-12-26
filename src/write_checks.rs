@@ -5,9 +5,9 @@
 //! nothing else: DataFusion merges the schemas of a directory's files, so the older
 //! files read as NULL there.
 
+use crate::column_types::{comparable, portable_type};
 use crate::config::OnSchemaChange;
 use crate::dag::Model;
-use crate::output_types::{comparable, portable_type};
 use crate::outputs::Output;
 use crate::settings::{Encoding, Materialization};
 use anyhow::{bail, Context, Result};

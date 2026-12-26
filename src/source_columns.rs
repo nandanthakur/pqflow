@@ -7,9 +7,9 @@
 //! and registers a view over them all.
 
 use crate::arrow_source;
+use crate::column_types::comparable;
 use crate::config::{Compression, FileSource, SourceFormat};
 use crate::location::list_meta;
-use crate::output_types::comparable;
 use datafusion::arrow::array::{new_null_array, RecordBatch};
 use datafusion::arrow::compute::cast as arrow_cast;
 use datafusion::arrow::datatypes::{
