@@ -1,0 +1,2769 @@
+diff --git a/src/connectors.rs b/src/connectors.rs
+index 97f21fe..07b57b0 100644
+--- a/src/connectors.rs
++++ b/src/connectors.rs
+@@ -1,10 +1,10 @@
+-//! Opening the sources of a project as tables. The database types are in `database`, below
+-//! `project`, because the config is checked against their list.
++//! Opening the sources of a project as tables: files here, and the types of source that
++//! `built_in` lists. The database types are in `database`.
+ 
+ pub(crate) mod arrow_source;
++pub(crate) mod built_in;
++pub(crate) mod database_source;
+ pub(crate) mod excel;
+-#[cfg(feature = "google-sheets")]
+-pub mod google_sheets;
+-pub mod sheet_source;
++pub mod google_sheet;
+ pub(crate) mod source_columns;
+-pub(crate) mod sources;
++pub mod sources;
+diff --git a/src/connectors/built_in.rs b/src/connectors/built_in.rs
+new file mode 100644
+index 0000000..107363e
+--- /dev/null
++++ b/src/connectors/built_in.rs
+@@ -0,0 +1,13 @@
++//! The connectors that every build of pqflow lists. One whose Cargo feature is off still loads,
++//! and fails when it is opened, naming the feature.
++
++use crate::connectors::google_sheet::GoogleSheet;
++use crate::database::TYPES;
++use crate::project::connector::Connectors;
++
++pub fn built_in() -> Connectors {
++    let databases = TYPES
++        .into_iter()
++        .fold(Connectors::default(), Connectors::with_source);
++    databases.with_source(GoogleSheet)
++}
+diff --git a/src/connectors/database_source.rs b/src/connectors/database_source.rs
+new file mode 100644
+index 0000000..eeda5e7
+--- /dev/null
++++ b/src/connectors/database_source.rs
+@@ -0,0 +1,140 @@
++//! The database types as types of source: what `[sources]` sets for a table of one.
++
++use crate::database::{open, postgres, Database, DatabaseAt, DatabaseType};
++use crate::project::connector::{BoxFuture, Opening, Place, Settings, Source, SourceType};
++use crate::util::sql::is_table_name;
++use anyhow::{anyhow, bail, Error, Result};
++use datafusion::arrow::datatypes::DataType;
++use datafusion::catalog::TableProvider;
++use std::sync::Arc;
++
++impl SourceType for &'static DatabaseType {
++    fn name(&self) -> &str {
++        self.name
++    }
++
++    fn variables(&self) -> &[&str] {
++        &["connection"]
++    }
++
++    fn schemes(&self) -> &[&str] {
++        DatabaseType::schemes(self)
++    }
++
++    /// `{ type = "postgres", connection, table }`, and `columns` where they can be declared.
++    fn parse(&self, settings: &Settings) -> Result<Arc<dyn Source>> {
++        let takes = match self.column_type() {
++            Some(_) => "type, connection, table and columns",
++            None => "type, connection and table",
++        };
++        for key in [
++            "path",
++            "format",
++            "compression",
++            "has_header",
++            "delimiter",
++            "freshness",
++        ] {
++            if settings.value(key).is_some() {
++                bail!(
++                    "{key} does not apply to a {} source; it takes only {takes}",
++                    self.name
++                );
++            }
++        }
++        let connection = settings.text("connection")?;
++        let columns = declared_columns(self, settings.value("columns"))?;
++        let table = settings.text("table")?;
++        if self.takes_any_name() {
++            if table.is_empty() || table.contains('\0') {
++                bail!("table must be the name of a collection");
++            }
++        } else if !is_table_name(table) {
++            bail!(
++                "table \"{table}\" must be an identifier (letters, digits and _, not starting \
++                 with a digit), optionally prefixed with one schema name and a dot"
++            );
++        }
++        Ok(Arc::new(Database {
++            kind: self,
++            table: table.to_string(),
++            columns,
++            at: self.locate(connection).map_err(Error::msg)?,
++        }))
++    }
++}
++
++impl Source for Database {
++    fn open<'a>(&'a self, opening: Opening<'a>) -> BoxFuture<'a, Result<Arc<dyn TableProvider>>> {
++        Box::pin(async move { Ok(open(opening.project, opening.name, self).await?) })
++    }
++
++    fn place(&self) -> Place {
++        Place::Table(self.table.clone())
++    }
++
++    fn file(&self) -> Option<&str> {
++        self.path()
++    }
++
++    fn target(&self) -> Option<String> {
++        match &self.at {
++            DatabaseAt::Server(connection) if *self.kind == postgres::TYPE => {
++                Some(postgres::target(connection, &self.table))
++            }
++            _ => None,
++        }
++    }
++}
++
++/// `columns = { name = "type" }`, in the order of their names; none when it is absent.
++fn declared_columns(
++    kind: &DatabaseType,
++    columns: Option<&toml::Value>,
++) -> Result<Vec<(String, DataType)>> {
++    let Some(columns) = columns else {
++        return Ok(Vec::new());
++    };
++    let column_type = kind.column_type().ok_or_else(|| {
++        anyhow!(
++            "columns does not apply to a {} source: its tables have columns of their own",
++            kind.name
++        )
++    })?;
++    let columns = match columns {
++        toml::Value::Table(columns) if !columns.is_empty() => columns,
++        toml::Value::Table(_) => bail!("columns is empty"),
++        other => bail!(
++            "columns must be a table such as {{ id = \"bigint\" }}, got {}",
++            other.type_str()
++        ),
++    };
++    columns
++        .iter()
++        .map(|(name, declared)| {
++            let text = declared.as_str().ok_or_else(|| {
++                let got = declared.type_str();
++                anyhow!("column \"{name}\" must have a type in quotes, got {got}")
++            })?;
++            let data_type = column_type(text).map_err(|e| anyhow!("column \"{name}\": {e}"))?;
++            Ok((name.clone(), data_type))
++        })
++        .collect()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn declared_columns_keep_their_names_and_types() {
++        let columns = "\"Odd name\" = \"Decimal(10, 2)\"\nid = \"bigint\"";
++        let columns = toml::Value::Table(columns.parse().unwrap());
++        let mongodb = DatabaseType::find("mongodb").unwrap();
++        let expected = [
++            ("Odd name".to_string(), DataType::Decimal128(10, 2)),
++            ("id".to_string(), DataType::Int64),
++        ];
++        assert_eq!(declared_columns(mongodb, Some(&columns)).unwrap(), expected);
++    }
++}
+diff --git a/src/connectors/google_sheet.rs b/src/connectors/google_sheet.rs
+new file mode 100644
+index 0000000..8aaa5dc
+--- /dev/null
++++ b/src/connectors/google_sheet.rs
+@@ -0,0 +1,141 @@
++//! Google Sheet sources: one tab of a spreadsheet, read through the Sheets API by `api`,
++//! which is compiled only with the `google-sheets` feature.
++//!
++//! The API has no queries, so a sheet is read whole when it is opened, once in a command.
++
++#[cfg(feature = "google-sheets")]
++pub mod api;
++
++use crate::project::connector::{BoxFuture, Opening, Place, Settings, Source, SourceType};
++use anyhow::{bail, Error, Result};
++use datafusion::arrow::array::RecordBatch;
++use datafusion::catalog::TableProvider;
++use datafusion::datasource::MemTable;
++use std::sync::Arc;
++
++pub(crate) struct GoogleSheet;
++
++impl SourceType for GoogleSheet {
++    fn name(&self) -> &str {
++        "google_sheet"
++    }
++
++    fn variables(&self) -> &[&str] {
++        &["url"]
++    }
++
++    fn parse(&self, settings: &Settings) -> Result<Arc<dyn Source>> {
++        if settings.value("freshness").is_some() {
++            bail!(
++                "freshness does not apply to a google_sheet source: a sheet has no file age to check"
++            );
++        }
++        settings.only(&["url", "sheet"])?;
++        let url = settings.text("url")?;
++        let sheet = match settings.value("sheet") {
++            None => None,
++            Some(toml::Value::String(title)) if !title.is_empty() => Some(title.clone()),
++            Some(toml::Value::String(_)) => bail!("sheet is empty"),
++            Some(other) => bail!("sheet must be a tab title string, got {}", other.type_str()),
++        };
++        Ok(Arc::new(
++            SheetSource::parse(url, sheet).map_err(Error::msg)?,
++        ))
++    }
++}
++
++impl Source for SheetSource {
++    fn open<'a>(&'a self, opening: Opening<'a>) -> BoxFuture<'a, Result<Arc<dyn TableProvider>>> {
++        Box::pin(async move {
++            let rows = read(opening.name, self).await?;
++            let table = MemTable::try_new(rows.schema(), vec![vec![rows]])?;
++            Ok(Arc::new(table) as Arc<dyn TableProvider>)
++        })
++    }
++
++    fn place(&self) -> Place {
++        Place::Url(self.url.clone())
++    }
++
++    fn reads_on_open(&self) -> bool {
++        true
++    }
++}
++
++#[cfg(feature = "google-sheets")]
++async fn read(name: &str, sheet: &SheetSource) -> Result<RecordBatch> {
++    api::fetch(name, sheet).await
++}
++
++#[cfg(not(feature = "google-sheets"))]
++async fn read(name: &str, _sheet: &SheetSource) -> Result<RecordBatch> {
++    bail!(
++        "source '{name}' is a Google Sheet, but this pqflow was built without Google Sheets \
++         support; build it with `--features google-sheets`"
++    )
++}
++
++/// A Google Sheet source: one tab of a spreadsheet. `url` is only read for its
++/// spreadsheet id and `gid`; it is never requested.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct SheetSource {
++    /// As written, after `${NAME}` expansion.
++    pub url: String,
++    pub id: String,
++    /// The tab's `#gid=N` in the url.
++    pub gid: Option<u64>,
++    /// A tab title; wins over the `gid`.
++    pub sheet: Option<String>,
++}
++
++const SHEET_URL_PREFIX: &str = "https://docs.google.com/spreadsheets/d/";
++
++impl SheetSource {
++    /// `url` must be `https://docs.google.com/spreadsheets/d/<id>/...`, with an
++    /// optional `gid=N` in the fragment or the query.
++    pub fn parse(url: &str, sheet: Option<String>) -> Result<Self, String> {
++        let rest = url.strip_prefix(SHEET_URL_PREFIX).ok_or_else(|| {
++            format!("url must start with {SHEET_URL_PREFIX} followed by the spreadsheet id")
++        })?;
++        let (before_fragment, fragment) = match rest.split_once('#') {
++            Some((before, fragment)) => (before, Some(fragment)),
++            None => (rest, None),
++        };
++        let (path, query) = match before_fragment.split_once('?') {
++            Some((path, query)) => (path, Some(query)),
++            None => (before_fragment, None),
++        };
++        let id = path.split('/').next().unwrap_or("");
++        if id.is_empty() {
++            return Err(format!(
++                "url has no spreadsheet id after {SHEET_URL_PREFIX}"
++            ));
++        }
++        // The id goes into a request path, so it may hold only what Google ids hold.
++        if !id
++            .bytes()
++            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
++        {
++            return Err("url has a spreadsheet id with characters Google ids never have".into());
++        }
++        let gid_in = |part: Option<&str>| {
++            part?
++                .split('&')
++                .find_map(|pair| pair.strip_prefix("gid="))
++                .map(str::to_string)
++        };
++        let gid = match gid_in(fragment).or_else(|| gid_in(query)) {
++            None => None,
++            Some(text) => Some(
++                text.parse::<u64>()
++                    .map_err(|_| format!("url has gid=\"{text}\", which is not a whole number"))?,
++            ),
++        };
++        Ok(Self {
++            url: url.to_string(),
++            id: id.to_string(),
++            gid,
++            sheet,
++        })
++    }
++}
+diff --git a/src/connectors/google_sheets.rs b/src/connectors/google_sheet/api.rs
+similarity index 99%
+rename from src/connectors/google_sheets.rs
+rename to src/connectors/google_sheet/api.rs
+index ce55dc3..511fbad 100644
+--- a/src/connectors/google_sheets.rs
++++ b/src/connectors/google_sheet/api.rs
+@@ -16,7 +16,7 @@
+ //! from `yup-oauth2` and `reqwest` are never passed on: their text can carry
+ //! request details, so each becomes a fixed message.
+ 
+-use crate::project::config::SheetSource;
++use super::SheetSource;
+ use anyhow::{anyhow, bail, Result};
+ use datafusion::arrow::array::{
+     ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray,
+diff --git a/src/connectors/sheet_source.rs b/src/connectors/sheet_source.rs
+deleted file mode 100644
+index a982dad..0000000
+--- a/src/connectors/sheet_source.rs
++++ /dev/null
+@@ -1,47 +0,0 @@
+-//! Google Sheet sources as DataFusion tables. A sheet is fetched at most once
+-//! per command: the result, or its error message, is kept in `Sources::fetched`.
+-//! The reader itself, `google_sheets`, is compiled only with the `google-sheets` feature.
+-//!
+-//! A sheet has no file to measure or watch, so a model that reads one is never skipped.
+-
+-use crate::project::config::Config;
+-use anyhow::{anyhow, Context, Result};
+-use datafusion::arrow::array::RecordBatch;
+-use datafusion::datasource::MemTable;
+-use datafusion::prelude::SessionContext;
+-use std::sync::Arc;
+-
+-/// The rows of sheet source `name`, fetched on the first ask.
+-pub async fn rows(cfg: &Config, name: &str) -> Result<RecordBatch> {
+-    let sheet = cfg
+-        .sources
+-        .sheet(name)
+-        .with_context(|| format!("'{name}' is not a Google Sheet source"))?;
+-    let mut fetched = cfg.sources.fetched.0.lock().await;
+-    if !fetched.contains_key(name) {
+-        let result = read(name, sheet).await.map_err(|e| format!("{e:#}"));
+-        fetched.insert(name.to_string(), result);
+-    }
+-    fetched[name].clone().map_err(|message| anyhow!(message))
+-}
+-
+-#[cfg(feature = "google-sheets")]
+-async fn read(name: &str, sheet: &crate::project::config::SheetSource) -> Result<RecordBatch> {
+-    crate::connectors::google_sheets::fetch(name, sheet).await
+-}
+-
+-#[cfg(not(feature = "google-sheets"))]
+-async fn read(name: &str, _sheet: &crate::project::config::SheetSource) -> Result<RecordBatch> {
+-    anyhow::bail!(
+-        "source '{name}' is a Google Sheet, but this pqflow was built without Google Sheets \
+-         support; build it with `--features google-sheets`"
+-    )
+-}
+-
+-/// Register sheet source `name` as an in-memory table.
+-pub async fn register(ctx: &SessionContext, cfg: &Config, name: &str) -> Result<()> {
+-    let batch = rows(cfg, name).await?;
+-    let table = MemTable::try_new(batch.schema(), vec![vec![batch]])?;
+-    ctx.register_table(name, Arc::new(table))?;
+-    Ok(())
+-}
+diff --git a/src/connectors/sources.rs b/src/connectors/sources.rs
+index 648f8a7..e19f0fe 100644
+--- a/src/connectors/sources.rs
++++ b/src/connectors/sources.rs
+@@ -6,15 +6,17 @@
+ 
+ use crate::connectors::arrow_source;
+ use crate::connectors::excel;
+-use crate::connectors::sheet_source;
+ use crate::connectors::source_columns::{self, Folder};
+-use crate::database;
+-use crate::project::config::{Compression, Config, FileSource, MemoryLimit, Source, SourceFormat};
++use crate::project::config::{
++    Compression, Config, Connector, FileSource, MemoryLimit, Source, SourceFormat,
++};
++use crate::project::connector::Opening;
+ use crate::project::dag::{reads, Dag, Model};
+ use crate::project::output_paths::output_root;
+ use crate::project::session::session_with;
+ use crate::storage::location::{list_meta, register_object_stores, Location, Scheme};
+-use anyhow::{bail, Context, Result};
++use anyhow::{anyhow, bail, Context, Result};
++use datafusion::catalog::TableProvider;
+ use datafusion::datasource::file_format::options::ArrowReadOptions;
+ use datafusion::datasource::listing::ListingTableUrl;
+ use datafusion::error::DataFusionError;
+@@ -44,7 +46,7 @@ pub(crate) fn output_context(
+     Ok(ctx)
+ }
+ 
+-/// Where each source's files are. A table on a server and a sheet have none.
++/// Where each source's files are. A connector that reads no file has none.
+ pub(crate) fn source_locations<'a>(
+     project: &Path,
+     cfg: &'a Config,
+@@ -119,12 +121,9 @@ async fn register(
+ ) -> Result<()> {
+     let file = match source {
+         Source::File(file) => file,
+-        Source::Database(database) => {
+-            return database::register(ctx, project, name, database)
+-                .await
+-                .with_context(|| format!("registering source '{name}'"));
++        Source::Connector(connector) => {
++            return register_connector(ctx, project, cfg, name, connector).await;
+         }
+-        Source::Sheet(_) => return sheet_source::register(ctx, cfg, name).await,
+     };
+     let loc = Location::parse(project, &file.path).with_context(|| format!("source '{name}'"))?;
+     register_object_stores(ctx, [&loc])?;
+@@ -150,6 +149,42 @@ async fn register(
+         })
+ }
+ 
++/// Opens a source with a `type` and registers its table.
++pub(crate) async fn register_connector(
++    ctx: &SessionContext,
++    project: &Path,
++    cfg: &Config,
++    name: &str,
++    connector: &Connector,
++) -> Result<()> {
++    let table = table_of(project, cfg, name, connector)
++        .await
++        .with_context(|| format!("registering source '{name}'"))?;
++    ctx.register_table(name, table)?;
++    Ok(())
++}
++
++/// The table of a source with a `type`. One that reads all its rows is opened on the first
++/// ask, and the others get what that one got.
++pub async fn table_of(
++    project: &Path,
++    cfg: &Config,
++    name: &str,
++    connector: &Connector,
++) -> Result<Arc<dyn TableProvider>> {
++    let source = &connector.source;
++    let opening = Opening::new(name, project);
++    if !source.reads_on_open() {
++        return source.open(opening).await;
++    }
++    let mut opened = cfg.sources.opened.0.lock().await;
++    if !opened.contains_key(name) {
++        let result = source.open(opening).await.map_err(|e| format!("{e:#}"));
++        opened.insert(name.to_string(), result);
++    }
++    opened[name].clone().map_err(|message| anyhow!(message))
++}
++
+ /// The compression `register_file` reads a source with. A single file, or a
+ /// source with a `compression` key, is read as configured. A CSV or JSON
+ /// folder without one is listed: its files must all be of one kind, else the
+diff --git a/src/database.rs b/src/database.rs
+index 71b2ac6..7181252 100644
+--- a/src/database.rs
++++ b/src/database.rs
+@@ -57,7 +57,6 @@ use connection::ServerUrl;
+ use datafusion::arrow::datatypes::DataType;
+ use datafusion::catalog::TableProvider;
+ use datafusion::error::{DataFusionError, Result};
+-use datafusion::prelude::SessionContext;
+ use std::fmt;
+ use std::future::Future;
+ use std::path::Path;
+@@ -210,7 +209,7 @@ pub enum DatabaseAt {
+ 
+ impl Database {
+     /// The database's file, if it is known to be one.
+-    pub fn path(&self) -> Option<&str> {
++    pub(crate) fn path(&self) -> Option<&str> {
+         match &self.at {
+             DatabaseAt::File(path) => Some(path),
+             DatabaseAt::Server(_) | DatabaseAt::Raw(_) => None,
+@@ -218,13 +217,12 @@ impl Database {
+     }
+ }
+ 
+-/// Registers the table of a database source under `name`.
+-pub(crate) async fn register(
+-    ctx: &SessionContext,
++/// Connects to the database of the source `name` and gives its table.
++pub(crate) async fn open(
+     project: &Path,
+     name: &str,
+     database: &Database,
+-) -> Result<()> {
++) -> Result<Arc<dyn TableProvider>> {
+     let Database {
+         kind,
+         table,
+@@ -238,28 +236,26 @@ pub(crate) async fn register(
+             kind.name, kind.title, kind.name
+         ))
+     };
+-    let provider = match (&kind.form, at) {
++    match (&kind.form, at) {
+         (Form::File { open }, DatabaseAt::File(written)) => {
+             let open = open.ok_or_else(unsupported)?;
+             let path = project.join(written);
+-            open(name, table, &path.to_string_lossy(), written).await?
++            open(name, table, &path.to_string_lossy(), written).await
+         }
+         (Form::Server { open, .. }, DatabaseAt::Server(connection)) => {
+             let open = open.ok_or_else(unsupported)?;
+-            open(name, table, connection).await?
++            open(name, table, connection).await
+         }
+         (Form::Raw { open, .. }, DatabaseAt::Raw(connection)) => {
+             let open = open.ok_or_else(unsupported)?;
+-            open(name, table, connection).await?
++            open(name, table, connection).await
+         }
+         (Form::Documents { open, .. }, DatabaseAt::Raw(connection)) => {
+             let open = open.ok_or_else(unsupported)?;
+-            open(name, table, connection, columns).await?
++            open(name, table, connection, columns).await
+         }
+         _ => unreachable!("source '{name}' was located by its own type"),
+-    };
+-    ctx.register_table(name, provider)?;
+-    Ok(())
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/src/database/postgres.rs b/src/database/postgres.rs
+index e294d04..7703e84 100644
+--- a/src/database/postgres.rs
++++ b/src/database/postgres.rs
+@@ -1,6 +1,6 @@
+ //! Postgres: the connection, and how each column type is selected and compared.
+ 
+-use super::{DatabaseType, Form, ServerUrl};
++use super::{Connection, DatabaseType, Form, ServerUrl};
+ 
+ pub(crate) const TYPE: DatabaseType = DatabaseType {
+     name: "postgres",
+@@ -30,11 +30,31 @@ pub(crate) const URL: ServerUrl = ServerUrl {
+     cluster: false,
+ };
+ 
++/// The schema of a table that is named without one.
++const DEFAULT_SCHEMA: &str = "public";
++
++pub(crate) fn schema_and_table(name: &str) -> (&str, &str) {
++    name.split_once('.').unwrap_or((DEFAULT_SCHEMA, name))
++}
++
++/// One table of one server, whoever logs in: the same text however its connection is written.
++/// The run state holds a hash of it, so another text publishes every model again.
++pub(crate) fn target(connection: &Connection, table: &str) -> String {
++    format!(
++        "Target {{ host: {:?}, port: {}, database: {:?}, table: {:?} }}",
++        connection.host.to_ascii_lowercase(),
++        connection.port,
++        connection.database,
++        schema_and_table(table)
++    )
++}
++
+ #[cfg(feature = "postgres")]
+ pub(crate) use read::{columns_sql, connect};
+ 
+ #[cfg(feature = "postgres")]
+ mod read {
++    use super::DEFAULT_SCHEMA;
+     use crate::database::server::{self, decimal, Server};
+     use crate::database::table::{Column, Comparable, LibraryError, Pool};
+     use crate::database::Connection;
+@@ -44,8 +64,6 @@ mod read {
+     use datafusion_table_providers::util::secrets::to_secret_map;
+     use std::collections::HashMap;
+ 
+-    const DEFAULT_SCHEMA: &str = "public";
+-
+     /// The digits after the point of a `numeric` declared without any.
+     const BARE_NUMERIC: (u8, i8) = (38, 20);
+ 
+@@ -202,3 +220,21 @@ mod read {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_target_keeps_the_text_that_state_files_hold() {
++        let text = |url, table| target(&Connection::parse(&URL, url).unwrap(), table);
++        let expected = "Target { host: \"db\", port: 5432, database: \"shop\", \
++                        table: (\"public\", \"orders\") }";
++        assert_eq!(text("postgres://bob:pw@DB/shop", "orders"), expected);
++        assert_eq!(
++            text("postgresql://al@db:5432/shop", "public.orders"),
++            expected
++        );
++        assert_ne!(text("postgres://bob:pw@db/shop", "bi.orders"), expected);
++    }
++}
+diff --git a/src/describe/catalog.rs b/src/describe/catalog.rs
+index bffa929..447ad49 100644
+--- a/src/describe/catalog.rs
++++ b/src/describe/catalog.rs
+@@ -6,17 +6,17 @@
+ //! applied, and a metric's `sql` is the query without `--by`. A source folder whose
+ //! files are compressed in different ways has no `compression`, only a `reason`.
+ 
+-use crate::connectors::sheet_source;
+-use crate::connectors::sources::{register_file, resolve_compression};
+-use crate::database::{self, postgres, Database};
++use crate::connectors::sources::{register_connector, register_file, resolve_compression};
++use crate::database::postgres;
+ use crate::describe::lineage::{self, Boundaries, ColumnRef, Lineage};
+ use crate::engine::checks::cases;
+ use crate::engine::data_tests;
+ use crate::outputs::output::{register_view, Output};
+ use crate::outputs::state::{read_saved, State};
+ use crate::project::config::{
+-    Check, ClusterRule, Config, FileSource, Metric, Severity, SheetSource, Source,
++    Check, ClusterRule, Config, Connector, FileSource, Metric, Severity, Source,
+ };
++use crate::project::connector::Place;
+ use crate::project::dag::{Dag, Model};
+ use crate::project::output_paths::output_root;
+ use crate::project::session::session;
+@@ -102,18 +102,18 @@ impl SourceEntry {
+     fn exists(&self) -> Option<bool> {
+         match &self.origin {
+             Origin::File { exists, .. } => *exists,
+-            Origin::Database { .. } => None,
++            Origin::Table { .. } => None,
+         }
+     }
+ }
+ 
+-/// Where a source reads from. A database source has no `location` or `exists`:
+-/// those would show its connection.
++/// Where a source reads from. A table of a connector has no `location` or `exists`: those
++/// would show its connection.
+ #[derive(Serialize)]
+ #[serde(untagged)]
+ enum Origin {
+     File {
+-        format: &'static str,
++        format: String,
+         compression: Option<&'static str>,
+         /// Excel only, as configured.
+         #[serde(skip_serializing_if = "Option::is_none")]
+@@ -121,10 +121,10 @@ enum Origin {
+         location: Option<String>,
+         exists: Option<bool>,
+     },
+-    Database {
++    Table {
+         format: Option<&'static str>,
+         #[serde(rename = "type")]
+-        kind: &'static str,
++        kind: String,
+         table: String,
+     },
+ }
+@@ -320,8 +320,7 @@ async fn source_entry(
+ ) -> SourceEntry {
+     match source {
+         Source::File(file) => file_entry(ctx, project, cfg, name, file).await,
+-        Source::Database(database) => database_entry(ctx, project, cfg, name, database).await,
+-        Source::Sheet(sheet) => sheet_entry(ctx, cfg, name, sheet).await,
++        Source::Connector(connector) => connector_entry(ctx, project, cfg, name, connector).await,
+     }
+ }
+ 
+@@ -333,7 +332,7 @@ async fn file_entry(
+     file: &FileSource,
+ ) -> SourceEntry {
+     let origin = Origin::File {
+-        format: file.format.name(),
++        format: file.format.name().to_string(),
+         compression: Some(file.configured(true).name()),
+         sheet: file.sheet.clone(),
+         location: None,
+@@ -368,44 +367,31 @@ async fn file_entry(
+     entry.with_columns(registered)
+ }
+ 
+-async fn database_entry(
++/// A source with a `type`: what it says it reads, and its columns once it is opened.
++async fn connector_entry(
+     ctx: &SessionContext,
+     project: &Path,
+     cfg: &Config,
+     name: &str,
+-    database: &Database,
++    connector: &Connector,
+ ) -> SourceEntry {
+-    let origin = Origin::Database {
+-        format: None,
+-        kind: database.kind.name,
+-        table: database.table.clone(),
+-    };
+-    let registered = async {
+-        database::register(ctx, project, name, database)
+-            .await
+-            .with_context(|| format!("registering source '{name}'"))?;
+-        columns(ctx, name).await
+-    }
+-    .await;
+-    SourceEntry::new(cfg, name, origin).with_columns(registered)
+-}
+-
+-/// A Google Sheet source: its url as written, and its columns once fetched.
+-async fn sheet_entry(
+-    ctx: &SessionContext,
+-    cfg: &Config,
+-    name: &str,
+-    sheet: &SheetSource,
+-) -> SourceEntry {
+-    let origin = Origin::File {
+-        format: "google_sheet",
+-        compression: None,
+-        sheet: None,
+-        location: Some(sheet.url.clone()),
+-        exists: None,
++    let kind = connector.kind.clone();
++    let origin = match connector.source.place() {
++        Place::Table(table) => Origin::Table {
++            format: None,
++            kind,
++            table,
++        },
++        Place::Url(url) => Origin::File {
++            format: kind,
++            compression: None,
++            sheet: None,
++            location: Some(url),
++            exists: None,
++        },
+     };
+     let registered = async {
+-        sheet_source::register(ctx, cfg, name).await?;
++        register_connector(ctx, project, cfg, name, connector).await?;
+         columns(ctx, name).await
+     }
+     .await;
+@@ -433,8 +419,9 @@ async fn register_for_plans(
+                 register_file(ctx, name, file, &loc.url(), single_file).await?;
+             }
+         }
+-        Source::Database(database) => database::register(ctx, project, name, database).await?,
+-        Source::Sheet(_) => sheet_source::register(ctx, cfg, name).await?,
++        Source::Connector(connector) => {
++            register_connector(ctx, project, cfg, name, connector).await?;
++        }
+     }
+     Ok(())
+ }
+diff --git a/src/engine/cluster.rs b/src/engine/cluster.rs
+index 054fed9..1e58b20 100644
+--- a/src/engine/cluster.rs
++++ b/src/engine/cluster.rs
+@@ -160,8 +160,7 @@ async fn inputs(
+     for name in reads.sources {
+         let label = format!("source '{name}'");
+         let size = match &cfg.sources[name] {
+-            Source::Sheet(_) => Err("is a Google Sheet"),
+-            Source::Database(_) => Err("is a database"),
++            Source::Connector(_) => Err("is not a file source"),
+             Source::File(file) if file.format == SourceFormat::Excel => Err("is an Excel workbook"),
+             Source::File(file) => size(ctx, &Location::parse(project, &file.path)?, &label).await?,
+         };
+@@ -273,12 +272,12 @@ mod tests {
+ 
+     #[test]
+     fn always_names_the_input_workers_cannot_read() {
+-        let inputs = [input("source 'b'", Err("is a database"))];
++        let inputs = [input("source 'b'", Err("is not a file source"))];
+         let e = decide(&model(Some(ClusterRule::Always)), (GB, "1GB"), &inputs).unwrap_err();
+         assert_eq!(
+             e.to_string(),
+             "model 'big' sets cluster = \"always\", but workers cannot read source 'b': \
+-             is a database"
++             is not a file source"
+         );
+     }
+ 
+diff --git a/src/engine/load.rs b/src/engine/load.rs
+index 60adde9..389d662 100644
+--- a/src/engine/load.rs
++++ b/src/engine/load.rs
+@@ -1,6 +1,7 @@
+ //! Loading a project: its config, the DAG with its settings, and every check that
+ //! needs no data.
+ 
++use crate::connectors::built_in::built_in;
+ use crate::engine::checks;
+ use crate::engine::cluster;
+ use crate::engine::metrics;
+@@ -8,6 +9,7 @@ use crate::engine::publish;
+ use crate::engine::unit_tests;
+ use crate::events::event::Events;
+ use crate::project::config::Config;
++use crate::project::connector::Connectors;
+ use crate::project::dag::Dag;
+ use crate::project::settings;
+ use crate::project::vars;
+@@ -20,16 +22,20 @@ pub struct Loading {
+     pub project: PathBuf,
+     /// `--vars key=value` arguments, on top of the `[vars]` defaults.
+     pub vars: Vec<String>,
++    /// The types of source the project can name.
++    pub connectors: Connectors,
+     /// Where the warnings go.
+     pub events: Events,
+ }
+ 
+ impl Loading {
+-    /// The project in the directory `project`, with no variables; its events are dropped.
++    /// The project in the directory `project`, with pqflow's own connectors and no variables;
++    /// its events are dropped.
+     pub fn of(project: impl Into<PathBuf>) -> Self {
+         Self {
+             project: project.into(),
+             vars: Vec::new(),
++            connectors: built_in(),
+             events: Events::default(),
+         }
+     }
+@@ -40,7 +46,7 @@ impl Loading {
+     }
+ 
+     pub fn config(&self) -> Result<Config> {
+-        Config::load(&self.project, &self.events)
++        Config::load(&self.project, &self.connectors, &self.events)
+     }
+ 
+     /// Load pqflow.toml and build the model DAG with its settings applied.
+diff --git a/src/engine/publish.rs b/src/engine/publish.rs
+index bb92ff5..f2b4816 100644
+--- a/src/engine/publish.rs
++++ b/src/engine/publish.rs
+@@ -9,11 +9,10 @@
+ #[cfg(feature = "postgres")]
+ mod postgres;
+ 
+-use crate::database::postgres::TYPE as POSTGRES;
+-use crate::database::{Connection, DatabaseAt};
++use crate::database::postgres::target;
+ use crate::events::event::Event;
+ use crate::outputs::state::Published;
+-use crate::project::config::{schema_and_table, Config, Publish};
++use crate::project::config::{Config, Publish};
+ use crate::project::dag::{Dag, Model};
+ use crate::project::settings::Materialization;
+ use crate::project::vars;
+@@ -29,15 +28,15 @@ use std::hash::{Hash, Hasher};
+ use std::time::Instant;
+ 
+ impl Publish {
+-    fn target(&self) -> Target<'_> {
+-        Target::of(&self.connection, &self.table)
++    fn target(&self) -> String {
++        target(&self.connection, &self.table)
+     }
+ 
+     /// Differs when the table, the server or the key differs, and holds no
+     /// part of the login.
+     fn target_id(&self, unique_key: &[String]) -> String {
+         let mut hasher = DefaultHasher::new();
+-        format!("{:?} {unique_key:?}", self.target()).hash(&mut hasher);
++        format!("{} {unique_key:?}", self.target()).hash(&mut hasher);
+         format!("{:016x}", hasher.finish())
+     }
+ 
+@@ -51,26 +50,6 @@ impl Publish {
+     }
+ }
+ 
+-/// One table of one server, whoever logs in.
+-#[derive(Debug, PartialEq, Eq)]
+-struct Target<'a> {
+-    host: String,
+-    port: u16,
+-    database: &'a str,
+-    table: (&'a str, &'a str),
+-}
+-
+-impl<'a> Target<'a> {
+-    fn of(connection: &'a Connection, table: &'a str) -> Self {
+-        Self {
+-            host: connection.host.to_ascii_lowercase(),
+-            port: connection.port,
+-            database: &connection.database,
+-            table: schema_and_table(table),
+-        }
+-    }
+-}
+-
+ /// Two models must not replace each other's rows, and no model may write to
+ /// a table the project reads.
+ pub(crate) fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
+@@ -90,11 +69,8 @@ pub(crate) fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
+                 publish.table
+             );
+         }
+-        for (name, database) in cfg.sources.databases() {
+-            let DatabaseAt::Server(connection) = &database.at else {
+-                continue;
+-            };
+-            if *database.kind == POSTGRES && Target::of(connection, &database.table) == target {
++        for (name, source) in cfg.sources.connectors() {
++            if source.target().as_ref() == Some(&target) {
+                 bail!(
+                     "model '{}' publishes to the table {}, which is source '{name}'",
+                     model.name,
+diff --git a/src/engine/query.rs b/src/engine/query.rs
+index e8ab6cd..5e2d2da 100644
+--- a/src/engine/query.rs
++++ b/src/engine/query.rs
+@@ -3,7 +3,7 @@
+ use crate::connectors::sources::{self, output_context, reads_of};
+ use crate::outputs::output::{register_view, Output};
+ use crate::outputs::state::{self, State};
+-use crate::project::config::Config;
++use crate::project::config::{Config, Source};
+ use crate::project::dag::{models_read, statement_refs, Dag, Model};
+ use crate::project::output_paths::output_root;
+ use crate::project::vars;
+@@ -129,7 +129,7 @@ pub async fn context_with_models(
+     dag: &Dag,
+ ) -> Result<SessionContext> {
+     let mut tables = reads_of(dag.models());
+-    tables.extend(unfetched_sources(cfg));
++    tables.extend(listed_sources(cfg));
+     tables.extend(outputs(dag));
+     context_with_models_for(project, cfg, dag, &tables).await
+ }
+@@ -144,9 +144,10 @@ pub async fn context_with_models_for(
+     Reader::new(project, cfg, dag).context(tables).await
+ }
+ 
+-/// Every source but the sheets, which would be fetched.
+-fn unfetched_sources(cfg: &Config) -> BTreeSet<String> {
+-    let sources = cfg.sources.iter().filter(|(_, s)| s.sheet().is_none());
++/// Every source but those that opening would read whole.
++fn listed_sources(cfg: &Config) -> BTreeSet<String> {
++    let reads_all = |s: &Source| s.connector().is_some_and(|c| c.source.reads_on_open());
++    let sources = cfg.sources.iter().filter(|(_, s)| !reads_all(s));
+     sources.map(|(name, _)| name.clone()).collect()
+ }
+ 
+@@ -166,7 +167,7 @@ pub(crate) fn tables_of_query(cfg: &Config, dag: &Dag, sql: &str) -> Result<BTre
+     for statement in &statements {
+         let shows = matches!(statement, Statement::Statement(s) if matches!(**s, SqlStatement::ShowTables { .. }));
+         if shows {
+-            tables.extend(unfetched_sources(cfg));
++            tables.extend(listed_sources(cfg));
+             tables.extend(outputs(dag));
+         }
+         tables.extend(statement_refs(statement)?);
+diff --git a/src/engine/runner.rs b/src/engine/runner.rs
+index 088a108..f761fd0 100644
+--- a/src/engine/runner.rs
++++ b/src/engine/runner.rs
+@@ -129,7 +129,7 @@ fn check_outputs_apart_from_sources(project: &Path, cfg: &Config, dag: &Dag) ->
+     targets.push(("output_dir".to_string(), root));
+     for (name, source) in source_locations(project, cfg)? {
+         if let Some((what, target)) = targets.iter().find(|(_, t)| source.overlaps(t)) {
+-            if cfg.sources[name].database().is_some() {
++            if cfg.sources[name].connector().is_some() {
+                 bail!(
+                     "source '{name}' overlaps {what} ({target}): \
+                      change output_dir or the connection; nothing was written"
+diff --git a/src/lib.rs b/src/lib.rs
+index cb5afb7..cf06be8 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -89,9 +89,10 @@ pub mod sample {
+ /// change in any version.
+ #[doc(hidden)]
+ pub mod internals {
++    pub use crate::connectors::built_in::built_in;
+     #[cfg(feature = "google-sheets")]
+-    pub use crate::connectors::google_sheets;
+-    pub use crate::connectors::sheet_source;
++    pub use crate::connectors::google_sheet::api as google_sheets;
++    pub use crate::connectors::{google_sheet, sources};
+     pub use crate::describe::{catalog, inspect, lineage};
+     pub use crate::engine::load::{load_project, Loading};
+     pub use crate::engine::{
+@@ -100,7 +101,7 @@ pub mod internals {
+     };
+     pub use crate::events::{event, outcomes, report};
+     pub use crate::outputs::{compact, remote_output, snapshot, state};
+-    pub use crate::project::{config, dag, settings, vars};
++    pub use crate::project::{config, connector, dag, settings, vars};
+     pub use crate::storage::{location, lock, web};
+     pub use crate::util::expand;
+ 
+diff --git a/src/outputs/state.rs b/src/outputs/state.rs
+index 01d2a1a..a605748 100644
+--- a/src/outputs/state.rs
++++ b/src/outputs/state.rs
+@@ -725,9 +725,9 @@ pub async fn measure(
+             .with_context(|| format!("model '{}' reads unknown source '{name}'", model.name))?;
+         let file = match source {
+             Source::File(file) => file,
+-            // A sheet has no files to stamp and is never fetched just to measure
+-            // it. Changes inside a database can't be seen from its file's stamp.
+-            Source::Sheet(_) | Source::Database(_) => {
++            // Most have no files to stamp, and are never opened just to measure them. Changes
++            // inside a database can't be seen from its file's stamp.
++            Source::Connector(_) => {
+                 inputs.remote = true;
+                 continue;
+             }
+diff --git a/src/project.rs b/src/project.rs
+index 6ada8b3..006b8e9 100644
+--- a/src/project.rs
++++ b/src/project.rs
+@@ -2,6 +2,7 @@
+ //! the sessions its limits ask for. Nothing here opens a source or an output.
+ 
+ pub mod config;
++pub mod connector;
+ pub mod dag;
+ pub(crate) mod output_paths;
+ pub(crate) mod session;
+diff --git a/src/project/config.rs b/src/project/config.rs
+index d0811d6..cdf88da 100644
+--- a/src/project/config.rs
++++ b/src/project/config.rs
+@@ -1,8 +1,8 @@
+ //! `pqflow.toml`: the file, and how it is loaded. Each table of it has a module.
+ //!
+ //! Nothing under `config` imports `dag`, `settings`, `vars` or `publish`: they all read
+-//! it, so an import the other way is a loop. `database` is the other way round: it says
+-//! what each type of database needs, and `config` reads that.
++//! it, so an import the other way is a loop. `connector` is the other way round: it says what
++//! a type of source needs, and `config` is given the types.
+ 
+ mod cluster;
+ mod expansion;
+@@ -18,18 +18,15 @@ pub use cluster::{Cluster, ClusterRule};
+ pub(crate) use header::header_lines;
+ pub use header::{header_keys, parse_header};
+ pub use models::{Materialized, ModelSettings, Models, OnSchemaChange, RefreshTier};
+-pub(crate) use publish::schema_and_table;
+ pub use publish::Publish;
+ #[cfg(feature = "postgres")]
+ pub(crate) use publish::MAX_NAME;
+-pub(crate) use sources::is_table_name;
+-pub use sources::{
+-    Compression, FileSource, Freshness, SheetCache, SheetSource, Source, SourceFormat, Sources,
+-};
++pub use sources::{Compression, Connector, FileSource, Freshness, Source, SourceFormat, Sources};
+ pub use tests::{Check, Metric, Severity, TestCheck, Tests, UnitTest};
+ pub use values::{bad_memory_limit, MemoryLimit, RawLimit, RawRows, RawText};
+ 
+ use crate::events::event::Events;
++use crate::project::connector::Connectors;
+ use crate::util::connection_text::has_written_password;
+ use anyhow::{Context, Result};
+ use expansion::expand_table;
+@@ -47,9 +44,9 @@ pub struct Config {
+     #[serde(default = "default_output_dir")]
+     pub output_dir: String,
+     /// table name -> path (relative to project dir), as a string or
+-    /// `{ path, freshness, format, has_header, delimiter }`, or a database table
+-    /// or Google Sheet as `{ type, ... }`
+-    #[serde(deserialize_with = "sources")]
++    /// `{ path, freshness, format, has_header, delimiter }`, or a connector as
++    /// `{ type, ... }`. Read by `load_with`, which is given the types.
++    #[serde(skip)]
+     pub sources: Sources,
+     /// Per-model settings as `[models.<name>]`, plus the pre-M2 `order` list.
+     #[serde(default)]
+@@ -101,38 +98,43 @@ fn default_output_dir() -> String {
+ }
+ 
+ impl Config {
+-    pub fn load(project: &Path, events: &Events) -> Result<Self> {
++    pub fn load(project: &Path, connectors: &Connectors, events: &Events) -> Result<Self> {
+         let lookup = |name: &str| match std::env::var(name) {
+             Ok(value) => Ok(Some(value)),
+             Err(VarError::NotPresent) => Ok(None),
+             Err(e) => Err(e),
+         };
+-        Self::load_with(project, lookup, events)
++        Self::load_with(project, connectors, lookup, events)
+     }
+ 
+     /// `load` with the variable lookup injected. `${NAME}` and `${NAME:-default}`
+-    /// are expanded in `output_dir`, the source paths, `[cluster].scheduler` and the `memory_limit`s,
+-    /// after parsing, so a value can't change the TOML around it.
++    /// are expanded in `output_dir`, the source paths, the keys a connector names,
++    /// `[cluster].scheduler` and the `memory_limit`s, after parsing, so a value can't change the TOML around it.
+     pub fn load_with(
+         project: &Path,
++        connectors: &Connectors,
+         lookup: impl Fn(&str) -> Result<Option<String>, VarError>,
+         events: &Events,
+     ) -> Result<Self> {
++        connectors.check()?;
+         let path = project.join("pqflow.toml");
+         let text = std::fs::read_to_string(&path)
+             .with_context(|| format!("reading {}", path.display()))?;
+         let mut table: toml::Table =
+             parse_toml(&text).with_context(|| format!("parsing {}", path.display()))?;
+         warn_written_passwords(&table, events);
+-        expand_table(&mut table, &lookup).with_context(|| format!("parsing {}", path.display()))?;
++        expand_table(&mut table, connectors, &lookup)
++            .with_context(|| format!("parsing {}", path.display()))?;
+         // Through text, not `Value::try_into`, which would turn a TOML date in
+         // `[vars]` into a string and hide the error `vars` reports for it.
+         // The text is regenerated, so its line numbers mean nothing: keep the message only.
+         let expanded =
+             toml::to_string(&table).with_context(|| format!("parsing {}", path.display()))?;
+-        let cfg: Self = toml::from_str(&expanded)
++        let mut cfg: Self = toml::from_str(&expanded)
+             .map_err(|e| anyhow::anyhow!("{}", e.message()))
+             .with_context(|| format!("parsing {}", path.display()))?;
++        cfg.sources = read_sources(&table, connectors)
++            .with_context(|| format!("parsing {}", path.display()))?;
+         crate::storage::web::refuse_output_dir(&cfg.output_dir)
+             .map_err(anyhow::Error::msg)
+             .with_context(|| format!("parsing {}", path.display()))?;
+@@ -155,6 +157,15 @@ impl Config {
+     }
+ }
+ 
++fn read_sources(table: &toml::Table, connectors: &Connectors) -> Result<Sources> {
++    let entries = table.get("sources").context("missing field `sources`")?;
++    let entries = entries
++        .clone()
++        .try_into()
++        .map_err(|e| anyhow::anyhow!("{}", e.message()))?;
++    sources(entries, connectors).map_err(anyhow::Error::msg)
++}
++
+ /// Parses pqflow.toml. The error leaves out the line it is about when that line
+ /// may hold a database password.
+ fn parse_toml(text: &str) -> Result<toml::Table> {
+diff --git a/src/project/config/expansion.rs b/src/project/config/expansion.rs
+index 86c04d7..db01da0 100644
+--- a/src/project/config/expansion.rs
++++ b/src/project/config/expansion.rs
+@@ -1,5 +1,6 @@
+ //! Expands `${NAME}` in the keys of `pqflow.toml` that allow it.
+ 
++use crate::project::connector::Connectors;
+ use crate::util::expand::expand;
+ use anyhow::{bail, Result};
+ use std::env::VarError;
+@@ -26,21 +27,45 @@ fn expand_value(
+     Ok(())
+ }
+ 
+-fn expand_connection(
+-    connection: &mut toml::Value,
++/// `expand_value` for text that may hold a password, which errors never quote.
++fn expand_secret(
++    secret: &mut toml::Value,
+     label: &str,
+     lookup: &impl Fn(&str) -> Result<Option<String>, VarError>,
+ ) -> Result<()> {
+     // `expand` quotes the text around a malformed `${`, and that text may be a
+     // password.
+-    if connection.as_str().is_some_and(|text| !is_expandable(text)) {
++    if secret.as_str().is_some_and(|text| !is_expandable(text)) {
+         bail!("{label} has a ${{ that is not a ${{NAME}} or ${{NAME:-default}}");
+     }
+-    expand_value(connection, label, true, lookup)
++    expand_value(secret, label, true, lookup)
++}
++
++/// A file source has variables in its `path`, and a connector in the keys its type names.
++fn expand_source(
++    name: &str,
++    source: &mut toml::Table,
++    connectors: &Connectors,
++    lookup: &impl Fn(&str) -> Result<Option<String>, VarError>,
++) -> Result<()> {
++    let kind = source.get("type").and_then(toml::Value::as_str);
++    let connector = kind.and_then(|kind| connectors.source(kind));
++    for key in connector.map_or(&["path"][..], |c| c.variables()) {
++        let Some(value) = source.get_mut(*key) else {
++            continue;
++        };
++        let label = format!("source '{name}' {key}");
++        match *key {
++            "path" | "url" => expand_value(value, &label, true, lookup)?,
++            _ => expand_secret(value, &label, lookup)?,
++        }
++    }
++    Ok(())
+ }
+ 
+ pub(super) fn expand_table(
+     table: &mut toml::Table,
++    connectors: &Connectors,
+     lookup: &impl Fn(&str) -> Result<Option<String>, VarError>,
+ ) -> Result<()> {
+     if let Some(value) = table.get_mut("output_dir") {
+@@ -58,22 +83,9 @@ pub(super) fn expand_table(
+     }
+     if let Some(toml::Value::Table(sources)) = table.get_mut("sources") {
+         for (name, value) in sources.iter_mut() {
+-            let label = format!("source '{name}' path");
+             match value {
+-                toml::Value::Table(source) => {
+-                    if let Some(path) = source.get_mut("path") {
+-                        expand_value(path, &label, true, lookup)?;
+-                    }
+-                    if let Some(url) = source.get_mut("url") {
+-                        let label = format!("source '{name}' url");
+-                        expand_value(url, &label, true, lookup)?;
+-                    }
+-                    if let Some(connection) = source.get_mut("connection") {
+-                        let label = format!("source '{name}' connection");
+-                        expand_connection(connection, &label, lookup)?;
+-                    }
+-                }
+-                other => expand_value(other, &label, true, lookup)?,
++                toml::Value::Table(source) => expand_source(name, source, connectors, lookup)?,
++                path => expand_value(path, &format!("source '{name}' path"), true, lookup)?,
+             }
+         }
+     }
+@@ -89,7 +101,7 @@ pub(super) fn expand_table(
+                 .and_then(|p| p.get_mut("connection"))
+             {
+                 let label = format!("model '{name}' publish connection");
+-                expand_connection(connection, &label, lookup)?;
++                expand_secret(connection, &label, lookup)?;
+             }
+         }
+     }
+diff --git a/src/project/config/publish.rs b/src/project/config/publish.rs
+index c892665..48e65db 100644
+--- a/src/project/config/publish.rs
++++ b/src/project/config/publish.rs
+@@ -2,14 +2,12 @@
+ //!
+ //! A bad one is kept as its error, because only `settings` knows the model's name.
+ 
+-use super::is_table_name;
+ use crate::database::{postgres, Connection};
++use crate::util::sql::is_table_name;
+ 
+ /// The longest name Postgres keeps; it silently cuts a longer one.
+ pub(crate) const MAX_NAME: usize = 63;
+ 
+-const DEFAULT_SCHEMA: &str = "public";
+-
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct Publish {
+     /// As written, with or without a schema.
+@@ -51,10 +49,6 @@ impl Publish {
+ 
+     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+     pub(crate) fn schema_and_table(&self) -> (&str, &str) {
+-        schema_and_table(&self.table)
++        postgres::schema_and_table(&self.table)
+     }
+ }
+-
+-pub(crate) fn schema_and_table(name: &str) -> (&str, &str) {
+-    name.split_once('.').unwrap_or((DEFAULT_SCHEMA, name))
+-}
+diff --git a/src/project/config/sources.rs b/src/project/config/sources.rs
+index 663a9b2..8a4d309 100644
+--- a/src/project/config/sources.rs
++++ b/src/project/config/sources.rs
+@@ -1,61 +1,69 @@
+-//! `[sources]`: files, database tables and Google Sheets. `parse` reads them.
++//! `[sources]`: files, and the connectors that a `type` names. `parse` reads them.
+ //!
+ //! The messages for a bad entry are pinned in `tests/it/source_config.rs`, with the text
+ //! the run state saves for each file format.
+ 
+ mod parse;
+ 
+-pub(crate) use parse::is_table_name;
+ pub(super) use parse::sources;
+ 
+-use crate::database::Database;
++use crate::project::connector;
++use datafusion::catalog::TableProvider;
+ use datafusion::datasource::file_format::file_compression_type::FileCompressionType;
+ use serde::{Deserialize, Serialize};
+ use std::collections::BTreeMap;
++use std::fmt;
+ use std::ops::Deref;
++use std::sync::Arc;
+ use std::time::Duration;
+ 
+ /// A `[sources]` entry, by the kind of thing it reads.
+-#[derive(Debug, Clone, PartialEq, Eq)]
++#[derive(Debug, Clone)]
+ pub enum Source {
+     File(FileSource),
+-    Database(Database),
+-    Sheet(SheetSource),
++    Connector(Connector),
+ }
+ 
+ impl Source {
+     pub fn file(&self) -> Option<&FileSource> {
+         match self {
+             Self::File(file) => Some(file),
+-            Self::Database(_) | Self::Sheet(_) => None,
+-        }
+-    }
+-
+-    pub fn database(&self) -> Option<&Database> {
+-        match self {
+-            Self::Database(database) => Some(database),
+-            Self::File(_) | Self::Sheet(_) => None,
++            Self::Connector(_) => None,
+         }
+     }
+ 
+-    pub fn sheet(&self) -> Option<&SheetSource> {
++    pub fn connector(&self) -> Option<&Connector> {
+         match self {
+-            Self::Sheet(sheet) => Some(sheet),
+-            Self::File(_) | Self::Database(_) => None,
++            Self::Connector(connector) => Some(connector),
++            Self::File(_) => None,
+         }
+     }
+ 
+-    /// The file, folder or address the source reads, as written; `None` for a
+-    /// sheet and for a table on a server.
++    /// The file, folder or address the source reads, as written; `None` when a connector
++    /// reads no file.
+     pub fn path(&self) -> Option<&str> {
+         match self {
+             Self::File(file) => Some(&file.path),
+-            Self::Database(database) => database.path(),
+-            Self::Sheet(_) => None,
++            Self::Connector(connector) => connector.source.file(),
+         }
+     }
+ }
+ 
++/// A source with a `type`.
++#[derive(Clone)]
++pub struct Connector {
++    /// The `type`.
++    pub kind: String,
++    pub source: Arc<dyn connector::Source>,
++}
++
++// What it connects to can hold a password.
++impl fmt::Debug for Connector {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(f, "Connector({})", self.kind)
++    }
++}
++
+ /// A file, or a folder of them: local, in a bucket or at a web address.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct FileSource {
+@@ -169,8 +177,7 @@ impl Compression {
+ #[derive(Debug, Clone, Default)]
+ pub struct Sources {
+     all: BTreeMap<String, Source>,
+-    /// The sheets fetched so far by this command (one fetch per sheet).
+-    pub fetched: SheetCache,
++    pub(crate) opened: Opened,
+ }
+ 
+ impl Deref for Sources {
+@@ -186,16 +193,9 @@ impl Sources {
+         self.iter().filter_map(|(n, s)| Some((n, s.file()?)))
+     }
+ 
+-    pub fn databases(&self) -> impl Iterator<Item = (&String, &Database)> {
+-        self.iter().filter_map(|(n, s)| Some((n, s.database()?)))
+-    }
+-
+-    pub fn sheets(&self) -> impl Iterator<Item = (&String, &SheetSource)> {
+-        self.iter().filter_map(|(n, s)| Some((n, s.sheet()?)))
+-    }
+-
+-    pub fn sheet(&self, name: &str) -> Option<&SheetSource> {
+-        self.get(name)?.sheet()
++    pub fn connectors(&self) -> impl Iterator<Item = (&String, &dyn connector::Source)> {
++        self.iter()
++            .filter_map(|(n, s)| Some((n, s.connector()?.source.as_ref())))
+     }
+ 
+     /// Drop the `freshness` limit of every source that `keep` refuses.
+@@ -208,80 +208,16 @@ impl Sources {
+     }
+ }
+ 
+-/// A Google Sheet source: one tab of a spreadsheet. `url` is only read for its
+-/// spreadsheet id and `gid`; it is never requested.
+-#[derive(Debug, Clone, PartialEq, Eq)]
+-pub struct SheetSource {
+-    /// As written, after `${NAME}` expansion.
+-    pub url: String,
+-    pub id: String,
+-    /// The tab's `#gid=N` in the url.
+-    pub gid: Option<u64>,
+-    /// A tab title; wins over the `gid`.
+-    pub sheet: Option<String>,
+-}
+-
+-const SHEET_URL_PREFIX: &str = "https://docs.google.com/spreadsheets/d/";
+-
+-impl SheetSource {
+-    /// `url` must be `https://docs.google.com/spreadsheets/d/<id>/...`, with an
+-    /// optional `gid=N` in the fragment or the query.
+-    pub fn parse(url: &str, sheet: Option<String>) -> Result<Self, String> {
+-        let rest = url.strip_prefix(SHEET_URL_PREFIX).ok_or_else(|| {
+-            format!("url must start with {SHEET_URL_PREFIX} followed by the spreadsheet id")
+-        })?;
+-        let (before_fragment, fragment) = match rest.split_once('#') {
+-            Some((before, fragment)) => (before, Some(fragment)),
+-            None => (rest, None),
+-        };
+-        let (path, query) = match before_fragment.split_once('?') {
+-            Some((path, query)) => (path, Some(query)),
+-            None => (before_fragment, None),
+-        };
+-        let id = path.split('/').next().unwrap_or("");
+-        if id.is_empty() {
+-            return Err(format!(
+-                "url has no spreadsheet id after {SHEET_URL_PREFIX}"
+-            ));
+-        }
+-        // The id goes into a request path, so it may hold only what Google ids hold.
+-        if !id
+-            .bytes()
+-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+-        {
+-            return Err("url has a spreadsheet id with characters Google ids never have".into());
+-        }
+-        let gid_in = |part: Option<&str>| {
+-            part?
+-                .split('&')
+-                .find_map(|pair| pair.strip_prefix("gid="))
+-                .map(str::to_string)
+-        };
+-        let gid = match gid_in(fragment).or_else(|| gid_in(query)) {
+-            None => None,
+-            Some(text) => Some(
+-                text.parse::<u64>()
+-                    .map_err(|_| format!("url has gid=\"{text}\", which is not a whole number"))?,
+-            ),
+-        };
+-        Ok(Self {
+-            url: url.to_string(),
+-            id: id.to_string(),
+-            gid,
+-            sheet,
+-        })
+-    }
+-}
+-
+-/// The sheets a command has fetched, by source name. A failed fetch is kept as
+-/// its message, so a second ask gets the same answer without another request.
++/// The tables of the sources that read all their rows when they are opened, by source name:
++/// a command opens each of them once. A failure is kept as its message, so a second ask gets
++/// the same answer without another request.
+ #[derive(Debug, Default)]
+-pub struct SheetCache(
+-    pub tokio::sync::Mutex<BTreeMap<String, Result<datafusion::arrow::array::RecordBatch, String>>>,
+-);
++pub(crate) struct Opened(pub(crate) tokio::sync::Mutex<BTreeMap<String, OpenedTable>>);
++
++type OpenedTable = Result<Arc<dyn TableProvider>, String>;
+ 
+-/// Empty: a copy of the config is for another command, which fetches the sheets again.
+-impl Clone for SheetCache {
++/// Empty: a copy of the config is for another command, which opens the sources again.
++impl Clone for Opened {
+     fn clone(&self) -> Self {
+         Self::default()
+     }
+diff --git a/src/project/config/sources/parse.rs b/src/project/config/sources/parse.rs
+index 1f862f3..a9334a7 100644
+--- a/src/project/config/sources/parse.rs
++++ b/src/project/config/sources/parse.rs
+@@ -1,23 +1,11 @@
+-//! Reads a `[sources]` entry, with one parser per kind of source.
++//! Reads a `[sources]` entry: a file here, and a connector with the type that it names.
+ 
+-use super::{
+-    Compression, FileSource, Freshness, SheetCache, SheetSource, Source, SourceFormat, Sources,
+-};
+-use crate::database::{Database, DatabaseType, TYPES};
+-use datafusion::arrow::datatypes::DataType;
+-use serde::de::Error as _;
+-use serde::{Deserialize, Deserializer};
++use super::{Compression, Connector, FileSource, Freshness, Opened, Source, SourceFormat, Sources};
++use crate::project::connector::{Connectors, Settings, SourceType};
+ use std::collections::BTreeMap;
+ 
+-const SHEET_TYPE: &str = "google_sheet";
+-
+-/// Every `type` a source takes.
+-fn type_names() -> impl Iterator<Item = &'static str> {
+-    TYPES.iter().map(|t| t.name).chain([SHEET_TYPE])
+-}
+-
+ /// `"a", "b" <word> "c"`.
+-fn quoted_list(names: impl Iterator<Item = &'static str>, word: &str) -> String {
++fn quoted_list<'a>(names: impl Iterator<Item = &'a str>, word: &str) -> String {
+     let mut names: Vec<String> = names.map(|name| format!("\"{name}\"")).collect();
+     let last = names.pop().unwrap_or_default();
+     match names.is_empty() {
+@@ -27,14 +15,15 @@ fn quoted_list(names: impl Iterator<Item = &'static str>, word: &str) -> String
+ }
+ 
+ /// One `[sources]` entry. Errors name the source.
+-fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
++fn parse_source(name: &str, value: toml::Value, types: &Connectors) -> Result<Source, String> {
+     let parsed = match value {
+         toml::Value::String(path) => {
+-            parse_file(&toml::Table::from_iter([("path".into(), path.into())])).map(Source::File)
++            let table = toml::Table::from_iter([("path".into(), path.into())]);
++            parse_file(&table, types).map(Source::File)
+         }
+-        toml::Value::Table(table) => match table.get("type") {
+-            Some(kind) => parse_typed(kind, &table),
+-            None => parse_file(&table).map(Source::File),
++        toml::Value::Table(table) => match table.get("type").cloned() {
++            Some(kind) => parse_connector(&kind, table, types).map(Source::Connector),
++            None => parse_file(&table, types).map(Source::File),
+         },
+         other => Err(format!(
+             "expected a path or a table, got {}",
+@@ -44,151 +33,36 @@ fn parse_source(name: &str, value: toml::Value) -> Result<Source, String> {
+     parsed.map_err(|e| format!("source '{name}': {e}"))
+ }
+ 
+-/// A source table with a `type` key: a database table or a Google Sheet.
+-fn parse_typed(kind: &toml::Value, table: &toml::Table) -> Result<Source, String> {
+-    match kind {
+-        toml::Value::String(t) if t == SHEET_TYPE => parse_sheet(table).map(Source::Sheet),
+-        toml::Value::String(t) => match DatabaseType::find(t) {
+-            Some(kind) => parse_database(kind, table).map(Source::Database),
+-            None => Err(format!(
+-                "type \"{t}\" is not supported; the supported types are {}",
+-                quoted_list(type_names(), "and")
+-            )),
+-        },
+-        other => Err(format!(
++/// A source table with a `type` key.
++fn parse_connector(
++    kind: &toml::Value,
++    table: toml::Table,
++    types: &Connectors,
++) -> Result<Connector, String> {
++    let names = || types.sources().map(SourceType::name);
++    let kind = kind.as_str().ok_or_else(|| {
++        format!(
+             "type must be a string ({}), got {}",
+-            quoted_list(type_names(), "or"),
+-            other.type_str()
+-        )),
+-    }
+-}
+-
+-fn parse_sheet(table: &toml::Table) -> Result<SheetSource, String> {
+-    for key in table.keys() {
+-        match key.as_str() {
+-            "type" | "url" | "sheet" => {}
+-            "freshness" => {
+-                return Err(
+-                    "freshness does not apply to a google_sheet source: a sheet has no file age \
+-                     to check"
+-                        .into(),
+-                )
+-            }
+-            other => {
+-                return Err(format!(
+-                    "\"{other}\" does not apply to a google_sheet source; it takes only type, \
+-                     url and sheet"
+-                ))
+-            }
+-        }
+-    }
+-    let url = match table.get("url") {
+-        Some(toml::Value::String(url)) => url,
+-        Some(other) => return Err(format!("url must be a string, got {}", other.type_str())),
+-        None => return Err("a google_sheet source needs a url".into()),
+-    };
+-    let sheet = match table.get("sheet") {
+-        None => None,
+-        Some(toml::Value::String(title)) if !title.is_empty() => Some(title.clone()),
+-        Some(toml::Value::String(_)) => return Err("sheet is empty".into()),
+-        Some(other) => {
+-            return Err(format!(
+-                "sheet must be a tab title string, got {}",
+-                other.type_str()
+-            ))
+-        }
+-    };
+-    SheetSource::parse(url, sheet)
+-}
+-
+-/// A table of a database: `{ type = "postgres", connection, table }`, and `columns` where
+-/// they can be declared.
+-fn parse_database(kind: &'static DatabaseType, table: &toml::Table) -> Result<Database, String> {
+-    let kind_name = kind.name;
+-    let takes = match kind.column_type() {
+-        Some(_) => "type, connection, table and columns",
+-        None => "type, connection and table",
+-    };
+-    for key in [
+-        "path",
+-        "format",
+-        "compression",
+-        "has_header",
+-        "delimiter",
+-        "freshness",
+-    ] {
+-        if table.contains_key(key) {
+-            return Err(format!(
+-                "{key} does not apply to a {kind_name} source; it takes only {takes}"
+-            ));
+-        }
+-    }
+-    let text = |key: &str| match table.get(key) {
+-        Some(toml::Value::String(text)) => Ok(text.clone()),
+-        Some(other) => Err(format!("{key} must be a string, got {}", other.type_str())),
+-        None => Err(format!("a {kind_name} source needs a {key}")),
+-    };
+-    let connection = text("connection")?;
+-    let columns = declared_columns(kind, table.get("columns"))?;
+-    let table = text("table")?;
+-    if kind.takes_any_name() {
+-        if table.is_empty() || table.contains('\0') {
+-            return Err("table must be the name of a collection".into());
+-        }
+-    } else if !is_table_name(&table) {
+-        return Err(format!(
+-            "table \"{table}\" must be an identifier (letters, digits and _, not starting \
+-             with a digit), optionally prefixed with one schema name and a dot"
+-        ));
+-    }
+-    let at = kind.locate(&connection)?;
+-    Ok(Database {
+-        kind,
+-        table,
+-        columns,
+-        at,
+-    })
+-}
+-
+-/// `columns = { name = "type" }`, in the order of their names; none when it is absent.
+-fn declared_columns(
+-    kind: &DatabaseType,
+-    columns: Option<&toml::Value>,
+-) -> Result<Vec<(String, DataType)>, String> {
+-    let Some(columns) = columns else {
+-        return Ok(Vec::new());
+-    };
+-    let column_type = kind.column_type().ok_or_else(|| {
++            quoted_list(names(), "or"),
++            kind.type_str()
++        )
++    })?;
++    let source_type = types.source(kind).ok_or_else(|| {
+         format!(
+-            "columns does not apply to a {} source: its tables have columns of their own",
+-            kind.name
++            "type \"{kind}\" is not supported; the supported types are {}",
++            quoted_list(names(), "and")
+         )
+     })?;
+-    let columns = match columns {
+-        toml::Value::Table(columns) if !columns.is_empty() => columns,
+-        toml::Value::Table(_) => return Err("columns is empty".into()),
+-        other => {
+-            return Err(format!(
+-                "columns must be a table such as {{ id = \"bigint\" }}, got {}",
+-                other.type_str()
+-            ))
+-        }
+-    };
+-    columns
+-        .iter()
+-        .map(|(name, declared)| {
+-            let text = declared.as_str().ok_or_else(|| {
+-                let got = declared.type_str();
+-                format!("column \"{name}\" must have a type in quotes, got {got}")
+-            })?;
+-            let data_type = column_type(text).map_err(|e| format!("column \"{name}\": {e}"))?;
+-            Ok((name.clone(), data_type))
+-        })
+-        .collect()
++    let settings = Settings::new(format!("a {kind} source"), table);
++    let source = source_type.parse(&settings);
++    Ok(Connector {
++        kind: kind.to_string(),
++        source: source.map_err(|e| format!("{e:#}"))?,
++    })
+ }
+ 
+-fn parse_file(table: &toml::Table) -> Result<FileSource, String> {
+-    let path = file_path(table)?;
++fn parse_file(table: &toml::Table, types: &Connectors) -> Result<FileSource, String> {
++    let path = file_path(table, types)?;
+     let freshness = file_freshness(table)?;
+     let compression = file_compression(table)?;
+     let format = file_format(table, &path, compression)?;
+@@ -220,7 +94,7 @@ fn parse_file(table: &toml::Table) -> Result<FileSource, String> {
+ }
+ 
+ /// The `path` of a file source, once the table is known to describe one.
+-fn file_path(table: &toml::Table) -> Result<String, String> {
++fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> {
+     const KEYS: [&str; 10] = [
+         "path",
+         "freshness",
+@@ -240,9 +114,12 @@ fn file_path(table: &toml::Table) -> Result<String, String> {
+         ));
+     }
+     if table.contains_key("connection") || table.contains_key("table") {
++        let connected = types
++            .sources()
++            .filter(|t| t.variables().contains(&"connection"));
+         return Err(format!(
+             "connection and table need a type ({}); a file source needs a path",
+-            quoted_list(TYPES.iter().map(|t| t.name), "or")
++            quoted_list(connected.map(SourceType::name), "or")
+         ));
+     }
+     let path = match table.get("path") {
+@@ -252,12 +129,12 @@ fn file_path(table: &toml::Table) -> Result<String, String> {
+     };
+     // Not quoted: a database URL usually holds a password.
+     let scheme = path.split_once("://").map(|(scheme, _)| scheme);
+-    if scheme.is_some_and(|s| TYPES.iter().any(|t| t.schemes().contains(&s))) {
+-        let servers = TYPES.iter().filter(|t| !t.schemes().is_empty());
++    if scheme.is_some_and(|s| types.sources().any(|t| t.schemes().contains(&s))) {
++        let servers = types.sources().filter(|t| !t.schemes().is_empty());
+         return Err(format!(
+             "a database URL is not a path; use {{ type = {}, connection = \"...\", \
+              table = \"...\" }}",
+-            quoted_list(servers.map(|t| t.name), "or")
++            quoted_list(servers.map(SourceType::name), "or")
+         ));
+     }
+     if crate::storage::web::is_web(&path) {
+@@ -372,28 +249,16 @@ fn file_delimiter(table: &toml::Table) -> Result<u8, String> {
+     }
+ }
+ 
+-pub(crate) fn is_table_name(text: &str) -> bool {
+-    let identifier = |part: &str| {
+-        part.chars()
+-            .next()
+-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+-            && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+-    };
+-    let mut parts = text.split('.');
+-    let (first, second, rest) = (parts.next(), parts.next(), parts.next());
+-    rest.is_none() && first.is_some_and(identifier) && second.is_none_or(identifier)
+-}
+-
+-pub(in crate::project::config) fn sources<'de, D: Deserializer<'de>>(
+-    d: D,
+-) -> Result<Sources, D::Error> {
+-    let all = BTreeMap::<String, toml::Value>::deserialize(d)?
++pub(in crate::project::config) fn sources(
++    entries: BTreeMap<String, toml::Value>,
++    types: &Connectors,
++) -> Result<Sources, String> {
++    let all = entries
+         .into_iter()
+-        .map(|(name, value)| parse_source(&name, value).map(|source| (name, source)))
+-        .collect::<Result<_, _>>()
+-        .map_err(D::Error::custom)?;
++        .map(|(name, value)| parse_source(&name, value, types).map(|source| (name, source)))
++        .collect::<Result<_, _>>()?;
+     Ok(Sources {
+         all,
+-        fetched: SheetCache::default(),
++        opened: Opened::default(),
+     })
+ }
+diff --git a/src/project/connector.rs b/src/project/connector.rs
+new file mode 100644
+index 0000000..77c26e5
+--- /dev/null
++++ b/src/project/connector.rs
+@@ -0,0 +1,165 @@
++//! What a connector is: the traits that a type of source implements, and `Connectors`, the
++//! types a project can name in `pqflow.toml`.
++//!
++//! A type (`SourceType`) reads its settings once, when the project is loaded, into the thing
++//! itself (`Source`), so what is opened later needs no more checks. The types pqflow has are
++//! in `connectors`, above this layer; `config` finds them in the `Connectors` it is given.
++//!
++//! Files are not connectors: how old they are, their formats and where they are matter to
++//! `freshness`, `--watch`, skipping and clusters, which a type outside pqflow can't answer.
++
++mod settings;
++
++pub use settings::Settings;
++
++use anyhow::{bail, Result};
++use datafusion::catalog::TableProvider;
++/// What `Source::open` returns: `Box::pin(async move { ... })`.
++pub use futures::future::BoxFuture;
++use std::collections::BTreeSet;
++use std::fmt;
++use std::path::Path;
++use std::sync::Arc;
++
++/// A type of source, for `{ type = "<name>", ... }` in `[sources]`.
++pub trait SourceType: Send + Sync {
++    /// The `type` that names it.
++    fn name(&self) -> &str;
++
++    /// The keys whose text may hold `${NAME}`, an environment variable. An error about one
++    /// never quotes its text, as it may be a password; only `path` and `url` are quoted.
++    fn variables(&self) -> &[&str] {
++        &[]
++    }
++
++    /// The URL schemes of a `connection` that only this type reads. A file source whose path
++    /// has one gets an error that names this type.
++    fn schemes(&self) -> &[&str] {
++        &[]
++    }
++
++    /// Check the settings of one source, without connecting to anything. pqflow adds the
++    /// source's name to the error, which must not hold a secret.
++    fn parse(&self, settings: &Settings) -> Result<Arc<dyn Source>>;
++}
++
++/// One source of a project.
++pub trait Source: Send + Sync {
++    /// Connect, and give the table that models read. pqflow opens only the sources that a
++    /// command reads, and adds the source's name to the error, which must not hold a secret.
++    fn open<'a>(&'a self, opening: Opening<'a>) -> BoxFuture<'a, Result<Arc<dyn TableProvider>>>;
++
++    /// What it reads, for `pqflow catalog`. It must not hold a login.
++    fn place(&self) -> Place;
++
++    /// Whether `open` reads all the rows, such as from an API that has no queries. Then it is
++    /// opened once in a command, however many models read it, and a command that only lists
++    /// the tables leaves it out.
++    fn reads_on_open(&self) -> bool {
++        false
++    }
++
++    /// The local file it reads, relative to the project, so that no output can replace it.
++    fn file(&self) -> Option<&str> {
++        None
++    }
++
++    /// The text that the `target` of a destination has for this same table, so that no model
++    /// can publish to what the project reads.
++    fn target(&self) -> Option<String> {
++        None
++    }
++}
++
++/// What a source is opened with.
++#[derive(Debug, Clone, Copy)]
++#[non_exhaustive]
++pub struct Opening<'a> {
++    /// The name of the source in `pqflow.toml`.
++    pub name: &'a str,
++    /// The project's directory, which relative paths start from.
++    pub project: &'a Path,
++}
++
++impl<'a> Opening<'a> {
++    pub(crate) fn new(name: &'a str, project: &'a Path) -> Self {
++        Self { name, project }
++    }
++}
++
++/// What a source reads.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum Place {
++    /// A table, by its name.
++    Table(String),
++    /// An address.
++    Url(String),
++}
++
++/// The types of source that a project can name.
++#[derive(Clone, Default)]
++pub struct Connectors {
++    sources: Vec<Arc<dyn SourceType>>,
++}
++
++impl Connectors {
++    /// With one more type of source. Messages list the types in the order they are added.
++    pub fn with_source(mut self, kind: impl SourceType + 'static) -> Self {
++        self.sources.push(Arc::new(kind));
++        self
++    }
++
++    pub(crate) fn sources(&self) -> impl Iterator<Item = &dyn SourceType> {
++        self.sources.iter().map(Arc::as_ref)
++    }
++
++    pub(crate) fn source(&self, name: &str) -> Option<&dyn SourceType> {
++        self.sources().find(|t| t.name() == name)
++    }
++
++    /// Two types can't share a name: which one a project got would depend on their order.
++    pub(crate) fn check(&self) -> Result<()> {
++        let mut names = BTreeSet::new();
++        for name in self.sources().map(SourceType::name) {
++            if !names.insert(name) {
++                bail!("two source types are named \"{name}\"");
++            }
++        }
++        Ok(())
++    }
++}
++
++impl fmt::Debug for Connectors {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        let names = self.sources().map(SourceType::name);
++        f.debug_list().entries(names).finish()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    struct Named(&'static str);
++
++    impl SourceType for Named {
++        fn name(&self) -> &str {
++            self.0
++        }
++
++        fn parse(&self, _: &Settings) -> Result<Arc<dyn Source>> {
++            bail!("not read in these tests")
++        }
++    }
++
++    #[test]
++    fn two_types_cannot_share_a_name() {
++        let types = Connectors::default()
++            .with_source(Named("feed"))
++            .with_source(Named("shop"));
++        assert!(types.check().is_ok());
++        assert_eq!(format!("{types:?}"), "[\"feed\", \"shop\"]");
++        let error = types.with_source(Named("feed")).check().unwrap_err();
++        assert_eq!(error.to_string(), "two source types are named \"feed\"");
++    }
++}
+diff --git a/src/project/connector/settings.rs b/src/project/connector/settings.rs
+new file mode 100644
+index 0000000..504b289
+--- /dev/null
++++ b/src/project/connector/settings.rs
+@@ -0,0 +1,129 @@
++//! The keys of one connector in `pqflow.toml`. The errors never quote a value, as any of them
++//! may be a password.
++
++use anyhow::{anyhow, bail, Result};
++use serde::de::DeserializeOwned;
++use std::fmt;
++
++/// What `pqflow.toml` sets for one connector, with `${NAME}` replaced in the keys that allow it.
++pub struct Settings {
++    /// Such as `a feed source`, for errors.
++    what: String,
++    /// Without `type`.
++    table: toml::Table,
++}
++
++impl Settings {
++    /// `what` names the owner of the settings in errors, as `a feed source` does.
++    pub(crate) fn new(what: String, mut table: toml::Table) -> Self {
++        table.remove("type");
++        Self { what, table }
++    }
++
++    /// The keys that are set, without `type`.
++    pub fn keys(&self) -> impl Iterator<Item = &str> {
++        self.table.keys().map(String::as_str)
++    }
++
++    /// Fails when a key is set that is not in `known`: a typing mistake must not go unseen.
++    pub fn only(&self, known: &[&str]) -> Result<()> {
++        let Some(key) = self.keys().find(|key| !known.contains(key)) else {
++            return Ok(());
++        };
++        let mut takes = vec!["type"];
++        takes.extend(known);
++        let last = takes.pop().unwrap_or_default();
++        let takes = match takes.is_empty() {
++            true => last.to_string(),
++            false => format!("{} and {last}", takes.join(", ")),
++        };
++        bail!(
++            "\"{key}\" does not apply to {}; it takes only {takes}",
++            self.what
++        )
++    }
++
++    /// The text of a key that must be set.
++    pub fn text(&self, key: &str) -> Result<&str> {
++        self.optional_text(key)?
++            .ok_or_else(|| anyhow!("{} needs a {key}", self.what))
++    }
++
++    pub fn optional_text(&self, key: &str) -> Result<Option<&str>> {
++        match self.table.get(key) {
++            None => Ok(None),
++            Some(toml::Value::String(text)) => Ok(Some(text)),
++            Some(other) => bail!("{key} must be a string, got {}", other.type_str()),
++        }
++    }
++
++    /// The value of a key that is not a string: a number, a list, a table or a type of your own.
++    pub fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
++        let Some(value) = self.table.get(key) else {
++            return Ok(None);
++        };
++        // The error of `toml` quotes the value.
++        let read = value.clone().try_into();
++        read.map(Some)
++            .map_err(|_| anyhow!("{key} is not what {} takes there", self.what))
++    }
++
++    /// The value as TOML, for the connectors whose errors say what is wrong with it.
++    pub(crate) fn value(&self, key: &str) -> Option<&toml::Value> {
++        self.table.get(key)
++    }
++}
++
++/// Shows the keys only.
++impl fmt::Debug for Settings {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_set().entries(self.keys()).finish()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn settings(text: &str) -> Settings {
++        Settings::new("a feed source".to_string(), text.parse().unwrap())
++    }
++
++    #[test]
++    fn reads_what_is_set() {
++        let s = settings("type = \"feed\"\nurl = \"u\"\npages = 3\ncolumns = [\"a\", \"b\"]");
++        assert_eq!(s.keys().collect::<Vec<_>>(), ["columns", "pages", "url"]);
++        assert_eq!(s.text("url").unwrap(), "u");
++        assert_eq!(s.optional_text("token").unwrap(), None);
++        assert_eq!(s.get::<u32>("pages").unwrap(), Some(3));
++        assert_eq!(
++            s.get::<Vec<String>>("columns").unwrap().unwrap(),
++            ["a", "b"]
++        );
++        assert!(s.only(&["url", "pages", "columns"]).is_ok());
++    }
++
++    #[test]
++    fn errors_name_the_key_and_never_the_value() {
++        let s = settings("url = \"hunter2\"\npages = \"hunter2\"\ntoken = 5");
++        let errors = [
++            (s.text("nope").unwrap_err(), "a feed source needs a nope"),
++            (
++                s.text("token").unwrap_err(),
++                "token must be a string, got integer",
++            ),
++            (
++                s.get::<u32>("pages").unwrap_err(),
++                "pages is not what a feed source takes there",
++            ),
++            (
++                s.only(&["url", "token"]).unwrap_err(),
++                "\"pages\" does not apply to a feed source; it takes only type, url and token",
++            ),
++        ];
++        for (error, expected) in errors {
++            assert_eq!(format!("{error:#}"), expected);
++        }
++        assert!(!format!("{s:?}").contains("hunter2"));
++    }
++}
+diff --git a/src/util/sql.rs b/src/util/sql.rs
+index 9b7a85c..d0439b1 100644
+--- a/src/util/sql.rs
++++ b/src/util/sql.rs
+@@ -19,6 +19,19 @@ pub(crate) fn quote_literal(value: &str) -> String {
+     format!("'{}'", value.replace('\'', "''"))
+ }
+ 
++/// Whether `text` names a table without quotes, with or without one schema.
++pub(crate) fn is_table_name(text: &str) -> bool {
++    let identifier = |part: &str| {
++        part.chars()
++            .next()
++            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
++            && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
++    };
++    let mut parts = text.split('.');
++    let (first, second, rest) = (parts.next(), parts.next(), parts.next());
++    rest.is_none() && first.is_some_and(identifier) && second.is_none_or(identifier)
++}
++
+ /// The rows of `column` past `watermark`, the largest value in the output
+ /// (`inclusive` keeps the rows at it). A NULL watermark means the output has
+ /// no timestamps yet, so any non-NULL one is new.
+diff --git a/tests/google_sheets.rs b/tests/google_sheets.rs
+index 5267fe8..206c649 100644
+--- a/tests/google_sheets.rs
++++ b/tests/google_sheets.rs
+@@ -6,16 +6,20 @@ mod common;
+ 
+ use common::TempProject;
+ use datafusion::arrow::array::{Array, RecordBatch};
++use datafusion::arrow::compute::concat_batches;
+ use datafusion::arrow::util::display::array_value_to_string;
++use datafusion::catalog::TableProvider;
+ use datafusion::prelude::SessionContext;
+ use pqflow::internals::catalog::{catalog, to_json};
++use pqflow::internals::config::Config;
+ use pqflow::internals::google_sheets::{use_api, Api};
+ use pqflow::internals::runner::{self, RunOptions};
+ use pqflow::internals::state::STATE_FILE;
+-use pqflow::internals::{checks, load_project, sheet_source};
++use pqflow::internals::{checks, load_project, sources};
+ use serde_json::{json, Value};
+ use std::io::{BufRead, BufReader, Write};
+ use std::net::{TcpListener, TcpStream};
++use std::path::Path;
+ use std::sync::{Arc, Mutex};
+ use std::time::Duration;
+ 
+@@ -243,11 +247,24 @@ fn one_tab(id: &str, rows: Value) -> Fake {
+     fake
+ }
+ 
++async fn sheet(cfg: &Config, name: &str) -> anyhow::Result<Arc<dyn TableProvider>> {
++    let connector = cfg.sources[name].connector().unwrap();
++    sources::table_of(Path::new("."), cfg, name, connector).await
++}
++
++async fn rows(cfg: &Config, name: &str) -> anyhow::Result<RecordBatch> {
++    let table = sheet(cfg, name).await?;
++    let schema = table.schema();
++    let rows = SessionContext::new().read_table(table)?.collect().await?;
++    Ok(concat_batches(&schema, &rows)?)
++}
++
+ async fn ctx_for(project: &TempProject) -> SessionContext {
+     let (cfg, _) = load_project(project.path()).unwrap();
+     let ctx = SessionContext::new();
+-    for (name, _) in cfg.sources.sheets() {
+-        sheet_source::register(&ctx, &cfg, name).await.unwrap();
++    for (name, _) in cfg.sources.connectors() {
++        let table = sheet(&cfg, name).await.unwrap();
++        ctx.register_table(name, table).unwrap();
+     }
+     ctx
+ }
+@@ -276,7 +293,7 @@ async fn table(ctx: &SessionContext, sql: &str) -> Vec<Vec<String>> {
+ /// The error of reading the sheet source `pets`, as one line of text.
+ async fn read_error(project: &TempProject) -> String {
+     let (cfg, _) = load_project(project.path()).unwrap();
+-    let err = sheet_source::rows(&cfg, "pets").await.unwrap_err();
++    let err = rows(&cfg, "pets").await.unwrap_err();
+     let text = format!("{err:#}");
+     assert!(!text.contains(TOKEN), "{text}");
+     text
+@@ -376,7 +393,7 @@ async fn the_tab_is_chosen_by_title_then_gid_then_position() {
+             &format!("output_dir = \"out\"\n[sources]\npets = {source}\n"),
+         );
+         let (cfg, _) = load_project(p.path()).unwrap();
+-        first_column(&sheet_source::rows(&cfg, "pets").await.unwrap())
++        first_column(&rows(&cfg, "pets").await.unwrap())
+     };
+     let url = |tail: &str| format!("https://docs.google.com/spreadsheets/d/{id}/edit{tail}");
+     let source = |tail: &str, extra: &str| {
+@@ -500,7 +517,7 @@ async fn one_429_is_retried_and_then_the_read_succeeds() {
+     }));
+     hook(id, &fake);
+     let (cfg, _) = load_project(project(id, "", &[]).path()).unwrap();
+-    let batch = sheet_source::rows(&cfg, "pets").await.unwrap();
++    let batch = rows(&cfg, "pets").await.unwrap();
+     assert_eq!(first_column(&batch), ["1"]);
+     assert_eq!(fake.values_requests(), 2);
+ }
+@@ -553,7 +570,7 @@ async fn the_sheets_url_is_never_requested() {
+     let id = "never-requested";
+     let fake = one_tab(id, json!([["v"], [1]]));
+     let (cfg, _) = load_project(project(id, "", &[]).path()).unwrap();
+-    sheet_source::rows(&cfg, "pets").await.unwrap();
++    rows(&cfg, "pets").await.unwrap();
+     // Everything went to the API address: its two requests, the metadata and the values.
+     assert_eq!(fake.targets().len(), 2);
+     assert!(fake
+@@ -694,14 +711,8 @@ async fn a_failed_fetch_is_not_asked_for_twice() {
+     let fake = serve(Box::new(|_, _| Reply::json(403, json!({}))));
+     hook(id, &fake);
+     let (cfg, _) = load_project(project(id, "", &[]).path()).unwrap();
+-    let first = sheet_source::rows(&cfg, "pets")
+-        .await
+-        .unwrap_err()
+-        .to_string();
+-    let second = sheet_source::rows(&cfg, "pets")
+-        .await
+-        .unwrap_err()
+-        .to_string();
++    let first = rows(&cfg, "pets").await.unwrap_err().to_string();
++    let second = rows(&cfg, "pets").await.unwrap_err().to_string();
+     assert_eq!(first, second);
+     assert_eq!(fake.targets().len(), 1);
+ }
+@@ -772,7 +783,7 @@ async fn reads_a_real_sheet() {
+         &format!("output_dir = \"out\"\n[sources]\npets = {{ type = \"google_sheet\", url = \"{url}\" }}\n"),
+     );
+     let (cfg, _) = load_project(p.path()).unwrap();
+-    let batch = sheet_source::rows(&cfg, "pets").await.unwrap();
++    let batch = rows(&cfg, "pets").await.unwrap();
+     assert!(batch.num_columns() > 0);
+     println!("{} columns, {} rows", batch.num_columns(), batch.num_rows());
+ }
+diff --git a/tests/it/checks.rs b/tests/it/checks.rs
+index 7adefe3..0d26e97 100644
+--- a/tests/it/checks.rs
++++ b/tests/it/checks.rs
+@@ -1,8 +1,7 @@
+ use crate::common::TempProject;
+ use pqflow::internals::checks::{self, Case, Outcome};
+ use pqflow::internals::config::{Check, Config, Severity};
+-use pqflow::internals::event::Events;
+-use pqflow::internals::{dag::Dag, gen, runner};
++use pqflow::internals::{dag::Dag, gen, runner, Loading};
+ 
+ fn case(table: &str, column: &str, check: Check) -> Case {
+     Case {
+@@ -24,7 +23,7 @@ async fn built(tests_toml: &str) -> (TempProject, Config, Dag) {
+         &format!("output_dir = \"out\"\n[sources]\n{tests_toml}"),
+     );
+     project.write("models/dirty.sql", DIRTY);
+-    let cfg = Config::load(project.path(), &Events::default()).unwrap();
++    let cfg = Loading::of(project.path()).config().unwrap();
+     let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
+     runner::run(project.path(), &cfg, &dag, None).await.unwrap();
+     (project, cfg, dag)
+@@ -181,7 +180,7 @@ async fn passes_on_clean_source_and_model() {
+         "models/by_country.sql",
+         "SELECT country, COUNT(*) AS n FROM customers GROUP BY country",
+     );
+-    let cfg = Config::load(project.path(), &Events::default()).unwrap();
++    let cfg = Loading::of(project.path()).config().unwrap();
+     let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
+     runner::run(project.path(), &cfg, &dag, None).await.unwrap();
+ 
+@@ -208,7 +207,7 @@ async fn rejects_unbuilt_model() {
+         "output_dir = \"out\"\n[sources]\n[tests.dirty]\nid = [\"unique\"]\n",
+     );
+     project.write("models/dirty.sql", DIRTY);
+-    let cfg = Config::load(project.path(), &Events::default()).unwrap();
++    let cfg = Loading::of(project.path()).config().unwrap();
+     let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
+ 
+     let err = checks::run(project.path(), &cfg, &dag).await.unwrap_err();
+@@ -308,7 +307,7 @@ async fn rel_project(parents: &str, kids: &str, tests_toml: &str) -> (TempProjec
+         "models/kids.sql",
+         &format!("SELECT * FROM (VALUES {kids}) AS t(pid)"),
+     );
+-    let cfg = Config::load(project.path(), &Events::default()).unwrap();
++    let cfg = Loading::of(project.path()).config().unwrap();
+     let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
+     runner::run(project.path(), &cfg, &dag, None).await.unwrap();
+     (project, cfg, dag)
+diff --git a/tests/it/compressed_sources.rs b/tests/it/compressed_sources.rs
+index 61aae56..c9703a3 100644
+--- a/tests/it/compressed_sources.rs
++++ b/tests/it/compressed_sources.rs
+@@ -2,10 +2,8 @@ use crate::common::TempProject;
+ use datafusion::prelude::*;
+ use pqflow::internals::catalog::{catalog, to_json};
+ use pqflow::internals::checks::{self, FreshnessStatus};
+-use pqflow::internals::config::Config;
+-use pqflow::internals::event::Events;
+-use pqflow::internals::load_project;
+ use pqflow::internals::runner::{self, RunOptions};
++use pqflow::internals::{load_project, Loading};
+ use std::fs::File;
+ use std::time::{Duration, SystemTime};
+ 
+@@ -380,7 +378,7 @@ async fn rewriting_a_compressed_file_rebuilds_its_model() {
+ async fn freshness_uses_the_newest_compressed_file() {
+     let p = project("t = { path = \"data/t.csv.gz\", freshness = \"24h\" }");
+     write_file(&p, "data/t.csv.gz", "CSV", "gzip", ROWS).await;
+-    let cfg = Config::load(p.path(), &Events::default()).unwrap();
++    let cfg = Loading::of(p.path()).config().unwrap();
+     let now = SystemTime::now();
+     let status = |now| {
+         let (path, cfg) = (p.path().to_path_buf(), &cfg);
+diff --git a/tests/it/config_env.rs b/tests/it/config_env.rs
+index 981a794..8348e0e 100644
+--- a/tests/it/config_env.rs
++++ b/tests/it/config_env.rs
+@@ -1,4 +1,5 @@
+ use crate::common::TempProject;
++use pqflow::internals::built_in;
+ use pqflow::internals::config::{Check, Config, MemoryLimit, RawLimit, Severity, TestCheck};
+ use pqflow::internals::event::Events;
+ use std::env::VarError;
+@@ -7,6 +8,7 @@ use std::ffi::OsString;
+ fn load(project: &TempProject, vars: &[(&str, &str)]) -> anyhow::Result<Config> {
+     Config::load_with(
+         project.path(),
++        &built_in(),
+         |name| {
+             Ok(vars
+                 .iter()
+@@ -216,6 +218,7 @@ fn non_unicode_value_is_not_reported_as_unset() {
+     let p = project(&format!("output_dir = \"${{cfg_env_uni}}\"\n{SOURCES}"));
+     let err = Config::load_with(
+         p.path(),
++        &built_in(),
+         |_| Err(VarError::NotUnicode(OsString::from("x"))),
+         &Events::default(),
+     )
+diff --git a/tests/it/db_source_load.rs b/tests/it/db_source_load.rs
+index e8307c3..a5c0681 100644
+--- a/tests/it/db_source_load.rs
++++ b/tests/it/db_source_load.rs
+@@ -1,7 +1,6 @@
+ use crate::common::TempProject;
+-use pqflow::internals::config::Config;
+-use pqflow::internals::event::Events;
+-use pqflow::internals::{load_project, unit_tests};
++use pqflow::internals::connector::Place;
++use pqflow::internals::{load_project, unit_tests, Loading};
+ use std::process::{Command, Output};
+ 
+ const SQLITE: &str = "{ type = \"sqlite\", connection = \"data/shop.db\", table = \"orders\" }";
+@@ -20,7 +19,7 @@ fn load_error(source: &str) -> String {
+     let p = project(source);
+     format!(
+         "{:#}",
+-        Config::load(p.path(), &Events::default()).expect_err("should fail")
++        Loading::of(p.path()).config().expect_err("should fail")
+     )
+ }
+ 
+@@ -44,16 +43,17 @@ fn text(o: &Output) -> String {
+ #[test]
+ fn loads_a_sqlite_source_without_a_path() {
+     let p = project(SQLITE);
+-    let cfg = Config::load(p.path(), &Events::default()).unwrap();
++    let cfg = Loading::of(p.path()).config().unwrap();
+     let source = &cfg.sources["shop"];
+     assert_eq!(source.path(), Some("data/shop.db"));
+-    assert_eq!(source.database().unwrap().table, "orders");
++    let place = source.connector().unwrap().source.place();
++    assert_eq!(place, Place::Table("orders".into()));
+ }
+ 
+ #[test]
+ fn accepts_a_schema_prefixed_table() {
+     let p = project("{ type = \"sqlite\", connection = \"a.db\", table = \"main.orders\" }");
+-    assert!(Config::load(p.path(), &Events::default()).is_ok());
++    assert!(Loading::of(p.path()).config().is_ok());
+ }
+ 
+ #[test]
+@@ -138,9 +138,9 @@ fn server(kind: &str, connection: &str) -> String {
+ fn loads_server_sources_without_showing_the_connection() {
+     for (kind, connection) in SERVERS {
+         let p = project(&server(kind, connection));
+-        let cfg = Config::load(p.path(), &Events::default()).unwrap();
++        let cfg = Loading::of(p.path()).config().unwrap();
+         let source = &cfg.sources["shop"];
+-        assert!(source.database().is_some() && source.path().is_none());
++        assert!(source.connector().is_some() && source.path().is_none());
+         assert!(!format!("{source:?}").contains("hunter2"));
+         let o = cli(&p, &["dag"]);
+         assert!(o.status.success(), "{}", text(&o));
+@@ -302,11 +302,9 @@ fn only_a_mongodb_source_takes_declared_columns_and_any_table_name() {
+     let p = project(&mongodb(
+         "table = \"order-items.2026\", columns = { \"Odd name\" = \"Decimal(10, 2)\", id = \"bigint\" }",
+     ));
+-    let cfg = Config::load(p.path(), &Events::default()).unwrap();
+-    let database = cfg.sources["shop"].database().unwrap();
+-    assert_eq!(database.table, "order-items.2026");
+-    let names: Vec<&str> = database.columns.iter().map(|(n, _)| n.as_str()).collect();
+-    assert_eq!(names, ["Odd name", "id"]);
++    let cfg = Loading::of(p.path()).config().unwrap();
++    let place = cfg.sources["shop"].connector().unwrap().source.place();
++    assert_eq!(place, Place::Table("order-items.2026".into()));
+ 
+     for (source, wants) in [
+         (mongodb("table = \"\""), "collection"),
+@@ -338,10 +336,7 @@ fn only_a_mongodb_source_takes_declared_columns_and_any_table_name() {
+ #[test]
+ fn unset_variable_in_connection_fails_naming_the_source() {
+     let p = project("{ type = \"sqlite\", connection = \"${db_load_unset_var}\", table = \"t\" }");
+-    let e = format!(
+-        "{:#}",
+-        Config::load(p.path(), &Events::default()).unwrap_err()
+-    );
++    let e = format!("{:#}", Loading::of(p.path()).config().unwrap_err());
+     assert!(
+         e.contains("source 'shop'") && e.contains("db_load_unset_var"),
+         "{e}"
+@@ -354,7 +349,7 @@ fn connection_expands_variables_with_defaults() {
+         "{ type = \"sqlite\", connection = \"${db_load_unset_var:-fallback.db}\", table = \"t\" }",
+     );
+     assert_eq!(
+-        Config::load(p.path(), &Events::default()).unwrap().sources["shop"].path(),
++        Loading::of(p.path()).config().unwrap().sources["shop"].path(),
+         Some("fallback.db")
+     );
+ }
+diff --git a/tests/it/formats.rs b/tests/it/formats.rs
+index 6175b53..5fabe00 100644
+--- a/tests/it/formats.rs
++++ b/tests/it/formats.rs
+@@ -5,12 +5,11 @@ use datafusion::arrow::ipc::writer::FileWriter;
+ use datafusion::prelude::*;
+ use pqflow::internals::catalog::{catalog, to_json};
+ use pqflow::internals::checks::{self, FreshnessStatus};
+-use pqflow::internals::config::{Config, SourceFormat};
+-use pqflow::internals::event::Events;
+-use pqflow::internals::load_project;
++use pqflow::internals::config::SourceFormat;
+ use pqflow::internals::runner::{self, RunOptions};
+ use pqflow::internals::state::STATE_FILE;
+ use pqflow::internals::watch::{step, Snapshot};
++use pqflow::internals::{load_project, Loading};
+ use std::fs::File;
+ use std::sync::Arc;
+ use std::time::{Duration, SystemTime};
+@@ -176,7 +175,7 @@ async fn freshness_on_a_csv_source() {
+     let p = project("t = { path = \"data/t.csv\", freshness = \"24h\" }\nd = { path = \"data/d\", format = \"csv\", freshness = \"24h\" }");
+     std::fs::create_dir_all(p.path().join("data/d")).unwrap();
+     let status = |p: &TempProject| {
+-        let cfg = Config::load(p.path(), &Events::default()).unwrap();
++        let cfg = Loading::of(p.path()).config().unwrap();
+         let project = p.path().to_path_buf();
+         async move {
+             checks::run_freshness(&project, &cfg, SystemTime::now())
+diff --git a/tests/it/freshness.rs b/tests/it/freshness.rs
+index 31717c2..b1694a6 100644
+--- a/tests/it/freshness.rs
++++ b/tests/it/freshness.rs
+@@ -1,8 +1,7 @@
+ use crate::common::TempProject;
+ use pqflow::internals::checks::{self, FreshnessOutcome};
+-use pqflow::internals::config::{Config, Freshness};
+-use pqflow::internals::event::Events;
+-use pqflow::internals::load_project;
++use pqflow::internals::config::Freshness;
++use pqflow::internals::{load_project, Loading};
+ use std::fs::File;
+ use std::time::{Duration, SystemTime};
+ 
+@@ -26,7 +25,7 @@ fn project(sources: &str, tests: &str) -> TempProject {
+ }
+ 
+ async fn freshness(project: &TempProject) -> Vec<FreshnessOutcome> {
+-    let cfg = Config::load(project.path(), &Events::default()).unwrap();
++    let cfg = Loading::of(project.path()).config().unwrap();
+     checks::run_freshness(project.path(), &cfg, SystemTime::now())
+         .await
+         .unwrap()
+@@ -37,17 +36,22 @@ fn lines(project_outcomes: &[FreshnessOutcome]) -> String {
+ }
+ 
+ fn load_err(toml: &str) -> String {
+-    toml::from_str::<Config>(toml).unwrap_err().to_string()
++    let p = TempProject::new();
++    p.write("pqflow.toml", toml);
++    let error = Loading::of(p.path()).config().unwrap_err();
++    error.root_cause().to_string()
+ }
+ 
+ #[test]
+ fn plain_and_table_sources_load() {
+-    let cfg: Config = toml::from_str(
++    let p = TempProject::new();
++    p.write(
++        "pqflow.toml",
+         "[sources]\norders = \"data/orders.parquet\"\n\
+          customers = { path = \"data/customers.parquet\", freshness = \"24h\" }\n\
+          [sources.items]\npath = \"data/items.parquet\"\n",
+-    )
+-    .unwrap();
++    );
++    let cfg = Loading::of(p.path()).config().unwrap();
+     assert_eq!(cfg.sources["orders"].path().unwrap(), "data/orders.parquet");
+     assert_eq!(cfg.sources["orders"].file().unwrap().freshness, None);
+     assert_eq!(
+@@ -137,10 +141,7 @@ fn rejects_non_string_values() {
+ #[test]
+ fn config_load_error_names_the_source() {
+     let p = project("c = { path = \"c.parquet\", freshness = \"soon\" }", "");
+-    let err = format!(
+-        "{:#}",
+-        Config::load(p.path(), &Events::default()).unwrap_err()
+-    );
++    let err = format!("{:#}", Loading::of(p.path()).config().unwrap_err());
+     assert!(err.contains("source 'c'"), "{err}");
+ }
+ 
+diff --git a/tests/it/https.rs b/tests/it/https.rs
+index a30febc..1d3d585 100644
+--- a/tests/it/https.rs
++++ b/tests/it/https.rs
+@@ -5,9 +5,8 @@ use crate::common::{
+ };
+ use datafusion::prelude::SessionContext;
+ use pqflow::internals::checks::{self, FreshnessStatus};
+-use pqflow::internals::config::Config;
+-use pqflow::internals::event::Events;
+ use pqflow::internals::state::STATE_FILE;
++use pqflow::internals::Loading;
+ use std::collections::HashMap;
+ use std::io::{BufRead, BufReader, Read, Write};
+ use std::net::{TcpListener, TcpStream};
+@@ -233,10 +232,7 @@ fn stderr(out: &Output) -> String {
+ }
+ 
+ fn load_err(project: &TempProject) -> String {
+-    format!(
+-        "{:#}",
+-        Config::load(project.path(), &Events::default()).unwrap_err()
+-    )
++    format!("{:#}", Loading::of(project.path()).config().unwrap_err())
+ }
+ 
+ #[tokio::test]
+@@ -340,7 +336,7 @@ fn a_500_names_the_source_and_the_url() {
+ 
+ async fn freshness_of(server: &Server, project: &TempProject) -> FreshnessStatus {
+     let _ = server;
+-    let cfg = Config::load(project.path(), &Events::default()).unwrap();
++    let cfg = Loading::of(project.path()).config().unwrap();
+     let mut outcomes = checks::run_freshness(project.path(), &cfg, SystemTime::now())
+         .await
+         .unwrap();
+@@ -380,7 +376,7 @@ async fn freshness_without_a_date_fails() {
+     let server = Server::start();
+     server.put("undated.csv", b"id\n1\n", None);
+     let project = fresh_project(&server, "undated.csv");
+-    let cfg = Config::load(project.path(), &Events::default()).unwrap();
++    let cfg = Loading::of(project.path()).config().unwrap();
+     let outcomes = checks::run_freshness(project.path(), &cfg, SystemTime::now())
+         .await
+         .unwrap();
+@@ -455,10 +451,7 @@ fn urls_the_config_refuses_name_the_source() {
+ fn http_is_accepted_for_localhost_only() {
+     for host in ["localhost:8080", "127.0.0.1:8080", "LOCALHOST"] {
+         let project = project(&format!("orders = \"http://{host}/x.parquet\""));
+-        assert!(
+-            Config::load(project.path(), &Events::default()).is_ok(),
+-            "{host}"
+-        );
++        assert!(Loading::of(project.path()).config().is_ok(), "{host}");
+     }
+ }
+ 
+diff --git a/tests/it/location.rs b/tests/it/location.rs
+index 0c1e28c..4e0d8c3 100644
+--- a/tests/it/location.rs
++++ b/tests/it/location.rs
+@@ -1,7 +1,7 @@
+ use crate::common::TempProject;
+ use datafusion::prelude::SessionContext;
+-use pqflow::internals::config::Config;
+ use pqflow::internals::location::{Location, Scheme};
++use pqflow::internals::Loading;
+ use std::path::{Path, PathBuf};
+ 
+ fn remote(scheme: Scheme, bucket: &str, key: &str) -> Location {
+@@ -148,10 +148,12 @@ fn joins_and_renders() {
+ 
+ #[test]
+ fn loads_a_config_with_s3_paths() {
+-    let cfg: Config = toml::from_str(
++    let p = TempProject::new();
++    p.write(
++        "pqflow.toml",
+         "output_dir = \"s3://lake/out\"\n[sources]\norders = \"s3://lake/raw/orders.parquet\"\n",
+-    )
+-    .unwrap();
++    );
++    let cfg = Loading::of(p.path()).config().unwrap();
+     assert_eq!(cfg.output_dir, "s3://lake/out");
+     assert_eq!(
+         Location::parse(Path::new("."), cfg.sources["orders"].path().unwrap()).unwrap(),
+diff --git a/tests/it/run.rs b/tests/it/run.rs
+index dbeb8b6..074a037 100644
+--- a/tests/it/run.rs
++++ b/tests/it/run.rs
+@@ -1,10 +1,9 @@
+ use crate::common::TempProject;
+ use datafusion::prelude::*;
+-use pqflow::internals::event::Events;
+ use pqflow::internals::{
+     config::Config,
+     dag::{Dag, Selector},
+-    gen, runner,
++    gen, runner, Loading,
+ };
+ use std::collections::BTreeSet;
+ use std::time::SystemTime;
+@@ -47,7 +46,7 @@ async fn row_count(path: &std::path::Path) -> usize {
+ async fn build(project: &TempProject) -> (Config, Dag) {
+     gen::generate(project.path(), 200, 8).await.unwrap();
+     write_models(project);
+-    let cfg = Config::load(project.path(), &Events::default()).unwrap();
++    let cfg = Loading::of(project.path()).config().unwrap();
+     let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
+     (cfg, dag)
+ }
+@@ -90,7 +89,7 @@ fn renders_dag_in_run_order() {
+     let project = TempProject::new();
+     project.write("pqflow.toml", SOURCES);
+     write_models(&project);
+-    let cfg = Config::load(project.path(), &Events::default()).unwrap();
++    let cfg = Loading::of(project.path()).config().unwrap();
+     let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
+ 
+     assert_eq!(
+diff --git a/tests/it/sheet_config.rs b/tests/it/sheet_config.rs
+index 5ee3db8..6365173 100644
+--- a/tests/it/sheet_config.rs
++++ b/tests/it/sheet_config.rs
+@@ -4,7 +4,8 @@
+ use crate::common::{self, TempProject};
+ use pqflow::internals::config::Config;
+ use pqflow::internals::event::Events;
+-use pqflow::internals::{load_project, unit_tests, watch};
++use pqflow::internals::google_sheet::SheetSource;
++use pqflow::internals::{built_in, connector::Place, load_project, unit_tests, watch};
+ 
+ const URL: &str = "https://docs.google.com/spreadsheets/d/ID123/edit#gid=0";
+ 
+@@ -20,6 +21,7 @@ fn project(sources: &str) -> TempProject {
+ fn load(project: &TempProject, vars: &[(&str, &str)]) -> anyhow::Result<Config> {
+     Config::load_with(
+         project.path(),
++        &built_in(),
+         |name| {
+             Ok(vars
+                 .iter()
+@@ -43,14 +45,11 @@ fn a_sheet_source_loads_with_its_tab_and_expands_variables() {
+          table = { path = \"data/t.csv\", has_header = false }\n",
+     );
+     let cfg = load(&p, &[("sheet_id", "ABC_def-1")]).unwrap();
+-    let sheet = cfg.sources.sheet("pets").unwrap();
+-    assert_eq!(sheet.id, "ABC_def-1");
+-    assert_eq!(sheet.gid, Some(7));
+-    assert_eq!(sheet.sheet.as_deref(), Some("2026"));
+-    assert_eq!(
+-        sheet.url,
+-        "https://docs.google.com/spreadsheets/d/ABC_def-1/edit#gid=7"
+-    );
++    let url = "https://docs.google.com/spreadsheets/d/ABC_def-1/edit#gid=7";
++    let pets = cfg.sources["pets"].connector().unwrap();
++    assert_eq!(pets.source.place(), Place::Url(url.to_string()));
++    let sheet = SheetSource::parse(url, Some("2026".into())).unwrap();
++    assert_eq!((sheet.id.as_str(), sheet.gid), ("ABC_def-1", Some(7)));
+     // The file sources are untouched, and a sheet is not among them.
+     assert_eq!(cfg.sources["plain"].path(), Some("data/plain.parquet"));
+     assert!(!cfg.sources["table"].file().unwrap().has_header);
+@@ -60,12 +59,7 @@ fn a_sheet_source_loads_with_its_tab_and_expands_variables() {
+ 
+ #[test]
+ fn the_gid_comes_from_the_fragment_or_the_query() {
+-    let gid = |url: &str| {
+-        let p = project(&format!(
+-            "pets = {{ type = \"google_sheet\", url = \"{url}\" }}\n"
+-        ));
+-        load(&p, &[]).unwrap().sources.sheet("pets").unwrap().gid
+-    };
++    let gid = |url: &str| SheetSource::parse(url, None).unwrap().gid;
+     assert_eq!(
+         gid("https://docs.google.com/spreadsheets/d/ID/edit#gid=12"),
+         Some(12)
+@@ -167,7 +161,7 @@ fn a_sheet_with_no_reader_loads() {
+     ));
+     p.write("models/m.sql", "SELECT * FROM events");
+     let (cfg, dag) = load_project(p.path()).unwrap();
+-    assert_eq!(cfg.sources.sheets().count(), 1);
++    assert_eq!(cfg.sources.connectors().count(), 1);
+     assert_eq!(dag.models().len(), 1);
+ }
+ 
+diff --git a/tests/it/source_config.rs b/tests/it/source_config.rs
+index 0ed33e9..726cec2 100644
+--- a/tests/it/source_config.rs
++++ b/tests/it/source_config.rs
+@@ -7,9 +7,7 @@ use crate::common::{
+     TempProject,
+ };
+ use datafusion::prelude::SessionContext;
+-use pqflow::internals::config::Config;
+-use pqflow::internals::event::Events;
+-use pqflow::internals::{load_project, runner};
++use pqflow::internals::{load_project, runner, Loading};
+ 
+ #[test]
+ fn every_mistake_in_a_source_has_its_own_message() {
+@@ -222,7 +220,7 @@ fn every_mistake_in_a_source_has_its_own_message() {
+     for (source, expected) in cases {
+         let p = TempProject::new();
+         p.write("pqflow.toml", &format!("[sources]\ns = {source}\n"));
+-        let error = Config::load(p.path(), &Events::default()).expect_err(source);
++        let error = Loading::of(p.path()).config().expect_err(source);
+         assert_eq!(error.root_cause().to_string(), expected, "{source}");
+     }
+ }
