@@ -1,37 +1,44 @@
 #!/usr/bin/env bash
-# Build and test pqflow in Docker. Nothing is compiled on your machine.
+# Build and test pqflow in Docker. Nothing is compiled on your machine, and nothing is left running.
+#
+#   dev/run changed           what your change can affect, and only that: format, lints and tests
+#   dev/run changed --list    show what that would be, and why
+#   dev/run changed HEAD      the same for what isn't committed; the default is all since origin/main
 #
 #   dev/run check             format and lints, without and with every feature
-#   dev/run test              all tests that need no server, without and with every feature
+#   dev/run test              every test that needs no server, without and with every feature
 #   dev/run test ARGS         `cargo test ARGS` with every feature: dev/run test --test it lookback::
-#   dev/run odbc|storage|databases|oracle|cluster
-#                             the tests that need a driver, servers or a Ballista cluster
-#   dev/run all               all of the above; ends with what failed
+#   dev/run SUITE...          tests that need a server or a driver, for example: dev/run gcs postgres
+#                             storage: s3 gcs azure   databases: postgres mysql clickhouse mssql
+#                             mongodb cassandra oracle   others: odbc cluster (Ballista)
+#   dev/run all               everything; ends with what failed
 #
 #   dev/run exec CMD...       any command in the container: dev/run exec cargo run -- run
 #   dev/run shell             a shell in it
-#   dev/run up, dev/run down  keep the container between commands, and remove it
 #   dev/run disk              what this setup takes on disk
 #   dev/run clean             remove all of it; the next run builds it again
 #
-# Without `up`, the container and the servers are removed when the command ends, also when it fails.
-# What stays is two images and two volumes, `pqflow-dev-target` (compiled code) and
-# `pqflow-dev-cargo` (downloaded packages). PQFLOW_DEV_CACHE_GB is the most the first may hold (30):
-# above it, it is emptied. PQFLOW_DEV_JOBS is how many crates compile at once (6).
+# Each suite starts the one server it needs and removes it with its data before the next suite. The
+# container this runs in is removed when the command ends, also when it fails or is killed. What stays is
+# two images and two volumes: `pqflow-dev-target` (compiled code), which is emptied when it holds more
+# than PQFLOW_DEV_CACHE_GB (20), and `pqflow-dev-cargo` (downloaded packages). PQFLOW_DEV_JOBS is how
+# many crates compile at once (6).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-readonly CACHE_GB="${PQFLOW_DEV_CACHE_GB:-30}"
+readonly CACHE_GB="${PQFLOW_DEV_CACHE_GB:-20}"
 # A full build writes about this much.
 readonly NEEDED_GB=15
 # And this much has to be free for tests and servers, also when nothing is left to build.
 readonly MARGIN_GB=4
-readonly BUCKET_JOBS="create-bucket create-gcs-bucket create-azure-container"
-readonly DATABASES="postgres mysql clickhouse mssql mongodb cassandra"
+readonly STORAGE="s3 gcs azure"
+readonly DATABASES="postgres mysql clickhouse mssql mongodb cassandra oracle"
+readonly SUITES="$STORAGE $DATABASES odbc cluster"
 
 checkout="$(pwd -P | cksum | cut -d' ' -f1)"
 tools="$(cat dev/Dockerfile dev/ld.sh | cksum | cut -d' ' -f1)"
-readonly PROJECT="pqflow-dev-$checkout"
+# Containers of its own for each command, so that one never stops the server of another.
+readonly PROJECT="pqflow-dev-$checkout-$$"
 export PQFLOW_DEV_DIR="/work/$checkout"
 export PQFLOW_DEV_IMAGE="pqflow-dev:$tools"
 export PQFLOW_DEV_MINIO_IMAGE="pqflow-dev-minio:$tools"
@@ -45,6 +52,8 @@ each() {
   while IFS= read -r line; do "$@" "$line" < /dev/null; done
 }
 
+# `up` always names what it starts. This lets the other commands see the servers as well.
+export COMPOSE_PROFILES="${SUITES// /,}"
 compose() { docker compose -p "$PROJECT" -f docker-compose.yml -f dev/compose.yml "$@"; }
 inside() { compose exec -T dev "$@"; }
 
@@ -62,6 +71,7 @@ build_image() { # target image
 
 start() {
   docker info > /dev/null 2>&1 || die "Docker isn't running"
+  remove_dead
   local free
   free="$(df -Pk . | free_gb)"
   [[ "$free" -ge "$NEEDED_GB" ]] || die "$free GB free on this disk; it needs $NEEDED_GB"
@@ -92,36 +102,39 @@ limit_cache() {
   inside find /cache/target -mindepth 1 -delete
 }
 
-stop() { compose down --volumes --remove-orphans --timeout 2 > /dev/null 2>&1 || true; }
+# By the project's name alone, which finds the containers whatever the files say now.
+remove() { docker compose -p "$1" down --volumes --timeout 2 > /dev/null 2>&1 || true; }
+
+projects() { docker compose ls --all --quiet | grep '^pqflow-dev-' || true; }
+
+# What a command left that ended with the machine, before anything could clean up after it.
+remove_dead() {
+  local project
+  for project in $(projects); do
+    kill -0 "${project##*-}" 2> /dev/null || remove "$project"
+  done
+}
 
 # Before the servers start, so that the compiler has the memory to itself.
 build_tests() { inside sh -c 'cargo test --locked --features "$FEATURES" --no-run'; }
 
-with_servers() { # "servers" command...
-  local servers="$1" status=0
-  shift
-  # shellcheck disable=SC2086  # a list of names
-  { compose up -d --wait $servers && inside "$@"; } || status=$?
-  # shellcheck disable=SC2086
-  compose rm --stop --force --volumes $servers > /dev/null 2>&1 || true
-  return "$status"
-}
-
-with_buckets() { # command...
-  local job status=0
-  build_image minio "$PQFLOW_DEV_MINIO_IMAGE" || return
-  # shellcheck disable=SC2086
-  compose up -d $BUCKET_JOBS || return
-  # `up -d` returns before the buckets are there.
-  for job in $BUCKET_JOBS; do
-    if [[ "$(docker wait "$(compose ps -aq "$job")")" != 0 ]]; then
-      compose logs --tail 20 "$job" >&2
-      status=1
-    fi
-  done
-  [[ "$status" != 0 ]] || inside "$@" || status=$?
-  # shellcheck disable=SC2086
-  compose rm --stop --force --volumes $BUCKET_JOBS minio fake-gcs-server azurite > /dev/null 2>&1 || true
+# Start a server, run a command and remove the server. The job, which makes the bucket, starts the
+# server itself and has to end well before the command starts.
+with_server() { # server job-or-"" command...
+  local server="$1" job="$2" status=0
+  shift 2
+  if [[ -n "$job" ]]; then
+    compose --progress quiet up -d "$job" \
+      && [[ "$(docker wait "$(compose ps -aq "$job")")" == 0 ]]
+  else
+    compose --progress quiet up -d --wait "$server"
+  fi || status=$?
+  if [[ "$status" == 0 ]]; then
+    inside "$@" || status=$?
+  else
+    compose logs --tail 20 "$server" ${job:+"$job"} >&2
+  fi
+  compose rm --stop --force --volumes "$server" ${job:+"$job"} > /dev/null 2>&1 || true
   return "$status"
 }
 
@@ -131,109 +144,200 @@ check() {
     && inside sh -c 'cargo clippy --all-targets --locked --features "$FEATURES" -- -D warnings'
 }
 
+all_features() { inside sh -c 'cargo test --locked --features "$FEATURES" "$@"' sh "$@"; }
+
 run_tests() {
   if [[ $# -gt 0 ]]; then
-    inside sh -c 'cargo test --locked --features "$FEATURES" "$@"' sh "$@"
+    all_features "$@"
     return
   fi
   local status=0
   inside cargo test --locked --no-fail-fast || status=$?
-  inside sh -c 'cargo test --locked --no-fail-fast --features "$FEATURES"' || status=$?
+  all_features --no-fail-fast || status=$?
   return "$status"
 }
 
 # scripts/*-test.sh take FEATURES from the container, and so use the build of all features.
 suite() {
   case "$1" in
-    check) check ;;
-    test) run_tests ;;
-    odbc) build_tests && inside scripts/odbc-test.sh ;;
-    storage) build_tests && with_buckets bash -c \
-      'failed=0; for s in s3 gcs azure; do scripts/$s-test.sh || failed=1; done; exit $failed' ;;
-    # shellcheck disable=SC2086
-    databases) build_tests && with_servers "$DATABASES" scripts/db-test.sh $DATABASES ;;
-    oracle) build_tests && with_servers oracle scripts/db-test.sh oracle ;;
-    cluster) build_tests && with_buckets scripts/cluster-test.sh ;;
+    odbc) inside scripts/odbc-test.sh ;;
+    s3) with_minio scripts/s3-test.sh ;;
+    cluster) with_minio scripts/cluster-test.sh ;;
+    gcs) with_server fake-gcs-server create-gcs-bucket scripts/gcs-test.sh ;;
+    azure) with_server azurite create-azure-container scripts/azure-test.sh ;;
+    *) with_server "$1" "" scripts/db-test.sh "$1" ;;
   esac
 }
 
-run_all() {
-  local name failed=""
-  for name in check test odbc storage databases oracle cluster; do
-    say "$name"
-    suite "$name" || failed="$failed $name"
+with_minio() {
+  build_image minio "$PQFLOW_DEV_MINIO_IMAGE" && with_server minio create-bucket "$@"
+}
+
+is_suite() { [[ " $SUITES " == *" $1 "* ]]; }
+
+# `storage` and `databases` as the suites they stand for; the others as they are.
+expand() {
+  local name
+  for name in "$@"; do
+    case "$name" in
+      storage) printf '%s\n' $STORAGE ;;
+      databases) printf '%s\n' $DATABASES ;;
+      *) printf '%s\n' "$name" ;;
+    esac
   done
-  [[ -z "$failed" ]] || die "failed:$failed"
+}
+
+FAILED=""
+step() { # name command...
+  say "$1"
+  "${@:2}" || FAILED="$FAILED $1"
+}
+
+run_suites() {
+  local name
+  [[ $# -gt 0 ]] || return 0
+  build_tests || die "the tests don't compile"
+  for name in "$@"; do step "$name" suite "$name"; done
+}
+
+finish() {
+  [[ -z "$FAILED" ]] || die "failed:$FAILED"
   say "everything passed"
 }
 
-# Several commands can use this checkout's container at once, so each leaves a file with its process
-# id as its name, and the last to end removes the container. `up` leaves one that only `down` takes.
-readonly USERS="$HOME/.cache/pqflow-dev/$checkout"
-
-release() { # process id
-  local user
-  rm -f "$USERS/$1"
-  for user in "$USERS"/*; do
-    [[ -e "$user" ]] || continue
-    user="${user##*/}"
-    if [[ "$user" == up ]] || kill -0 "$user" 2> /dev/null; then
-      return
-    fi
-    rm -f "$USERS/$user"
-  done
-  stop
+run_all() {
+  step check check
+  step test run_tests
+  run_suites $SUITES
+  finish
 }
 
-borrow() {
-  mkdir -p "$USERS"
-  touch "$USERS/$$"
+# The files that differ from the commit where this branch left `$1`, committed or not.
+changed_files() {
+  local base
+  base="$(git merge-base "$1" HEAD)" || die "there is no commit '$1'"
+  git diff --name-only --no-renames "$base"
+  git ls-files --others --exclude-standard
+}
+
+# For each file in the input, a line with what dev/affected.map says to run for it.
+affected() {
+  local file pattern names wanted
+  while IFS= read -r file; do
+    wanted=everything
+    while read -r pattern names; do
+      # shellcheck disable=SC2053  # a pattern
+      if [[ -n "$pattern" && "$pattern" != \#* && "$file" == $pattern ]]; then
+        wanted="$names"
+        break
+      fi
+    done < dev/affected.map
+    printf '%s\t' "$file"
+    file="${file##*/}"
+    printf '%s\n' "${wanted//@/${file%.rs}}"
+  done
+}
+
+run_changed() {
+  local list="" servers=yes base=origin/main
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --list) list=yes ;;
+      --no-servers) servers="" ;;
+      -*) die "unknown option '$1'; see dev/run help" ;;
+      *) base="$1" ;;
+    esac
+    shift
+  done
+  local files plan wanted name
+  local modules=() programs=() suites=()
+  files="$(changed_files "$base")"
+  [[ -n "$files" ]] || { say "nothing changed since $base"; return; }
+  plan="$(affected <<< "$files")"
+  # shellcheck disable=SC2046  # a list of names
+  wanted="$(expand $(cut -f2 <<< "$plan") | sort -u)"
+  has() { grep -qxF "$1" <<< "$wanted"; }
+  if has everything; then
+    wanted="$(printf '%s\n' everything docs tests $SUITES)"
+  fi
+  # Every test includes these.
+  has tests && wanted="$(grep -vE '::$|^(google_sheets|cached_rows)$' <<< "$wanted")"
+  for name in $wanted; do
+    case "$name" in
+      *::) modules+=("$name") ;;
+      google_sheets | cached_rows) programs+=(--test "$name") ;;
+      *) ! is_suite "$name" || suites+=("$name") ;;
+    esac
+  done
+  [[ "$servers" == yes ]] || suites=()
+
+  say "$(wc -l <<< "$files" | tr -d ' ') files changed since $base; to test:" $wanted
+  if [[ -n "$list" ]]; then
+    printf '%s\n' "$plan"
+    return
+  fi
+  begin
+  ! has docs || step docs inside scripts/docs-test.sh
+  [[ "$wanted" == docs ]] || step check check
+  if has everything; then
+    step tests run_tests
+  elif has tests; then
+    step tests all_features --no-fail-fast
+  elif [[ ${#modules[@]} -gt 0 ]]; then
+    step "unit tests" all_features --lib
+    step "${modules[*]}" all_features --test it -- "${modules[@]}"
+  fi
+  [[ ${#programs[@]} -eq 0 ]] || step "${programs[*]}" all_features "${programs[@]}"
+  [[ ${#suites[@]} -eq 0 ]] || run_suites "${suites[@]}"
+  finish
+}
+
+begin() {
   # A trap doesn't run when this is killed outright, as by a timeout, so a second process waits for
   # that. `set -m` gives it a process group of its own, or it would be killed as well.
   set -m
   (
     trap '' HUP INT
     while kill -0 $$ 2> /dev/null; do sleep 2; done
-    release $$
+    remove "$PROJECT"
   ) < /dev/null > /dev/null 2>&1 &
   watcher=$!
   disown "$watcher"
   set +m
-  trap 'kill "$watcher"; release $$' EXIT
+  trap 'kill "$watcher"; remove "$PROJECT"' EXIT
   start
 }
 
 command="${1:-help}"
 [[ $# -eq 0 ]] || shift
 case "$command" in
-  up)
-    mkdir -p "$USERS"
-    touch "$USERS/up"
-    start
-    ;;
-  down)
-    rm -rf "$USERS"
-    stop
-    ;;
-  # Not `borrow && …`: `set -e` doesn't hold on the left of `&&`.
-  test) borrow; run_tests "$@" ;;
-  check | odbc | storage | databases | oracle | cluster) borrow; suite "$command" ;;
-  all) borrow; run_all ;;
-  exec) borrow; inside "$@" ;;
-  shell) borrow; compose exec dev bash ;;
+  changed) run_changed "$@" ;;
+  check) begin; check ;;
+  test) begin; run_tests "$@" ;;
+  all) begin; run_all ;;
+  exec) begin; inside "$@" ;;
+  shell) begin; compose exec dev bash ;;
   disk)
     docker image ls --filter reference='pqflow-dev*' --format '{{.Repository}}:{{.Tag}}	{{.Size}}'
     docker system df -v --format '{{range .Volumes}}{{.Name}}	{{.Size}}{{println}}{{end}}' | grep '^pqflow-dev' || true
     ;;
   clean)
     # Every checkout's.
-    rm -rf "${USERS%/*}"
-    stop
+    projects | each remove
     docker ps -aq --filter volume=pqflow-dev-target | each docker rm --force --volumes
     docker volume ls -q | grep -xE 'pqflow-dev-(target|cargo)' | each docker volume rm
     docker image ls --filter reference='pqflow-dev*' --format '{{.Repository}}:{{.Tag}}' \
       | each docker image rm
     ;;
   help | -h | --help) sed -n '2,/^set -/{/^set -/d;s/^# \{0,1\}//;p;}' "$0" ;;
-  *) die "unknown command '$command'; see dev/run help" ;;
+  *)
+    # shellcheck disable=SC2046  # a list of names
+    set -- $(expand "$command" "$@")
+    for name in "$@"; do
+      is_suite "$name" || die "unknown command or suite '$name'; see dev/run help"
+    done
+    begin
+    run_suites "$@"
+    finish
+    ;;
 esac

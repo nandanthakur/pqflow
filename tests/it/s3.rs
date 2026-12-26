@@ -1,5 +1,5 @@
-//! S3 integration tests against MinIO. They need a running server, so they
-//! are ignored by default: `docker compose up -d`, then `scripts/s3-test.sh`.
+//! S3 integration tests against MinIO. They need its server, so they are
+//! ignored by default: `dev/run s3` starts it and runs them.
 
 use crate::common::fake_store::FakeStore;
 use crate::common::{remote, TempProject};
@@ -130,7 +130,7 @@ async fn run(
 }
 
 #[tokio::test]
-#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn runs_a_pipeline_on_s3() {
     let bucket = Bucket::new();
     let project = s3_project(&bucket).await;
@@ -167,7 +167,7 @@ async fn runs_a_pipeline_on_s3() {
 }
 
 #[tokio::test]
-#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn rerun_removes_stale_s3_partitions() {
     let bucket = Bucket::new();
     let project = s3_project(&bucket).await;
@@ -189,7 +189,7 @@ async fn rerun_removes_stale_s3_partitions() {
 }
 
 #[tokio::test]
-#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn appends_incrementally_on_s3() {
     let bucket = Bucket::new();
     let project = s3_project(&bucket).await;
@@ -207,7 +207,7 @@ async fn appends_incrementally_on_s3() {
 }
 
 #[tokio::test]
-#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn switching_layout_removes_the_old_s3_object() {
     let bucket = Bucket::new();
     let project = s3_project(&bucket).await;
@@ -224,7 +224,7 @@ async fn switching_layout_removes_the_old_s3_object() {
 }
 
 #[tokio::test]
-#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn failed_write_keeps_the_previous_s3_output() {
     let bucket = Bucket::new();
     let project = s3_project(&bucket).await;
@@ -256,7 +256,7 @@ async fn failed_write_keeps_the_previous_s3_output() {
 }
 
 #[tokio::test]
-#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn successful_swap_replaces_the_s3_output_and_removes_staging() {
     let bucket = Bucket::new();
     let project = s3_project(&bucket).await;
@@ -290,7 +290,7 @@ async fn successful_swap_replaces_the_s3_output_and_removes_staging() {
 }
 
 #[tokio::test]
-#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn reports_a_missing_s3_source() {
     let bucket = Bucket::new();
     let project = TempProject::new();
@@ -317,7 +317,7 @@ async fn reports_a_missing_s3_source() {
 }
 
 #[tokio::test]
-#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn checks_freshness_of_s3_sources() {
     let bucket = Bucket::new();
     let project = TempProject::new();
@@ -367,7 +367,7 @@ async fn checks_freshness_of_s3_sources() {
 }
 
 #[tokio::test]
-#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn reads_csv_columns_by_name_on_s3() {
     let bucket = Bucket::new();
     bucket
@@ -457,44 +457,44 @@ fn s3_remote() -> remote::Remote {
 }
 
 #[tokio::test]
-#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn skips_unchanged_models_on_s3() {
     remote::skips_unchanged_models(&s3_remote()).await;
 }
 
 #[tokio::test]
-#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn rebuilds_after_a_source_object_changes_on_s3() {
     remote::rebuilds_after_a_source_object_changes(&s3_remote()).await;
 }
 
 #[tokio::test]
-#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn rebuilds_after_a_source_object_is_added_or_removed_on_s3() {
     remote::rebuilds_after_a_source_object_is_added_or_removed(&s3_remote()).await;
 }
 
 #[tokio::test]
-#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn detects_overlapping_runs_on_s3() {
     remote::detects_overlapping_runs(&s3_remote()).await;
 }
 
 #[tokio::test]
-#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn replaces_a_directory_output_all_at_once_on_s3() {
     remote::replaces_a_directory_output_all_at_once(&s3_remote()).await;
 }
 
 #[tokio::test]
-#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn reads_arrow_sources_on_s3() {
     remote::reads_arrow_sources(&s3_remote()).await;
 }
 
 /// MinIO copies an object of any size, so the refusal is made up; the upload is real.
 #[tokio::test]
-#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn sends_an_object_too_large_to_copy_in_parts_on_s3() {
     let bucket = Bucket::new();
     let bytes: Vec<u8> = (0..5_000_000u32).flat_map(u32::to_le_bytes).collect();
@@ -515,7 +515,7 @@ async fn sends_an_object_too_large_to_copy_in_parts_on_s3() {
 }
 
 #[tokio::test]
-#[ignore = "needs MinIO: docker compose up -d, then scripts/s3-test.sh"]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn publishes_a_file_on_s3() {
     let s3 = remote::Remote::new(Scheme::S3, "PQFLOW_S3_TEST_BUCKET", |bucket| {
         let store = AmazonS3Builder::from_env().with_bucket_name(bucket);

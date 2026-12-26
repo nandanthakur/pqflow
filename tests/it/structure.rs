@@ -203,6 +203,112 @@ fn the_docker_build_has_every_feature() {
     assert_eq!(built, declared, "FEATURES in dev/compose.yml, Cargo.toml");
 }
 
+/// The lines of `dev/affected.map`: a pattern and what to test.
+fn affected() -> Vec<(String, Vec<String>)> {
+    read("dev/affected.map")
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            let mut words = line.split_whitespace().map(String::from);
+            (words.next().unwrap(), words.collect())
+        })
+        .collect()
+}
+
+/// Whether `pattern` matches `path` as in bash, where `*` matches any characters.
+fn matches(pattern: &str, path: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == path,
+        Some((start, rest)) => path.strip_prefix(start).is_some_and(|path| {
+            (0..=path.len())
+                .filter(|at| path.is_char_boundary(*at))
+                .any(|at| matches(rest, &path[at..]))
+        }),
+    }
+}
+
+/// The files of the repository, without what isn't committed.
+fn files() -> Vec<String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut todo = vec![root.to_path_buf()];
+    let mut files = Vec::new();
+    while let Some(folder) = todo.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.strip_prefix(root).unwrap().to_str().unwrap();
+            if [".git", "target", "data", ".claude/worktrees"].contains(&name) {
+                continue;
+            }
+            if path.is_dir() {
+                todo.push(path);
+            } else {
+                files.push(name.to_string());
+            }
+        }
+    }
+    files
+}
+
+/// A pattern that matches nothing was left behind when a file moved, and a test that doesn't exist
+/// would look like a pass.
+#[test]
+fn a_change_is_tested_by_what_exists() {
+    let files = files();
+    let modules = read("tests/it/main.rs");
+    let module = |name: &str| modules.lines().any(|line| line == format!("mod {name};"));
+    let run = read("dev/run");
+    let suites = |list: &str| {
+        let line = run.lines().find_map(|l| l.strip_prefix(list)).unwrap();
+        line.trim_matches('"').replace('$', "")
+    };
+    let names = [
+        "tests check docs google_sheets cached_rows storage databases odbc cluster",
+        &suites("readonly STORAGE="),
+        &suites("readonly DATABASES="),
+    ]
+    .join(" ");
+    let names: BTreeSet<&str> = names.split(' ').collect();
+    let mut unmatched: BTreeSet<&String> = files.iter().collect();
+    for (pattern, targets) in affected() {
+        assert!(!targets.is_empty(), "{pattern} has nothing to test");
+        let before = unmatched.len();
+        let mine: Vec<&String> = unmatched
+            .iter()
+            .filter(|file| matches(&pattern, file))
+            .copied()
+            .collect();
+        unmatched.retain(|file| !matches(&pattern, file));
+        assert!(
+            unmatched.len() < before,
+            "{pattern} in dev/affected.map matches no file that an earlier line doesn't"
+        );
+        for target in targets {
+            match target.strip_suffix("::") {
+                Some("@") => {
+                    for file in &mine {
+                        let name = file.rsplit('/').next().unwrap().trim_end_matches(".rs");
+                        assert!(module(name), "{file}: no module {name} in tests/it/main.rs");
+                    }
+                }
+                Some(name) => assert!(module(name), "{pattern}: no module {name} in tests/it"),
+                None => assert!(
+                    names.contains(target.as_str()),
+                    "{pattern}: dev/run has no {target}"
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+fn patterns_match_as_in_bash() {
+    assert!(matches("src/a*/b.rs", "src/a_x/y/b.rs"));
+    assert!(matches("*.md", "docs/x.md"));
+    assert!(matches("src/x*", "src/x"));
+    assert!(!matches("src/a*/b.rs", "src/a/c.rs"));
+    assert!(!matches("LICENSE", "LICENSE.txt"));
+}
+
 /// The value after `key` where it is first written in `file`, without quotes.
 fn version(file: &str, key: &str) -> String {
     let text = read(file);

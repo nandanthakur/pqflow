@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the Ballista tests (tests/it/cluster.rs) against an S3 server on
-# localhost:9000 (`docker compose up -d`). They start their own schedulers and
+# localhost:9000 (`dev/run cluster` starts it). They start their own schedulers and
 # workers from BALLISTA_SCHEDULER and BALLISTA_EXECUTOR, by default the ones
 # installed by:
 #   cargo install --locked ballista-scheduler@56.0.0 ballista-executor@56.0.0
