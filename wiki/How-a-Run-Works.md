@@ -1,0 +1,104 @@
+What `pqflow run` does from start to finish, and what is left behind if it stops halfway.
+
+```mermaid
+flowchart TD
+  load[Load the project<br/>config, DAG, settings] --> guard[Check that no output overlaps a source]
+  guard --> lock[Lock a local output_dir]
+  lock --> open[Open the sources the selected models read<br/>and the run state]
+  open --> stage
+  subgraph stage [For each stage]
+    direction TB
+    prep[Skip what is up to date] --> build[Build the rest in parallel:<br/>stage the rows, then put them in place]
+    build --> save[Save the run state]
+    save --> test[With --test: run the tests<br/>that are due]
+    test --> publish[Publish<br/>what no test holds back,<br/>and save again]
+  end
+  stage --> done[Summary]
+```
+
+## Before anything is written
+
+Loading a project checks all of it: every setting, the rules between settings, the graph, the tests and metrics. A typo in one model fails before another is built.
+
+Then, in this order, `run`:
+
+1. refuses to start if an output would land on or inside a source, so a mistyped `output_dir` can't delete raw data;
+2. locks a local `output_dir`, so a second `run`, `compact` or `rollback` fails instead of interfering;
+3. checks that every `$key` the selected models use has a value;
+4. with `--test`, reads the SQL tests, and stops if one can't be parsed;
+5. opens the sources those models read, and only those;
+6. checks that the unselected models they read have been built.
+
+## Deciding what to skip
+
+A model is up to date when its fingerprint matches the run state, its source files and upstream outputs are the same as last time, nothing it reads was changed by this run, and its output still exists. An incremental model that ran but added no rows, or a `lookback` or `refresh` model that rewrote no partition, changed nothing, so its readers are still skipped.
+
+Files are compared by **modification time and size**, plus the ETag in object storage. Contents aren't read. That makes the check quick, and it is why a file changed without a new time or size goes unnoticed. `--full` is the way around it. The state keeps one hash per source or model read, not the list of files, so a source of thousands of files doesn't make it large.
+
+Some models can't be judged from outside, so they are never skipped: those that read a database, a Google Sheet or an `https://` file, and `refresh` models, whose partitions come due with time.
+
+Inputs are measured **before** a model is built. A file that changes while the model runs therefore looks changed next time, and the model is built again.
+
+## Writing safely
+
+Rows are never written straight into an output. They go to a staging place first and move only when the whole write has succeeded, so a model that fails keeps its previous output.
+
+How they move depends on where the output is:
+
+| Output | How it is replaced |
+|--------|--------------------|
+| Local | files or directories are renamed into place |
+| One file in object storage | one copy over the old object; S3 can't copy more than 5 GB at once, so a larger file is uploaded again in parts |
+| A directory in object storage | by the run state, below |
+
+Object stores can't rename a directory. So for those outputs the run state lists the exact objects that make up each one, and pqflow reads only what is listed:
+
+```mermaid
+sequenceDiagram
+  participant R as pqflow run
+  participant B as Bucket
+  participant S as Run state
+  R->>B: upload new objects under fresh names
+  Note over B: readers still see the old list
+  R->>S: save the state with the new list
+  Note over S: the output changes here, all at once
+  R->>B: delete the objects no longer listed
+```
+
+A run that dies before the save leaves the old rows. One that dies after it leaves the new rows, and the model's next run removes the leftovers. pqflow never reads a mix. Another tool that lists the folder itself can, so let it read between runs.
+
+## Testing on the way
+
+`pqflow run --test` puts the column checks and SQL tests of the selected models inside the loop. A test runs after the stage that builds the last model it reads. When it fails:
+
+- the models it reads aren't published, so the tables, files and sheets they are copied to keep the old rows;
+- the models that read those aren't built, and keep their previous output;
+- everything else is built, tested and published as usual, and the run exits non-zero at the end.
+
+```
+✓ stg_orders                     view                 2ms
+✓ daily_revenue            1,460 rows    12.4 KB    467ms  -> ./target/pqflow/daily_revenue.parquet
+✗ sql  no_negative_revenue  477 failing rows
+    data_tests/no_negative_revenue.sql
+- by_country     not built: reads 'daily_revenue', which failed its tests
+tests: 4 passed, 1 failed
+```
+
+The failing model's own Parquet output has already been replaced by then, so whoever reads the files directly sees the bad rows. The run state knows nothing of tests: a model that is up to date is tested again on the next `run --test`, and stays held back until it passes. [Test during the run](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md#test-during-the-run) has the details.
+
+## If something stops halfway
+
+| What happened | What is left |
+|---------------|--------------|
+| A model's SQL fails | its previous output. Models already running finish, and nothing new starts |
+| The process is killed while writing | staged files, removed the next time that model runs |
+| A model fails its tests with `--test` | its new output, but the old rows where it is published and in the models that read it |
+| Some models of a stage succeeded | their outputs, recorded in the state, so the next run skips them |
+| A `lookback` or `refresh` run fails between partitions of a local output | some partitions new, some old; the next run compares again and finishes |
+| Publishing fails | the Parquet output is in place, and a Postgres table keeps its old rows; the next run only repeats the copy. [Publishing](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md#publishing-to-postgres) says what each other destination keeps |
+| Azure gives up on a copy it had accepted | a directory output keeps its rows; a single file stays empty until the next run builds it again |
+| Two runs overlap on a remote `output_dir` | the one that saves second fails with `two runs overlapped`. There is no lock there, so don't let the scheduler overlap them |
+
+The state is saved after each stage, and before testing and publishing, so a test or a publish that is cut short never costs a build.
+
+**Reference:** [Running models](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md) and [Output safety](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md#output-safety). In the code: [`runner/stages.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/stages.rs), [`runner/testing.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/testing.rs) and [`remote_output.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/outputs/remote_output.rs).

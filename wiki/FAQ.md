@@ -1,0 +1,59 @@
+### Do I need a database or a warehouse?
+
+No. pqflow is one program that reads your data, runs the SQL and writes Parquet. Databases can be sources, and a result can be [published](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md#publishing-to-postgres) to one, to a file, over HTTP or to a Google Sheet, but neither is needed.
+
+### How big can the data be?
+
+One machine does the work, and sorts and aggregates [spill to disk](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md#memory-limits) when a `memory_limit` is set. Joins can't spill their build side, so that has to fit. For models that read tens of gigabytes from S3 and return little, there is an optional [Ballista cluster](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md#large-models-on-a-cluster).
+
+### Why was my model skipped?
+
+Its SQL, settings and inputs are the same as in the last run, going by file times and sizes. `pqflow run --full` runs it regardless. [[How a Run Works]] has the exact rule.
+
+### Why is my model never skipped?
+
+It reads something pqflow can't check from outside (a database, a Google Sheet, an `https://` file), it uses `refresh`, or it is a view.
+
+### My incremental model has the same row twice. Why?
+
+A plain incremental model appends. A changed row with a newer `updated_at` is added as another row. Set `unique_key` to merge by key; see [[Choosing an Update Strategy]].
+
+### I changed an incremental model's SQL. What now?
+
+Run `pqflow run --select <model> --full-refresh`. Existing rows aren't recomputed otherwise, and `--full` doesn't do it either. The run after the change warns when rows written by the old SQL stay.
+
+### Can I undo a run?
+
+With `keep_snapshots` set beforehand and a local `output_dir`, yes: `pqflow rollback <model>`. It covers outputs that were replaced whole, not appends. In object storage, use the bucket's versioning.
+
+### Can I keep bad rows away from a dashboard?
+
+Yes. With `pqflow run --test`, a model that fails a column check or a SQL test isn't published, and the models that read it aren't built. Its own Parquet file is replaced before it is tested, so this doesn't protect tools that read the files directly.
+
+### Can two runs happen at once?
+
+Not on one `output_dir`. A local one is locked, and the second run fails. A remote one has no lock, so keep your scheduler from overlapping runs.
+
+### Can other tools read the outputs?
+
+Yes, they are ordinary Parquet files, with Hive-style folders when partitioned. In object storage, let other tools read directory outputs between runs, because they can see old and new files together during one.
+
+### Where do credentials go?
+
+In environment variables, never in `pqflow.toml`: `AWS_*`, `GOOGLE_*` and `AZURE_*` for storage, and `connection = "${ORDERS_DB_URL}"` for a database. Don't pass secrets through `--vars`: those values are written to the state file.
+
+### My database source says it needs a feature. What does that mean?
+
+Database support is compiled in by choice. Build with the feature named in the message, for example `cargo install --path . --features postgres`. The container image already has [several of them](https://github.com/nandanthakur/pqflow/blob/main/docs/sources.md#databases).
+
+### How do I schedule it?
+
+pqflow has no scheduler. Run `pqflow run && pqflow test` from cron, a Kubernetes CronJob or a cloud job; both exit non-zero on failure. If you publish models, use `pqflow run --test && pqflow test`. [Deploying](https://github.com/nandanthakur/pqflow/blob/main/docs/deploying.md) has recipes.
+
+### Is there a container image?
+
+Yes: `ghcr.io/nandanthakur/pqflow`. Pin a version, such as `v0.1.0`, rather than `latest`.
+
+### Something else went wrong
+
+[Troubleshooting](https://github.com/nandanthakur/pqflow/blob/main/docs/troubleshooting.md) lists error messages with their fixes. If yours isn't there, [open an issue](https://github.com/nandanthakur/pqflow/issues).

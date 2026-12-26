@@ -203,9 +203,9 @@ fn the_docker_build_has_every_feature() {
     assert_eq!(built, declared, "FEATURES in dev/compose.yml, Cargo.toml");
 }
 
-/// The lines of `dev/affected.map`: a pattern and what to test.
-fn affected() -> Vec<(String, Vec<String>)> {
-    read("dev/affected.map")
+/// The lines of a map such as `dev/affected.map`: a pattern and names.
+fn map(file: &str) -> Vec<(String, Vec<String>)> {
+    read(file)
         .lines()
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(|line| {
@@ -269,7 +269,7 @@ fn a_change_is_tested_by_what_exists() {
     .join(" ");
     let names: BTreeSet<&str> = names.split(' ').collect();
     let mut unmatched: BTreeSet<&String> = files.iter().collect();
-    for (pattern, targets) in affected() {
+    for (pattern, targets) in map("dev/affected.map") {
         assert!(!targets.is_empty(), "{pattern} has nothing to test");
         let before = unmatched.len();
         let mine: Vec<&String> = unmatched
@@ -298,6 +298,92 @@ fn a_change_is_tested_by_what_exists() {
             }
         }
     }
+}
+
+/// The words that `text` has in backticks.
+fn code_words(text: &str) -> BTreeSet<&str> {
+    text.split('`')
+        .skip(1)
+        .step_by(2)
+        .flat_map(|code| code.split(|c: char| !c.is_alphanumeric() && c != '_'))
+        .collect()
+}
+
+/// A module that is new or has moved belongs on the map of the code.
+#[test]
+fn the_architecture_page_names_every_module() {
+    let page = read("docs/architecture.md");
+    let named = code_words(&page);
+    let missing: Vec<String> = sources()
+        .into_iter()
+        .map(|(file, _)| file)
+        .filter(|file| {
+            let name = file.rsplit('/').next().unwrap().trim_end_matches(".rs");
+            !named.contains(name)
+        })
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "give each a line in docs/architecture.md: {missing:?}"
+    );
+}
+
+/// The `….rs` that a document has in backticks.
+fn named_files(text: &str) -> Vec<&str> {
+    text.split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|code| code.ends_with(".rs"))
+        .filter(|code| {
+            code.chars()
+                .all(|c| c.is_alphanumeric() || "/_.".contains(c))
+        })
+        .collect()
+}
+
+/// The roadmap tells what was done, with the names of that time.
+#[test]
+fn documents_name_files_that_exist() {
+    let files = files();
+    let documents = files.iter().filter(|file| {
+        let mine = file.starts_with("docs/") || file.starts_with("wiki/") || !file.contains('/');
+        let past = file.starts_with("docs/superpowers/") || *file == "docs/roadmap.md";
+        mine && !past && file.ends_with(".md")
+    });
+    let mut gone = Vec::new();
+    for document in documents {
+        let text = read(document);
+        for name in named_files(&text) {
+            let exists = |file: &String| *file == name || file.ends_with(&format!("/{name}"));
+            if !files.iter().any(exists) {
+                gone.push(format!("{document}: {name}"));
+            }
+        }
+    }
+    assert!(gone.is_empty(), "no such files: {gone:?}");
+}
+
+/// `scripts/docs-needed.sh` asks for a page of `dev/docs.map` when code changes.
+#[test]
+fn every_module_has_a_page() {
+    let files = files();
+    let map = map("dev/docs.map");
+    for (pattern, pages) in &map {
+        assert!(
+            files.iter().any(|file| matches(pattern, file)),
+            "{pattern} in dev/docs.map matches no file"
+        );
+        assert!(!pages.is_empty(), "{pattern} has no page");
+        for page in pages {
+            assert!(files.contains(page), "{pattern}: there is no {page}");
+        }
+    }
+    let without: Vec<&String> = files
+        .iter()
+        .filter(|file| file.starts_with("src/"))
+        .filter(|file| !map.iter().any(|(pattern, _)| matches(pattern, file)))
+        .collect();
+    assert!(without.is_empty(), "no page in dev/docs.map: {without:?}");
 }
 
 #[test]

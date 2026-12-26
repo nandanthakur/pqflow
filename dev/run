@@ -272,6 +272,8 @@ run_changed() {
   [[ "$servers" == yes ]] || suites=()
 
   say "$(wc -l <<< "$files" | tr -d ' ') files changed since $base; to test:" $wanted
+  # Only a pull request can say why it needs no page, so this is no failure here.
+  scripts/docs-needed.sh <<< "$files" || true
   if [[ -n "$list" ]]; then
     printf '%s\n' "$plan"
     return

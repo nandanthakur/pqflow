@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Check the links between the documents and the structure of the code in seconds: rustc builds these
 # test files, which use the standard library alone, without pqflow or DataFusion. Then test the hook that
-# keeps agents to dev/run.
+# keeps agents to dev/run, and the check that a change comes with its documentation.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -13,3 +13,18 @@ for name in doc_links layers structure; do
   "$out/$name"
 done
 python3 .claude/hooks/use-dev-run.py --test
+
+needed() { # body file...
+  local body="$1"
+  shift
+  printf '%s\n' "$@" | PR_BODY="$body" scripts/docs-needed.sh > /dev/null 2>&1
+}
+refused() { ! needed "$@" || { echo "docs-needed.sh accepts: $*" >&2; exit 1; }; }
+reason="Docs: not needed, because only a comment changed."
+refused "" src/main.rs
+refused "" src/main.rs docs/sources.md
+refused "Docs: not needed, because" src/main.rs
+refused "<!-- $reason -->" src/main.rs
+needed "" src/main.rs docs/commands.md
+needed "" README.md tests/it/run.rs
+needed "Why"$'\r\n'"$reason"$'\r\n' src/main.rs

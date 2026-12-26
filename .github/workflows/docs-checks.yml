@@ -1,11 +1,13 @@
 name: docs-checks
 
 # The links between the documents, the layers and the structure of the code (tests/it/doc_links.rs,
-# layers.rs and structure.rs), without building pqflow. It takes seconds, so it runs on every change:
-# moving any file can break a link.
+# layers.rs and structure.rs), and whether a change comes with its documentation, without building
+# pqflow. It takes seconds, so it runs on every change: moving any file can break a link.
 
 on:
   pull_request:
+    # `edited`: the text of a pull request can say why it needs no documentation.
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
@@ -21,4 +23,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
       - run: scripts/docs-test.sh
+      # HEAD is the pull request merged into HEAD^1.
+      - name: Check that a change comes with its documentation
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: git diff --name-only --no-renames HEAD^1 HEAD | scripts/docs-needed.sh

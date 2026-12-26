@@ -20,7 +20,8 @@ Ballista, and then DataFusion with every connector. Later runs compile only what
 3. **Change**, with a test. [Architecture](architecture.md) says where new code goes. While you work,
    `dev/run test --test it lookback::` runs one module.
 4. **Check** with `dev/run changed`, described [below](#only-what-changed-is-tested).
-5. **Pull request** to `main`, with the template filled in. CI runs the same tests; `checks` has to pass.
+5. **Documentation**, in the same pull request, described [below](#documentation-changes-with-the-code).
+6. **Pull request** to `main`, with the template filled in. CI runs the same tests; `checks` has to pass.
    If it is based on another pull request's branch, point it at `main` before that one is merged.
 
 ## Building and testing in Docker
@@ -75,6 +76,23 @@ result without running it:
 So a file that is missing from the map costs time, but is never left untested.
 `tests/it/structure.rs` checks that the map names only files and tests that exist.
 
+### Documentation changes with the code
+
+`docs/` is the reference and `wiki/` has the pages of the [wiki](https://github.com/nandanthakur/pqflow/wiki),
+which the workflow `wiki` publishes from `main`. Don't edit the wiki on GitHub: the next change to `wiki/`
+overwrites it, though its history keeps every version.
+
+- **`dev/docs.map`** names the pages that describe each file. `scripts/docs-needed.sh` fails when a file
+  changed and none of its pages did; it is part of the check `links`, which has to pass. `dev/run changed`
+  prints the same list. A pull request that needs no page has a line
+  `Docs: not needed, because <the reason>`.
+- **Tests** compare the pages with the code: `tests/it/docs.rs` the commands, flags, settings and types of
+  source and destination; `tests/it/structure.rs` that the architecture page has every module and that
+  the documents name files that exist; `tests/it/doc_links.rs` every link, also between the wiki and the
+  repository.
+
+They can't tell whether a page is right, so read it.
+
 ## Tests
 
 Tests live in `tests/it/`, one program with a module per feature, because every test program
@@ -116,7 +134,7 @@ changes, so a new file such a workflow needs has to match them. `checks` always 
 skips its steps when only files that `cargo test` doesn't read have changed: a check that is
 required to merge must report on every pull request. `docs-checks` always runs too: it is
 `scripts/docs-test.sh`, which checks the links between the documents, the layers and the structure of
-the code in a second. On `main`,
+the code in a second, and `scripts/docs-needed.sh`. On `main`,
 `database-tests`, `storage-tests` and `substrait-tests` run only when the dependencies change, and
 weekly, and a newer merge cancels the tests of the one before. `codeql-rust` and `codeql-actions` scan the
 Rust code and the workflows for security problems when those change, and weekly.
