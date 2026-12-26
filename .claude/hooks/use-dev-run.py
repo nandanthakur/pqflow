@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Refuse a Bash command that would compile pqflow on the host, and name the one to use.
+"""Refuse a Bash command that compiles pqflow or starts its servers outside dev/run, and name the
+one to use.
 
 Each set of features builds its own copy of DataFusion, and together they have filled the disk
-(issue 217). This reads the commands an agent writes, to stop a habit; it is no sandbox. Its
-tests: python3 .claude/hooks/no-host-builds.py --test
+(issue 217). Servers started by hand kept running for days after their tests. This reads the commands an agent writes, to stop a habit; it is no sandbox. Its
+tests: python3 .claude/hooks/use-dev-run.py --test
 """
 
 import json
@@ -15,15 +16,18 @@ COMPILES = {
     "bench", "b", "build", "c", "check", "clippy", "d", "doc", "fix", "install", "llvm-cov",
     "miri", "nextest", "r", "run", "rustc", "rustdoc", "t", "test",
 }
-SUITES = re.compile(r"(^|/)scripts/(bench|(azure|cluster|db|gcs|odbc|s3|storage)-test)\.sh$")
+SUITES = re.compile(r"(^|/)scripts/(bench|(azure|cluster|db|gcs|odbc|s3)-test)\.sh$")
 SHELLS = {"bash", "sh", "zsh"}
 # What a command can stand behind and still run here.
 PREFIXES = {"caffeinate", "command", "env", "exec", "nice", "nohup", "time", "timeout", "xargs"}
 SEPARATORS = set(";&|()\n")
-MESSAGE = """pqflow is compiled in Docker, not on this machine (AGENTS.md, "Building and testing").
+STARTS = {"create", "restart", "run", "start", "up"}
+MESSAGE = """pqflow is compiled and tested by dev/run, in containers that are gone afterwards (AGENTS.md,
+"Building and testing").
+  dev/run changed                    format, lints and the tests of what you changed
   dev/run check                      format and clippy
   dev/run test [cargo test args]     the tests
-  dev/run storage|databases|cluster  the suites that need servers
+  dev/run gcs|postgres|cluster|...   one suite, with the server it needs
   dev/run exec CMD...                anything else, such as: dev/run exec cargo run -- run
 `cargo fmt` is fine here."""
 
@@ -78,6 +82,8 @@ def compiles(words):
     if name == "cargo":
         subcommand = next((w for w in rest if not w.startswith(("-", "+"))), "")
         return subcommand in COMPILES
+    if name == "docker-compose" or (name == "docker" and "compose" in rest):
+        return any(word in STARTS for word in rest)
     return bool(SUITES.search(program))
 
 
@@ -105,6 +111,9 @@ def test():
         "git status\ncargo test",
         "for i in 1 2; do cargo test; done",
         "x=$(cargo build)",
+        "docker compose up -d",
+        "docker compose --profile cluster up -d --wait minio",
+        "docker-compose start postgres",
     ]:
         assert refused(text), f"allowed: {text}"
     for text in [
@@ -122,6 +131,9 @@ def test():
         "cat > notes.md <<'EOF'\ncargo build\nEOF",
         "echo \"it's fine; cargo build\"",
         "docker exec x cargo build",
+        "docker compose ps -a",
+        "docker compose -p pqflow down --volumes",
+        "docker run --rm alpine true",
     ]:
         assert not refused(text), f"refused: {text}"
 

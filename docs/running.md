@@ -172,7 +172,8 @@ Before you set one up:
 - `memory_limit` covers only what pqflow does here. Workers have their own `--memory-pool-size`.
 
 To try it on this machine, `docker compose --profile cluster up -d` starts MinIO, a scheduler on
-`df://localhost:50050` and two workers. Without Docker, `cargo install --locked
+`df://localhost:50050` and two workers. They run until
+`docker compose --profile cluster down --volumes` removes them. Without Docker, `cargo install --locked
 ballista-scheduler@56.0.0 ballista-executor@56.0.0` installs both programs.
 
 ## Watch mode

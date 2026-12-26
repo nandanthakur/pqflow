@@ -30,6 +30,8 @@ services:
     image: ${PQFLOW_DEV_MINIO_IMAGE}
     ports: !reset []
   fake-gcs-server:
+    # One image for all checkouts.
+    image: pqflow-dev-fake-gcs-server
     ports: !reset []
   azurite:
     ports: !reset []

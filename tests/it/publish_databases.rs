@@ -1,6 +1,6 @@
 //! `publish` to the databases other than Postgres, whose tests are in `publish.rs`: one set of
 //! tests that each of them passes. Those that need a server are ignored by default:
-//! `docker compose up -d --wait <server>`, then `scripts/db-test.sh <server>`.
+//! `dev/run <server>`, such as `dev/run mysql`, starts it and runs them.
 #![cfg(any(
     feature = "mysql",
     feature = "sqlite",
