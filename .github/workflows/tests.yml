@@ -1,0 +1,150 @@
+name: tests
+
+# Builds and tests pqflow as `dev/run` does on your own machine: in the same images, with the same
+# commands, and only what the change can affect (dev/affected.map). `plan` asks `dev/run jobs` what
+# that is, and each job it answers runs on a machine of its own.
+#
+# A pull request can't be merged before `checks` passes (a rule for `main`), which waits for all of
+# them. It reports on every pull request, also when there is nothing to test.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # Everything, because the servers' images, and the actions, change without a commit here. It also
+  # keeps the cache, which GitHub removes after a week without use.
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run it replaces. On main every merge is tested to the end,
+# so that a release can wait for its own commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  PQFLOW_DEV_REGISTRY: ghcr.io/${{ github.repository_owner }}/pqflow-dev
+  # As many as the machine has processors.
+  PQFLOW_DEV_JOBS: 4
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.jobs.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      # HEAD is the pull request merged into HEAD^1, or on main the last merge. Without a commit to
+      # compare with, the answer is everything.
+      - id: jobs
+        env:
+          BASE: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'HEAD^1' || '' }}
+        run: |
+          [[ -z "$BASE" ]] || dev/run changed --list "$BASE"
+          jobs="$(dev/run jobs ${BASE:+"$BASE"})"
+          echo "jobs=$jobs" | tee -a "$GITHUB_OUTPUT"
+
+  # Builds the images that the registry doesn't have, which is only after a change to dev/Dockerfile.
+  # A fork can't push there, so its jobs each build what they miss.
+  images:
+    needs: plan
+    if: needs.plan.outputs.jobs != '[]' && !github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - run: dev/run images
+        env:
+          PQFLOW_DEV_PUSH: "yes"
+
+  test:
+    needs: [plan, images]
+    if: ${{ !cancelled() && needs.plan.outputs.jobs != '[]' && needs.plan.result == 'success' && needs.images.result != 'failure' }}
+    strategy:
+      # One suite's failure doesn't hide another's.
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # The packages pqflow uses, compiled: the same for every job. A pull request with another
+      # Cargo.lock starts from the last one of main. main itself doesn't, or it would keep for ever
+      # what nothing uses any more.
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/pqflow-dev
+          key: dev-${{ hashFiles('dev/Dockerfile', 'dev/ld.sh', 'dev/compose.yml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('dev-{0}-', hashFiles('dev/Dockerfile', 'dev/ld.sh', 'dev/compose.yml')) || '' }}
+      # In folders that the cache can read, instead of Docker's own. The user in the container is 1000.
+      - name: Make the two volumes of dev/run
+        run: |
+          for name in target cargo; do
+            mkdir -p ~/pqflow-dev/$name
+            docker volume create --opt type=none --opt o=bind --opt device="$HOME/pqflow-dev/$name" \
+              "pqflow-dev-$name"
+          done
+          sudo chown -R 1000:1000 ~/pqflow-dev
+          df -h /
+
+      - name: dev/run ${{ matrix.run }}
+        env:
+          RUN: ${{ matrix.run }}
+        # Several words.
+        run: dev/run $RUN
+
+      # Only main saves, because a pull request can't read another's.
+      - name: Remove pqflow's own programs, which every change compiles again
+        id: prune
+        if: matrix.name == 'tests' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo find ~/pqflow-dev/target/debug -mindepth 1 -path '*/debug/build/pqflow*' -delete
+          sudo chown -R "$(id -u)" ~/pqflow-dev
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.prune.outcome == 'success'
+        with:
+          path: ~/pqflow-dev
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  checks:
+    needs: [plan, images, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # `skipped` is right for a job that had nothing to do.
+      - name: Fail if a job did
+        env:
+          RESULTS: ${{ needs.plan.result }} ${{ needs.images.result }} ${{ needs.test.result }}
+        run: |
+          echo "plan, images, test: $RESULTS"
+          [[ "$RESULTS" == success* && "$RESULTS" != *failure* && "$RESULTS" != *cancelled* ]]

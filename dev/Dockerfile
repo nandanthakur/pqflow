@@ -4,8 +4,8 @@
 # Ballista. `dev/run` builds it. It has no source code and no build output: the checkout is
 # mounted, and Cargo writes to a volume (see dev/compose.yml).
 #
-# Keep BALLISTA_VERSION the same as in .github/workflows/cluster-tests.yml, and MINIO_RELEASE as
-# in docker-compose.yml; tests/it/structure.rs checks both.
+# CI uses the same image, from the registry (`PQFLOW_DEV_REGISTRY` of `dev/run`). BALLISTA_VERSION and
+# MINIO_RELEASE are also in docker-compose.yml; tests/it/structure.rs compares them.
 
 ARG RUST_VERSION=1.100
 ARG DEBIAN_RELEASE=bookworm
@@ -46,8 +46,8 @@ RUN case "$(dpkg --print-architecture)" in arm64) file=linux-arm64 ;; *) file=li
         "https://download.oracle.com/otn_software/linux/instantclient/instantclient-basiclite-${file}.zip" \
     && unzip -q /tmp/client.zip -d /opt/oracle && rm /tmp/client.zip \
     && ls -d /opt/oracle/instantclient_* > /etc/ld.so.conf.d/oracle.conf && ldconfig
-# Replacing GNU ld, instead of a flag for rustc, covers what C++ links as well.
-RUN apt-get update && apt-get install -y --no-install-recommends lld
+# shellcheck: scripts/docs-test.sh. Replacing GNU ld, instead of a flag for rustc, covers what C++ links as well.
+RUN apt-get update && apt-get install -y --no-install-recommends lld shellcheck
 COPY --chmod=755 ld.sh /usr/bin/ld
 COPY --from=ballista /opt/ballista/bin/ /usr/local/bin/
 

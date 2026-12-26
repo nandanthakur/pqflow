@@ -26,7 +26,9 @@ while IFS= read -r file; do
 done <<< "$changed"
 [[ -n "$missing" ]] || exit 0
 
-if reason="$(tr -d '\r' <<< "${PR_BODY:-}" | grep -m 1 -E '^Docs: not needed, because .{10,}')"; then
+body="${PR_BODY:-}"
+# Not through a pipe: `grep` ends at the first match, and what still writes to it would then fail.
+if reason="$(grep -m 1 -E '^Docs: not needed, because .{10,}' <<< "${body//$'\r'/}")"; then
   echo "$reason"
   exit 0
 fi

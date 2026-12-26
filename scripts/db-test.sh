@@ -56,7 +56,8 @@ for server in "${servers[@]}"; do
   fi
 done
 # A build can read more servers than those that run.
-export PQFLOW_TEST_SERVERS="$(IFS=,; echo "${servers[*]}")"
+PQFLOW_TEST_SERVERS="$(IFS=,; echo "${servers[*]}")"
+export PQFLOW_TEST_SERVERS
 for server in postgres mysql clickhouse mssql mongodb cassandra oracle; do
   [[ " ${servers[*]} " == *" $server "* ]] || set -- "$@" --skip "$server"
 done

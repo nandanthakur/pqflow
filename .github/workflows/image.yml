@@ -23,9 +23,9 @@ name: image
 #     GAR_REPOSITORY  e.g. europe-north1-docker.pkg.dev/<project>/<repository>
 # A registry whose variables are incomplete is skipped with a notice. No cloud
 # keys are stored: every login is OIDC, so the job gets short-lived credentials.
-# Pull requests build and test only: they never log in or push. Only those that change what
-# the image is made of, apart from src/, build it at all: a release build takes minutes, and
-# main tests every image before it pushes it.
+# Pull requests build and test only: they log in to GHCR to read the cache, and never push. Only
+# those that change what the image is made of, apart from src/, build it at all: a release build takes
+# minutes, and main tests every image before it pushes it.
 
 on:
   pull_request:
@@ -68,13 +68,21 @@ concurrency:
 
 env:
   LOCAL_TAG: pqflow:ci
+  CACHE: ghcr.io/${{ github.repository_owner }}/pqflow-dev:release-cache
 
 jobs:
   image:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -82,9 +90,10 @@ jobs:
           context: .
           load: true
           tags: ${{ env.LOCAL_TAG }}
-          cache-from: type=gha
-          # Only main saves: a pull request's cache is no use to another, and takes the room of main's.
-          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
+          # In the registry, because each of these is 700 MB, and GitHub's own cache holds 10 GB for all
+          # workflows together. Only main saves.
+          cache-from: type=registry,ref=${{ env.CACHE }}
+          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=registry,ref={0},mode=max', env.CACHE) || '' }}
 
       - name: Run the sample pipeline in the image
         run: |
@@ -133,13 +142,6 @@ jobs:
           decide ecr "Amazon ECR" AWS_REGION AWS_ROLE_ARN ECR_REPOSITORY
           decide acr "Azure Container Registry" AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID ACR_NAME
           decide gar "Google Artifact Registry" GCP_WORKLOAD_IDENTITY_PROVIDER GCP_SERVICE_ACCOUNT GAR_REPOSITORY
-
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: github.event_name == 'push'
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Push to GHCR
         if: github.event_name == 'push'

@@ -262,7 +262,7 @@ fn a_change_is_tested_by_what_exists() {
         line.trim_matches('"').replace('$', "")
     };
     let names = [
-        "tests check docs google_sheets cached_rows storage databases odbc cluster",
+        "everything tests check docs features google_sheets cached_rows storage databases odbc cluster",
         &suites("readonly STORAGE="),
         &suites("readonly DATABASES="),
     ]
@@ -409,7 +409,6 @@ fn version(file: &str, key: &str) -> String {
 fn tools_have_one_version_everywhere() {
     let ballista = version("dev/Dockerfile", "ARG BALLISTA_VERSION=");
     let minio = version("dev/Dockerfile", "ARG MINIO_RELEASE=");
-    let workflows = ".github/workflows";
     for (wanted, file, key) in [
         (
             &ballista,
@@ -421,22 +420,7 @@ fn tools_have_one_version_everywhere() {
             "docker-compose.yml",
             "datafusion-ballista-executor:",
         ),
-        (
-            &ballista,
-            &format!("{workflows}/cluster-tests.yml"),
-            "BALLISTA_VERSION: ",
-        ),
         (&minio, "docker-compose.yml", "minio/minio:"),
-        (
-            &minio,
-            &format!("{workflows}/cluster-tests.yml"),
-            "MINIO_RELEASE: ",
-        ),
-        (
-            &minio,
-            &format!("{workflows}/storage-tests.yml"),
-            "MINIO_RELEASE: ",
-        ),
     ] {
         assert_eq!(
             &version(file, key),
