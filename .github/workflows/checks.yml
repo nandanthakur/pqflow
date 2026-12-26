@@ -1,4 +1,4 @@
-name: factory-checks
+name: checks
 
 # A pull request can't be merged before `checks` passes (a rule for `main`). GitHub waits forever for
 # a required check whose workflow a path filter left out, so this one has no filter: it always starts,
@@ -33,7 +33,7 @@ jobs:
           if git diff --quiet HEAD^1 HEAD -- . ':!*.md' ':!docs' ':!.github' ':!deploy' ':!scripts' \
               ':!dev' ':!Dockerfile' ':!docker-compose.yml' ':!LICENSE' ':!NOTICE' &&
             git diff --quiet HEAD^1 HEAD -- docs/configuration.md \
-              .github/workflows/factory-checks.yml; then
+              .github/workflows/checks.yml; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master

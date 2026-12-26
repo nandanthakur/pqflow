@@ -1,6 +1,5 @@
 //! `publish`: copying a model's output into a Postgres table. Tests that need
-//! a server are ignored by default: `docker compose up -d --wait postgres
-//! mysql`, then `scripts/db-test.sh`.
+//! a server are ignored by default: `dev/run postgres` starts it and runs them.
 
 use crate::common::TempProject;
 use std::process::{Command, Output};
@@ -391,7 +390,7 @@ mod server {
         "materialized = \"incremental\"\nupdated_at = \"n\"\nunique_key = [\"id\"]\n";
 
     #[tokio::test]
-    #[ignore = "needs Postgres: scripts/db-test.sh"]
+    #[ignore = "needs Postgres: dev/run postgres"]
     async fn creates_the_table_then_replaces_its_rows() {
         let (p, db) = start("replaced", "", "SELECT * FROM t").await;
         let o = run(&p, &[]);
@@ -414,7 +413,7 @@ mod server {
     }
 
     #[tokio::test]
-    #[ignore = "needs Postgres: scripts/db-test.sh"]
+    #[ignore = "needs Postgres: dev/run postgres"]
     async fn every_type_arrives_unchanged() {
         let sql = "SELECT 1 AS id, CAST('12345678901234567890.12' AS DECIMAL(38, 2)) AS amount, \
                    arrow_cast('9999-12-31T23:59:59.123456', 'Timestamp(Microsecond, None)') AS ts, \
@@ -453,7 +452,7 @@ mod server {
 
     /// Partition columns read back as text; the table has the SELECT's types.
     #[tokio::test]
-    #[ignore = "needs Postgres: scripts/db-test.sh"]
+    #[ignore = "needs Postgres: dev/run postgres"]
     async fn partition_columns_keep_their_types() {
         let (p, db) = start(
             "partitioned",
@@ -474,7 +473,7 @@ mod server {
     }
 
     #[tokio::test]
-    #[ignore = "needs Postgres: scripts/db-test.sh"]
+    #[ignore = "needs Postgres: dev/run postgres"]
     async fn updates_only_the_changed_rows_by_key() {
         let (p, db) = start("merged", MERGE, "SELECT * FROM t").await;
         run(&p, &[]);
@@ -492,7 +491,7 @@ mod server {
 
     /// Rows a failed publish missed are not lost: the next one takes them all.
     #[tokio::test]
-    #[ignore = "needs Postgres: scripts/db-test.sh"]
+    #[ignore = "needs Postgres: dev/run postgres"]
     async fn a_missed_publish_is_followed_by_a_whole_one() {
         let (p, db) = start("missed", MERGE, "SELECT * FROM t").await;
         run(&p, &[]);
@@ -512,7 +511,7 @@ mod server {
     }
 
     #[tokio::test]
-    #[ignore = "needs Postgres: scripts/db-test.sh"]
+    #[ignore = "needs Postgres: dev/run postgres"]
     async fn a_rollback_leaves_the_table_and_the_next_run_replaces_it() {
         let settings = format!("{MERGE}keep_snapshots = 2\n");
         let (p, db) = start("rolled", &settings, "SELECT * FROM t").await;
@@ -529,7 +528,7 @@ mod server {
     }
 
     #[tokio::test]
-    #[ignore = "needs Postgres: scripts/db-test.sh"]
+    #[ignore = "needs Postgres: dev/run postgres"]
     async fn readers_see_the_old_rows_until_the_commit() {
         let (p, db) = start("held", "", "SELECT * FROM t").await;
         run(&p, &[]);
@@ -560,7 +559,7 @@ mod server {
     }
 
     #[tokio::test]
-    #[ignore = "needs Postgres: scripts/db-test.sh"]
+    #[ignore = "needs Postgres: dev/run postgres"]
     async fn a_failure_part_way_keeps_the_old_rows_and_is_retried_without_a_build() {
         let (p, db) = start("partway", "", "SELECT * FROM t").await;
         run(&p, &[]);
@@ -588,7 +587,7 @@ mod server {
     }
 
     #[tokio::test]
-    #[ignore = "needs Postgres: scripts/db-test.sh"]
+    #[ignore = "needs Postgres: dev/run postgres"]
     async fn the_table_keeps_its_rows_until_the_tests_pass() {
         let (p, db) = start("tested", "", "SELECT * FROM t").await;
         p.write("models/reader.sql", "SELECT * FROM m");
@@ -615,7 +614,7 @@ mod server {
     }
 
     #[tokio::test]
-    #[ignore = "needs Postgres: scripts/db-test.sh"]
+    #[ignore = "needs Postgres: dev/run postgres"]
     async fn a_changed_table_name_publishes_without_a_build() {
         let (p, db) = start("moved_a", "", "SELECT * FROM t").await;
         db.exec("DROP TABLE IF EXISTS bi.moved_b").await;
@@ -633,7 +632,7 @@ mod server {
     /// Reading back a partitioned output also plans its SELECT, so what that reads,
     /// here through a view, has to be there although every model is skipped.
     #[tokio::test]
-    #[ignore = "needs Postgres: scripts/db-test.sh"]
+    #[ignore = "needs Postgres: dev/run postgres"]
     async fn a_skipped_partitioned_model_is_published_with_its_rows() {
         let settings = "partition_by = [\"n\"]\n";
         let (p, db) = start("parted_a", settings, "SELECT id, n FROM v").await;
@@ -657,7 +656,7 @@ mod server {
     }
 
     #[tokio::test]
-    #[ignore = "needs Postgres: scripts/db-test.sh"]
+    #[ignore = "needs Postgres: dev/run postgres"]
     async fn adds_a_column_and_refuses_a_removed_or_retyped_one() {
         let (p, db) = start("shaped", "", "SELECT id, n FROM t").await;
         run(&p, &[]);
@@ -682,7 +681,7 @@ mod server {
     }
 
     #[tokio::test]
-    #[ignore = "needs Postgres: scripts/db-test.sh"]
+    #[ignore = "needs Postgres: dev/run postgres"]
     async fn refuses_a_table_it_did_not_create() {
         let (p, db) = start("foreign_table", "", "SELECT * FROM t").await;
         let create = "CREATE TABLE bi.foreign_table (id bigint, n bigint); \
@@ -703,7 +702,7 @@ mod server {
     }
 
     #[tokio::test]
-    #[ignore = "needs Postgres: scripts/db-test.sh"]
+    #[ignore = "needs Postgres: dev/run postgres"]
     async fn a_view_is_published_on_every_run() {
         let (p, db) = start("viewed", "materialized = \"view\"\n", "SELECT * FROM t").await;
         run(&p, &[]);
@@ -716,7 +715,7 @@ mod server {
     }
 
     #[tokio::test]
-    #[ignore = "needs Postgres: scripts/db-test.sh"]
+    #[ignore = "needs Postgres: dev/run postgres"]
     async fn a_missing_schema_is_an_error_that_names_it() {
         let p = project(
             &format!("[models.m]\n{}", publish_to("nowhere.m")),

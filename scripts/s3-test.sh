@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the S3 integration tests (tests/it/s3.rs) against MinIO on localhost:9000
-# (`docker compose up -d`). Any AWS_* variable already set wins over the
+# (`dev/run s3` starts it). Any AWS_* variable already set wins over the
 # local MinIO defaults below.
 set -euo pipefail
 

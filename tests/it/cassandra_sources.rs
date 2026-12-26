@@ -1,6 +1,5 @@
 //! Cassandra tables as sources. Tests that need the server are ignored by default:
-//! `docker compose up -d --wait cassandra`, then `scripts/db-test.sh cassandra`. The tables
-//! are in `tests/fixtures/cassandra.cql`.
+//! `dev/run cassandra` starts it and runs them. The tables are in `tests/fixtures/cassandra.cql`.
 #![cfg(feature = "cassandra")]
 
 use crate::common::TempProject;
@@ -84,7 +83,7 @@ async fn rows(p: &TempProject, sql: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-#[ignore = "needs the server: scripts/db-test.sh cassandra"]
+#[ignore = "needs the server: dev/run cassandra"]
 async fn reads_every_type_at_its_limits() {
     let p = build("kinds", "SELECT * FROM t");
     let scalars = "SELECT n, i8, i16, i32, i64, f32, f64, dec, big, ok, words, plain, bin, day, \
@@ -124,7 +123,7 @@ async fn reads_every_type_at_its_limits() {
 }
 
 #[tokio::test]
-#[ignore = "needs the server: scripts/db-test.sh cassandra"]
+#[ignore = "needs the server: dev/run cassandra"]
 async fn a_decimal_is_text_that_a_cast_makes_a_number() {
     let sql = "SELECT sum(CAST(amount AS DECIMAL(10, 2))) AS total FROM t";
     let p = build("events", sql);
@@ -142,7 +141,7 @@ async fn a_decimal_is_text_that_a_cast_makes_a_number() {
 }
 
 #[tokio::test]
-#[ignore = "needs the server: scripts/db-test.sh cassandra"]
+#[ignore = "needs the server: dev/run cassandra"]
 async fn reads_counters_case_sensitive_names_and_more_than_a_page() {
     let p = build("visits", "SELECT page, hits FROM t");
     assert_eq!(rows(&p, "SELECT * FROM m").await, ["home|5"]);
@@ -160,7 +159,7 @@ async fn reads_counters_case_sensitive_names_and_more_than_a_page() {
 
 /// Nothing in the plan filters the rows when the server does, so these say who did.
 #[tokio::test]
-#[ignore = "needs the server: scripts/db-test.sh cassandra"]
+#[ignore = "needs the server: dev/run cassandra"]
 async fn the_server_runs_the_filters_its_keys_allow() {
     let partition = "country = 'DE' AND day = '2026-01-05'";
     for (filter, at_the_server, expected) in [
@@ -214,7 +213,7 @@ async fn the_server_runs_the_filters_its_keys_allow() {
 }
 
 #[tokio::test]
-#[ignore = "needs the server: scripts/db-test.sh cassandra"]
+#[ignore = "needs the server: dev/run cassandra"]
 async fn reads_an_empty_table_and_joins() {
     let p = build("empty_table", "SELECT * FROM t");
     assert_eq!(rows(&p, "SELECT count(*) FROM m").await, ["0"]);
@@ -227,7 +226,7 @@ async fn reads_an_empty_table_and_joins() {
 }
 
 #[test]
-#[ignore = "needs the server: scripts/db-test.sh cassandra"]
+#[ignore = "needs the server: dev/run cassandra"]
 fn a_missing_table_a_duration_and_a_missing_right_fail_naming_the_source() {
     for (table, wants) in [
         ("nope", "nope"),
@@ -245,7 +244,7 @@ fn a_missing_table_a_duration_and_a_missing_right_fail_naming_the_source() {
 }
 
 #[test]
-#[ignore = "needs the server: scripts/db-test.sh cassandra"]
+#[ignore = "needs the server: dev/run cassandra"]
 fn is_never_skipped_and_the_connection_shows_nowhere() {
     let p = build("events", "SELECT id FROM t WHERE id > 1");
     let mut shown = String::new();
@@ -277,7 +276,7 @@ fn is_never_skipped_and_the_connection_shows_nowhere() {
 }
 
 #[test]
-#[ignore = "needs the server: scripts/db-test.sh cassandra"]
+#[ignore = "needs the server: dev/run cassandra"]
 fn a_wrong_connection_is_explained_without_the_login() {
     let p = project("events", "SELECT id FROM t");
     let good = connection();
@@ -311,7 +310,7 @@ fn a_wrong_connection_is_explained_without_the_login() {
 }
 
 #[test]
-#[ignore = "needs the server: scripts/db-test.sh cassandra"]
+#[ignore = "needs the server: dev/run cassandra"]
 fn one_reachable_host_of_the_list_is_enough() {
     let p = project("events", "SELECT id FROM t");
     let url = connection().replace('@', "@db.invalid,");

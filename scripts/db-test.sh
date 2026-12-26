@@ -3,7 +3,7 @@
 # (tests/it/server_sources.rs, mongodb_sources.rs, cassandra_sources.rs) and publishing (tests/it/publish.rs for postgres,
 # tests/it/publish_databases.rs for the others but cassandra).
 #
-#   docker compose up -d --wait postgres mysql && scripts/db-test.sh postgres mysql
+# `dev/run postgres` starts the server, runs `scripts/db-test.sh postgres` and removes the server.
 #
 # Without a server's name it tests all of them but Oracle, which needs its own client. After `--` come filters for `cargo test`:
 # `scripts/db-test.sh mysql -- server_sources::a_wrong`.

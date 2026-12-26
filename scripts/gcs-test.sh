@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the Google Cloud Storage integration tests (tests/it/gcs.rs) against
-# fake-gcs-server on localhost:4443 (`docker compose up -d`). Any variable
+# fake-gcs-server on localhost:4443 (`dev/run gcs` starts it). Any variable
 # already set wins over the local emulator defaults below.
 set -euo pipefail
 

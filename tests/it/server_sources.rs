@@ -1,6 +1,6 @@
 //! Sources on database servers, each tested in a build with its feature. Tests that need a
-//! server are ignored by default: `docker compose up -d --wait <server>`, then
-//! `scripts/db-test.sh <server>`. The tables are in `tests/fixtures/<server>.sql`.
+//! server are ignored by default: `dev/run <server>`, such as `dev/run mysql`,
+//! starts it and runs them. The tables are in `tests/fixtures/<server>.sql`.
 #![cfg(any(
     feature = "postgres",
     feature = "mysql",
@@ -186,7 +186,7 @@ fn before_9999(kind: &str) -> Vec<&'static str> {
 }
 
 #[tokio::test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 async fn builds_a_model_with_every_common_type() {
     for (kind, connection) in servers() {
         let last = last_year(kind);
@@ -225,7 +225,7 @@ async fn builds_a_model_with_every_common_type() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 async fn reads_postgres_types_arrow_does_not_have() {
     let (p, _) = build(
         "postgres",
@@ -245,7 +245,7 @@ async fn reads_postgres_types_arrow_does_not_have() {
 
 #[cfg(feature = "mysql")]
 #[tokio::test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 async fn reads_mysql_types_arrow_does_not_have() {
     let (p, _) = build("mysql", &connection("mysql"), "kinds", "SELECT * FROM t").await;
     let sql = "SELECT small, big, huge, wide, doc, m, t, fixed, flags, y, zero, latin, \"odd `name\" FROM m";
@@ -260,7 +260,7 @@ async fn reads_mysql_types_arrow_does_not_have() {
 /// The lowest and the highest values, and NULLs.
 #[cfg(feature = "clickhouse")]
 #[tokio::test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 async fn reads_every_clickhouse_type() {
     let connection = connection("clickhouse");
     let (p, _) = build("clickhouse", &connection, "kinds", "SELECT * FROM t").await;
@@ -306,7 +306,7 @@ async fn reads_every_clickhouse_type() {
 /// The lowest and the highest values, and NULLs.
 #[cfg(feature = "mssql")]
 #[tokio::test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 async fn reads_every_mssql_type() {
     let connection = connection("mssql");
     let (p, _) = build("mssql", &connection, "kinds", "SELECT * FROM t").await;
@@ -338,7 +338,7 @@ async fn reads_every_mssql_type() {
 /// A filter compares the digits that are read, though the server holds more.
 #[cfg(feature = "mssql")]
 #[tokio::test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 async fn mssql_filters_use_the_digits_that_are_read() {
     let connection = connection("mssql");
     for (filter, expected) in [
@@ -365,7 +365,7 @@ async fn mssql_filters_use_the_digits_that_are_read() {
 /// The lowest and the highest values, and NULLs.
 #[cfg(feature = "oracle")]
 #[tokio::test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 async fn reads_every_oracle_type() {
     let connection = connection("oracle");
     let (p, _) = build("oracle", &connection, "kinds", "SELECT * FROM t").await;
@@ -408,7 +408,7 @@ async fn reads_every_oracle_type() {
 
 #[cfg(feature = "oracle")]
 #[tokio::test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 async fn reads_oracle_tables_of_any_name_and_size() {
     let connection = connection("oracle");
     let count = "SELECT count(*) AS n, count(DISTINCT id) AS ids FROM t";
@@ -437,7 +437,7 @@ async fn reads_oracle_tables_of_any_name_and_size() {
 /// The library's own reader loses all but one of the batches in each piece of the answer.
 #[cfg(feature = "clickhouse")]
 #[tokio::test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 async fn reads_every_row_of_many_small_clickhouse_batches() {
     let connection = connection("clickhouse");
     let (p, _) = build("clickhouse", &connection, "drops", "SELECT * FROM t").await;
@@ -450,7 +450,7 @@ async fn reads_every_row_of_many_small_clickhouse_batches() {
 /// `guarded` fails when it computes the row with id 1, so these only pass when
 /// the filter runs in the database.
 #[tokio::test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 async fn sends_filters_to_the_database() {
     for (kind, connection) in servers() {
         for filter in [
@@ -481,7 +481,7 @@ fn list(count: usize, item: impl Fn(usize) -> String) -> String {
 
 /// As above, `guarded` shows that the list ran in the database.
 #[tokio::test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 async fn sends_lists_of_thousands_of_keys_to_the_database() {
     let ids = list(5000, |i| i.to_string());
     let first = Date32Type::parse("2026-01-04").unwrap();
@@ -507,7 +507,7 @@ async fn sends_lists_of_thousands_of_keys_to_the_database() {
 
 /// About the longest list that is sent, and one that is longer than ClickHouse takes.
 #[tokio::test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 async fn lists_of_any_length_return_the_right_rows() {
     for (kind, connection) in servers() {
         for (table, count) in [("guarded", 3800), ("orders", 4500)] {
@@ -522,7 +522,7 @@ async fn lists_of_any_length_return_the_right_rows() {
 
 /// MySQL compares text without case; a model must not notice.
 #[tokio::test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 async fn filters_return_the_rows_datafusion_would() {
     for (kind, connection) in servers() {
         // Oracle's DATE is a timestamp, which can't be compared with a text after 2262.
@@ -576,7 +576,7 @@ fn join(kind: &str, connection: &str, table: &str, keys: &str, sql: &str) -> (Te
 
 /// `guarded` shows that the keys ran in the database: reading its row with id 1 fails.
 #[tokio::test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 async fn sends_the_keys_of_a_join_to_the_database() {
     let inner = "SELECT t.id, t.q FROM t JOIN keys k ON t.id = k.id";
     let two_and_four = "SELECT * FROM (VALUES (2), (4)) v(id)";
@@ -662,7 +662,7 @@ async fn sends_the_keys_of_a_join_to_the_database() {
 
 /// Every kind of join returns what it does without the keys.
 #[tokio::test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 async fn joins_return_the_rows_datafusion_would() {
     let two_and_null = "SELECT * FROM (VALUES (2, 'de'), (NULL, NULL)) v(id, c)";
     let four = "SELECT * FROM (VALUES (4, 'FR'), (4, 'FR')) v(id, c)";
@@ -750,7 +750,7 @@ async fn joins_return_the_rows_datafusion_would() {
 
 /// The large side starts after the small one, and must not wait for one that failed.
 #[test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 fn a_small_side_that_fails_ends_the_run() {
     for (kind, connection) in servers_with_join_keys() {
         let p = project(
@@ -784,7 +784,7 @@ fn a_small_side_that_fails_ends_the_run() {
 }
 
 #[tokio::test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 async fn empty_tables_other_schemas_and_joins_work() {
     for (kind, connection) in servers() {
         let (p, _) = build(kind, &connection, "empty_table", "SELECT id, note FROM t").await;
@@ -797,7 +797,7 @@ async fn empty_tables_other_schemas_and_joins_work() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 async fn a_postgres_table_name_keeps_its_case() {
     let (p, _) = build(
         "postgres",
@@ -810,7 +810,7 @@ async fn a_postgres_table_name_keeps_its_case() {
 }
 
 #[tokio::test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 async fn is_never_skipped_and_the_connection_shows_nowhere() {
     for (kind, connection) in servers() {
         let (p, _) = build(kind, &connection, "orders", "SELECT id FROM t WHERE id > 1").await;
@@ -849,7 +849,7 @@ async fn is_never_skipped_and_the_connection_shows_nowhere() {
 }
 
 #[test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 fn missing_tables_and_unreadable_columns_are_named() {
     for (kind, connection) in servers() {
         let p = project(kind, "nope", "SELECT 1 AS x FROM t");
@@ -940,7 +940,7 @@ fn missing_tables_and_unreadable_columns_are_named() {
 }
 
 #[test]
-#[ignore = "needs the servers: scripts/db-test.sh"]
+#[ignore = "needs the servers: dev/run databases"]
 fn a_wrong_password_is_not_shown() {
     for (kind, connection) in servers() {
         let wrong = connection.replace("pq%2Fflow%40reader", "wrong-pw-81x");

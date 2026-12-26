@@ -2,7 +2,7 @@ name: database-tests
 
 # The optional sources: databases and Google Sheets. `databases` runs every test with the features
 # the image is built with and those it leaves out, but for Oracle and DuckDB, which have jobs of
-# their own; factory-checks runs them without any.
+# their own; checks runs them without any.
 #
 # A merge has usually been tested in its pull request, so main runs this only when the
 # dependencies change, and weekly. Those runs also save the caches pull requests read: a pull
