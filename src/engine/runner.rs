@@ -18,13 +18,13 @@ mod write;
 pub use crate::engine::query::{context_with_models, context_with_models_for, explain, query};
 pub use crate::project::dag::render_dag;
 
-use crate::connectors::sources::source_locations;
 use crate::engine::cluster;
 use crate::engine::publish;
 use crate::engine::runner::stages::Run;
 use crate::engine::runner::testing::Gate;
 use crate::events::event::Events;
 use crate::events::outcomes::{ModelResult, ModelStats, ModelStatus, TestResult};
+use crate::inputs::sources::source_locations;
 use crate::outputs::output::Output;
 use crate::outputs::remote_output::Stop;
 use crate::outputs::snapshot;

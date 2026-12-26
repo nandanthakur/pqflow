@@ -26,7 +26,7 @@ comment at its top (`dev/run exec cargo doc --no-deps --document-private-items`)
 | a database to read | a file in `connectors/database/`, its line in `TYPES`, its feature in `Cargo.toml` and in `dev/compose.yml` |
 | a database to publish to | a file in `connectors/database_destination/` and its line in `TYPES` |
 | another type of source or destination | a file in `connectors/` and its line in `connectors/built_in.rs` |
-| a file format | `project/config/sources/file_format.rs`, `connectors/sources.rs` to read it, `connectors/encoded_file.rs` to publish it |
+| a file format | `project/config/sources/file_format.rs`, `inputs/sources.rs` to read it, `connectors/encoded_file.rs` to publish it |
 | a kind of remote storage | `storage/location.rs` |
 | a line that `pqflow` prints | an `Event` in `events/event.rs` and its text in `events/report.rs` |
 | something two layers need | the lower of the two, or one below both |
@@ -37,8 +37,10 @@ A program can add its own types of source and destination without changing pqflo
 ## The layers
 
 `src/` is in layers, listed here from the lowest. A module imports its own layer and earlier ones,
-never a later one, and the modules of a layer don't import each other in a loop;
-`tests/it/layers.rs` checks both. In `src/` write the layer in the path (`crate::storage::location`):
+never a later one, and the modules of a layer don't import each other in a loop.
+`inputs/` and `connectors/` don't import each other either: the traits in `project/connector.rs` are
+between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/layers.rs` and
+`tests/it/structure.rs` check this. In `src/` write the layer in the path (`crate::storage::location`):
 `lib.rs` has the public names, which `main.rs` uses alone, and `internals`, which only `tests/` may use.
 
 `util/` — knows nothing of configs, models or files:
@@ -48,7 +50,7 @@ never a later one, and the modules of a layer don't import each other in a loop;
 - `event.rs` — `Event`, and `Events`, where it is sent; `outcomes.rs` — results of models and tests; `report.rs` — the line `pqflow` prints for each event
 
 `storage/` — paths and what is at them:
-- `location.rs` — local and remote paths; `web.rs` (`https://`); `lock.rs` — one writer per local `output_dir`; `parquet_footer.rs` — reading a footer
+- `location.rs` — local and remote paths; `web.rs` (`https://`); `lock.rs` — one writer per local `output_dir`; `parquet_footer.rs` — reading a footer; `file_schemas.rs` — the files of a folder, each with its schema
 - `object_copy.rs` — copying an object, in parts when S3 finds it too large; `azure_copy.rs` — waiting for a copy that Azure finishes later
 
 `project/` — what a project says:
@@ -57,8 +59,10 @@ never a later one, and the modules of a layer don't import each other in a loop;
 - `settings.rs` — what a model's settings mean and the rules between them; `dag.rs` — models, their order, stages, what each reads and `--select`; `vars.rs` — `$key` variables in SQL
 - `output_paths.rs` — where outputs are; `session.rs` — DataFusion sessions and memory limits
 
-`connectors/` — what a project reads from and publishes to:
-- `sources.rs` — opens the sources a command reads; `source_columns.rs` — folders whose files differ; `json_source.rs` — the order of a JSON file's columns; `arrow_source.rs` — remote Arrow files; `excel.rs`
+`inputs/` — opening what a project reads:
+- `sources.rs` — opens the sources a command reads, files and those with a `type`; `source_columns.rs` — folders whose files differ; `json_source.rs` — the order of a JSON file's columns; `arrow_source.rs` — remote Arrow files; `excel.rs`
+
+`connectors/` — the types of source and destination, which know nothing of a project:
 - `built_in.rs` — the list of pqflow's own types: a new one is a file here and a line there
 - `database.rs` + `database/` — what a database type is, and one file per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `mongodb`, `cassandra` with its `tls`, a feature each), `scan` (what DataFusion sees and which filters are pushed down), `join_keys` (sends the keys of a join to Postgres and MySQL), `table` (the SELECT, filters and casts of those pqflow writes a SELECT for), `server` (what those that take SQL share), `connection` (the URLs)
 - `database_source.rs` — the database types as sources; `google_sheet.rs` + `google_sheet/` (`publish`, and with the feature `google-sheets` `client`, the requests, `api`, reading, and `write`); `database_destination.rs` + `database_destination/` (publishing to a database: `table`, what they share, `swap`, for those without a transaction, and one file per type); `file_destination.rs` (publishing to a file) and `http_destination.rs` (over HTTP), which share `encoded_file.rs` (the formats)
@@ -95,7 +99,6 @@ lists what is planned and in which order. Until then `tests/it/structure.rs` kee
 |---|---|
 | functions that take the project, its config and its DAG as three arguments | [221](https://github.com/nandanthakur/pqflow/issues/221) |
 | databases whose reading and publishing are in two places | [219](https://github.com/nandanthakur/pqflow/issues/219) |
-| modules outside `connectors/` that import it | [220](https://github.com/nandanthakur/pqflow/issues/220) |
 
 The test also fails when the code has become better than its limit. Lower the limit in the same change.
 

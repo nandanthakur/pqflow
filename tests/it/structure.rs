@@ -26,22 +26,8 @@ const SPLIT_DATABASES: [&str; 8] = [
     "sqlite",
 ];
 
-/// The files outside `connectors/` that import it. `engine/load.rs` stays: it lists pqflow's own.
-const IMPORT_CONNECTORS: [&str; 13] = [
-    "describe/catalog.rs",
-    "describe/inspect.rs",
-    "engine/as_of.rs",
-    "engine/checks.rs",
-    "engine/compile.rs",
-    "engine/load.rs",
-    "engine/publish.rs",
-    "engine/query.rs",
-    "engine/runner.rs",
-    "engine/runner/stages.rs",
-    "engine/unit_tests.rs",
-    "outputs/compact.rs",
-    "outputs/output_types.rs",
-];
+/// The one file outside `connectors/` that imports it: it lists pqflow's own types.
+const IMPORT_CONNECTORS: [&str; 1] = ["engine/load.rs"];
 
 /// Lines of a file before its tests.
 const LONGEST_FILE: usize = 750;

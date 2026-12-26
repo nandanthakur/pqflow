@@ -6,7 +6,7 @@
 //! DataFusion refuses a directory because old files hold view text and new ones plain
 //! text, they try again with a schema merged file by file.
 
-use crate::connectors::source_columns::parquet_file_schemas;
+use crate::storage::file_schemas::parquet_file_schemas;
 use crate::util::column_types::comparable;
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::datasource::listing::ListingTableUrl;

@@ -5,7 +5,7 @@
 mod facts;
 mod suggest;
 
-use crate::connectors::sources::base_context;
+use crate::inputs::sources::base_context;
 use crate::outputs::output::Output;
 use crate::outputs::state::read_saved;
 use crate::project::config::Config;

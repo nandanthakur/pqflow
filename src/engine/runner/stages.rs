@@ -1,6 +1,5 @@
 //! The stage loop. `Run::stage` shows the order that makes a crash safe.
 
-use crate::connectors::sources::{self, output_context, reads_of};
 use crate::engine::cluster::{self, Job};
 use crate::engine::query::explain_model;
 use crate::engine::runner::build::{build_stage, build_view, Build};
@@ -13,6 +12,7 @@ use crate::engine::runner::write::ReplaceRun;
 use crate::engine::runner::{check_upstream_built, record_built, record_failure, RunOptions};
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::{ModelResult, ModelStats, ModelStatus};
+use crate::inputs::sources::{self, output_context, reads_of};
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::remote_output::Commits;

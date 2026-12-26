@@ -1,8 +1,8 @@
 //! `pqflow query --as-of <run-id>`: reading every model as a run left it, from the
 //! snapshots `snapshot` keeps.
 
-use crate::connectors::sources::{self, output_context, reads_of};
 use crate::engine::query::tables_of_query;
+use crate::inputs::sources::{self, output_context, reads_of};
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::output_types::register_output;
 use crate::outputs::snapshot::{check_name, entries, require_local, snapshot_dir};

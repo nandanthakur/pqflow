@@ -2,6 +2,7 @@
 //! a model is.
 
 pub(crate) mod azure_copy;
+pub(crate) mod file_schemas;
 pub mod location;
 pub mod lock;
 pub(crate) mod object_copy;

@@ -4,10 +4,10 @@
 //! missing or unreachable stops only the commands that read it. `catalog` describes
 //! them all, and registers them itself.
 
-use crate::connectors::arrow_source;
-use crate::connectors::excel;
-use crate::connectors::json_source;
-use crate::connectors::source_columns::{self, Folder};
+use crate::inputs::arrow_source;
+use crate::inputs::excel;
+use crate::inputs::json_source;
+use crate::inputs::source_columns::{self, Folder};
 use crate::project::config::{
     Compression, Config, Connector, FileSource, MemoryLimit, Source, SourceFormat,
 };

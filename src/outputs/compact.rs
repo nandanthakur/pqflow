@@ -4,9 +4,9 @@
 //! ones: one file per partition, or as many as `target_rows_per_file` asks for, each
 //! sorted by `sort_by`.
 
-use crate::connectors::sources::base_context;
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::Compaction;
+use crate::inputs::sources::base_context;
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::local_output;
 use crate::outputs::output_write::OutputWrite;

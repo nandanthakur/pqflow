@@ -6,9 +6,11 @@
 //! readers take columns by position, so `register_by_name` reads each file on its own
 //! and registers a view over them all.
 
-use crate::connectors::{arrow_source, json_source};
+use crate::inputs::{arrow_source, json_source};
 use crate::project::config::{Compression, FileSource, SourceFormat};
-use crate::storage::location::list_meta;
+use crate::storage::file_schemas::{
+    file_schemas, format_schemas, parquet_file_schemas, FileSchema,
+};
 use crate::util::column_types::comparable;
 use datafusion::arrow::array::{new_null_array, RecordBatch};
 use datafusion::arrow::compute::cast as arrow_cast;
@@ -18,27 +20,10 @@ use datafusion::arrow::datatypes::{
 use datafusion::common::{plan_err, Column, ScalarValue};
 use datafusion::datasource::file_format::csv::CsvFormat;
 use datafusion::datasource::file_format::options::ArrowReadOptions;
-use datafusion::datasource::file_format::parquet::ParquetFormat;
-use datafusion::datasource::file_format::FileFormat;
-use datafusion::datasource::listing::ListingTableUrl;
-use datafusion::error::{DataFusionError, Result};
+use datafusion::error::Result;
 use datafusion::logical_expr::Expr;
 use datafusion::prelude::*;
 use std::sync::Arc;
-
-/// One file of a folder: where to read it and the schema it has on its own.
-pub(crate) struct FileSchema {
-    path: String,
-    url: String,
-    pub(crate) schema: SchemaRef,
-}
-
-/// What reads the schema of one file.
-enum SchemaReader<'a> {
-    Arrow,
-    Json(Compression),
-    DataFusion(&'a dyn FileFormat),
-}
 
 /// How `register_by_name` left a folder.
 pub(crate) enum Folder {
@@ -227,87 +212,26 @@ async fn source_files(
                 .with_has_header(source.has_header)
                 .with_delimiter(source.delimiter)
                 .with_file_compression_type(compression.to_file_compression());
-            let reader = SchemaReader::DataFusion(&format);
-            file_schemas(ctx, url, &format!(".csv{suffix}"), reader).await
+            format_schemas(ctx, url, &format!(".csv{suffix}"), &format).await
         }
         SourceFormat::Json => {
-            let reader = SchemaReader::Json(compression);
-            file_schemas(ctx, url, &format!(".json{suffix}"), reader).await
+            let suffix = format!(".json{suffix}");
+            file_schemas(ctx, url, &suffix, |store, meta| async move {
+                json_source::of_object(&store, &meta, compression).await
+            })
+            .await
         }
-        SourceFormat::Arrow => file_schemas(ctx, url, ".arrow", SchemaReader::Arrow).await,
+        SourceFormat::Arrow => {
+            let state = &ctx.state();
+            file_schemas(ctx, url, ".arrow", |store, meta| async move {
+                arrow_source::of_object(state, &store, &meta).await
+            })
+            .await
+        }
         SourceFormat::Parquet => parquet_file_schemas(ctx, url).await,
         // `excel::register` reads the files itself and calls `combine`.
         SourceFormat::Excel => Ok(Vec::new()),
     }
-}
-
-/// `file_schemas` of a Parquet folder, with the session's read options.
-pub(crate) async fn parquet_file_schemas(
-    ctx: &SessionContext,
-    url: &str,
-) -> Result<Vec<FileSchema>> {
-    let options = ctx.state().default_table_options().parquet.clone();
-    let format = ParquetFormat::default().with_options(options);
-    file_schemas(ctx, url, ".parquet", SchemaReader::DataFusion(&format)).await
-}
-
-/// The non-empty files under `url` that end in `suffix`, in path order, each
-/// with the schema `reader` finds in it alone.
-async fn file_schemas(
-    ctx: &SessionContext,
-    url: &str,
-    suffix: &str,
-    reader: SchemaReader<'_>,
-) -> Result<Vec<FileSchema>> {
-    let table_url = ListingTableUrl::parse(url)?;
-    let store = ctx.runtime_env().object_store(&table_url)?;
-    let state = ctx.state();
-    let mut metas = list_meta(&store, table_url.prefix())
-        .await
-        .map_err(|e| DataFusionError::External(e.into()))?;
-    // An empty file has no schema to read.
-    metas.retain(|meta| meta.size > 0 && meta.location.as_ref().ends_with(suffix));
-    metas.sort_by(|a, b| a.location.as_ref().cmp(b.location.as_ref()));
-    let store_url = table_url.object_store();
-    let root = store_url.as_str().trim_end_matches('/');
-    let mut files = Vec::with_capacity(metas.len());
-    for meta in metas {
-        let schema = match reader {
-            SchemaReader::Arrow => arrow_source::of_object(&state, &store, &meta).await?,
-            SchemaReader::Json(compression) => {
-                json_source::of_object(&store, &meta, compression).await?
-            }
-            SchemaReader::DataFusion(format) => {
-                let object = std::slice::from_ref(&meta);
-                format.infer_schema(&state, &store, object).await?
-            }
-        };
-        files.push(FileSchema {
-            path: format!("{root}/{}", meta.location),
-            url: format!("{root}/{}", encode_path(meta.location.as_ref())),
-            schema,
-        });
-    }
-    Ok(files)
-}
-
-/// `path` as the path of a URL: each segment percent-encoded, so a `#`, `?`,
-/// space or `%` in a file name stays part of the name.
-fn encode_path(path: &str) -> String {
-    path.split('/')
-        .map(|segment| {
-            segment
-                .bytes()
-                .map(|b| match b {
-                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                        (b as char).to_string()
-                    }
-                    _ => format!("%{b:02X}"),
-                })
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 fn check_same_count(name: &str, files: &[FileSchema]) -> Result<()> {
