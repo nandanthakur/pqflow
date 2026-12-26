@@ -2,9 +2,9 @@
 //! fetch. These run in the default build; the reader's tests are in `tests/google_sheets.rs`.
 
 use crate::common::{self, TempProject};
-use pqflow::config::Config;
-use pqflow::event::Events;
-use pqflow::{load_project, unit_tests, watch};
+use pqflow::internals::config::Config;
+use pqflow::internals::event::Events;
+use pqflow::internals::{load_project, unit_tests, watch};
 
 const URL: &str = "https://docs.google.com/spreadsheets/d/ID123/edit#gid=0";
 
@@ -250,8 +250,8 @@ async fn watching_ignores_sheets() {
 #[cfg(not(feature = "google-sheets"))]
 mod without_the_feature {
     use super::*;
-    use pqflow::runner::{self, RunOptions};
-    use pqflow::{catalog, compile};
+    use pqflow::internals::runner::{self, RunOptions};
+    use pqflow::internals::{catalog, compile};
 
     fn reading_project() -> TempProject {
         let p = project(&format!(
@@ -320,8 +320,8 @@ mod without_the_feature {
 #[tokio::test]
 async fn an_unread_sheet_is_not_fetched_by_any_command() {
     use common::write_events;
-    use pqflow::runner::{self, RunOptions};
-    use pqflow::{checks, compile, metrics};
+    use pqflow::internals::runner::{self, RunOptions};
+    use pqflow::internals::{checks, compile, metrics};
 
     let p = TempProject::new();
     p.write(

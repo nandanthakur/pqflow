@@ -5,8 +5,8 @@
 use crate::common::TempProject;
 use datafusion::prelude::SessionContext;
 use object_store::aws::{AmazonS3Builder, S3ConditionalPut};
-use pqflow::location::{register_object_stores, use_store, Location, Scheme};
-use pqflow::state::{State, StateFile};
+use pqflow::internals::location::{register_object_stores, use_store, Location, Scheme};
+use pqflow::internals::state::{State, StateFile};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};

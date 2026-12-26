@@ -1,0 +1,47 @@
+//! What a run and a test run are asked to do. Later versions add fields, so start from the
+//! default and set what you need.
+
+use crate::project::dag::Selector;
+
+/// The default is what a plain `pqflow run` does: every model that is not up to date.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct RunOptions {
+    /// Run only part of the DAG: `"model+".parse()?`. All of it when `None`.
+    pub select: Option<Selector>,
+    /// Run models that are up to date too, and start the run state over.
+    pub full: bool,
+    /// Rebuild incremental models from scratch instead of appending.
+    pub full_refresh: bool,
+    /// Rebuild the frozen partitions of `refresh` models too.
+    pub include_frozen: bool,
+    /// Run the tests of the selected models, and neither publish nor build on a model that
+    /// fails one.
+    pub test: bool,
+    /// Most models to build at the same time; 0 means one per CPU.
+    pub jobs: usize,
+    /// Send each model's physical plan (`Event::Planned`) before it is built.
+    pub explain: bool,
+    /// Send each built model's executed plan (`Event::Analyzed`) with its metrics.
+    pub analyze: bool,
+}
+
+/// The default runs every test.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct TestOptions {
+    /// Run only the tests of part of the DAG and of the sources it reads.
+    pub select: Option<Selector>,
+    /// Run only the unit tests, which need no data.
+    pub unit: bool,
+}
+
+/// The default builds one model per CPU and runs no tests.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct WatchOptions {
+    /// As in `RunOptions`.
+    pub test: bool,
+    /// As in `RunOptions`.
+    pub jobs: usize,
+}

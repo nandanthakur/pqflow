@@ -1,8 +1,8 @@
 //! `data_tests/<name>.sql`: SQL tests that pass when they return no rows.
 
 use crate::common::TempProject;
-use pqflow::catalog::{catalog, to_json};
-use pqflow::load_project;
+use pqflow::internals::catalog::{catalog, to_json};
+use pqflow::internals::load_project;
 use serde_json::{json, Value};
 
 /// Model `m` with ids 1 to 3 (view `v` over it), and each `(name, sql)` test.

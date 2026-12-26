@@ -2,12 +2,12 @@ use crate::common::TempProject;
 use datafusion::arrow::array::AsArray;
 use datafusion::arrow::datatypes::Int64Type;
 use datafusion::prelude::*;
-use pqflow::config::Config;
-use pqflow::dag::Dag;
-use pqflow::event::Events;
-use pqflow::load_project;
-use pqflow::runner::{self, RunOptions};
-use pqflow::{compact::compact, outcomes::Compaction};
+use pqflow::internals::config::Config;
+use pqflow::internals::dag::Dag;
+use pqflow::internals::event::Events;
+use pqflow::internals::load_project;
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{compact::compact, outcomes::Compaction};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -55,7 +55,7 @@ async fn project(models: &[(&str, String)], rows: &[Row]) -> TempProject {
     project
 }
 
-async fn run(project: &TempProject) -> anyhow::Result<Vec<pqflow::report::ModelStats>> {
+async fn run(project: &TempProject) -> anyhow::Result<Vec<pqflow::internals::report::ModelStats>> {
     let (cfg, dag) = load_project(project.path())?;
     runner::run_with(project.path(), &cfg, &dag, &RunOptions::default()).await
 }

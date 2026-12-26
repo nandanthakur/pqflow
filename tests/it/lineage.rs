@@ -1,7 +1,7 @@
 use crate::common::{write_events, Row, TempProject};
-use pqflow::catalog::{catalog, to_json};
-use pqflow::load_project;
-use pqflow::runner::{self, RunOptions};
+use pqflow::internals::catalog::{catalog, to_json};
+use pqflow::internals::load_project;
+use pqflow::internals::runner::{self, RunOptions};
 use serde_json::{json, Value};
 
 const ROWS: [Row; 3] = [(1, 1, "SE"), (2, 2, "SE"), (3, 3, "DK")];

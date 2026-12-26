@@ -4,9 +4,9 @@ use crate::common::{write_events, TempProject};
 use datafusion::prelude::*;
 use datafusion_substrait::logical_plan::consumer::from_substrait_plan;
 use datafusion_substrait::serializer::deserialize_bytes;
-use pqflow::compile::{self, Report};
-use pqflow::event::Events;
-use pqflow::{load_project, load_project_with};
+use pqflow::internals::compile::{self, Report};
+use pqflow::internals::event::Events;
+use pqflow::internals::{load_project, load_project_with};
 use std::path::Path;
 
 async fn compile(project: &Path, substrait: bool) -> anyhow::Result<Report> {

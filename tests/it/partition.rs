@@ -1,8 +1,8 @@
 use crate::common::TempProject;
-use pqflow::config::{Config, ModelSettings};
-use pqflow::dag::Dag;
-use pqflow::settings::parse_header;
-use pqflow::{checks, gen, load_project, runner};
+use pqflow::internals::config::{Config, ModelSettings};
+use pqflow::internals::dag::Dag;
+use pqflow::internals::settings::parse_header;
+use pqflow::internals::{checks, gen, load_project, runner};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 

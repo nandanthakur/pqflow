@@ -1,10 +1,10 @@
 use crate::common::{ids, write_events, TempProject};
-use pqflow::event::Events;
-use pqflow::runner::{self, RunOptions};
-use pqflow::state::STATE_FILE;
-use pqflow::vars;
-use pqflow::watch::{step_with, Snapshot};
-use pqflow::{catalog, compile, load_project, load_project_with};
+use pqflow::internals::event::Events;
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::state::STATE_FILE;
+use pqflow::internals::vars;
+use pqflow::internals::watch::{step_with, Snapshot};
+use pqflow::internals::{catalog, compile, load_project, load_project_with};
 use std::collections::BTreeSet;
 
 fn args(items: &[&str]) -> Vec<String> {
@@ -360,10 +360,14 @@ async fn a_view_in_test_is_bound() {
     );
     let (cfg, dag) =
         load_project_with(p.path(), &args(&["country=DE"]), &Events::default()).unwrap();
-    let outcomes = pqflow::checks::run(p.path(), &cfg, &dag).await.unwrap();
+    let outcomes = pqflow::internals::checks::run(p.path(), &cfg, &dag)
+        .await
+        .unwrap();
     assert!(outcomes.iter().all(|o| o.passed()));
     let (cfg, dag) = load_project_with(p.path(), &[], &Events::default()).unwrap();
-    assert!(pqflow::checks::run(p.path(), &cfg, &dag).await.is_ok());
+    assert!(pqflow::internals::checks::run(p.path(), &cfg, &dag)
+        .await
+        .is_ok());
 }
 
 #[tokio::test]
@@ -383,7 +387,7 @@ async fn a_metric_over_a_view_without_a_value_fails_and_dollar_is_rejected() {
     let (cfg, dag) = load_project(p.path()).unwrap();
     let e = format!(
         "{:#}",
-        pqflow::metrics::run(p.path(), &cfg, &dag, "n", &[])
+        pqflow::internals::metrics::run(p.path(), &cfg, &dag, "n", &[])
             .await
             .unwrap_err()
     );
@@ -412,13 +416,18 @@ async fn a_metric_over_a_built_table_needs_no_value() {
     p.write("models/orders_by_country.sql", BY_COUNTRY);
     built(&p, &["country=DE"]).await.unwrap();
     let (cfg, dag) = load_project(p.path()).unwrap();
-    pqflow::metrics::run(p.path(), &cfg, &dag, "n", &[])
+    pqflow::internals::metrics::run(p.path(), &cfg, &dag, "n", &[])
         .await
         .unwrap()
         .collect()
         .await
         .unwrap();
-    let sql = pqflow::metrics::sql("n", pqflow::metrics::lookup(&cfg, "n").unwrap(), &[]).unwrap();
+    let sql = pqflow::internals::metrics::sql(
+        "n",
+        pqflow::internals::metrics::lookup(&cfg, "n").unwrap(),
+        &[],
+    )
+    .unwrap();
     assert_eq!(query(&p, &[], &sql).await.unwrap(), ["1"]);
 }
 
@@ -438,13 +447,18 @@ async fn a_metric_over_a_built_incremental_model_needs_no_value() {
     );
     built(&p, &["country=DE"]).await.unwrap();
     let (cfg, dag) = load_project(p.path()).unwrap();
-    pqflow::metrics::run(p.path(), &cfg, &dag, "n", &[])
+    pqflow::internals::metrics::run(p.path(), &cfg, &dag, "n", &[])
         .await
         .unwrap()
         .collect()
         .await
         .unwrap();
-    let sql = pqflow::metrics::sql("n", pqflow::metrics::lookup(&cfg, "n").unwrap(), &[]).unwrap();
+    let sql = pqflow::internals::metrics::sql(
+        "n",
+        pqflow::internals::metrics::lookup(&cfg, "n").unwrap(),
+        &[],
+    )
+    .unwrap();
     assert_eq!(query(&p, &[], &sql).await.unwrap(), ["1"]);
 }
 
@@ -558,7 +572,9 @@ async fn test_on_a_view_reading_a_view_names_the_missing_variable() {
     let (cfg, dag) = load_project(p.path()).unwrap();
     let e = format!(
         "{:#}",
-        pqflow::checks::run(p.path(), &cfg, &dag).await.unwrap_err()
+        pqflow::internals::checks::run(p.path(), &cfg, &dag)
+            .await
+            .unwrap_err()
     );
     assert!(e.contains("model 'inner'") && e.contains("$country"), "{e}");
 }

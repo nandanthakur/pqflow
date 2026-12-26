@@ -1,7 +1,7 @@
 use crate::common::TempProject;
-use pqflow::report::{disk_size, duration, human_bytes, summary, thousands, ModelStats};
-use pqflow::runner::{self, RunOptions};
-use pqflow::{dag::Selector, gen, load_project};
+use pqflow::internals::report::{disk_size, duration, human_bytes, summary, thousands, ModelStats};
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{dag::Selector, gen, load_project};
 use std::path::Path;
 use std::time::Duration;
 

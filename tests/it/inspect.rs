@@ -4,11 +4,11 @@
 use crate::common::TempProject;
 use object_store::memory::InMemory;
 use object_store::ObjectStore;
-use pqflow::event::Events;
-use pqflow::inspect::{self, Report, NO_SUGGESTIONS};
-use pqflow::location::{use_store, Scheme};
-use pqflow::runner;
-use pqflow::{compact, load_project};
+use pqflow::internals::event::Events;
+use pqflow::internals::inspect::{self, Report, NO_SUGGESTIONS};
+use pqflow::internals::location::{use_store, Scheme};
+use pqflow::internals::runner;
+use pqflow::internals::{compact, load_project};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Output};

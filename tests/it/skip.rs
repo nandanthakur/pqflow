@@ -1,8 +1,8 @@
 use crate::common::{write_events, Row, TempProject};
-use pqflow::runner::{self, RunOptions};
-use pqflow::state::{State, STATE_FILE};
-use pqflow::watch::{step, Snapshot};
-use pqflow::{gen, load_project};
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::state::{State, STATE_FILE};
+use pqflow::internals::watch::{step, Snapshot};
+use pqflow::internals::{gen, load_project};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::Command;

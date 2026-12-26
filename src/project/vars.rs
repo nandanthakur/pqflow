@@ -12,7 +12,6 @@
 pub use crate::project::config::vars::{from_config, resolve, Value, Values};
 pub use crate::util::sql::placeholders;
 
-use crate::events::event::Events;
 use crate::project::dag::{Dag, Model};
 use anyhow::{bail, Context, Result};
 use datafusion::common::ParamValues;
@@ -104,11 +103,4 @@ pub fn unused_keys(args: &[String], dag: &Dag, query: Option<&str>) -> Vec<Strin
         .filter_map(|a| a.split_once('=').map(|(k, _)| k.to_string()))
         .filter(|k| !used.contains(k))
         .collect()
-}
-
-/// Warn about each `--vars` key that nothing uses.
-pub fn warn_unused(args: &[String], dag: &Dag, query: Option<&str>, events: &Events) {
-    for key in unused_keys(args, dag, query) {
-        events.warn(format!("--vars key '{key}' is not used by any model"));
-    }
 }

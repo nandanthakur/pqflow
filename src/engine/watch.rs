@@ -15,6 +15,7 @@ pub use crate::util::files::Snapshot;
 use crate::util::files::{record, sql_files_below};
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -197,7 +198,7 @@ pub async fn watch(
     test: bool,
     cli_vars: &[String],
     events: &Events,
-) -> Result<()> {
+) -> Result<Infallible> {
     // An empty snapshot makes the first step see every file as new.
     let mut last = Snapshot::new();
     loop {

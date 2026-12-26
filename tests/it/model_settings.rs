@@ -1,9 +1,9 @@
 //! Model settings are read from a `-- pqflow:` header and from
 //! `[models.<name>]`: what each accepts, and the message for every mistake.
 
-use pqflow::config::{Config, ModelSettings};
-use pqflow::dag::Dag;
-use pqflow::settings::parse_header;
+use pqflow::internals::config::{Config, ModelSettings};
+use pqflow::internals::dag::Dag;
+use pqflow::internals::settings::parse_header;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn from_toml(settings: &str) -> Result<ModelSettings, String> {

@@ -4,10 +4,10 @@
 use crate::common::{self, Row, TempProject};
 use datafusion::arrow::array::AsArray;
 use datafusion::arrow::datatypes::{DataType, Int64Type, SchemaRef};
-use pqflow::event::Events;
-use pqflow::report::ModelStats;
-use pqflow::runner::{self, RunOptions};
-use pqflow::{catalog, checks, compact, inspect, load_project, snapshot};
+use pqflow::internals::event::Events;
+use pqflow::internals::report::ModelStats;
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{catalog, checks, compact, inspect, load_project, snapshot};
 use std::path::Path;
 
 const PARTITIONED: &str = "-- pqflow: partition_by=day\n";

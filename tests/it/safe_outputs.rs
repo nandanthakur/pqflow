@@ -1,9 +1,9 @@
 use crate::common::TempProject;
 use datafusion::arrow::array::Int64Array;
 use datafusion::prelude::*;
-use pqflow::event::Events;
-use pqflow::runner::{self, RunOptions};
-use pqflow::{compact, load_project, snapshot};
+use pqflow::internals::event::Events;
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{compact, load_project, snapshot};
 use std::path::Path;
 
 const INCREMENTAL: &str = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n";

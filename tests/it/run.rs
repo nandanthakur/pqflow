@@ -1,7 +1,7 @@
 use crate::common::TempProject;
 use datafusion::prelude::*;
-use pqflow::event::Events;
-use pqflow::{
+use pqflow::internals::event::Events;
+use pqflow::internals::{
     config::Config,
     dag::{Dag, Selector},
     gen, runner,

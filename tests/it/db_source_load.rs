@@ -1,7 +1,7 @@
 use crate::common::TempProject;
-use pqflow::config::Config;
-use pqflow::event::Events;
-use pqflow::{load_project, unit_tests};
+use pqflow::internals::config::Config;
+use pqflow::internals::event::Events;
+use pqflow::internals::{load_project, unit_tests};
 use std::process::{Command, Output};
 
 const SQLITE: &str = "{ type = \"sqlite\", connection = \"data/shop.db\", table = \"orders\" }";
@@ -425,7 +425,7 @@ fn catalog_without_the_feature_gives_a_reason() {
 
 #[test]
 fn watch_does_not_watch_a_database_source() {
-    use pqflow::watch::{changes, snapshot, Changes};
+    use pqflow::internals::watch::{changes, snapshot, Changes};
     let p = project(SQLITE);
     std::fs::create_dir_all(p.path().join("data")).unwrap();
     std::fs::write(p.path().join("data/shop.db"), "one").unwrap();

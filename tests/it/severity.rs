@@ -1,5 +1,5 @@
 use crate::common::TempProject;
-use pqflow::{load_project, runner};
+use pqflow::internals::{load_project, runner};
 
 /// A built model `m` with a NULL `c`, and `tests` as the `[tests.m]` body.
 async fn project(tests: &str, build: bool) -> TempProject {

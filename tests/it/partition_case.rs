@@ -4,9 +4,9 @@
 use crate::common::TempProject;
 use datafusion::arrow::util::display::array_value_to_string;
 use object_store::memory::InMemory;
-use pqflow::event::Events;
-use pqflow::location::{use_store, Scheme};
-use pqflow::{compact, load_project, runner};
+use pqflow::internals::event::Events;
+use pqflow::internals::location::{use_store, Scheme};
+use pqflow::internals::{compact, load_project, runner};
 use std::path::Path;
 use std::sync::Arc;
 

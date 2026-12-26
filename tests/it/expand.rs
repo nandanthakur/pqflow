@@ -1,4 +1,4 @@
-use pqflow::expand::expand;
+use pqflow::internals::expand::expand;
 use std::env::VarError;
 use std::ffi::OsString;
 

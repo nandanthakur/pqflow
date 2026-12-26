@@ -4,10 +4,10 @@ use crate::common::{
     TempProject,
 };
 use datafusion::prelude::SessionContext;
-use pqflow::checks::{self, FreshnessStatus};
-use pqflow::config::Config;
-use pqflow::event::Events;
-use pqflow::state::STATE_FILE;
+use pqflow::internals::checks::{self, FreshnessStatus};
+use pqflow::internals::config::Config;
+use pqflow::internals::event::Events;
+use pqflow::internals::state::STATE_FILE;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};

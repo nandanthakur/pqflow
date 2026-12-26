@@ -1,11 +1,11 @@
 use crate::common::TempProject;
 use datafusion::prelude::*;
-use pqflow::catalog::{catalog, to_json};
-use pqflow::checks::{self, FreshnessStatus};
-use pqflow::config::Config;
-use pqflow::event::Events;
-use pqflow::load_project;
-use pqflow::runner::{self, RunOptions};
+use pqflow::internals::catalog::{catalog, to_json};
+use pqflow::internals::checks::{self, FreshnessStatus};
+use pqflow::internals::config::Config;
+use pqflow::internals::event::Events;
+use pqflow::internals::load_project;
+use pqflow::internals::runner::{self, RunOptions};
 use std::fs::File;
 use std::time::{Duration, SystemTime};
 
@@ -455,7 +455,7 @@ async fn a_gzip_csv_on_a_remote_store_is_read() {
     use object_store::memory::InMemory;
     use object_store::path::Path as ObjectPath;
     use object_store::{ObjectStore, ObjectStoreExt};
-    use pqflow::location::{use_store, Scheme};
+    use pqflow::internals::location::{use_store, Scheme};
     use std::sync::Arc;
 
     let local = project("t = \"data/t.csv.gz\"");

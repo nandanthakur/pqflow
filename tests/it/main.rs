@@ -47,6 +47,7 @@ mod incremental;
 mod inspect;
 mod large_copies;
 mod layers;
+mod library;
 mod lineage;
 mod location;
 mod lock;

@@ -1,10 +1,10 @@
 use crate::common::{write_events, Row, TempProject};
-use pqflow::event::Events;
-use pqflow::location::Location;
-use pqflow::lock::{self, LockHeld, LOCK_FILE};
-use pqflow::runner::{self, RunOptions};
-use pqflow::watch::{self, Snapshot};
-use pqflow::{compact, load_project, snapshot};
+use pqflow::internals::event::Events;
+use pqflow::internals::location::Location;
+use pqflow::internals::lock::{self, LockHeld, LOCK_FILE};
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::watch::{self, Snapshot};
+use pqflow::internals::{compact, load_project, snapshot};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;

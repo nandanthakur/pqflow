@@ -1,7 +1,7 @@
 //! The `-- pqflow:` header keys: the public list, a sample value for each key,
 //! and the `unknown setting` error that is built from the list.
 
-use pqflow::settings::{header_keys, parse_header};
+use pqflow::internals::settings::{header_keys, parse_header};
 
 const KEYS: [&str; 19] = [
     "partition_by",

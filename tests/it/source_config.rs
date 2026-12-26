@@ -7,9 +7,9 @@ use crate::common::{
     TempProject,
 };
 use datafusion::prelude::SessionContext;
-use pqflow::config::Config;
-use pqflow::event::Events;
-use pqflow::{load_project, runner};
+use pqflow::internals::config::Config;
+use pqflow::internals::event::Events;
+use pqflow::internals::{load_project, runner};
 
 #[test]
 fn every_mistake_in_a_source_has_its_own_message() {

@@ -1,6 +1,6 @@
 use crate::common::{write_events, TempProject};
-use pqflow::compile::{self, Report};
-use pqflow::load_project;
+use pqflow::internals::compile::{self, Report};
+use pqflow::internals::load_project;
 use std::collections::BTreeMap;
 use std::path::Path;
 

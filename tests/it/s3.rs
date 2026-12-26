@@ -8,9 +8,9 @@ use datafusion::prelude::SessionContext;
 use object_store::aws::{AmazonS3, AmazonS3Builder};
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt};
-use pqflow::location::{Location, Scheme};
-use pqflow::runner::{self, RunOptions};
-use pqflow::{checks, dag::Selector, gen, inspect, load_project};
+use pqflow::internals::location::{Location, Scheme};
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{checks, dag::Selector, gen, inspect, load_project};
 use std::collections::HashSet;
 use std::sync::{Arc, Barrier};
 use std::time::SystemTime;
@@ -112,7 +112,7 @@ async fn s3_project(bucket: &Bucket) -> TempProject {
 async fn try_run(
     project: &TempProject,
     selector: Option<&str>,
-) -> anyhow::Result<Vec<pqflow::report::ModelStats>> {
+) -> anyhow::Result<Vec<pqflow::internals::report::ModelStats>> {
     let (cfg, dag) = load_project(project.path())?;
     let picked = selector.map(|s| dag.select(&s.parse::<Selector>().unwrap()).unwrap());
     let options = RunOptions {
@@ -122,7 +122,10 @@ async fn try_run(
     runner::run_with(project.path(), &cfg, &dag, &options).await
 }
 
-async fn run(project: &TempProject, selector: Option<&str>) -> Vec<pqflow::report::ModelStats> {
+async fn run(
+    project: &TempProject,
+    selector: Option<&str>,
+) -> Vec<pqflow::internals::report::ModelStats> {
     try_run(project, selector).await.unwrap()
 }
 

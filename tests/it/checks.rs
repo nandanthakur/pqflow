@@ -1,8 +1,8 @@
 use crate::common::TempProject;
-use pqflow::checks::{self, Case, Outcome};
-use pqflow::config::{Check, Config, Severity};
-use pqflow::event::Events;
-use pqflow::{dag::Dag, gen, runner};
+use pqflow::internals::checks::{self, Case, Outcome};
+use pqflow::internals::config::{Check, Config, Severity};
+use pqflow::internals::event::Events;
+use pqflow::internals::{dag::Dag, gen, runner};
 
 fn case(table: &str, column: &str, check: Check) -> Case {
     Case {
@@ -333,7 +333,7 @@ async fn relationships_count_distinct_missing_values() {
     let out = checks::run(p.path(), &cfg, &dag).await.unwrap();
     assert_eq!(out[0].failing_rows, 2);
     assert!(checks::lines(&out).join("\n").contains(&out[0].case.sql()));
-    let ctx = pqflow::runner::context_with_models(p.path(), &cfg, &dag)
+    let ctx = pqflow::internals::runner::context_with_models(p.path(), &cfg, &dag)
         .await
         .unwrap();
     let batches = ctx
@@ -384,7 +384,7 @@ async fn relationships_target_a_source() {
         "models/bad.sql",
         "SELECT customer_id + 1000000 AS cid FROM customers",
     );
-    let (cfg, dag) = pqflow::load_project(project.path()).unwrap();
+    let (cfg, dag) = pqflow::internals::load_project(project.path()).unwrap();
     runner::run(project.path(), &cfg, &dag, None).await.unwrap();
     let out = checks::run(project.path(), &cfg, &dag).await.unwrap();
     // ordered by table: bad, then good
@@ -400,7 +400,7 @@ fn relationships_unknown_target_fails_at_load() {
         "output_dir = \"out\"\n[sources]\n[tests.orders]\ncustomer_id = [{ relationships = { table = \"nope\", column = \"id\" } }]\n",
     );
     project.write("models/orders.sql", "SELECT 1 AS customer_id");
-    let err = pqflow::load_project(project.path())
+    let err = pqflow::internals::load_project(project.path())
         .unwrap_err()
         .to_string();
     assert!(

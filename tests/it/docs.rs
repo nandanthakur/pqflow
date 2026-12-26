@@ -1,7 +1,7 @@
 //! CLAUDE.md and docs/configuration.md must name every `-- pqflow:` header key in
 //! backticks, so a new key can't ship undocumented. `doc_links.rs` checks the links.
 
-use pqflow::settings::header_keys;
+use pqflow::internals::settings::header_keys;
 use std::path::Path;
 
 /// One message per key that `text` doesn't name in backticks. `file` names the

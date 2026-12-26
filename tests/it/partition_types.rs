@@ -6,10 +6,10 @@ use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::parquet::file::reader::{FileReader, SerializedFileReader};
 use datafusion::prelude::*;
 use object_store::memory::InMemory;
-use pqflow::event::Events;
-use pqflow::location::{use_store, Scheme};
-use pqflow::runner::{self, RunOptions};
-use pqflow::{as_of, catalog, compact, load_project, snapshot};
+use pqflow::internals::event::Events;
+use pqflow::internals::location::{use_store, Scheme};
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{as_of, catalog, compact, load_project, snapshot};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

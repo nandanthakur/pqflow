@@ -3,7 +3,7 @@
 //! tests that need one.
 
 use crate::common::TempProject;
-use pqflow::load_project;
+use pqflow::internals::load_project;
 use std::process::{Command, Output};
 
 fn pqflow(project: &TempProject, args: &[&str]) -> Output {
@@ -109,8 +109,8 @@ mod with_the_feature {
     use super::*;
     use datafusion::prelude::*;
     use object_store::memory::InMemory;
-    use pqflow::location::{register_object_stores, use_store, Location, Scheme};
-    use pqflow::runner::{run_with, RunOptions};
+    use pqflow::internals::location::{register_object_stores, use_store, Location, Scheme};
+    use pqflow::internals::runner::{run_with, RunOptions};
     use std::sync::Arc;
 
     #[test]

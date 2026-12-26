@@ -5,11 +5,11 @@ use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
 use datafusion::parquet::basic::{LogicalType, TimeUnit as ParquetUnit};
 use datafusion::prelude::*;
-use pqflow::compact::compact;
-use pqflow::event::Events;
-use pqflow::load_project;
-use pqflow::report::ModelStats;
-use pqflow::runner::{self, RunOptions};
+use pqflow::internals::compact::compact;
+use pqflow::internals::event::Events;
+use pqflow::internals::load_project;
+use pqflow::internals::report::ModelStats;
+use pqflow::internals::runner::{self, RunOptions};
 use std::path::{Path, PathBuf};
 
 /// The text and seconds-timestamp columns of the source: `label` reads back as
@@ -458,7 +458,9 @@ async fn refresh_keeps_unchanged_partitions_of_an_old_output() {
 #[tokio::test]
 async fn gen_data_writes_portable_types() {
     let project = TempProject::new();
-    pqflow::gen::generate(project.path(), 10, 3).await.unwrap();
+    pqflow::internals::gen::generate(project.path(), 10, 3)
+        .await
+        .unwrap();
     let orders = project.path().join("data/orders.parquet");
     assert!(is_millis_timestamp(&logical_type(&orders, "order_ts")));
     for file in parquet_files(&project.path().join("data")) {

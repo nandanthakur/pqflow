@@ -4,7 +4,7 @@
 
 use crate::common::remote::{self, Remote};
 use object_store::gcp::GoogleCloudStorageBuilder;
-use pqflow::location::Scheme;
+use pqflow::internals::location::Scheme;
 use std::sync::Arc;
 
 fn gcs() -> Remote {

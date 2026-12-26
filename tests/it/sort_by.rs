@@ -2,11 +2,11 @@ use crate::common::TempProject;
 use datafusion::arrow::array::{Array, AsArray};
 use datafusion::arrow::datatypes::Int64Type;
 use datafusion::prelude::*;
-use pqflow::compact::compact;
-use pqflow::dag::SortKey;
-use pqflow::event::Events;
-use pqflow::load_project;
-use pqflow::runner::{self, RunOptions};
+use pqflow::internals::compact::compact;
+use pqflow::internals::dag::SortKey;
+use pqflow::internals::event::Events;
+use pqflow::internals::load_project;
+use pqflow::internals::runner::{self, RunOptions};
 use std::path::{Path, PathBuf};
 
 /// (id, k, day of January 2026); `k` may be NULL.
@@ -71,7 +71,7 @@ fn skipping() -> RunOptions<'static> {
     }
 }
 
-async fn run(project: &TempProject) -> anyhow::Result<Vec<pqflow::report::ModelStats>> {
+async fn run(project: &TempProject) -> anyhow::Result<Vec<pqflow::internals::report::ModelStats>> {
     let (cfg, dag) = load_project(project.path())?;
     runner::run_with(project.path(), &cfg, &dag, &skipping()).await
 }
@@ -458,7 +458,7 @@ async fn catalog_lists_sort_by() {
     .await;
     let (cfg, dag) = load_project(p.path()).unwrap();
     let json = serde_json::to_value(
-        pqflow::catalog::catalog(p.path(), &cfg, &dag)
+        pqflow::internals::catalog::catalog(p.path(), &cfg, &dag)
             .await
             .unwrap(),
     )
@@ -495,7 +495,7 @@ async fn query_and_catalog_work_with_a_corrupt_state_file() {
         .unwrap();
     assert_eq!(count, 8);
     let json = serde_json::to_value(
-        pqflow::catalog::catalog(p.path(), &cfg, &dag)
+        pqflow::internals::catalog::catalog(p.path(), &cfg, &dag)
             .await
             .unwrap(),
     )

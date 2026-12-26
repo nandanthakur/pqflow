@@ -2,11 +2,11 @@ use crate::common::TempProject;
 use datafusion::arrow::array::AsArray;
 use datafusion::arrow::datatypes::Int64Type;
 use datafusion::prelude::*;
-use pqflow::config::Config;
-use pqflow::dag::Dag;
-use pqflow::load_project;
-use pqflow::runner::{self, RunOptions};
-use pqflow::settings::{lookback_days, parse_header};
+use pqflow::internals::config::Config;
+use pqflow::internals::dag::Dag;
+use pqflow::internals::load_project;
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::settings::{lookback_days, parse_header};
 use std::collections::{BTreeMap, BTreeSet};
 
 const INCREMENTAL: &str = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n";

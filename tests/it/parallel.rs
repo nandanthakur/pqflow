@@ -1,7 +1,7 @@
 use crate::common::TempProject;
-use pqflow::dag::Dag;
-use pqflow::runner::{self, RunOptions};
-use pqflow::{gen, load_project};
+use pqflow::internals::dag::Dag;
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{gen, load_project};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn stage_names(dag: &Dag) -> Vec<Vec<&str>> {

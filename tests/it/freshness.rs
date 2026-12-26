@@ -1,8 +1,8 @@
 use crate::common::TempProject;
-use pqflow::checks::{self, FreshnessOutcome};
-use pqflow::config::{Config, Freshness};
-use pqflow::event::Events;
-use pqflow::load_project;
+use pqflow::internals::checks::{self, FreshnessOutcome};
+use pqflow::internals::config::{Config, Freshness};
+use pqflow::internals::event::Events;
+use pqflow::internals::load_project;
 use std::fs::File;
 use std::time::{Duration, SystemTime};
 
@@ -240,7 +240,9 @@ async fn pqflow_test_counts_freshness_with_column_checks() {
          customers = { path = \"data/customers.parquet\", freshness = \"24h\" }",
         "[tests.m]\ncustomer_id = [\"not_null\"]\n",
     );
-    pqflow::gen::generate(p.path(), 10, 8).await.unwrap();
+    pqflow::internals::gen::generate(p.path(), 10, 8)
+        .await
+        .unwrap();
     for (file, age) in [("orders", HOUR), ("customers", 48 * HOUR)] {
         File::options()
             .write(true)
@@ -251,7 +253,7 @@ async fn pqflow_test_counts_freshness_with_column_checks() {
     }
     p.write("models/m.sql", "SELECT customer_id FROM customers");
     let (cfg, dag) = load_project(p.path()).unwrap();
-    pqflow::runner::run(p.path(), &cfg, &dag, None)
+    pqflow::internals::runner::run(p.path(), &cfg, &dag, None)
         .await
         .unwrap();
 
@@ -295,7 +297,9 @@ fn pqflow_test_passes_a_fresh_source() {
 #[tokio::test]
 async fn freshness_is_printed_when_the_column_checks_cannot_run() {
     let p = TempProject::new();
-    pqflow::gen::generate(p.path(), 10, 8).await.unwrap();
+    pqflow::internals::gen::generate(p.path(), 10, 8)
+        .await
+        .unwrap();
     p.write(
         "pqflow.toml",
         "[sources]\norders = { path = \"data/orders.parquet\", freshness = \"24h\" }\n\

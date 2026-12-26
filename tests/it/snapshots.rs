@@ -1,11 +1,11 @@
 use crate::common::{ids, write_events, Row, TempProject};
 use datafusion::arrow::array::Int64Array;
 use datafusion::prelude::*;
-use pqflow::as_of;
-use pqflow::event::Events;
-use pqflow::runner::{self, RunOptions};
-use pqflow::snapshot;
-use pqflow::{load_project, state};
+use pqflow::internals::as_of;
+use pqflow::internals::event::Events;
+use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::snapshot;
+use pqflow::internals::{load_project, state};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;

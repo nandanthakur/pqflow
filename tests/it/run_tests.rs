@@ -2,8 +2,8 @@
 //! read it are not built. That a table on a server keeps its rows is in `publish.rs`.
 
 use crate::common::TempProject;
-use pqflow::event::Events;
-use pqflow::watch::{step_with, Snapshot};
+use pqflow::internals::event::Events;
+use pqflow::internals::watch::{step_with, Snapshot};
 use serde_json::Value;
 use std::process::Command;
 

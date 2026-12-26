@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Lowest first. `src/lib.rs` and `src/main.rs` are above them all.
-const LAYERS: [&str; 9] = [
+const LAYERS: [&str; 10] = [
     "util",
     "events",
     "storage",
@@ -15,6 +15,7 @@ const LAYERS: [&str; 9] = [
     "outputs",
     "engine",
     "describe",
+    "interface",
 ];
 
 /// Every Rust file of `src/` but the two roots, as the path of its module (`["outputs",
@@ -123,6 +124,13 @@ fn no_modules_import_each_other_in_a_loop() {
     }
     let looped = in_a_loop(&imports);
     assert!(looped.is_empty(), "{}", looped.join("\n"));
+}
+
+/// What the command line needs, another program can need too.
+#[test]
+fn the_command_line_uses_the_public_interface() {
+    let main = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs");
+    assert!(!std::fs::read_to_string(main).unwrap().contains("internals"));
 }
 
 #[test]

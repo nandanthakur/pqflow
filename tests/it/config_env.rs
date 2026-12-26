@@ -1,6 +1,6 @@
 use crate::common::TempProject;
-use pqflow::config::{Check, Config, MemoryLimit, RawLimit, Severity, TestCheck};
-use pqflow::event::Events;
+use pqflow::internals::config::{Check, Config, MemoryLimit, RawLimit, Severity, TestCheck};
+use pqflow::internals::event::Events;
 use std::env::VarError;
 use std::ffi::OsString;
 

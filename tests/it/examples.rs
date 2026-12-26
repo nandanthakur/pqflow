@@ -2,7 +2,7 @@
 //! points new users at keeps working as pqflow changes.
 
 use crate::common::TempProject;
-use pqflow::{checks, data_tests, gen, load_project, runner, unit_tests};
+use pqflow::internals::{checks, data_tests, gen, load_project, runner, unit_tests};
 use std::path::Path;
 use std::time::SystemTime;
 
