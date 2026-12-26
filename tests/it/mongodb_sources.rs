@@ -1,6 +1,5 @@
 //! MongoDB collections as sources. Tests that need the server are ignored by default:
-//! `docker compose up -d --wait mongodb`, then `scripts/db-test.sh mongodb`. The collections
-//! are in `tests/fixtures/mongodb.js`.
+//! `dev/run mongodb` starts it and runs them. The collections are in `tests/fixtures/mongodb.js`.
 #![cfg(feature = "mongodb")]
 
 use crate::common::TempProject;
@@ -87,7 +86,7 @@ async fn rows(p: &TempProject, sql: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-#[ignore = "needs the server: scripts/db-test.sh mongodb"]
+#[ignore = "needs the server: dev/run mongodb"]
 async fn reads_every_type_at_its_limits() {
     let p = build("kinds", "SELECT * FROM t");
     assert_eq!(
@@ -115,7 +114,7 @@ async fn reads_every_type_at_its_limits() {
 }
 
 #[tokio::test]
-#[ignore = "needs the server: scripts/db-test.sh mongodb"]
+#[ignore = "needs the server: dev/run mongodb"]
 async fn a_field_with_several_types_gets_one_that_holds_them() {
     let p = build("mixed", "SELECT * FROM t");
     assert_eq!(
@@ -157,7 +156,7 @@ async fn a_field_with_several_types_gets_one_that_holds_them() {
 }
 
 #[tokio::test]
-#[ignore = "needs the server: scripts/db-test.sh mongodb"]
+#[ignore = "needs the server: dev/run mongodb"]
 async fn dates_without_a_time_are_still_timestamps() {
     let p = build("days", "SELECT day FROM t");
     let sql = "SELECT day, arrow_typeof(day) FROM m ORDER BY day LIMIT 1";
@@ -169,7 +168,7 @@ async fn dates_without_a_time_are_still_timestamps() {
 }
 
 #[tokio::test]
-#[ignore = "needs the server: scripts/db-test.sh mongodb"]
+#[ignore = "needs the server: dev/run mongodb"]
 async fn the_sample_misses_what_only_the_middle_has() {
     // The newest document's field is a column, the one of the document in the middle is not.
     let p = build("long", "SELECT _id, note, fresh FROM t");
@@ -202,7 +201,7 @@ fn keys(ids: std::ops::Range<i64>) -> String {
 /// `guarded` fails when it computes the order with id 1, so these only pass when the filter
 /// runs in the database. Its columns are declared, because a sample would fail too.
 #[test]
-#[ignore = "needs the server: scripts/db-test.sh mongodb"]
+#[ignore = "needs the server: dev/run mongodb"]
 fn sends_filters_to_the_database() {
     let guarded = "guarded, columns = { id = \"bigint\", q = \"double\", country = \"text\", \
                    day = \"date\", placed = \"timestamp\" }";
@@ -232,7 +231,7 @@ fn sends_filters_to_the_database() {
 }
 
 #[tokio::test]
-#[ignore = "needs the server: scripts/db-test.sh mongodb"]
+#[ignore = "needs the server: dev/run mongodb"]
 async fn filters_return_the_rows_datafusion_would() {
     let texts: Vec<String> = (0..5000).map(|i| format!("'x{i:060}'")).collect();
     let texts = texts.join(", ");
@@ -270,7 +269,7 @@ async fn filters_return_the_rows_datafusion_would() {
 }
 
 #[tokio::test]
-#[ignore = "needs the server: scripts/db-test.sh mongodb"]
+#[ignore = "needs the server: dev/run mongodb"]
 async fn reads_collections_of_any_name_and_kind() {
     let count = "SELECT count(*) AS n FROM t";
     for (table, expected) in [("order-items", "2"), ("shop.items", "3"), ("readings", "2")] {
@@ -291,7 +290,7 @@ async fn reads_collections_of_any_name_and_kind() {
 }
 
 #[tokio::test]
-#[ignore = "needs the server: scripts/db-test.sh mongodb"]
+#[ignore = "needs the server: dev/run mongodb"]
 async fn an_empty_collection_needs_declared_columns() {
     let e = failure("empty_table", "SELECT 1 AS x FROM t");
     assert!(
@@ -314,7 +313,7 @@ async fn an_empty_collection_needs_declared_columns() {
 }
 
 #[test]
-#[ignore = "needs the server: scripts/db-test.sh mongodb"]
+#[ignore = "needs the server: dev/run mongodb"]
 fn is_never_skipped_and_the_connection_shows_nowhere() {
     let p = build("orders", "SELECT id FROM t WHERE id > 1");
     let mut shown = String::new();
@@ -346,7 +345,7 @@ fn is_never_skipped_and_the_connection_shows_nowhere() {
 }
 
 #[test]
-#[ignore = "needs the server: scripts/db-test.sh mongodb"]
+#[ignore = "needs the server: dev/run mongodb"]
 fn a_wrong_login_and_a_missing_right_are_explained_without_the_login() {
     let p = project("orders", "SELECT id FROM t");
     let wrong = connection().replace("pq%2Fflow%40reader", "wrong%2Dpw-81x");
@@ -368,7 +367,7 @@ fn a_wrong_login_and_a_missing_right_are_explained_without_the_login() {
 
 /// The server has no TLS, and a URL that doesn't turn it off must not connect without it.
 #[test]
-#[ignore = "needs the server: scripts/db-test.sh mongodb"]
+#[ignore = "needs the server: dev/run mongodb"]
 fn tls_is_on_unless_the_connection_turns_it_off() {
     let p = project("orders", "SELECT id FROM t");
     let o = cli(&p, &connection().replace("?tls=false", ""), &["run"]);

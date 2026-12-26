@@ -7,7 +7,7 @@ use datafusion::prelude::*;
 use std::process::{Command, Output};
 use tokio::runtime::Runtime;
 
-const NEEDS: &str = "needs unixODBC and its SQLite driver: scripts/odbc-test.sh";
+const NEEDS: &str = "needs unixODBC and its SQLite driver: dev/run odbc";
 
 const SCRIPT: &str = "
 CREATE TABLE orders (
@@ -119,7 +119,7 @@ fn failure(p: &TempProject) -> String {
 }
 
 #[test]
-#[ignore = "needs unixODBC and its SQLite driver: scripts/odbc-test.sh"]
+#[ignore = "needs unixODBC and its SQLite driver: dev/run odbc"]
 fn reads_values_and_nulls() {
     let p = project("orders", "SELECT * FROM t");
     assert_eq!(
@@ -134,7 +134,7 @@ fn reads_values_and_nulls() {
 }
 
 #[test]
-#[ignore = "needs unixODBC and its SQLite driver: scripts/odbc-test.sh"]
+#[ignore = "needs unixODBC and its SQLite driver: dev/run odbc"]
 fn filters_joins_limits_and_empty_tables_work() {
     for (table, sql, expected) in [
         ("orders", "SELECT id FROM t WHERE country = 'DE'", vec!["1"]),
@@ -169,7 +169,7 @@ fn filters_joins_limits_and_empty_tables_work() {
 }
 
 #[test]
-#[ignore = "needs unixODBC and its SQLite driver: scripts/odbc-test.sh"]
+#[ignore = "needs unixODBC and its SQLite driver: dev/run odbc"]
 fn a_value_is_whole_or_an_error() {
     let p = project("long_text", "SELECT length(note) AS n FROM t");
     assert_eq!(run(&p), ["60000"]);
@@ -180,7 +180,7 @@ fn a_value_is_whole_or_an_error() {
 }
 
 #[test]
-#[ignore = "needs unixODBC and its SQLite driver: scripts/odbc-test.sh"]
+#[ignore = "needs unixODBC and its SQLite driver: dev/run odbc"]
 fn is_never_skipped_and_the_connection_shows_nowhere() {
     let p = project("orders", "SELECT id FROM t");
     for args in [
@@ -201,7 +201,7 @@ fn is_never_skipped_and_the_connection_shows_nowhere() {
 }
 
 #[test]
-#[ignore = "needs unixODBC and its SQLite driver: scripts/odbc-test.sh"]
+#[ignore = "needs unixODBC and its SQLite driver: dev/run odbc"]
 fn a_missing_table_or_driver_is_named() {
     let e = failure(&project("nope", "SELECT * FROM t"));
     assert!(e.contains("source 't' (odbc table 'nope')"), "{e}");

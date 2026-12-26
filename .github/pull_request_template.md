@@ -10,9 +10,7 @@ Closes #
 
 ## How it was tested
 
-- [ ] `dev/run check`
-- [ ] `dev/run test`
-- [ ] the suite of what this touches (docs/development.md): <!-- storage, databases, oracle, odbc, cluster -->
+- [ ] `dev/run changed`, which ran: <!-- its first line, "... to test: ..." -->
 
 ## Before merging
 

@@ -1,11 +1,14 @@
-# Local S3 for the object-storage tests: `docker compose up -d`, then
-# `scripts/s3-test.sh`. The credentials are MinIO's local-only defaults.
+# The servers of the test suites. `dev/run <suite>` starts the one it needs and removes it afterwards.
+# Each has a profile, so that a plain `docker compose up` starts none of them. By hand:
+# `docker compose up -d --wait postgres`, and `docker compose rm --stop --force --volumes postgres`
+# when you are done. The logins are for local tests only.
 #
 # MinIO no longer publishes public images, so this uses a release that must
 # already be in your local Docker cache; CI builds the same release from
 # source instead (see .github/workflows/storage-tests.yml).
 services:
   minio:
+    profiles: [s3, cluster]
     image: minio/minio:RELEASE.2024-01-16T16-07-38Z
     command: server /data
     ports:
@@ -17,6 +20,7 @@ services:
   # Creates the test bucket once MinIO answers, using SigV4-signed curl
   # (MinIO's own `mc` client image is not publicly available either).
   create-bucket:
+    profiles: [s3, cluster]
     image: curlimages/curl:8.11.1
     depends_on:
       - minio
@@ -35,6 +39,7 @@ services:
   # Google Cloud Storage emulator on http://localhost:4443; run the tests with
   # `scripts/gcs-test.sh`.
   fake-gcs-server:
+    profiles: [gcs]
     # The fork object_store's CI uses: upstream rejects the XML API PUT that
     # object_store sends (fsouza/fake-gcs-server#1164). -public-host must match
     # the Host header the tests send, or `/<bucket>/<object>` paths are 404.
@@ -46,6 +51,7 @@ services:
       - "4443:4443"
 
   create-gcs-bucket:
+    profiles: [gcs]
     image: curlimages/curl:8.11.1
     depends_on:
       - fake-gcs-server
@@ -64,12 +70,14 @@ services:
   # Azure Blob Storage emulator on http://localhost:10000; run the tests with
   # `scripts/azure-test.sh`.
   azurite:
+    profiles: [azure]
     image: mcr.microsoft.com/azure-storage/azurite:3.34.0
     command: ["azurite-blob", "--blobHost", "0.0.0.0"]
     ports:
       - "10000:10000"
 
   create-azure-container:
+    profiles: [azure]
     image: alpine:3.20
     depends_on:
       - azurite
@@ -86,6 +94,7 @@ services:
   # Databases for the source tests, not on their usual ports, which a local server
   # may use; run the tests with `scripts/db-test.sh`.
   postgres:
+    profiles: [postgres]
     image: postgres:17
     environment:
       POSTGRES_PASSWORD: postgres
@@ -101,6 +110,7 @@ services:
       retries: 60
 
   mysql:
+    profiles: [mysql]
     image: mysql:8.4
     command: ["--character-set-server=utf8mb4"]
     environment:
@@ -116,6 +126,7 @@ services:
       retries: 60
 
   clickhouse:
+    profiles: [clickhouse]
     image: clickhouse/clickhouse-server:26.12
     environment:
       CLICKHOUSE_DB: pqflow_test
@@ -135,6 +146,7 @@ services:
   # The tests load tests/fixtures/mssql.sql themselves. It runs on arm64, unlike
   # mssql/server; starting it accepts Microsoft's licence terms.
   mssql:
+    profiles: [mssql]
     image: mcr.microsoft.com/azure-sql-edge:latest
     environment:
       ACCEPT_EULA: "1"
@@ -148,6 +160,7 @@ services:
       retries: 60
 
   mongodb:
+    profiles: [mongodb]
     image: mongo:8
     environment:
       MONGO_INITDB_ROOT_USERNAME: admin
@@ -164,6 +177,7 @@ services:
       retries: 60
 
   cassandra:
+    profiles: [cassandra]
     image: cassandra:5
     entrypoint: /fixtures/cassandra.sh
     environment:
@@ -186,6 +200,7 @@ services:
 
   # Apart from the others in scripts/db-test.sh: its tests need Oracle Instant Client.
   oracle:
+    profiles: [oracle]
     image: gvenzl/oracle-free:slim
     environment:
       ORACLE_PASSWORD: pqFlow-admin-1

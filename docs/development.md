@@ -4,9 +4,9 @@ pqflow is built and tested in Docker. You need Docker with 8 GB of memory and ab
 nothing else: no Rust toolchain, database client or server.
 
 ```bash
-dev/run check            # format and lints
-dev/run test             # every test that needs no server
-dev/run all              # those, and every suite that needs servers, a driver or a Ballista cluster
+dev/run changed          # format, lints, and the tests of what you changed
+dev/run gcs              # one suite, with the server it needs
+dev/run all              # everything
 ```
 
 The first run builds the image with the tools, which takes several minutes because it compiles
@@ -18,20 +18,10 @@ Ballista, and then DataFusion with every connector. Later runs compile only what
    its order are in [issue 231](https://github.com/nandanthakur/pqflow/issues/231).
 2. **Branch** from `main`, one per issue.
 3. **Change**, with a test. [Architecture](architecture.md) says where new code goes. While you work,
-   `dev/run up` keeps the container, and `dev/run test --test it lookback::` runs one module.
-4. **Check.** `dev/run check`, `dev/run test` and the suite of what you touched:
-
-   | You changed | Run |
-   |---|---|
-   | how files are written or read, or `src/storage/` | `dev/run storage` |
-   | a database connector | `dev/run databases`, and `oracle` or `odbc` for those two |
-   | `src/engine/cluster*` | `dev/run cluster` |
-   | the version of DataFusion, Ballista or Rust | `dev/run all` |
-   | documents only | `scripts/docs-test.sh` (a second) |
-
+   `dev/run test --test it lookback::` runs one module.
+4. **Check** with `dev/run changed`, described [below](#only-what-changed-is-tested).
 5. **Pull request** to `main`, with the template filled in. CI runs the same tests; `checks` has to pass.
    If it is based on another pull request's branch, point it at `main` before that one is merged.
-6. **Clean up.** `dev/run down` if you used `up`.
 
 ## Building and testing in Docker
 
@@ -46,8 +36,10 @@ Ballista, and then DataFusion with every connector. Later runs compile only what
   `docker-compose.yml` publishes. That way the scripts below work in it unchanged.
 - `ld.sh` — the linker, which links one program at a time to stay within the memory.
 
-**Servers don't stay.** A command starts the ones it needs and removes them with their data when it ends,
-also when it fails or is killed.
+**Nothing keeps running.** Each suite starts the one server it needs, and removes it with its data before
+the next suite starts. The build container goes when the command ends, also when that fails or is
+killed. What a restart of the machine leaves behind, the next command removes. The servers of
+`docker-compose.yml` have profiles, so a plain `docker compose up` starts none.
 
 **There are two builds**: without features, and with all of them. Each set of features compiles its own
 copy of DataFusion, and with one per suite `target/` grew past 50 GB
@@ -57,12 +49,31 @@ features, whose list is `FEATURES` in `dev/compose.yml`. `tests/it/structure.rs`
 
 **What stays** is two images and two volumes: `pqflow-dev-target`, the compiled code of all checkouts,
 and `pqflow-dev-cargo`, the downloaded packages. `dev/run disk` shows their sizes. The first is emptied
-when it holds more than 30 GB (`PQFLOW_DEV_CACHE_GB`), and `dev/run clean` removes everything.
+when it holds more than 20 GB (`PQFLOW_DEV_CACHE_GB`), and `dev/run clean` removes everything.
 A command stops before it starts if less than 15 GB is free.
 
 If the compiler is killed, Docker has too little memory: set `PQFLOW_DEV_JOBS=3`, or give it more.
 
-You can still use Cargo on your own machine. A hook in `.claude/` keeps coding agents from it on macOS.
+You can still use Cargo on your own machine. A hook in `.claude/` keeps coding
+agents to `dev/run` on macOS.
+
+### Only what changed is tested
+
+`dev/run changed` takes the files that differ from `origin/main`, committed or not, and looks each up in
+`dev/affected.map`. `dev/run changed HEAD` takes only what isn't committed, and `--list` shows the
+result without running it:
+
+| You changed | It runs, after format and lints |
+|---|---|
+| `tests/it/gcs.rs` or `scripts/gcs-test.sh` | `gcs` |
+| the Postgres connector | `postgres`, and the test modules that load and publish with it |
+| `src/storage/` | every test, and the suites for storage and Ballista |
+| `src/describe/` | every test that needs no server |
+| `Cargo.lock`, `src/lib.rs`, or any file without a line in the map | everything |
+| documents only | `docs`, a second |
+
+So a file that is missing from the map costs time, but is never left untested.
+`tests/it/structure.rs` checks that the map names only files and tests that exist.
 
 ## Tests
 
@@ -77,7 +88,7 @@ servers of `docker-compose.yml` answer:
 
 | Script | Tests | Needs |
 |---|---|---|
-| `s3-test.sh`, `gcs-test.sh`, `azure-test.sh`; `storage-test.sh` starts the emulators and runs all three | object storage | MinIO, fake-gcs-server, Azurite |
+| `s3-test.sh`, `gcs-test.sh`, `azure-test.sh` | object storage | MinIO, fake-gcs-server, Azurite |
 | `db-test.sh [name...]` | databases, all but Oracle unless you name some | their servers; for `oracle` also Oracle Instant Client |
 | `odbc-test.sh` | ODBC through the SQLite driver | unixODBC and `libsqliteodbc` |
 | `cluster-test.sh` | Ballista schedulers and workers that it starts itself | MinIO, and `cargo install --locked ballista-scheduler@56.0.0 ballista-executor@56.0.0` |

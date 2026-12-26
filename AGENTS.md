@@ -24,28 +24,28 @@ Read before you change something:
 **Everything is compiled and tested in Docker, through `dev/run`.** Don't run `cargo build`, `test`, `clippy`, `check` or `run` on the host: each set of features builds another copy of DataFusion, which has filled the disk before. A hook in `.claude/` refuses it. `cargo fmt` compiles nothing and is fine.
 
 ```sh
+dev/run changed                             # what your change can affect: format, lints, tests, suites
+dev/run changed --list                      # only show what that is, and why
 dev/run check                               # format and clippy, without and with every feature
 dev/run test                                # every test that needs no server, without and with every feature
 dev/run test --test it lookback::           # one module, with every feature
-dev/run storage                             # S3, Google Cloud and Azure storage, on emulators
-dev/run databases                           # Postgres, MySQL, ClickHouse, SQL Server, MongoDB, Cassandra
-dev/run cluster                             # Ballista schedulers and executors over MinIO
-dev/run all                                 # all of these, with oracle and odbc
+dev/run gcs                                 # one suite with its server; or several: dev/run s3 postgres
+dev/run all                                 # everything: storage, databases, odbc, cluster too
 dev/run exec cargo run -- run               # any other command
 ```
 
-- `dev/run` starts the servers that a suite needs, and removes them and their data when it ends. `dev/run up` keeps the build container between commands; end with `dev/run down`.
+- Test what your change can affect, not everything: `dev/run changed`. It looks up each file you changed in `dev/affected.map`; a file without a line there can affect anything, so everything runs. Keep the map true when you add or move a file.
+- Nothing keeps running. A suite starts the one server it needs and removes it with its data before the next one. Don't start a server with `docker compose up`; the hook refuses that too.
 - There are two builds: no features, and all of them. Don't pass a `--features` list of your own, as that is a third copy.
 - Don't make other `target` folders, and don't copy the repository to build it somewhere else.
 - Low on disk: `dev/run disk` shows what this takes, and `dev/run clean` removes all of it.
 
 ## Before committing
 
-1. `dev/run check` and `dev/run test` pass.
-2. The suite for what you touched passes: `storage` for `src/storage/` and `src/outputs/`, `databases`, `oracle` or `odbc` for `src/connectors/database*`, `cluster` for `src/engine/cluster*`. For a new version of DataFusion, `dev/run all`.
-3. A bug fix has a test that fails without it.
-4. The topic page in `docs/` describes what changed for users. A new setting is in the table of `docs/configuration.md`.
-5. A new module has a `//!` comment and a line in `docs/architecture.md`.
+1. `dev/run changed` passes. It includes the suites, such as `gcs` or `postgres`, of what you touched.
+2. A bug fix has a test that fails without it.
+3. The topic page in `docs/` describes what changed for users. A new setting is in the table of `docs/configuration.md`.
+4. A new module has a `//!` comment, a line in `docs/architecture.md`, and one in `dev/affected.map` if little else uses it.
 
 `cargo clippy` warnings are errors. A dependency change includes `Cargo.lock`. Don't skip, disable or loosen a test to make it pass.
 

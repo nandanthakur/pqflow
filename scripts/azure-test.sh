@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the Azure Blob Storage integration tests (tests/it/azure.rs) against
-# Azurite on localhost:10000 (`docker compose up -d`). Any variable already
+# Azurite on localhost:10000 (`dev/run azure` starts it). Any variable already
 # set wins over the local emulator defaults below.
 set -euo pipefail
 
