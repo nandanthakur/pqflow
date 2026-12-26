@@ -1,7 +1,7 @@
 name: codeql-rust
 
-# CodeQL's security scan of the Rust code, with GitHub's standard queries. It takes about 20 minutes,
-# so it is apart from codeql-actions, which takes one.
+# CodeQL's security scan of the Rust code, with GitHub's standard queries. It takes several minutes, so
+# it is apart from codeql-actions, which takes one.
 # The repository's own CodeQL setup is off: it scans on every change, the documents included, and
 # GitHub refuses the results of a workflow while it is on.
 
@@ -30,8 +30,23 @@ concurrency:
 jobs:
   codeql-rust:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # Before it reads the code, the scan compiles what the packages run while they are built, DuckDB
+      # in C++ among it. That is most of its time, and by default it starts from nothing.
+      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR: /home/runner/codeql-target
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: rust
+        run: echo "version=$(rustc --version | tr ' ()' '---')" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/codeql-target
+          key: codeql-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('codeql-{0}-', steps.rust.outputs.version) || '' }}
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: rust
@@ -39,3 +54,9 @@ jobs:
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:rust
+      # Only main saves, because a pull request can't read another's.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/codeql-target
+          key: ${{ steps.cache.outputs.cache-primary-key }}

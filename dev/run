@@ -11,18 +11,25 @@
 #   dev/run SUITE...          tests that need a server or a driver, for example: dev/run gcs postgres
 #                             storage: s3 gcs azure   databases: postgres mysql clickhouse mssql
 #                             mongodb cassandra oracle   others: odbc cluster (Ballista)
+#   dev/run features          lints with each feature alone, and with those of the released image
 #   dev/run all               everything; ends with what failed
 #
 #   dev/run exec CMD...       any command in the container: dev/run exec cargo run -- run
 #   dev/run shell             a shell in it
+#   dev/run jobs [REF]        what CI runs for the changes since REF, or for everything, as JSON;
+#                             with `-` for the files in the input
+#   dev/run images            build the images without running anything
 #   dev/run disk              what this setup takes on disk
 #   dev/run clean             remove all of it; the next run builds it again
 #
 # Each suite starts the one server it needs and removes it with its data before the next suite. The
 # container this runs in is removed when the command ends, also when it fails or is killed. What stays is
-# two images and two volumes: `pqflow-dev-target` (compiled code), which is emptied when it holds more
-# than PQFLOW_DEV_CACHE_GB (20), and `pqflow-dev-cargo` (downloaded packages). PQFLOW_DEV_JOBS is how
-# many crates compile at once (6).
+# the images and two volumes: `pqflow-dev-target` (compiled code), of which pqflow's own part, or else
+# all, is removed when it holds more than PQFLOW_DEV_CACHE_GB (20), and `pqflow-dev-cargo` (downloaded
+# packages). PQFLOW_DEV_JOBS is how many crates compile at once (6).
+#
+# With PQFLOW_DEV_REGISTRY, an image that is missing is pulled from there if it has it, and with
+# PQFLOW_DEV_PUSH=yes one that had to be built is pushed. CI sets them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -36,12 +43,16 @@ readonly DATABASES="postgres mysql clickhouse mssql mongodb cassandra oracle"
 readonly SUITES="$STORAGE $DATABASES odbc cluster"
 
 checkout="$(pwd -P | cksum | cut -d' ' -f1)"
-tools="$(cat dev/Dockerfile dev/ld.sh | cksum | cut -d' ' -f1)"
+ballista="$(cksum < dev/ballista.Dockerfile | cut -d' ' -f1)"
+tools="$(cat dev/Dockerfile dev/ld.sh dev/ballista.Dockerfile | cksum | cut -d' ' -f1)"
 # Containers of its own for each command, so that one never stops the server of another.
 readonly PROJECT="pqflow-dev-$checkout-$$"
 export PQFLOW_DEV_DIR="/work/$checkout"
 export PQFLOW_DEV_IMAGE="pqflow-dev:$tools"
 export PQFLOW_DEV_MINIO_IMAGE="pqflow-dev-minio:$tools"
+# Its source, at a commit.
+gcs_source="$(sed -n 's/^ *build: \(https:.*#[0-9a-f]*\)$/\1/p' docker-compose.yml)"
+export PQFLOW_DEV_GCS_IMAGE="pqflow-dev-fake-gcs-server:${gcs_source##*#}"
 
 say() { printf '\n== %s\n' "$*" >&2; }
 die() { printf 'dev/run: %s\n' "$*" >&2; exit 1; }
@@ -59,15 +70,48 @@ inside() { compose exec -T dev "$@"; }
 
 free_gb() { awk 'NR == 2 { print int($4 / 1048576) }'; }
 
-# One image after the other: both at once would need more memory than Docker often has.
-build_image() { # target image
-  docker image inspect "$2" > /dev/null 2>&1 && return
-  say "building the image $2 (once; the first one takes several minutes)"
-  docker build --target "$1" --tag "$2" dev
+# Whether there is nothing to build: the image is here, or in the registry.
+has_image() { # name:tag
+  local remote="${PQFLOW_DEV_REGISTRY:-}:${1/:/-}"
+  ! docker image inspect "$1" > /dev/null 2>&1 || return 0
+  [[ -n "${PQFLOW_DEV_REGISTRY:-}" ]] || return 1
+  # No need to have it here only to see that it is there.
+  if [[ "${PQFLOW_DEV_PUSH:-}" == yes ]]; then
+    docker manifest inspect "$remote" > /dev/null 2>&1
+    return
+  fi
+  docker pull --quiet "$remote" > /dev/null 2>&1 && docker tag "$remote" "$1"
+}
+
+# One image after the other: two at once would need more memory than Docker often has.
+image() { # name:tag docker-build-arguments...
+  local name="$1" remote="${PQFLOW_DEV_REGISTRY:-}:${1/:/-}"
+  ! has_image "$name" || return 0
+  say "building the image $name (once; the first one takes several minutes)"
+  docker build --tag "$name" "${@:2}"
+  if [[ "${PQFLOW_DEV_PUSH:-}" == yes ]]; then
+    docker tag "$name" "$remote"
+    docker push --quiet "$remote"
+  fi
   # Those of an earlier Dockerfile.
-  docker image ls --format '{{.Repository}}:{{.Tag}}' "${2%%:*}" | grep -vxF "$2" \
+  docker image ls --format '{{.Repository}}:{{.Tag}}' "${name%%:*}" | grep -vxF "$name" \
     | each docker image rm > /dev/null || true
 }
+# As a `FROM` finds it: an image that was only looked up in the registry isn't here.
+image_to_use() { # name:tag
+  if docker image inspect "$1" > /dev/null 2>&1; then
+    printf '%s' "$1"
+  else
+    printf '%s' "$PQFLOW_DEV_REGISTRY:${1/:/-}"
+  fi
+}
+dev_image() {
+  ! has_image "$PQFLOW_DEV_IMAGE" || return 0
+  image "pqflow-dev-ballista:$ballista" --file dev/ballista.Dockerfile dev
+  image "$PQFLOW_DEV_IMAGE" --target dev --build-arg BALLISTA_IMAGE="$(image_to_use "pqflow-dev-ballista:$ballista")" dev
+}
+minio_image() { image "$PQFLOW_DEV_MINIO_IMAGE" --target minio dev; }
+gcs_image() { image "$PQFLOW_DEV_GCS_IMAGE" "$gcs_source"; }
 
 start() {
   docker info > /dev/null 2>&1 || die "Docker isn't running"
@@ -75,7 +119,7 @@ start() {
   local free
   free="$(df -Pk . | free_gb)"
   [[ "$free" -ge "$NEEDED_GB" ]] || die "$free GB free on this disk; it needs $NEEDED_GB"
-  build_image dev "$PQFLOW_DEV_IMAGE"
+  dev_image
   docker volume create pqflow-dev-target > /dev/null
   docker volume create pqflow-dev-cargo > /dev/null
   compose --progress quiet up -d dev
@@ -89,13 +133,25 @@ start() {
 
 cache_gb() { inside du -sk /cache/target | awk '{ print int($1 / 1048576) }'; }
 
-# Cargo never removes what it no longer needs, such as the build of an old Cargo.lock.
+# pqflow's own programs, and not the packages it uses, which take much longer to compile.
+remove_own_builds() {
+  inside find /cache/target/debug -mindepth 1 -path '*/debug/build/pqflow*' -delete
+}
+
+# Cargo never removes what it no longer needs: a change to pqflow leaves its old test programs, which
+# are most of it, and a new Cargo.lock the old packages.
 limit_cache() {
-  local used
+  local used left
   used="$(cache_gb)"
   [[ "$used" -gt "$CACHE_GB" ]] || return 0
   if [[ "$(docker ps -q --filter volume=pqflow-dev-target | wc -l)" -gt 1 ]]; then
     say "the build cache holds $used GB, but another checkout is using it; not emptied"
+    return
+  fi
+  remove_own_builds
+  left="$(cache_gb)"
+  if [[ "$left" -le $((CACHE_GB * 3 / 4)) ]]; then
+    say "the build cache held $used GB, more than $CACHE_GB; $left GB without pqflow's old builds"
     return
   fi
   say "the build cache holds $used GB, more than $CACHE_GB; emptying it"
@@ -144,6 +200,16 @@ check() {
     && inside sh -c 'cargo clippy --all-targets --locked --features "$FEATURES" -- -D warnings'
 }
 
+# A build with one connector can fail where the two builds above pass: on code that only another
+# connector uses, or a `cfg` that names the wrong one.
+features() {
+  inside sh -c 'for features in $(echo "$FEATURES" | tr , " ") \
+      "$(sed -n "s/^ARG FEATURES=\"\(.*\)\"\$/\1/p" Dockerfile)"; do
+    echo "-- $features"
+    cargo clippy --quiet --all-targets --locked --features "$features" -- -D warnings || exit
+  done'
+}
+
 all_features() { inside sh -c 'cargo test --locked --features "$FEATURES" "$@"' sh "$@"; }
 
 run_tests() {
@@ -163,15 +229,13 @@ suite() {
     odbc) inside scripts/odbc-test.sh ;;
     s3) with_minio scripts/s3-test.sh ;;
     cluster) with_minio scripts/cluster-test.sh ;;
-    gcs) with_server fake-gcs-server create-gcs-bucket scripts/gcs-test.sh ;;
+    gcs) gcs_image && with_server fake-gcs-server create-gcs-bucket scripts/gcs-test.sh ;;
     azure) with_server azurite create-azure-container scripts/azure-test.sh ;;
     *) with_server "$1" "" scripts/db-test.sh "$1" ;;
   esac
 }
 
-with_minio() {
-  build_image minio "$PQFLOW_DEV_MINIO_IMAGE" && with_server minio create-bucket "$@"
-}
+with_minio() { minio_image && with_server minio create-bucket "$@"; }
 
 is_suite() { [[ " $SUITES " == *" $1 "* ]]; }
 
@@ -206,9 +270,13 @@ finish() {
 }
 
 run_all() {
+  step docs inside scripts/docs-test.sh
   step check check
   step test run_tests
-  run_suites $SUITES
+  if [[ "${1:-}" != --no-servers ]]; then
+    step features features
+    run_suites $SUITES
+  fi
   finish
 }
 
@@ -238,6 +306,49 @@ affected() {
   done
 }
 
+# The names to test, one per line, from the lines of `affected`.
+wanted() {
+  local names
+  # shellcheck disable=SC2046  # a list of names
+  names="$(expand $(cut -f2) | sort -u)"
+  if grep -qxF everything <<< "$names"; then
+    names="$(printf '%s\n' everything docs tests features $SUITES)"
+  fi
+  # Every test includes these.
+  if grep -qxF tests <<< "$names"; then
+    names="$(grep -vE '::$|^(google_sheets|cached_rows)$' <<< "$names")"
+  fi
+  printf '%s\n' "$names"
+}
+
+# The jobs that CI runs side by side, each as `dev/run <run>`: what needs no server, and the suites in
+# groups that take about as long as each other.
+print_jobs() { # [base]
+  local names rest group name found jobs=()
+  if [[ $# -gt 0 ]]; then
+    if [[ "$1" == - ]]; then names="$(cat)"; else names="$(changed_files "$1")"; fi
+    names="$(affected <<< "$names" | wanted)"
+    rest="changed --no-servers $1"
+  else
+    names="$(printf '%s\n' tests features $SUITES)"
+    rest="all --no-servers"
+  fi
+  # The check `links` runs `docs` for every change. A suite alone needs this job as well, for format and
+  # lints.
+  if grep -qvxE 'docs|features' <<< "$names"; then
+    jobs+=("{\"name\":\"tests\",\"run\":\"$rest\"}")
+  fi
+  for group in features "$STORAGE odbc" "$DATABASES" cluster; do
+    found=""
+    for name in $group; do
+      ! grep -qxF "$name" <<< "$names" || found="$found $name"
+    done
+    [[ -z "$found" ]] || jobs+=("{\"name\":\"${found# }\",\"run\":\"${found# }\"}")
+  done
+  local IFS=,
+  printf '[%s]\n' "${jobs[*]:-}"
+}
+
 run_changed() {
   local list="" servers=yes base=origin/main
   while [[ $# -gt 0 ]]; do
@@ -254,14 +365,8 @@ run_changed() {
   files="$(changed_files "$base")"
   [[ -n "$files" ]] || { say "nothing changed since $base"; return; }
   plan="$(affected <<< "$files")"
-  # shellcheck disable=SC2046  # a list of names
-  wanted="$(expand $(cut -f2 <<< "$plan") | sort -u)"
+  wanted="$(wanted <<< "$plan")"
   has() { grep -qxF "$1" <<< "$wanted"; }
-  if has everything; then
-    wanted="$(printf '%s\n' everything docs tests $SUITES)"
-  fi
-  # Every test includes these.
-  has tests && wanted="$(grep -vE '::$|^(google_sheets|cached_rows)$' <<< "$wanted")"
   for name in $wanted; do
     case "$name" in
       *::) modules+=("$name") ;;
@@ -278,9 +383,11 @@ run_changed() {
     printf '%s\n' "$plan"
     return
   fi
+  # It takes minutes and gigabytes, and rarely finds something.
+  [[ "$servers" != yes ]] || ! has features || say "not run here, but in CI: dev/run features"
   begin
   ! has docs || step docs inside scripts/docs-test.sh
-  [[ "$wanted" == docs ]] || step check check
+  ! grep -qvxE 'docs|features' <<< "$wanted" || step check check
   if has everything; then
     step tests run_tests
   elif has tests; then
@@ -316,9 +423,13 @@ case "$command" in
   changed) run_changed "$@" ;;
   check) begin; check ;;
   test) begin; run_tests "$@" ;;
-  all) begin; run_all ;;
+  features) begin; features ;;
+  all) begin; run_all "$@" ;;
   exec) begin; inside "$@" ;;
   shell) begin; compose exec dev bash ;;
+  jobs) print_jobs "$@" ;;
+  # The small ones first: a registry that refuses them does so before the long build.
+  images) gcs_image; minio_image; dev_image ;;
   disk)
     docker image ls --filter reference='pqflow-dev*' --format '{{.Repository}}:{{.Tag}}	{{.Size}}'
     docker system df -v --format '{{range .Volumes}}{{.Name}}	{{.Size}}{{println}}{{end}}' | grep '^pqflow-dev' || true

@@ -21,16 +21,18 @@ Ballista, and then DataFusion with every connector. Later runs compile only what
    `dev/run test --test it lookback::` runs one module.
 4. **Check** with `dev/run changed`, described [below](#only-what-changed-is-tested).
 5. **Documentation**, in the same pull request, described [below](#documentation-changes-with-the-code).
-6. **Pull request** to `main`, with the template filled in. CI runs the same tests; `checks` has to pass.
+6. **Pull request** to `main`, with the template filled in. CI runs the same commands; `checks` and `links` have to
+   pass.
    If it is based on another pull request's branch, point it at `main` before that one is merged.
 
 ## Building and testing in Docker
 
 `dev/run help` lists the commands. What they use is in `dev/`:
 
-- `Dockerfile` — the tools: Rust, the database clients, and Ballista's scheduler and executor, built from
-  source because its images are for amd64 only. MinIO is built from its release, as it has no public
-  images any more.
+- `Dockerfile` — the tools: Rust, the database clients and a linter for shell scripts. MinIO is built from
+  its release, as it has no public images any more.
+- `ballista.Dockerfile` — Ballista's scheduler and executor, built from source because its images are for
+  amd64 only. It is an image of its own, so a change to the other tools doesn't compile it again.
 - `compose.yml` — the build container, next to the servers of `docker-compose.yml`. It publishes no
   ports, so nothing on your machine is in its way.
 - `container.sh` — makes each server answer on `localhost` inside the build container, at the port that
@@ -48,9 +50,10 @@ copy of DataFusion, and with one per suite `target/` grew past 50 GB
 features, whose list is `FEATURES` in `dev/compose.yml`. `tests/it/structure.rs` compares it with
 `Cargo.toml`.
 
-**What stays** is two images and two volumes: `pqflow-dev-target`, the compiled code of all checkouts,
-and `pqflow-dev-cargo`, the downloaded packages. `dev/run disk` shows their sizes. The first is emptied
-when it holds more than 20 GB (`PQFLOW_DEV_CACHE_GB`), and `dev/run clean` removes everything.
+**What stays** is the images and two volumes: `pqflow-dev-target`, the compiled code of all checkouts,
+and `pqflow-dev-cargo`, the downloaded packages. `dev/run disk` shows their sizes. When the first holds
+more than 20 GB (`PQFLOW_DEV_CACHE_GB`), the old builds of pqflow itself are removed, and all of it only if
+that isn't enough. `dev/run clean` removes everything.
 A command stops before it starts if less than 15 GB is free.
 
 If the compiler is killed, Docker has too little memory: set `PQFLOW_DEV_JOBS=3`, or give it more.
@@ -114,7 +117,7 @@ servers of `docker-compose.yml` answer:
 Each script sets the emulator's local defaults for any variable you haven't set. fake-gcs-server runs
 from the `tustvold/fake-gcs-server` fork, the one `object_store`'s own CI uses, because upstream doesn't
 accept the XML API uploads `object_store` sends. The fork's published image is amd64 only, so
-`docker-compose.yml` builds it from source for your machine, while CI runs the published one.
+`docker-compose.yml` builds it from source.
 
 Two tests of Google Sheets use a real sheet. Set `GOOGLE_APPLICATION_CREDENTIALS`, and
 `PQFLOW_TEST_SHEET_URL` for a sheet to read or `PQFLOW_TEST_PUBLISH_SHEET_URL` for one that the service
@@ -127,17 +130,36 @@ The three object storages share one test body, `tests/common/remote.rs`, and
 
 ## CI
 
-CI tests a pull request in `checks` (no features), `database-tests` (the image's
-features with `cassandra`, `flight_sql` and `odbc`, then Oracle and DuckDB), `storage-tests`,
-`cluster-tests` and `substrait-tests`. All but the first start only when a file under their `paths`
-changes, so a new file such a workflow needs has to match them. `checks` always starts, and
-skips its steps when only files that `cargo test` doesn't read have changed: a check that is
-required to merge must report on every pull request. `docs-checks` always runs too: it is
-`scripts/docs-test.sh`, which checks the links between the documents, the layers and the structure of
-the code in a second, and `scripts/docs-needed.sh`. On `main`,
-`database-tests`, `storage-tests` and `substrait-tests` run only when the dependencies change, and
-weekly, and a newer merge cancels the tests of the one before. `codeql-rust` and `codeql-actions` scan the
-Rust code and the workflows for security problems when those change, and weekly.
+CI does what `dev/run` does, in the same images, so what passes on your machine passes there. The
+workflow `tests` has these jobs:
+
+1. **`plan`** runs `dev/run jobs`, which looks the changed files up in `dev/affected.map` and answers with
+   the jobs to run. For a change to documents only, that is none.
+2. **`images`** builds the images of `dev/` that `ghcr.io/nandanthakur/pqflow-ci` doesn't have yet, which is
+   only after a change to one of their Dockerfiles. All the others pull them.
+3. **The tests**, side by side, each a `dev/run` command that you can run as well:
+   `dev/run changed --no-servers`, `dev/run features`, and the suites in three groups.
+4. **`checks`** passes when all of them did. A pull request can't be merged without it, so a failing
+   database or cluster suite stops one too.
+
+`dev/run changed` leaves out one thing that CI does, and says so: `dev/run features`, which lints with each
+connector's feature alone and with those of the released image. It finds code that compiles only next to
+another connector, and takes several minutes.
+
+The jobs share a cache of the compiled packages, which only `main` writes. After a change to `Cargo.lock`
+the first run on `main` takes longer and saves a new one. GitHub keeps 10 GB for the repository, so don't add
+a cache for one job; what is large and rarely changes goes to the registry.
+
+On `main`, every merge is tested to the end, and once a week everything is, because the servers' images
+change without a commit here. The other workflows:
+
+| Workflow | What it does |
+|---|---|
+| `docs-checks` | the check `links`, also required: `scripts/docs-test.sh` and `scripts/docs-needed.sh`, in seconds |
+| `image` | builds the released image and runs the sample project in it; `main` and tags push it |
+| `codeql-rust`, `codeql-actions` | look for security problems in the code and the workflows |
+| `dependency-checks` | known vulnerabilities, see [Dependencies](#dependencies) |
+| `wiki` | publishes `wiki/` |
 
 ## Speed
 
@@ -181,7 +203,8 @@ fails without it. A tool's logo is a `<symbol>` at the end of the file, because 
 picture links to. Take the tool's own logo, unchanged, and name where it comes from in `NOTICE`.
 
 `tests/it/layers.rs` checks that the modules of `src/` import only downwards, and `tests/it/structure.rs`
-that known problems don't grow. `scripts/docs-test.sh` runs both without building DataFusion.
+that known problems don't grow. `scripts/docs-test.sh` runs both without building DataFusion, and lints
+`dev/run` and the scripts with `shellcheck`.
 
 Only `src/main.rs` prints. Clippy refuses it in the library, where a command returns its result and
 reports progress as an `Event`. Tests that need more than the [public names](library.md) take them

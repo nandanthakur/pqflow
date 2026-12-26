@@ -6,6 +6,8 @@
 #   tests        every test that needs no server, in the build with every feature
 #   check        nothing but format and lints, which always run when code changed
 #   docs         scripts/docs-test.sh: links, layers and structure, in a second
+#   features     lints with each feature alone; in CI, or with `dev/run features`
+#   everything   the same as no line
 #   google_sheets, cached_rows
 #                those programs of tests/
 #   s3 gcs azure (together: storage), postgres mysql clickhouse mssql mongodb cassandra oracle
@@ -24,11 +26,12 @@ examples/*                                   docs examples::
 *.md                                         docs
 docs/*                                       docs
 .claude/*                                    docs
+.github/workflows/tests.yml                  everything
 .github/*                                    docs
 deploy/*                                     docs
 LICENSE                                      docs
 NOTICE                                       docs
-Dockerfile                                   docs
+Dockerfile                                   docs features
 dev/*.map                                    docs
 
 # The suites and what they start with.
@@ -70,21 +73,21 @@ tests/it/server_sources.rs                   databases server_sources::
 tests/it/*.rs                                @::
 
 # Connectors: one database, then what several share.
-src/connectors/database*/postgres.rs         postgres db_source_load:: source_config:: publish:: run_tests::
-src/connectors/database*/mysql.rs            mysql db_source_load:: source_config:: publish_databases::
-src/connectors/database*/clickhouse.rs       clickhouse db_source_load:: source_config:: publish_databases::
-src/connectors/database*/mssql.rs            mssql db_source_load:: source_config:: publish_databases::
-src/connectors/database*/oracle.rs           oracle db_source_load:: source_config:: publish_databases::
-src/connectors/database*/mongodb*            mongodb db_source_load:: source_config:: mongodb_sources:: publish_databases::
-src/connectors/database*/cassandra*          cassandra db_source_load:: source_config:: cassandra_sources::
-src/connectors/database*/sqlite.rs           sqlite_sources:: db_source_load:: source_config:: publish_databases::
-src/connectors/database*/duckdb.rs           duckdb_sources:: db_source_load:: source_config:: publish_databases::
-src/connectors/database*/flight_sql.rs       flight_sources:: db_source_load:: source_config::
-src/connectors/database*/odbc.rs             odbc db_source_load:: source_config::
-src/connectors/database/join_keys.rs         postgres mysql db_source_load::
-src/connectors/database_destination/swap.rs  clickhouse mongodb publish_databases::
-src/connectors/database*                     tests databases odbc
-src/connectors/google_sheet*                 google_sheets sheet_config:: source_config:: publish_sheet:: connectors:: needed_outputs::
+src/connectors/database*/postgres.rs         postgres db_source_load:: source_config:: publish:: run_tests:: features
+src/connectors/database*/mysql.rs            mysql db_source_load:: source_config:: publish_databases:: features
+src/connectors/database*/clickhouse.rs       clickhouse db_source_load:: source_config:: publish_databases:: features
+src/connectors/database*/mssql.rs            mssql db_source_load:: source_config:: publish_databases:: features
+src/connectors/database*/oracle.rs           oracle db_source_load:: source_config:: publish_databases:: features
+src/connectors/database*/mongodb*            mongodb db_source_load:: source_config:: mongodb_sources:: publish_databases:: features
+src/connectors/database*/cassandra*          cassandra db_source_load:: source_config:: cassandra_sources:: features
+src/connectors/database*/sqlite.rs           sqlite_sources:: db_source_load:: source_config:: publish_databases:: features
+src/connectors/database*/duckdb.rs           duckdb_sources:: db_source_load:: source_config:: publish_databases:: features
+src/connectors/database*/flight_sql.rs       flight_sources:: db_source_load:: source_config:: features
+src/connectors/database*/odbc.rs             odbc db_source_load:: source_config:: features
+src/connectors/database/join_keys.rs         postgres mysql db_source_load:: features
+src/connectors/database_destination/swap.rs  clickhouse mongodb publish_databases:: features
+src/connectors/database*                     tests databases odbc features
+src/connectors/google_sheet*                 google_sheets sheet_config:: source_config:: publish_sheet:: connectors:: needed_outputs:: features
 src/connectors/http_destination.rs           publish_http:: connectors::
 src/connectors/file_destination.rs           publish_file:: connectors:: storage
 src/connectors/encoded_file.rs               publish_file:: publish_http:: publish_sheet:: storage
