@@ -1,11 +1,13 @@
 //! What a web address (`https://`, or `http://` for this machine only) may be
-//! as a source. The one place that decides it; messages never print the URL
-//! when it carries credentials.
+//! as a source, and as a destination. The one place that decides it; messages never
+//! print the URL when it may carry credentials.
 //!
-//! Everywhere else a web address is a remote `Location` that can only be asked for
+//! A destination (`destination`) is an address that a model is sent to. Everywhere else a web address is a remote `Location` that can only be asked for
 //! its one file, with an HTTP store per host. The server may change the file without
 //! a trace, so a model that reads one is never skipped, and unit tests never fetch
 //! one.
+
+use reqwest::Url;
 
 /// True for text that starts with `http://` or `https://`, in any case.
 pub fn is_web(text: &str) -> bool {
@@ -29,19 +31,11 @@ pub fn validate(url: &str) -> Result<(), String> {
     if authority.is_empty() {
         return Err("has no host in its URL".into());
     }
-    if scheme.eq_ignore_ascii_case("http") {
-        let host = match authority.rsplit_once(':') {
-            Some((host, port)) if !port.contains(']') => host,
-            _ => authority,
-        };
-        if !(host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1") {
-            return Err(
-                "uses plain http://, which is allowed only for localhost and \
-                        127.0.0.1; use https://"
-                    .into(),
-            );
-        }
-    }
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.contains(']') => host,
+        _ => authority,
+    };
+    check_scheme(scheme, host)?;
     if path.contains(['?', '#']) {
         return Err(
             "has a query string or fragment in its URL; a web source is one \
@@ -57,6 +51,38 @@ pub fn validate(url: &str) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+fn check_scheme(scheme: &str, host: &str) -> Result<(), String> {
+    let local = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1";
+    if scheme.eq_ignore_ascii_case("http") && !local {
+        return Err(
+            "uses plain http://, which is allowed only for localhost and \
+                    127.0.0.1; use https://"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// The address that a model is sent to. It can have a query, which some services tell their
+/// callers apart by. The error continues a sentence that names the setting, and never has the
+/// URL: any part of it but the host can be a secret.
+///
+/// Checked as parsed by what sends the request, so that both see the same host.
+pub(crate) fn destination(text: &str) -> Result<Url, String> {
+    if !is_web(text) {
+        return Err("must start with https://".into());
+    }
+    let url = Url::parse(text).map_err(|_| "is not a web address")?;
+    check_scheme(url.scheme(), url.host_str().ok_or("has no host")?)?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("has credentials in it; use token or headers".into());
+    }
+    if url.fragment().is_some() {
+        return Err("has a #, and a server never gets what follows it".into());
+    }
+    Ok(url)
 }
 
 /// `output_dir` can't be a web address; the URL is never printed.
@@ -99,6 +125,38 @@ mod tests {
         ] {
             let err = validate(url).unwrap_err();
             assert!(!err.contains("secret") && !err.contains("host/"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_destination_is_an_https_address_that_can_have_a_query() {
+        for (text, origin) in [
+            ("https://Example.com/a/b.csv", "https://example.com"),
+            ("https://example.com?key=1", "https://example.com"),
+            ("http://localhost:80/x", "http://localhost"),
+            ("http://127.0.0.1:8080/x/", "http://127.0.0.1:8080"),
+        ] {
+            let url = destination(text).unwrap();
+            assert_eq!(url.origin().ascii_serialization(), origin, "{text}");
+        }
+    }
+
+    #[test]
+    fn other_destinations_are_refused_without_printing_them() {
+        for text in [
+            "https://user:secret@host/x",
+            "https://secret@host/x",
+            "http://example.com/secret",
+            "http://localhost.example.com/secret",
+            "http://[::1]/secret",
+            "https://host/secret#top",
+            "https:///",
+            "ftp://host/secret",
+            "secret",
+            "",
+        ] {
+            let error = destination(text).unwrap_err();
+            assert!(!error.contains("secret"), "{error}");
         }
     }
 }

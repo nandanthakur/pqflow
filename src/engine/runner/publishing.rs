@@ -82,7 +82,8 @@ pub(super) async fn publish_stage(
         if record.as_ref().is_some_and(|r| state.is_published(name, r)) {
             continue;
         }
-        match publish::publish(project, ctx, model, publish, since.as_ref()).await {
+        let version = record.as_ref().map(|r| r.output.as_str());
+        match publish::publish(project, ctx, model, publish, version, since.as_ref()).await {
             Ok(event) => {
                 events.send(event);
                 if let Some(record) = record {

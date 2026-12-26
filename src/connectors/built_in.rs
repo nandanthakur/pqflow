@@ -5,6 +5,7 @@ use crate::connectors::database;
 use crate::connectors::database_destination;
 use crate::connectors::file_destination::File;
 use crate::connectors::google_sheet::GoogleSheet;
+use crate::connectors::http_destination::Http;
 use crate::project::connector::Connectors;
 
 pub fn built_in() -> Connectors {
@@ -18,4 +19,5 @@ pub fn built_in() -> Connectors {
             Connectors::with_destination,
         )
         .with_destination(File)
+        .with_destination(Http)
 }

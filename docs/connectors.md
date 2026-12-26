@@ -8,7 +8,7 @@ destination. A project then names them in `pqflow.toml` like the ones pqflow has
 tickets = { type = "helpdesk", url = "https://help.example.com", token = "${HELPDESK_TOKEN}" }
 
 [models.daily_tickets]
-publish = { type = "webhook", url = "${HOOK_URL}" }
+publish = { type = "chat", url = "${HOOK_URL}" }
 ```
 
 - [A source](#a-source)
@@ -17,7 +17,7 @@ publish = { type = "webhook", url = "${HOOK_URL}" }
 - [What to expect](#what-to-expect)
 
 pqflow's own [databases](sources.md#databases), [Google Sheets](sources.md#google-sheets) and
-[publishing](outputs.md#publishing-to-other-databases) are written with the same traits, in
+[publishing](outputs.md#publishing-to-other-databases), also [over HTTP](outputs.md#publishing-over-http), are written with the same traits, in
 `src/connectors/`.
 
 ## A source
@@ -106,12 +106,14 @@ project or a URL such as `s3://bucket/key`. A path that the project needs, such 
 output, then fails `load`. `alone_in` names a database file that nothing else may have open during the
 write, and refuses a source that reads it.
 
-`write` gets the project's directory, the model's name, its `unique_key`, `all` its rows as a DataFrame, and `changed`: only the
+`write` gets the project's directory, the model's name, its `unique_key`, a `version` that names the output (`None` for a view), `all` its rows as a DataFrame, and `changed`: only the
 rows that are new or changed since the output the table holds, or `None` when the whole table must be
 replaced. Two rules keep a table right:
 
 - **All or nothing.** Its readers see the old rows until all the new ones are there, and a failure
   leaves the old ones. pqflow keeps the output and publishes it again on the next run.
+  pqflow's own `http` can't promise this, because its server decides; a destination like it should
+  say so, and send the `version` along so that the server can tell a repeat.
 - **Any row can come twice.** Rows in `changed` may be in the table already, so update by
   `unique_key`; never append.
 
@@ -122,8 +124,8 @@ changed since the last time.
 `Settings` has the keys of one table of `pqflow.toml`: `text(key)`, `optional_text(key)`, `get(key)` for
 a number, a list or a type of your own, and `only(keys)`, which refuses any other key.
 
-- **Name the keys that take `${NAME}` in `variables()`**, or the text stays as written. pqflow never
-  quotes their text in an error, except for `url` and `path`.
+- **Name the keys that take `${NAME}` in `variables()`**, or the text stays as written. For a key with a
+  table, that is every text in the table. pqflow never quotes their text in an error, except for `path`.
 - **Keep secrets out of what you return**: your errors, `table()`, `target()` and `place()` are printed, or
   written to files. Errors of a client often have its URL.
 - pqflow adds the name of the source or the model to your errors, so they needn't have it.

@@ -28,8 +28,9 @@ pub trait SourceType: Send + Sync {
     /// The `type` that names it.
     fn name(&self) -> &str;
 
-    /// The keys whose text may hold `${NAME}`, an environment variable. An error about one
-    /// never quotes its text, as it may be a password; only `path` and `url` are quoted.
+    /// The keys whose text may hold `${NAME}`, an environment variable. A key with a table has
+    /// them in the texts of the table. An error about one never quotes its text, as it may be a
+    /// password; only `path` is quoted.
     fn variables(&self) -> &[&str] {
         &[]
     }
@@ -142,6 +143,7 @@ pub trait Destination: Send + Sync {
 
     /// Write the rows of one output. Readers of the table must see the old rows until all the
     /// new ones are there, and a failure must leave the old ones: the next run tries again.
+    /// The one exception is `http`, whose server decides both; its docs say so.
     /// pqflow adds the model and the table to the error, which must not hold a secret.
     fn write<'a>(&'a self, rows: Rows<'a>) -> BoxFuture<'a, Result<Written>>;
 }
@@ -154,6 +156,9 @@ pub struct Rows<'a> {
     pub model: &'a str,
     /// The columns that identify a row; empty when the model sets none.
     pub unique_key: &'a [String],
+    /// Names the output that the rows are from: the same when a run publishes that output again,
+    /// and another after every build, also of the same rows. `None` for a view, which has none.
+    pub version: Option<&'a str>,
     /// Every row of the output.
     pub all: DataFrame,
     /// Only the rows that were added or changed since the output that the table holds. `None`
@@ -166,6 +171,7 @@ impl<'a> Rows<'a> {
         project: &'a Path,
         model: &'a str,
         unique_key: &'a [String],
+        version: Option<&'a str>,
         all: DataFrame,
         changed: Option<DataFrame>,
     ) -> Self {
@@ -173,6 +179,7 @@ impl<'a> Rows<'a> {
             project,
             model,
             unique_key,
+            version,
             all,
             changed,
         }
