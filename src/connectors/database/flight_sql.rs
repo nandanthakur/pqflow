@@ -32,8 +32,10 @@ pub(super) const URL: ServerUrl = ServerUrl {
 
 #[cfg(feature = "flight_sql")]
 mod read {
-    use crate::database::table::{self, Abilities, Column, LibraryError, Limit, Pool, Rows};
-    use crate::database::Connection;
+    use crate::connectors::database::table::{
+        self, Abilities, Column, LibraryError, Limit, Pool, Rows,
+    };
+    use crate::connectors::database::Connection;
     use arrow_flight::decode::FlightRecordBatchStream;
     use arrow_flight::error::FlightError;
     use arrow_flight::flight_service_client::FlightServiceClient;

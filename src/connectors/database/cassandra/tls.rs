@@ -1,8 +1,8 @@
 //! TLS for a cluster. The driver connects to nodes the cluster tells it about, by IP address, so
 //! a certificate is checked against the hosts the connection lists as well as that address.
 
-use crate::database::scan::LibraryError;
-use crate::database::Connection;
+use crate::connectors::database::scan::LibraryError;
+use crate::connectors::database::Connection;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::pem::PemObject;

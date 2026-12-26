@@ -4,16 +4,14 @@
 //!
 //! Postgres casts every value from text: a column travels as one `text[]` parameter.
 
-use super::Written;
-use crate::database::postgres;
-use crate::database::table::LibraryError;
-use crate::project::config::{Publish, MAX_NAME};
-use crate::project::dag::Model;
+use super::{PostgresTable, MAX_NAME};
+use crate::connectors::database::postgres;
+use crate::connectors::database::table::LibraryError;
+use crate::project::connector::{Rows, Written};
 use datafusion::arrow::array::{Array, ArrayRef, RecordBatch};
 use datafusion::arrow::compute::cast;
 use datafusion::arrow::datatypes::{DataType, SchemaRef, TimeUnit};
 use datafusion::arrow::util::display::{ArrayFormatter, FormatOptions};
-use datafusion::prelude::DataFrame;
 use std::future::poll_fn;
 
 struct Column {
@@ -35,15 +33,10 @@ impl Column {
     }
 }
 
-pub(super) async fn write_rows(
-    model: &Model,
-    publish: &Publish,
-    all: DataFrame,
-    changed: Option<DataFrame>,
-) -> anyhow::Result<Written> {
-    write(model, publish, all, changed)
+pub(super) async fn write_rows(to: &PostgresTable, rows: Rows<'_>) -> anyhow::Result<Written> {
+    write(to, rows)
         .await
-        .map_err(|e| anyhow::anyhow!(publish.connection.explain(&message(e.as_ref()))))
+        .map_err(|e| anyhow::anyhow!(to.connection.explain(&message(e.as_ref()))))
 }
 
 /// The error with its causes: the library's own text is often only `db error`.
@@ -60,19 +53,14 @@ fn message(error: &(dyn std::error::Error + 'static)) -> String {
     text
 }
 
-async fn write(
-    model: &Model,
-    publish: &Publish,
-    all: DataFrame,
-    changed: Option<DataFrame>,
-) -> Result<Written, LibraryError> {
-    let keys = &model.unique_key;
-    let columns = columns(all.schema().inner())?;
-    let (schema, table) = publish.schema_and_table();
+async fn write(to: &PostgresTable, rows: Rows<'_>) -> Result<Written, LibraryError> {
+    let keys = rows.unique_key;
+    let columns = columns(rows.all.schema().inner())?;
+    let (schema, table) = postgres::schema_and_table(&to.table);
     let target = format!("{}.{}", quote(schema), quote(table));
-    let mark = mark(&model.name);
+    let mark = mark(rows.model);
 
-    let pool = postgres::connect(&publish.connection).await?;
+    let pool = postgres::connect(&to.connection).await?;
     let mut connection = pool.connect_direct().await?;
     // Dropping it unfinished rolls back.
     let tx = connection.client_mut()?.transaction().await?;
@@ -126,9 +114,9 @@ async fn write(
             .await?;
     }
 
-    let (rows, replaced) = match changed {
+    let (rows, replaced) = match rows.changed {
         Some(changed) if exists => (changed, false),
-        _ => (all, true),
+        _ => (rows.all, true),
     };
     if exists && replaced {
         tx.batch_execute(&format!("DELETE FROM {target}")).await?;

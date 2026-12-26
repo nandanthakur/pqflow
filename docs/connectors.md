@@ -1,0 +1,132 @@
+# Your own sources and destinations
+
+A Rust program that [uses pqflow as a library](library.md) can add types of source and of
+destination. A project then names them in `pqflow.toml` like the ones pqflow has:
+
+```toml
+[sources]
+tickets = { type = "helpdesk", url = "https://help.example.com", token = "${HELPDESK_TOKEN}" }
+
+[models.daily_tickets]
+publish = { type = "webhook", url = "${HOOK_URL}" }
+```
+
+- [A source](#a-source)
+- [A destination](#a-destination)
+- [Settings and secrets](#settings-and-secrets)
+- [What to expect](#what-to-expect)
+
+pqflow's own [databases](sources.md#databases), [Google Sheets](sources.md#google-sheets) and
+[publishing to Postgres](outputs.md#publishing-to-postgres) are written with the same traits, in
+`src/connectors/`.
+
+## A source
+A source is two things: a `SourceType`, which has the name and reads the settings when the project is
+loaded, and a `Source`, which gives the table when a command needs it.
+
+```rust
+use anyhow::Result;
+use pqflow::connector::{BoxFuture, Opening, Place, Settings, Source, SourceType};
+use pqflow::datafusion::{catalog::TableProvider, datasource::MemTable};
+use std::sync::Arc;
+
+struct Helpdesk;
+
+struct Tickets {
+    url: String,
+    token: String,
+}
+
+impl SourceType for Helpdesk {
+    fn name(&self) -> &str {
+        "helpdesk"
+    }
+
+    fn variables(&self) -> &[&str] {
+        &["url", "token"]
+    }
+
+    fn parse(&self, settings: &Settings) -> Result<Arc<dyn Source>> {
+        settings.only(&["url", "token"])?;
+        Ok(Arc::new(Tickets {
+            url: settings.text("url")?.to_string(),
+            token: settings.text("token")?.to_string(),
+        }))
+    }
+}
+
+impl Source for Tickets {
+    fn open<'a>(&'a self, _: Opening<'a>) -> BoxFuture<'a, Result<Arc<dyn TableProvider>>> {
+        Box::pin(async move {
+            // Your client: it returns an Arrow `RecordBatch`.
+            let rows = fetch_tickets(&self.url, &self.token).await?;
+            let table = MemTable::try_new(rows.schema(), vec![vec![rows]])?;
+            Ok(Arc::new(table) as Arc<dyn TableProvider>)
+        })
+    }
+
+    fn place(&self) -> Place {
+        Place::Url(self.url.clone())
+    }
+
+    fn reads_on_open(&self) -> bool {
+        true
+    }
+}
+```
+
+Give it to the loader, and use the project as any other:
+
+```rust
+let project = pqflow::Project::loader("path/to/project")
+    .source_type(Helpdesk)
+    .load()?;
+project.run(&pqflow::RunOptions::default()).await?;
+```
+
+`open` returns a DataFusion `TableProvider`. One that asks a server for only the rows and columns a
+query needs is better than a `MemTable` for a large table; leave out `reads_on_open` then. With it,
+pqflow opens the source once in a command, however many models read it, and `SHOW TABLES` leaves it out.
+
+Two more methods matter to some sources: `file` names the local file it reads, so that no output
+replaces it, and `target` says which destination is the same table, so that no model publishes to it.
+
+## A destination
+A `DestinationType` reads the settings of a model's `publish`, and a `Destination` writes the rows:
+
+| Method of `Destination` | |
+|---|---|
+| `table()` | the table's name, as pqflow prints it |
+| `target()` | the same text for the same table, whoever logs in; start it with the type's name |
+| `check()` | whether a run can publish at all; an error stops the run before it builds anything |
+| `write(rows)` | writes the output of one model, and returns how many rows it wrote |
+
+`write` gets the model's name, its `unique_key`, `all` its rows as a DataFrame, and `changed`: only the
+rows that are new or changed since the output the table holds, or `None` when the whole table must be
+replaced. Two rules keep a table right:
+
+- **All or nothing.** Its readers see the old rows until all the new ones are there, and a failure
+  leaves the old ones. pqflow keeps the output and publishes it again on the next run.
+- **Any row can come twice.** Rows in `changed` may be in the table already, so update by
+  `unique_key`; never append.
+
+pqflow decides when to publish: after the model's [tests](testing.md), and only when its output or `target()`
+changed since the last time.
+
+## Settings and secrets
+`Settings` has the keys of one table of `pqflow.toml`: `text(key)`, `optional_text(key)`, `get(key)` for
+a number, a list or a type of your own, and `only(keys)`, which refuses any other key.
+
+- **Name the keys that take `${NAME}` in `variables()`**, or the text stays as written. pqflow never
+  quotes their text in an error, except for `url` and `path`.
+- **Keep secrets out of what you return**: your errors, `table()`, `target()` and `place()` are printed, or
+  written to files. Errors of a client often have its URL.
+- pqflow adds the name of the source or the model to your errors, so they needn't have it.
+
+## What to expect
+- A name that is taken, by pqflow or by another of your types, fails `load`.
+- A model that reads a source with a `type` is never skipped as
+  [up to date](running.md#skipping-up-to-date-models): what is behind the source can change unseen.
+- `freshness`, `run --watch` and [clusters](running.md#large-models-on-a-cluster) are for file sources only.
+- The `pqflow` program knows only its own types; a project that names yours needs your program.
+- Before 1.0 these traits can change between versions. New methods get a default.

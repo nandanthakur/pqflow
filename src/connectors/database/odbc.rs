@@ -7,6 +7,7 @@
 //! their size, then cast.
 
 use super::{DatabaseType, Form};
+use crate::util::connection_text::attributes;
 
 pub(super) const TYPE: DatabaseType = DatabaseType {
     name: "odbc",
@@ -44,71 +45,14 @@ fn found_by(attributes: &[(&str, String)]) -> Option<String> {
     })
 }
 
-/// The `key=value;` pairs, whose values may be in braces, where `}}` is a `}`.
-fn attributes(text: &str) -> Option<Vec<(&str, String)>> {
-    let mut attributes = Vec::new();
-    let mut rest = text.trim_start_matches([';', ' ']);
-    while !rest.is_empty() {
-        let (key, after) = rest.split_once('=')?;
-        let key = key.trim();
-        if key.is_empty() || key.contains([';', '{', '}', '/', '\0']) {
-            return None;
-        }
-        let after = after.trim_start();
-        let mut value = String::new();
-        if let Some(mut quoted) = after.strip_prefix('{') {
-            loop {
-                let (part, tail) = quoted.split_once('}')?;
-                value.push_str(part);
-                match tail.strip_prefix('}') {
-                    Some(tail) => {
-                        value.push('}');
-                        quoted = tail;
-                    }
-                    None => {
-                        rest = tail.trim_start();
-                        break;
-                    }
-                }
-            }
-            if !(rest.is_empty() || rest.starts_with(';')) {
-                return None;
-            }
-        } else {
-            let end = after.find(';').unwrap_or(after.len());
-            value.push_str(after[..end].trim_end());
-            rest = &after[end..];
-        }
-        attributes.push((key, value));
-        rest = rest.trim_start_matches([';', ' ']);
-    }
-    (!attributes.is_empty()).then_some(attributes)
-}
-
-/// Whether a key holds something to hide. Every driver names its keys itself.
-fn is_secret(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    ["pwd", "pass", "secret", "token", "key"]
-        .iter()
-        .any(|word| key.contains(word))
-}
-
-/// Whether a connection string spells out a password.
-pub(super) fn has_password(connection: &str) -> bool {
-    attributes(connection).is_some_and(|attributes| {
-        attributes
-            .iter()
-            .any(|(key, value)| is_secret(key) && !value.is_empty())
-    })
-}
-
 #[cfg(feature = "odbc")]
 mod read {
-    use super::{attributes, found_by, is_secret};
-    use crate::database::table::{
+    use super::found_by;
+    use crate::connectors::database::table::{
         self, blocking, Abilities, Column, LibraryError, Limit, Pool, Rows,
     };
-    use crate::database::RawConnection;
+    use crate::connectors::database::RawConnection;
+    use crate::util::connection_text::{attributes, is_secret};
     use arrow_odbc::odbc_api::{
         environment, Connection, ConnectionOptions, Cursor, ResultSetMetadata,
     };
@@ -363,16 +307,6 @@ mod tests {
         }
         for text in ["Driver={X};PWD=hunter2", "dsn=shop", "DRIVER=/lib/x.so;"] {
             assert!(check(text).is_ok(), "{text}");
-        }
-    }
-
-    #[test]
-    fn finds_a_password_under_any_of_its_names() {
-        for text in ["Driver=x;PWD=pw", "DSN=x;Password={p}", "DSN=x;AuthToken=t"] {
-            assert!(has_password(text), "{text}");
-        }
-        for text in ["Driver=x;PWD=;UID=bob", "DSN=x", "data/shop.db"] {
-            assert!(!has_password(text), "{text}");
         }
     }
 }

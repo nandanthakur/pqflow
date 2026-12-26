@@ -9,7 +9,7 @@
 //! turns on `database-table`. One with a query language of its own implements `scan::Source`,
 //! and its feature turns on `database-scan`.
 //!
-//! `config` reads this module, so nothing here imports `config`.
+//! `database_source` makes the types ones that `[sources]` can name.
 //!
 //! A table on a server has no path, so it is in none of the lists of source
 //! locations. Changes in a database can't be seen from outside, so a model that reads
@@ -51,14 +51,12 @@ mod sqlite;
 #[cfg(feature = "database-table")]
 pub(crate) mod table;
 
-pub(crate) use connection::has_written_password;
 pub use connection::{Connection, RawConnection};
 
 use connection::ServerUrl;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::catalog::TableProvider;
 use datafusion::error::{DataFusionError, Result};
-use datafusion::prelude::SessionContext;
 use std::fmt;
 use std::future::Future;
 use std::path::Path;
@@ -211,7 +209,7 @@ pub enum DatabaseAt {
 
 impl Database {
     /// The database's file, if it is known to be one.
-    pub fn path(&self) -> Option<&str> {
+    pub(crate) fn path(&self) -> Option<&str> {
         match &self.at {
             DatabaseAt::File(path) => Some(path),
             DatabaseAt::Server(_) | DatabaseAt::Raw(_) => None,
@@ -219,13 +217,12 @@ impl Database {
     }
 }
 
-/// Registers the table of a database source under `name`.
-pub(crate) async fn register(
-    ctx: &SessionContext,
+/// Connects to the database of the source `name` and gives its table.
+pub(crate) async fn open(
     project: &Path,
     name: &str,
     database: &Database,
-) -> Result<()> {
+) -> Result<Arc<dyn TableProvider>> {
     let Database {
         kind,
         table,
@@ -239,28 +236,26 @@ pub(crate) async fn register(
             kind.name, kind.title, kind.name
         ))
     };
-    let provider = match (&kind.form, at) {
+    match (&kind.form, at) {
         (Form::File { open }, DatabaseAt::File(written)) => {
             let open = open.ok_or_else(unsupported)?;
             let path = project.join(written);
-            open(name, table, &path.to_string_lossy(), written).await?
+            open(name, table, &path.to_string_lossy(), written).await
         }
         (Form::Server { open, .. }, DatabaseAt::Server(connection)) => {
             let open = open.ok_or_else(unsupported)?;
-            open(name, table, connection).await?
+            open(name, table, connection).await
         }
         (Form::Raw { open, .. }, DatabaseAt::Raw(connection)) => {
             let open = open.ok_or_else(unsupported)?;
-            open(name, table, connection).await?
+            open(name, table, connection).await
         }
         (Form::Documents { open, .. }, DatabaseAt::Raw(connection)) => {
             let open = open.ok_or_else(unsupported)?;
-            open(name, table, connection, columns).await?
+            open(name, table, connection, columns).await
         }
         _ => unreachable!("source '{name}' was located by its own type"),
-    };
-    ctx.register_table(name, provider)?;
-    Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -269,7 +264,7 @@ mod tests {
 
     #[test]
     fn every_type_has_a_feature_and_shares_no_name_or_scheme() {
-        let manifest: toml::Table = include_str!("../Cargo.toml").parse().unwrap();
+        let manifest: toml::Table = include_str!("../../Cargo.toml").parse().unwrap();
         for (i, kind) in TYPES.iter().enumerate() {
             assert!(manifest["features"].get(kind.name).is_some(), "{kind:?}");
             for other in &TYPES[..i] {

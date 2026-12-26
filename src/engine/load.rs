@@ -1,6 +1,7 @@
 //! Loading a project: its config, the DAG with its settings, and every check that
 //! needs no data.
 
+use crate::connectors::built_in::built_in;
 use crate::engine::checks;
 use crate::engine::cluster;
 use crate::engine::metrics;
@@ -8,34 +9,66 @@ use crate::engine::publish;
 use crate::engine::unit_tests;
 use crate::events::event::Events;
 use crate::project::config::Config;
+use crate::project::connector::Connectors;
 use crate::project::dag::Dag;
 use crate::project::settings;
 use crate::project::vars;
 use anyhow::Result;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// Load pqflow.toml and build the model DAG with its settings applied. Warnings are dropped.
-pub fn load_project(project: &Path) -> Result<(Config, Dag)> {
-    load_project_with(project, &[], &Events::default())
+/// What a project is loaded from, each time it is.
+#[derive(Clone)]
+pub struct Loading {
+    pub project: PathBuf,
+    /// `--vars key=value` arguments, on top of the `[vars]` defaults.
+    pub vars: Vec<String>,
+    /// The types of source and destination the project can name.
+    pub connectors: Connectors,
+    /// Where the warnings go.
+    pub events: Events,
 }
 
-/// `load_project` with `--vars key=value` arguments on top of the `[vars]` defaults.
-pub fn load_project_with(
-    project: &Path,
-    cli_vars: &[String],
-    events: &Events,
-) -> Result<(Config, Dag)> {
-    let mut cfg = Config::load(project, events)?;
-    cfg.resolved_vars = vars::resolve(&vars::from_config(&cfg.vars)?, cli_vars)?;
-    let defaults = settings::ParquetWrite::of_config(&cfg)?;
-    let dag = Dag::load(project, &cfg.source_names())?
-        .with_settings(&cfg.models.settings)?
-        .with_parquet_defaults(&defaults)
-        .with_vars(&cfg.resolved_vars);
-    metrics::validate(&cfg, &dag)?;
-    unit_tests::validate(&cfg, &dag)?;
-    publish::validate(&cfg, &dag)?;
-    cluster::validate(&cfg, &dag)?;
-    checks::validate(&cfg, &dag)?;
-    Ok((cfg, dag))
+impl Loading {
+    /// The project in the directory `project`, with pqflow's own connectors and no variables;
+    /// its events are dropped.
+    pub fn of(project: impl Into<PathBuf>) -> Self {
+        Self {
+            project: project.into(),
+            vars: Vec::new(),
+            connectors: built_in(),
+            events: Events::default(),
+        }
+    }
+
+    pub fn with_vars<V: Into<String>>(mut self, vars: impl IntoIterator<Item = V>) -> Self {
+        self.vars.extend(vars.into_iter().map(Into::into));
+        self
+    }
+
+    pub fn config(&self) -> Result<Config> {
+        Config::load(&self.project, &self.connectors, &self.events)
+    }
+
+    /// Load pqflow.toml and build the model DAG with its settings applied.
+    pub fn load(&self) -> Result<(Config, Dag)> {
+        let mut cfg = self.config()?;
+        cfg.resolved_vars = vars::resolve(&vars::from_config(&cfg.vars)?, &self.vars)?;
+        let defaults = settings::ParquetWrite::of_config(&cfg)?;
+        let dag = Dag::load(&self.project, &cfg.source_names())?
+            .with_settings(&cfg.models.settings)?
+            .with_destinations(&cfg.models.settings, &self.connectors)?
+            .with_parquet_defaults(&defaults)
+            .with_vars(&cfg.resolved_vars);
+        metrics::validate(&cfg, &dag)?;
+        unit_tests::validate(&cfg, &dag)?;
+        publish::validate(&cfg, &dag)?;
+        cluster::validate(&cfg, &dag)?;
+        checks::validate(&cfg, &dag)?;
+        Ok((cfg, dag))
+    }
+}
+
+/// `Loading::load` with nothing but the directory.
+pub fn load_project(project: &Path) -> Result<(Config, Dag)> {
+    Loading::of(project).load()
 }

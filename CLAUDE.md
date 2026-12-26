@@ -22,7 +22,7 @@ never a later one, and the modules of a layer don't import each other in a loop;
 `lib.rs` has the public names, which `main.rs` uses alone, and `internals`, which only `tests/` may use.
 
 `util/` — knows nothing of configs, models or files:
-- `sql.rs` — quoting and placeholders; `expand.rs` — `${NAME}` in config values; `column_types.rs` — types as compared and as written; `units.rs` — counts, sizes and times as printed; `files.rs` — times and sizes of local files, and the `.sql` files of a folder
+- `sql.rs` — quoting and placeholders; `connection_text.rs` — passwords written in a connection; `expand.rs` — `${NAME}` in config values; `column_types.rs` — types as compared and as written; `units.rs` — counts, sizes and times as printed; `files.rs` — times and sizes of local files, and the `.sql` files of a folder
 
 `events/` — what a command reports while it works:
 - `event.rs` — `Event`, and `Events`, where it is sent; `outcomes.rs` — results of models and tests; `report.rs` — the line `pqflow` prints for each event
@@ -31,16 +31,17 @@ never a later one, and the modules of a layer don't import each other in a loop;
 - `location.rs` — local and remote paths; `web.rs` (`https://`); `lock.rs` — one writer per local `output_dir`; `parquet_footer.rs` — reading a footer
 - `object_copy.rs` — copying an object, in parts when S3 finds it too large; `azure_copy.rs` — waiting for a copy that Azure finishes later
 
-`database/` — what a database type is and the list of them, below `project` because the config is checked against it:
-- one file per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `mongodb`, `cassandra`, a feature each), `scan` (what DataFusion sees and which filters are pushed down), `join_keys` (sends the keys of a join to Postgres and MySQL), `table` (the SELECT, filters and casts of those pqflow writes a SELECT for), `server` (what those that take SQL share), `connection` (the URLs)
-
 `project/` — what a project says:
 - `config.rs` + `config/` — `pqflow.toml`, one module per table: `sources` (`sources/parse`), `models` (the one list of model settings), `header` (`-- pqflow:` lines), `tests`, `cluster`, `publish`, `vars`, `values`, `expansion`
+- `connector.rs` — the traits of a source and a destination type, and `Connectors`, the types a project can name; `connector/settings.rs` — the keys one of them reads
 - `settings.rs` — what a model's settings mean and the rules between them; `dag.rs` — models, their order, stages, what each reads and `--select`; `vars.rs` — `$key` variables in SQL
 - `output_paths.rs` — where outputs are; `session.rs` — DataFusion sessions and memory limits
 
-`connectors/` — opening sources as tables:
-- `sources.rs` — opens the sources a command reads; `source_columns.rs` — folders whose files differ; `arrow_source.rs` — remote Arrow files; `excel.rs`; `sheet_source.rs` + `google_sheets.rs` (feature `google-sheets`)
+`connectors/` — what a project reads from and publishes to:
+- `sources.rs` — opens the sources a command reads; `source_columns.rs` — folders whose files differ; `arrow_source.rs` — remote Arrow files; `excel.rs`
+- `built_in.rs` — the list of pqflow's own types: a new one is a file here and a line there
+- `database.rs` + `database/` — what a database type is, and one file per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `mongodb`, `cassandra`, a feature each), `scan` (what DataFusion sees and which filters are pushed down), `join_keys` (sends the keys of a join to Postgres and MySQL), `table` (the SELECT, filters and casts of those pqflow writes a SELECT for), `server` (what those that take SQL share), `connection` (the URLs)
+- `database_source.rs` — the database types as sources; `google_sheet.rs` + `google_sheet/api.rs` (feature `google-sheets`); `postgres_destination.rs` + `postgres_destination/write.rs` (publishing to Postgres)
 
 `outputs/` — the Parquet outputs:
 - `output.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `parquet_write.rs` — the only Parquet writer; `write_checks.rs` — column checks before a write
@@ -50,9 +51,9 @@ never a later one, and the modules of a layer don't import each other in a loop;
 - `row_cache.rs` — rows computed once, read several times; `executed_plans.rs` — the plans `--analyze` prints
 
 `engine/` — what the commands do:
-- `load.rs` — `load_project`: config, DAG, settings and every check at load
+- `load.rs` — `Loading`, what a project is loaded from, and `load`: config, DAG, settings and every check
 - `runner.rs` + `runner/` — `stages` (the loop, in crash-safe order), `build`, `write` (picks how), `merge` (`unique_key`), `partitions` (`lookback`, `refresh`), `publishing`, `testing` (`run --test`)
-- `cluster.rs` + `cluster/remote.rs` — SELECTs on Ballista (feature `cluster`); `publish.rs` + `publish/postgres` (copies an output to Postgres)
+- `cluster.rs` + `cluster/remote.rs` — SELECTs on Ballista (feature `cluster`); `publish.rs` — copies an output to its destination
 - `test_run.rs` — what `test` runs, in order; `watch.rs` — `run --watch`; `results.rs` — the `--results` file
 - `query.rs` (and `Reader`, the context other commands read in), `as_of.rs` (`query --as-of`), `metrics.rs`, `compile.rs` (plans; Substrait with feature `substrait`), `gen.rs` — sample data
 - `checks.rs` (column checks, freshness), `data_tests.rs` (SQL tests), `unit_tests.rs`, `test_select.rs` (`test --select`)
@@ -104,11 +105,9 @@ Outside `src/`:
 - Imports go one way, towards the start of the list of layers (see Layout). `tests/it/layers.rs` names an import that breaks this. To fix it, move the shared item to an earlier layer; don't add an exception.
 
 ## Roadmap
-M52 is GitHub issue 127: ADBC sources. The finished ones (M1–M51 and M53–M58) are in `docs/roadmap.md`. Write a new one here as
+M52 is GitHub issue 127: ADBC sources. The finished ones (M1–M51 and M53–M59) are in `docs/roadmap.md`. Write a new one here as
 `- [ ] **M60 — Name.** What to build and its limits`, work through them one at a time (finish it,
 test it, then commit), and move it to `docs/roadmap.md` when it is done.
-
-- [ ] **M59 — Pluggable connectors.** `Source` and `Destination` traits with a registry, so another crate can add one. The built-in ones use the same traits, and `database` moves into `connectors`.
 
 ## Software factory
 

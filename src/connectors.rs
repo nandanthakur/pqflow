@@ -1,10 +1,12 @@
-//! Opening the sources of a project as tables. The database types are in `database`, below
-//! `project`, because the config is checked against their list.
+//! What a project reads from and publishes to: files, and the types of source and destination
+//! that `built_in` lists.
 
 pub(crate) mod arrow_source;
+pub(crate) mod built_in;
+pub(crate) mod database;
+pub(crate) mod database_source;
 pub(crate) mod excel;
-#[cfg(feature = "google-sheets")]
-pub mod google_sheets;
-pub mod sheet_source;
+pub mod google_sheet;
+pub(crate) mod postgres_destination;
 pub(crate) mod source_columns;
-pub(crate) mod sources;
+pub mod sources;

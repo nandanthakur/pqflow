@@ -25,6 +25,7 @@ mod compile;
 mod compressed_sources;
 mod config_env;
 mod config_env_run;
+mod connectors;
 mod dag;
 mod data_tests;
 mod db_source_load;

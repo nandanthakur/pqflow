@@ -26,8 +26,6 @@ mod events;
 
 mod storage;
 
-mod database;
-
 mod project;
 
 mod connectors;
@@ -48,6 +46,60 @@ pub use storage::lock::LockHeld;
 
 /// The DataFusion that `Project::query` returns a `DataFrame` of.
 pub use datafusion;
+
+/// The traits of a type of source or destination of your own, which `Loader::source_type` and
+/// `Loader::destination_type` take. pqflow's own types use the same ones.
+///
+/// ```no_run
+/// use pqflow::connector::{BoxFuture, Opening, Place, Settings, Source, SourceType};
+/// use pqflow::datafusion::{catalog::TableProvider, prelude::*};
+/// use std::sync::Arc;
+///
+/// /// `{ type = "numbers", up_to = 10 }`
+/// struct Numbers;
+///
+/// struct UpTo(i64);
+///
+/// impl SourceType for Numbers {
+///     fn name(&self) -> &str {
+///         "numbers"
+///     }
+///
+///     fn parse(&self, settings: &Settings) -> anyhow::Result<Arc<dyn Source>> {
+///         settings.only(&["up_to"])?;
+///         Ok(Arc::new(UpTo(settings.get("up_to")?.unwrap_or(100))))
+///     }
+/// }
+///
+/// impl Source for UpTo {
+///     fn open<'a>(
+///         &'a self,
+///         _: Opening<'a>,
+///     ) -> BoxFuture<'a, anyhow::Result<Arc<dyn TableProvider>>> {
+///         Box::pin(async move {
+///             let sql = format!("SELECT value AS n FROM range(1, {})", self.0 + 1);
+///             Ok(SessionContext::new().sql(&sql).await?.into_view())
+///         })
+///     }
+///
+///     fn place(&self) -> Place {
+///         Place::Table("numbers".to_string())
+///     }
+/// }
+///
+/// # fn example() -> anyhow::Result<()> {
+/// let project = pqflow::Project::loader("path/to/project")
+///     .source_type(Numbers)
+///     .load()?;
+/// # Ok(())
+/// # }
+/// ```
+pub mod connector {
+    pub use crate::project::connector::{
+        BoxFuture, Destination, DestinationType, Opening, Place, Rows, Settings, Source,
+        SourceType, Written,
+    };
+}
 
 /// What happens during a command, and the lines `pqflow` prints for it.
 pub mod event {
@@ -89,11 +141,12 @@ pub mod sample {
 /// change in any version.
 #[doc(hidden)]
 pub mod internals {
+    pub use crate::connectors::built_in::built_in;
     #[cfg(feature = "google-sheets")]
-    pub use crate::connectors::google_sheets;
-    pub use crate::connectors::sheet_source;
+    pub use crate::connectors::google_sheet::api as google_sheets;
+    pub use crate::connectors::{google_sheet, sources};
     pub use crate::describe::{catalog, inspect, lineage};
-    pub use crate::engine::load::{load_project, load_project_with};
+    pub use crate::engine::load::{load_project, Loading};
     pub use crate::engine::{
         as_of, checks, cluster, compile, data_tests, gen, metrics, publish, query, results, runner,
         test_run, test_select, unit_tests, watch,
@@ -105,6 +158,6 @@ pub mod internals {
     pub use crate::util::expand;
 
     pub mod database {
-        pub use crate::database::*;
+        pub use crate::connectors::database::*;
     }
 }

@@ -1,0 +1,277 @@
+//! What a connector is: the traits that a type of source or destination implements, and
+//! `Connectors`, the types a project can name in `pqflow.toml`.
+//!
+//! A type (`SourceType`, `DestinationType`) reads its settings once, when the project is
+//! loaded, into the thing itself (`Source`, `Destination`), so what is opened or written later
+//! needs no more checks. The types pqflow has are
+//! in `connectors`, above this layer; `config` finds them in the `Connectors` it is given.
+//!
+//! Files are not connectors: how old they are, their formats and where they are matter to
+//! `freshness`, `--watch`, skipping and clusters, which a type outside pqflow can't answer.
+
+mod settings;
+
+pub use settings::Settings;
+
+use anyhow::{bail, Result};
+use datafusion::catalog::TableProvider;
+use datafusion::prelude::DataFrame;
+/// What `Source::open` returns: `Box::pin(async move { ... })`.
+pub use futures::future::BoxFuture;
+use std::collections::BTreeSet;
+use std::fmt;
+use std::path::Path;
+use std::sync::Arc;
+
+/// A type of source, for `{ type = "<name>", ... }` in `[sources]`.
+pub trait SourceType: Send + Sync {
+    /// The `type` that names it.
+    fn name(&self) -> &str;
+
+    /// The keys whose text may hold `${NAME}`, an environment variable. An error about one
+    /// never quotes its text, as it may be a password; only `path` and `url` are quoted.
+    fn variables(&self) -> &[&str] {
+        &[]
+    }
+
+    /// The URL schemes of a `connection` that only this type reads. A file source whose path
+    /// has one gets an error that names this type.
+    fn schemes(&self) -> &[&str] {
+        &[]
+    }
+
+    /// Check the settings of one source, without connecting to anything. pqflow adds the
+    /// source's name to the error, which must not hold a secret.
+    fn parse(&self, settings: &Settings) -> Result<Arc<dyn Source>>;
+}
+
+/// One source of a project.
+pub trait Source: Send + Sync {
+    /// Connect, and give the table that models read. pqflow opens only the sources that a
+    /// command reads, and adds the source's name to the error, which must not hold a secret.
+    fn open<'a>(&'a self, opening: Opening<'a>) -> BoxFuture<'a, Result<Arc<dyn TableProvider>>>;
+
+    /// What it reads, for `pqflow catalog`. It must not hold a login.
+    fn place(&self) -> Place;
+
+    /// Whether `open` reads all the rows, such as from an API that has no queries. Then it is
+    /// opened once in a command, however many models read it, and a command that only lists
+    /// the tables leaves it out.
+    fn reads_on_open(&self) -> bool {
+        false
+    }
+
+    /// The local file it reads, relative to the project, so that no output can replace it.
+    fn file(&self) -> Option<&str> {
+        None
+    }
+
+    /// The text that the `target` of a destination has for this same table, so that no model
+    /// can publish to what the project reads.
+    fn target(&self) -> Option<String> {
+        None
+    }
+}
+
+/// What a source is opened with.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct Opening<'a> {
+    /// The name of the source in `pqflow.toml`.
+    pub name: &'a str,
+    /// The project's directory, which relative paths start from.
+    pub project: &'a Path,
+}
+
+impl<'a> Opening<'a> {
+    pub(crate) fn new(name: &'a str, project: &'a Path) -> Self {
+        Self { name, project }
+    }
+}
+
+/// What a source reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// A table, by its name.
+    Table(String),
+    /// An address.
+    Url(String),
+}
+
+/// A type of destination, for `publish = { type = "<name>", ... }` of a model.
+pub trait DestinationType: Send + Sync {
+    /// The `type` that names it.
+    fn name(&self) -> &str;
+
+    /// As `SourceType::variables`.
+    fn variables(&self) -> &[&str] {
+        &[]
+    }
+
+    /// Check the settings of one model's `publish`, without connecting to anything. pqflow
+    /// adds the model's name to the error, which must not hold a secret.
+    fn parse(&self, settings: &Settings) -> Result<Arc<dyn Destination>>;
+}
+
+/// Where one model is published: a table that a run copies the model's output into.
+pub trait Destination: Send + Sync {
+    /// The name of the table, as pqflow prints it. It must not hold a login.
+    fn table(&self) -> &str;
+
+    /// A text that is the same for the same table, whoever logs in, and differs for any other:
+    /// start it with the name of the type. Two models can't have the same one. The run state
+    /// keeps a hash of it, and another text publishes the model again.
+    fn target(&self) -> String;
+
+    /// Whether a run can publish at all; an error stops it before anything is built.
+    fn check(&self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Write the rows of one output. Readers of the table must see the old rows until all the
+    /// new ones are there, and a failure must leave the old ones: the next run tries again.
+    /// pqflow adds the model and the table to the error, which must not hold a secret.
+    fn write<'a>(&'a self, rows: Rows<'a>) -> BoxFuture<'a, Result<Written>>;
+}
+
+/// What a destination is given to write.
+#[non_exhaustive]
+pub struct Rows<'a> {
+    pub model: &'a str,
+    /// The columns that identify a row; empty when the model sets none.
+    pub unique_key: &'a [String],
+    /// Every row of the output.
+    pub all: DataFrame,
+    /// Only the rows that were added or changed since the output that the table holds. `None`
+    /// when that isn't known, and the whole table must be replaced.
+    pub changed: Option<DataFrame>,
+}
+
+impl<'a> Rows<'a> {
+    pub(crate) fn new(
+        model: &'a str,
+        unique_key: &'a [String],
+        all: DataFrame,
+        changed: Option<DataFrame>,
+    ) -> Self {
+        Self {
+            model,
+            unique_key,
+            all,
+            changed,
+        }
+    }
+}
+
+/// What a destination wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Written {
+    pub rows: u64,
+    /// The whole table was replaced, not only the changed rows updated.
+    pub replaced: bool,
+}
+
+/// The types of source and destination that a project can name.
+#[derive(Clone, Default)]
+pub struct Connectors {
+    sources: Vec<Arc<dyn SourceType>>,
+    destinations: Vec<Arc<dyn DestinationType>>,
+}
+
+impl Connectors {
+    /// With one more type of source. Messages list the types in the order they are added.
+    pub fn with_source(mut self, kind: impl SourceType + 'static) -> Self {
+        self.sources.push(Arc::new(kind));
+        self
+    }
+
+    pub(crate) fn sources(&self) -> impl Iterator<Item = &dyn SourceType> {
+        self.sources.iter().map(Arc::as_ref)
+    }
+
+    pub(crate) fn source(&self, name: &str) -> Option<&dyn SourceType> {
+        self.sources().find(|t| t.name() == name)
+    }
+
+    /// With one more type of destination.
+    pub fn with_destination(mut self, kind: impl DestinationType + 'static) -> Self {
+        self.destinations.push(Arc::new(kind));
+        self
+    }
+
+    pub(crate) fn destinations(&self) -> impl Iterator<Item = &dyn DestinationType> {
+        self.destinations.iter().map(Arc::as_ref)
+    }
+
+    pub(crate) fn destination(&self, name: &str) -> Option<&dyn DestinationType> {
+        self.destinations().find(|t| t.name() == name)
+    }
+
+    /// Two types can't share a name: which one a project got would depend on their order.
+    pub(crate) fn check(&self) -> Result<()> {
+        if let Some(name) = repeated(self.sources().map(SourceType::name)) {
+            bail!("two source types are named \"{name}\"");
+        }
+        if let Some(name) = repeated(self.destinations().map(DestinationType::name)) {
+            bail!("two destination types are named \"{name}\"");
+        }
+        Ok(())
+    }
+}
+
+fn repeated<'a>(mut names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut seen = BTreeSet::new();
+    names.find(|name| !seen.insert(*name))
+}
+
+/// `"a", "b" <word> "c"`.
+pub(crate) fn quoted_list<'a>(names: impl Iterator<Item = &'a str>, word: &str) -> String {
+    let mut names: Vec<String> = names.map(|name| format!("\"{name}\"")).collect();
+    let last = names.pop().unwrap_or_default();
+    match names.is_empty() {
+        true => last,
+        false => format!("{} {word} {last}", names.join(", ")),
+    }
+}
+
+impl fmt::Debug for Connectors {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let sources: Vec<&str> = self.sources().map(SourceType::name).collect();
+        let destinations = self.destinations().map(DestinationType::name);
+        f.debug_struct("Connectors")
+            .field("sources", &sources)
+            .field("destinations", &destinations.collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Named(&'static str);
+
+    impl SourceType for Named {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        fn parse(&self, _: &Settings) -> Result<Arc<dyn Source>> {
+            bail!("not read in these tests")
+        }
+    }
+
+    #[test]
+    fn two_types_cannot_share_a_name() {
+        let types = Connectors::default()
+            .with_source(Named("feed"))
+            .with_source(Named("shop"));
+        assert!(types.check().is_ok());
+        assert_eq!(
+            format!("{types:?}"),
+            "Connectors { sources: [\"feed\", \"shop\"], destinations: [] }"
+        );
+        let error = types.with_source(Named("feed")).check().unwrap_err();
+        assert_eq!(error.to_string(), "two source types are named \"feed\"");
+    }
+}

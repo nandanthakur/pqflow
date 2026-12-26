@@ -57,7 +57,7 @@ pub(super) use library::pool;
     feature = "mssql"
 ))]
 mod library {
-    use crate::database::table::{Pool, Rows};
+    use crate::connectors::database::table::{Pool, Rows};
     use datafusion_table_providers::sql::db_connection_pool::DbConnectionPool;
 
     struct LibraryPool<T, P>(Box<dyn DbConnectionPool<T, P> + Send + Sync>);

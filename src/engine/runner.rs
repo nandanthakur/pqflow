@@ -129,7 +129,7 @@ fn check_outputs_apart_from_sources(project: &Path, cfg: &Config, dag: &Dag) -> 
     targets.push(("output_dir".to_string(), root));
     for (name, source) in source_locations(project, cfg)? {
         if let Some((what, target)) = targets.iter().find(|(_, t)| source.overlaps(t)) {
-            if cfg.sources[name].database().is_some() {
+            if cfg.sources[name].connector().is_some() {
                 bail!(
                     "source '{name}' overlaps {what} ({target}): \
                      change output_dir or the connection; nothing was written"
@@ -224,7 +224,7 @@ async fn run_stages(
         vars::check(dag, model)?;
     }
     snapshot::check_run_local(cfg, &root, selected())?;
-    publish::check_supported(selected())?;
+    publish::check(selected())?;
     let gate = match options.test {
         true => Some(Gate::new(project, cfg, dag, options, tests)?),
         false => None,

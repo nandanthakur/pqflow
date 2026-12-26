@@ -1,5 +1,6 @@
 //! Expands `${NAME}` in the keys of `pqflow.toml` that allow it.
 
+use crate::project::connector::Connectors;
 use crate::util::expand::expand;
 use anyhow::{bail, Result};
 use std::env::VarError;
@@ -26,21 +27,43 @@ fn expand_value(
     Ok(())
 }
 
-fn expand_connection(
-    connection: &mut toml::Value,
+/// `expand_value` for text that may hold a password, which errors never quote.
+fn expand_secret(
+    secret: &mut toml::Value,
     label: &str,
     lookup: &impl Fn(&str) -> Result<Option<String>, VarError>,
 ) -> Result<()> {
     // `expand` quotes the text around a malformed `${`, and that text may be a
     // password.
-    if connection.as_str().is_some_and(|text| !is_expandable(text)) {
+    if secret.as_str().is_some_and(|text| !is_expandable(text)) {
         bail!("{label} has a ${{ that is not a ${{NAME}} or ${{NAME:-default}}");
     }
-    expand_value(connection, label, true, lookup)
+    expand_value(secret, label, true, lookup)
+}
+
+/// Expands each of `keys` that `table` sets; `owner` starts their labels.
+fn expand_keys(
+    table: &mut toml::Table,
+    keys: &[&str],
+    owner: &str,
+    lookup: &impl Fn(&str) -> Result<Option<String>, VarError>,
+) -> Result<()> {
+    for key in keys {
+        let Some(value) = table.get_mut(*key) else {
+            continue;
+        };
+        let label = format!("{owner} {key}");
+        match *key {
+            "path" | "url" => expand_value(value, &label, true, lookup)?,
+            _ => expand_secret(value, &label, lookup)?,
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn expand_table(
     table: &mut toml::Table,
+    connectors: &Connectors,
     lookup: &impl Fn(&str) -> Result<Option<String>, VarError>,
 ) -> Result<()> {
     if let Some(value) = table.get_mut("output_dir") {
@@ -58,22 +81,15 @@ pub(super) fn expand_table(
     }
     if let Some(toml::Value::Table(sources)) = table.get_mut("sources") {
         for (name, value) in sources.iter_mut() {
-            let label = format!("source '{name}' path");
             match value {
                 toml::Value::Table(source) => {
-                    if let Some(path) = source.get_mut("path") {
-                        expand_value(path, &label, true, lookup)?;
-                    }
-                    if let Some(url) = source.get_mut("url") {
-                        let label = format!("source '{name}' url");
-                        expand_value(url, &label, true, lookup)?;
-                    }
-                    if let Some(connection) = source.get_mut("connection") {
-                        let label = format!("source '{name}' connection");
-                        expand_connection(connection, &label, lookup)?;
-                    }
+                    // A file source has variables in its path, a connector in those of its type.
+                    let kind = source.get("type").and_then(toml::Value::as_str);
+                    let kind = kind.and_then(|kind| connectors.source(kind));
+                    let keys = kind.map_or(&["path"][..], |kind| kind.variables());
+                    expand_keys(source, keys, &format!("source '{name}'"), lookup)?;
                 }
-                other => expand_value(other, &label, true, lookup)?,
+                path => expand_value(path, &format!("source '{name}' path"), true, lookup)?,
             }
         }
     }
@@ -84,12 +100,11 @@ pub(super) fn expand_table(
                 expand_value(limit, &label, false, lookup)?;
             }
             let publish = value.as_table_mut().and_then(|m| m.get_mut("publish"));
-            if let Some(connection) = publish
-                .and_then(toml::Value::as_table_mut)
-                .and_then(|p| p.get_mut("connection"))
-            {
-                let label = format!("model '{name}' publish connection");
-                expand_connection(connection, &label, lookup)?;
+            if let Some(publish) = publish.and_then(toml::Value::as_table_mut) {
+                let kind = publish.get("type").and_then(toml::Value::as_str);
+                let keys = kind.and_then(|kind| connectors.destination(kind));
+                let keys = keys.map_or(&[][..], |kind| kind.variables());
+                expand_keys(publish, keys, &format!("model '{name}' publish"), lookup)?;
             }
         }
     }

@@ -1,4 +1,5 @@
 use crate::common::TempProject;
+use pqflow::internals::built_in;
 use pqflow::internals::config::{Check, Config, MemoryLimit, RawLimit, Severity, TestCheck};
 use pqflow::internals::event::Events;
 use std::env::VarError;
@@ -7,6 +8,7 @@ use std::ffi::OsString;
 fn load(project: &TempProject, vars: &[(&str, &str)]) -> anyhow::Result<Config> {
     Config::load_with(
         project.path(),
+        &built_in(),
         |name| {
             Ok(vars
                 .iter()
@@ -216,6 +218,7 @@ fn non_unicode_value_is_not_reported_as_unset() {
     let p = project(&format!("output_dir = \"${{cfg_env_uni}}\"\n{SOURCES}"));
     let err = Config::load_with(
         p.path(),
+        &built_in(),
         |_| Err(VarError::NotUnicode(OsString::from("x"))),
         &Events::default(),
     )

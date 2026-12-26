@@ -1,60 +1,60 @@
-//! A model's `publish` setting: the database table its output is copied into.
+//! A model's `publish` setting: where its output is copied to.
 //!
-//! A bad one is kept as its error, because only `settings` knows the model's name.
+//! It is kept as written until `dag` reads it with the type that it names, because only
+//! there is the model's name known.
 
-use super::is_table_name;
-use crate::database::{postgres, Connection};
+use crate::project::connector::{quoted_list, Connectors, Destination, DestinationType, Settings};
+use serde::Deserialize;
+use std::fmt;
+use std::sync::Arc;
 
-/// The longest name Postgres keeps; it silently cuts a longer one.
-pub(crate) const MAX_NAME: usize = 63;
+/// What `publish` looks like, in errors.
+pub(crate) const SHAPE: &str = "must look like { type = \"postgres\", connection = \"${NAME}\", \
+                                table = \"schema.table\" }";
 
-const DEFAULT_SCHEMA: &str = "public";
+/// The setting as written.
+#[derive(Clone, PartialEq, Deserialize)]
+pub struct RawPublish(toml::Value);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Publish {
-    /// As written, with or without a schema.
-    pub table: String,
-    pub(crate) connection: Connection,
-}
-
-impl Publish {
-    /// The error starts where "publish " ends, and never quotes the connection.
-    pub(crate) fn parse(value: &toml::Value) -> Result<Self, String> {
-        const SHAPE: &str = "must look like { type = \"postgres\", connection = \"${NAME}\", \
-                             table = \"schema.table\" }";
-        let table = value.as_table().ok_or(SHAPE)?;
-        let known = ["type", "connection", "table"];
-        if let Some(key) = table.keys().find(|k| !known.contains(&k.as_str())) {
-            return Err(format!("has an unknown key '{key}'; it {SHAPE}"));
-        }
-        let text = |key: &str| match table.get(key) {
-            Some(toml::Value::String(text)) => Ok(text.as_str()),
-            Some(_) => Err(format!("{key} must be a string")),
-            None => Err(format!("needs a {key}; it {SHAPE}")),
+impl RawPublish {
+    /// The error never quotes the setting.
+    pub(crate) fn read(&self, types: &Connectors) -> Result<Publish, String> {
+        let table = self.0.as_table().ok_or(SHAPE)?;
+        let kind = match table.get("type") {
+            Some(toml::Value::String(kind)) => kind,
+            Some(_) => return Err("type must be a string".into()),
+            None => return Err(format!("needs a type; it {SHAPE}")),
         };
-        if text("type")? != postgres::TYPE.name {
-            return Err("type must be \"postgres\"".into());
-        }
-        let name = text("table")?;
-        if !is_table_name(name) || name.split('.').any(|part| part.len() > MAX_NAME) {
-            return Err(format!(
-                "table \"{name}\" must be an identifier (letters, digits and _, not starting \
-                 with a digit, at most {MAX_NAME} characters), optionally prefixed with one \
-                 schema name and a dot"
-            ));
-        }
-        Ok(Self {
-            table: name.to_string(),
-            connection: Connection::parse(&postgres::URL, text("connection")?)?,
+        let destination = types.destination(kind).ok_or_else(|| {
+            let names = types.destinations().map(DestinationType::name);
+            format!("type must be {}", quoted_list(names, "or"))
+        })?;
+        let settings = Settings::new(format!("a {kind} destination"), table.clone());
+        let destination = destination.parse(&settings);
+        Ok(Publish {
+            kind: kind.clone(),
+            destination: destination.map_err(|e| format!("{e:#}"))?,
         })
     }
+}
 
-    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
-    pub(crate) fn schema_and_table(&self) -> (&str, &str) {
-        schema_and_table(&self.table)
+/// Where a run copies a model's output.
+#[derive(Clone)]
+pub struct Publish {
+    /// The `type`.
+    pub kind: String,
+    pub destination: Arc<dyn Destination>,
+}
+
+// Both can hold a password.
+impl fmt::Debug for RawPublish {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RawPublish")
     }
 }
 
-pub(crate) fn schema_and_table(name: &str) -> (&str, &str) {
-    name.split_once('.').unwrap_or((DEFAULT_SCHEMA, name))
+impl fmt::Debug for Publish {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Publish({} {})", self.kind, self.destination.table())
+    }
 }

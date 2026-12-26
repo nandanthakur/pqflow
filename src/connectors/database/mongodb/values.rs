@@ -4,7 +4,7 @@
 //! A value that doesn't fit its column is an error, never a NULL. A text column holds any
 //! value: a string as it is, everything else as `text` writes it.
 
-use crate::database::scan::LibraryError;
+use crate::connectors::database::scan::LibraryError;
 use datafusion::arrow::array::{
     ArrayRef, BinaryBuilder, BooleanBuilder, Date32Builder, Decimal128Builder, Float64Builder,
     Int64Builder, ListBuilder, StringBuilder, TimestampMicrosecondBuilder,

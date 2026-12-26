@@ -1,19 +1,15 @@
 //! `[models.<name>] publish`: after a run builds a model, its output is copied
-//! into a Postgres table. The Parquet output stays the real one, so a failed
+//! into a table elsewhere. The Parquet output stays the real one, so a failed
 //! publish loses nothing and is retried from it.
 //!
-//! `postgres` does the writing. The run state records which output went to
+//! The model's `Destination` does the writing. The run state records which output went to
 //! which table, so a rollback, a crash or a new target shows as not published. The
 //! update by key is used only when the table holds the output a merge started from.
 
-#[cfg(feature = "postgres")]
-mod postgres;
-
-use crate::database::postgres::TYPE as POSTGRES;
-use crate::database::{Connection, DatabaseAt};
 use crate::events::event::Event;
 use crate::outputs::state::Published;
-use crate::project::config::{schema_and_table, Config, Publish};
+use crate::project::config::{Config, Publish};
+use crate::project::connector::Rows;
 use crate::project::dag::{Dag, Model};
 use crate::project::settings::Materialization;
 use crate::project::vars;
@@ -21,52 +17,26 @@ use crate::util::sql::newer_than;
 use anyhow::{bail, Context, Result};
 use datafusion::common::ScalarValue;
 use datafusion::prelude::{cast, ident, DataFrame, Expr, SessionContext};
-#[cfg(feature = "postgres")]
-use postgres::write_rows;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
 impl Publish {
-    fn target(&self) -> Target<'_> {
-        Target::of(&self.connection, &self.table)
-    }
-
     /// Differs when the table, the server or the key differs, and holds no
     /// part of the login.
     fn target_id(&self, unique_key: &[String]) -> String {
         let mut hasher = DefaultHasher::new();
-        format!("{:?} {unique_key:?}", self.target()).hash(&mut hasher);
+        format!("{} {unique_key:?}", self.destination.target()).hash(&mut hasher);
         format!("{:016x}", hasher.finish())
     }
 
     /// The record of publishing the output `output`.
     pub(crate) fn record(&self, model: &Model, output: String) -> Published {
         Published {
-            table: self.table.clone(),
+            table: self.destination.table().to_string(),
             target: self.target_id(&model.unique_key),
             output,
-        }
-    }
-}
-
-/// One table of one server, whoever logs in.
-#[derive(Debug, PartialEq, Eq)]
-struct Target<'a> {
-    host: String,
-    port: u16,
-    database: &'a str,
-    table: (&'a str, &'a str),
-}
-
-impl<'a> Target<'a> {
-    fn of(connection: &'a Connection, table: &'a str) -> Self {
-        Self {
-            host: connection.host.to_ascii_lowercase(),
-            port: connection.port,
-            database: &connection.database,
-            table: schema_and_table(table),
         }
     }
 }
@@ -81,24 +51,24 @@ pub(crate) fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
         .collect();
     models.sort_by_key(|(m, _)| &m.name);
     for (i, (model, publish)) in models.iter().enumerate() {
-        let target = publish.target();
-        if let Some((other, _)) = models[..i].iter().find(|(_, p)| p.target() == target) {
+        let target = publish.destination.target();
+        if let Some((other, _)) = models[..i]
+            .iter()
+            .find(|(_, p)| p.destination.target() == target)
+        {
             bail!(
                 "models '{}' and '{}' both publish to the table {}",
                 other.name,
                 model.name,
-                publish.table
+                publish.destination.table()
             );
         }
-        for (name, database) in cfg.sources.databases() {
-            let DatabaseAt::Server(connection) = &database.at else {
-                continue;
-            };
-            if *database.kind == POSTGRES && Target::of(connection, &database.table) == target {
+        for (name, source) in cfg.sources.connectors() {
+            if source.target().as_ref() == Some(&target) {
                 bail!(
                     "model '{}' publishes to the table {}, which is source '{name}'",
                     model.name,
-                    publish.table
+                    publish.destination.table()
                 );
             }
         }
@@ -106,37 +76,18 @@ pub(crate) fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
     Ok(())
 }
 
-/// Fails before anything is built when this build can't publish.
-pub(crate) fn check_supported<'a>(mut models: impl Iterator<Item = &'a Model>) -> Result<()> {
-    if cfg!(feature = "postgres") {
-        return Ok(());
+/// Fails before anything is built when a model can't be published.
+pub(crate) fn check<'a>(models: impl Iterator<Item = &'a Model>) -> Result<()> {
+    for model in models {
+        let Some(Publish { destination, .. }) = &model.publish else {
+            continue;
+        };
+        destination.check().with_context(|| {
+            let table = destination.table();
+            format!("model '{}' can't be published to {table}", model.name)
+        })?;
     }
-    match models.find(|m| m.publish.is_some()) {
-        Some(model) => bail!(
-            "model '{}' publishes to Postgres, but this build has no Postgres support; rebuild \
-             with `cargo build --features postgres`",
-            model.name
-        ),
-        None => Ok(()),
-    }
-}
-
-/// What a publish wrote.
-struct Written {
-    rows: u64,
-    /// The whole table was replaced, not only the changed rows updated.
-    replaced: bool,
-}
-
-/// `check_supported` stops the run before this.
-#[cfg(not(feature = "postgres"))]
-async fn write_rows(
-    _model: &Model,
-    _publish: &Publish,
-    _all: DataFrame,
-    _changed: Option<DataFrame>,
-) -> Result<Written> {
-    bail!("this build has no Postgres support")
+    Ok(())
 }
 
 /// Copies the model's output, as registered in `ctx`, into its table and
@@ -149,7 +100,7 @@ pub(crate) async fn publish(
     since: Option<&ScalarValue>,
 ) -> Result<Event> {
     let started = Instant::now();
-    let table = &publish.table;
+    let table = publish.destination.table();
     let failed = || format!("publishing model '{}' to the table {table}", model.name);
     let all = output_rows(ctx, model).await.with_context(failed)?;
     let changed = match (&model.materialization, since) {
@@ -160,12 +111,11 @@ pub(crate) async fn publish(
         ),
         _ => None,
     };
-    let written = write_rows(model, publish, all, changed)
-        .await
-        .with_context(failed)?;
+    let rows = Rows::new(&model.name, &model.unique_key, all, changed);
+    let written = publish.destination.write(rows).await.with_context(failed)?;
     Ok(Event::Published {
         model: model.name.clone(),
-        table: table.clone(),
+        table: table.to_string(),
         rows: written.rows,
         replaced: written.replaced,
         elapsed: started.elapsed(),

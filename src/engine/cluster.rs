@@ -160,8 +160,7 @@ async fn inputs(
     for name in reads.sources {
         let label = format!("source '{name}'");
         let size = match &cfg.sources[name] {
-            Source::Sheet(_) => Err("is a Google Sheet"),
-            Source::Database(_) => Err("is a database"),
+            Source::Connector(_) => Err("is not a file source"),
             Source::File(file) if file.format == SourceFormat::Excel => Err("is an Excel workbook"),
             Source::File(file) => size(ctx, &Location::parse(project, &file.path)?, &label).await?,
         };
@@ -273,12 +272,12 @@ mod tests {
 
     #[test]
     fn always_names_the_input_workers_cannot_read() {
-        let inputs = [input("source 'b'", Err("is a database"))];
+        let inputs = [input("source 'b'", Err("is not a file source"))];
         let e = decide(&model(Some(ClusterRule::Always)), (GB, "1GB"), &inputs).unwrap_err();
         assert_eq!(
             e.to_string(),
             "model 'big' sets cluster = \"always\", but workers cannot read source 'b': \
-             is a database"
+             is not a file source"
         );
     }
 

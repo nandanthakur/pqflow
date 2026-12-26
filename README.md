@@ -100,6 +100,7 @@ below are the reference.
 | [Outputs](docs/outputs.md) | safe writes, snapshots and rollback, compaction, sorting, Parquet options, publishing to Postgres |
 | [Testing](docs/testing.md) | column checks, SQL tests, source freshness, unit tests, testing during the run |
 | [Using pqflow as a library](docs/library.md) | running projects from a Rust program, with results as values and progress as events |
+| [Your own sources and destinations](docs/connectors.md) | adding a type of source or of `publish` from a Rust program |
 | [Metrics, catalog and plans](docs/metrics-and-catalog.md) | named aggregates, the project as JSON with column lineage, query plans |
 | [Deploying](docs/deploying.md) | container image, Kubernetes, AWS, Azure and Google Cloud |
 | [Running in production](docs/production.md) | a guide by workflow, with [an example project](examples/production/) |

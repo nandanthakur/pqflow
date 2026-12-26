@@ -11,7 +11,7 @@ use pqflow::internals::config::Config;
 use pqflow::internals::dag::Dag;
 use pqflow::internals::event::Events;
 use pqflow::internals::runner::{self, RunOptions};
-use pqflow::internals::{load_project, load_project_with, snapshot};
+use pqflow::internals::{load_project, snapshot, Loading};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -772,7 +772,7 @@ async fn a_changed_variable_rebuilds_the_whole_output_from_the_select() {
         let project = &project;
         async move {
             let vars: Vec<String> = vars.iter().map(|v| v.to_string()).collect();
-            let (cfg, dag) = load_project_with(project.path(), &vars, &Events::default())?;
+            let (cfg, dag) = Loading::of(project.path()).with_vars(vars).load()?;
             let options = RunOptions {
                 skip_up_to_date: true,
                 ..RunOptions::default()

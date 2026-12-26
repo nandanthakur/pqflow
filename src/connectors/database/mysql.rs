@@ -32,9 +32,9 @@ pub(super) const URL: ServerUrl = ServerUrl {
 
 #[cfg(feature = "mysql")]
 mod read {
-    use crate::database::server::{self, decimal, Server};
-    use crate::database::table::{Column, Comparable, LibraryError, Pool};
-    use crate::database::Connection;
+    use crate::connectors::database::server::{self, decimal, Server};
+    use crate::connectors::database::table::{Column, Comparable, LibraryError, Pool};
+    use crate::connectors::database::Connection;
     use datafusion::arrow::datatypes::{DataType, TimeUnit};
     use datafusion_table_providers::sql::db_connection_pool::mysqlpool::MySQLConnectionPool;
     use datafusion_table_providers::util::secrets::to_secret_map;

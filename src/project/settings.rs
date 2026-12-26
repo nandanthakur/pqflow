@@ -12,8 +12,8 @@ pub(crate) use crate::project::config::header_lines;
 pub use crate::project::config::{header_keys, parse_header};
 
 use crate::project::config::{
-    bad_memory_limit, ClusterRule, Config, Materialized, MemoryLimit, ModelSettings, Publish,
-    RawLimit, RawRows, RawText,
+    bad_memory_limit, ClusterRule, Config, Materialized, MemoryLimit, ModelSettings, RawLimit,
+    RawRows, RawText,
 };
 use crate::util::sql::quote_ident;
 use anyhow::{bail, Context, Result};
@@ -79,15 +79,6 @@ pub fn merge(name: &str, header: &ModelSettings, config: &ModelSettings) -> Resu
             "model '{name}' sets {field} in both its header and [models.{name}]; keep one"
         )
     })
-}
-
-/// Where the model's output is copied after each build.
-pub fn publish(name: &str, settings: &ModelSettings) -> Result<Option<Publish>> {
-    settings
-        .publish
-        .clone()
-        .transpose()
-        .map_err(|e| anyhow::anyhow!("model '{name}': publish {e}"))
 }
 
 pub fn materialization(name: &str, settings: &ModelSettings) -> Result<Materialization> {

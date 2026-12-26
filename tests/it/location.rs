@@ -1,7 +1,7 @@
 use crate::common::TempProject;
 use datafusion::prelude::SessionContext;
-use pqflow::internals::config::Config;
 use pqflow::internals::location::{Location, Scheme};
+use pqflow::internals::Loading;
 use std::path::{Path, PathBuf};
 
 fn remote(scheme: Scheme, bucket: &str, key: &str) -> Location {
@@ -148,10 +148,12 @@ fn joins_and_renders() {
 
 #[test]
 fn loads_a_config_with_s3_paths() {
-    let cfg: Config = toml::from_str(
+    let p = TempProject::new();
+    p.write(
+        "pqflow.toml",
         "output_dir = \"s3://lake/out\"\n[sources]\norders = \"s3://lake/raw/orders.parquet\"\n",
-    )
-    .unwrap();
+    );
+    let cfg = Loading::of(p.path()).config().unwrap();
     assert_eq!(cfg.output_dir, "s3://lake/out");
     assert_eq!(
         Location::parse(Path::new("."), cfg.sources["orders"].path().unwrap()).unwrap(),

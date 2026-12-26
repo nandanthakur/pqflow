@@ -35,9 +35,9 @@ pub(super) const URL: ServerUrl = ServerUrl {
 
 #[cfg(feature = "clickhouse")]
 mod read {
-    use crate::database::server::{decimal, Server};
-    use crate::database::table::{Column, Comparable, LibraryError, Pool, Rows};
-    use crate::database::Connection;
+    use crate::connectors::database::server::{decimal, Server};
+    use crate::connectors::database::table::{Column, Comparable, LibraryError, Pool, Rows};
+    use crate::connectors::database::Connection;
     use clickhouse::query::BytesCursor;
     use clickhouse::Client;
     use datafusion::arrow::array::RecordBatch;
