@@ -52,7 +52,7 @@ pqflow has no scheduler. Run `pqflow run && pqflow test` from cron, a Kubernetes
 
 ### Is there a container image?
 
-Yes: `ghcr.io/nandanthakur/pqflow`. Pin a version, such as `v0.1.0`, rather than `latest`.
+Yes: `ghcr.io/nandanthakur/pqflow`. Pin a version, such as `v0.2.0`, rather than `latest`.
 
 ### Something else went wrong
 

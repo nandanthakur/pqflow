@@ -168,7 +168,7 @@ production system.
 Build your own image from the released pqflow image, with your models and config in it:
 [`examples/production/Dockerfile`](../examples/production/Dockerfile).
 
-- **Pin the pqflow version** (`FROM ghcr.io/nandanthakur/pqflow:v0.1.0`), never `latest`.
+- **Pin the pqflow version** (`FROM ghcr.io/nandanthakur/pqflow:v0.2.0`), never `latest`.
   Upgrade it in its own pull request (see [Upgrade pqflow](#13-upgrade-pqflow)).
 - **Tag your image with the commit SHA** and deploy that tag. The image then says exactly
   which models produced an output, and rolling back is deploying the previous tag.

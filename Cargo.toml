@@ -1,9 +1,9 @@
 [package]
 name = "pqflow"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "A tiny dbt-style runner: Parquet sources -> SQL models -> Parquet outputs, powered by DataFusion"
+description = "A dbt-style runner: files, Google Sheets and databases -> SQL models -> tested Parquet tables, powered by DataFusion"
 
 [dependencies]
 datafusion = "56"

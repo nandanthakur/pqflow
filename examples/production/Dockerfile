@@ -1,6 +1,6 @@
 # Your project's image: the released pqflow binary with your models and config.
 # Pin the pqflow version; upgrade it on purpose, in its own pull request.
-FROM ghcr.io/nandanthakur/pqflow:v0.1.0
+FROM ghcr.io/nandanthakur/pqflow:v0.2.0
 
 # A folder of its own: the base image carries pqflow's sample project in
 # /project, whose models and tests must not mix with yours.

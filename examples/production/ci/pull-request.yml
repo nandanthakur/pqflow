@@ -11,7 +11,7 @@ on:
 
 env:
   # Same version as the Dockerfile's FROM line.
-  PQFLOW_IMAGE: ghcr.io/nandanthakur/pqflow:v0.1.0
+  PQFLOW_IMAGE: ghcr.io/nandanthakur/pqflow:v0.2.0
 
 jobs:
   unit-tests:
