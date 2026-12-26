@@ -109,7 +109,13 @@ fn write_json(value: RawBsonRef<'_>, json: &mut String) -> Result<(), LibraryErr
             }
             json.push(']');
         }
-        scalar => json.push_str(&Bson::try_from(scalar)?.into_relaxed_extjson().to_string()),
+        scalar => {
+            let mut scalar = Bson::try_from(scalar)?.into_relaxed_extjson();
+            // The feature `substrait` turns on serde_json's `preserve_order`, and which features a
+            // build has must not change what it reads.
+            scalar.sort_all_objects();
+            json.push_str(&scalar.to_string());
+        }
     }
     Ok(())
 }
@@ -377,6 +383,19 @@ mod tests {
         let value = raw.get("v").unwrap();
         builder.append(value).map_err(|e| e.to_string())?;
         Ok(array_value_to_string(&builder.finish(), 0).unwrap())
+    }
+
+    #[test]
+    fn the_parts_of_a_value_have_one_order_in_every_build() {
+        let regex = mongodb::bson::Regex {
+            pattern: "^a".try_into().unwrap(),
+            options: "i".try_into().unwrap(),
+        };
+        let expected = r#"{"$regularExpression":{"options":"i","pattern":"^a"}}"#;
+        assert_eq!(
+            read("text", Bson::RegularExpression(regex)).unwrap(),
+            expected
+        );
     }
 
     #[test]
