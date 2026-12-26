@@ -1,5 +1,5 @@
 use crate::common::TempProject;
-use pqflow::internals::connector::Place;
+use pqflow::connector::Place;
 use pqflow::internals::{load_project, unit_tests, Loading};
 use std::process::{Command, Output};
 

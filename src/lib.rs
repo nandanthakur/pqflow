@@ -47,6 +47,60 @@ pub use storage::lock::LockHeld;
 /// The DataFusion that `Project::query` returns a `DataFrame` of.
 pub use datafusion;
 
+/// The traits of a type of source or destination of your own, which `Loader::source_type` and
+/// `Loader::destination_type` take. pqflow's own types use the same ones.
+///
+/// ```no_run
+/// use pqflow::connector::{BoxFuture, Opening, Place, Settings, Source, SourceType};
+/// use pqflow::datafusion::{catalog::TableProvider, prelude::*};
+/// use std::sync::Arc;
+///
+/// /// `{ type = "numbers", up_to = 10 }`
+/// struct Numbers;
+///
+/// struct UpTo(i64);
+///
+/// impl SourceType for Numbers {
+///     fn name(&self) -> &str {
+///         "numbers"
+///     }
+///
+///     fn parse(&self, settings: &Settings) -> anyhow::Result<Arc<dyn Source>> {
+///         settings.only(&["up_to"])?;
+///         Ok(Arc::new(UpTo(settings.get("up_to")?.unwrap_or(100))))
+///     }
+/// }
+///
+/// impl Source for UpTo {
+///     fn open<'a>(
+///         &'a self,
+///         _: Opening<'a>,
+///     ) -> BoxFuture<'a, anyhow::Result<Arc<dyn TableProvider>>> {
+///         Box::pin(async move {
+///             let sql = format!("SELECT value AS n FROM range(1, {})", self.0 + 1);
+///             Ok(SessionContext::new().sql(&sql).await?.into_view())
+///         })
+///     }
+///
+///     fn place(&self) -> Place {
+///         Place::Table("numbers".to_string())
+///     }
+/// }
+///
+/// # fn example() -> anyhow::Result<()> {
+/// let project = pqflow::Project::loader("path/to/project")
+///     .source_type(Numbers)
+///     .load()?;
+/// # Ok(())
+/// # }
+/// ```
+pub mod connector {
+    pub use crate::project::connector::{
+        BoxFuture, Destination, DestinationType, Opening, Place, Rows, Settings, Source,
+        SourceType, Written,
+    };
+}
+
 /// What happens during a command, and the lines `pqflow` prints for it.
 pub mod event {
     pub use crate::events::event::Event;
@@ -99,7 +153,7 @@ pub mod internals {
     };
     pub use crate::events::{event, outcomes, report};
     pub use crate::outputs::{compact, remote_output, snapshot, state};
-    pub use crate::project::{config, connector, dag, settings, vars};
+    pub use crate::project::{config, dag, settings, vars};
     pub use crate::storage::{location, lock, web};
     pub use crate::util::expand;
 

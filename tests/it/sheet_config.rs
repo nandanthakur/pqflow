@@ -2,10 +2,11 @@
 //! fetch. These run in the default build; the reader's tests are in `tests/google_sheets.rs`.
 
 use crate::common::{self, TempProject};
+use pqflow::connector::Place;
 use pqflow::internals::config::Config;
 use pqflow::internals::event::Events;
 use pqflow::internals::google_sheet::SheetSource;
-use pqflow::internals::{built_in, connector::Place, load_project, unit_tests, watch};
+use pqflow::internals::{built_in, load_project, unit_tests, watch};
 
 const URL: &str = "https://docs.google.com/spreadsheets/d/ID123/edit#gid=0";
 

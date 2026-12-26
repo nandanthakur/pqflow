@@ -14,6 +14,7 @@ use crate::interface::options::{RunOptions, TestOptions, WatchOptions};
 use crate::interface::report::{reported, Failed, RunReport, TestReport};
 use crate::outputs::{compact, snapshot};
 use crate::project::config::Config;
+use crate::project::connector::{DestinationType, SourceType};
 use crate::project::dag::{render_dag, Dag};
 use crate::project::vars;
 use anyhow::Result;
@@ -38,6 +39,19 @@ impl Loader {
     /// warnings too.
     pub fn on_event(mut self, handler: impl Fn(Event) + Send + Sync + 'static) -> Self {
         self.0.events = Events::to(handler);
+        self
+    }
+
+    /// Let `[sources]` name a type of source of your own, next to those of pqflow. `load` fails
+    /// when another one has its name.
+    pub fn source_type(mut self, kind: impl SourceType + 'static) -> Self {
+        self.0.connectors = self.0.connectors.with_source(kind);
+        self
+    }
+
+    /// Let the `publish` of a model name a type of destination of your own.
+    pub fn destination_type(mut self, kind: impl DestinationType + 'static) -> Self {
+        self.0.connectors = self.0.connectors.with_destination(kind);
         self
     }
 
