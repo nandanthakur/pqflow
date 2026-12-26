@@ -150,7 +150,7 @@ fn a_model_cannot_publish_to_a_source_of_any_type() {
             "mysql",
             "mysql://al@db/shop",
             "a",
-            "mysql://bob@DB:3306/shop",
+            "mysql://bob@DB:3306/other",
             "shop.a",
         ),
         (

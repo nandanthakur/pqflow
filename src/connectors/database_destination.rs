@@ -83,6 +83,18 @@ fn server_target(
     format!("{} {host:?} {port} {database:?} {table:?}", kind.name)
 }
 
+/// The `target` of a table on a server whose schemas are its databases: the login may be to
+/// another one than the table's.
+fn database_target(kind: &DatabaseType, at: &DatabaseAt, table: &str) -> String {
+    let DatabaseAt::Server(connection) = at else {
+        unreachable!("{} is a server", kind.title);
+    };
+    let (host, port) = (connection.host.to_ascii_lowercase(), connection.port);
+    let database = connection.database.as_str();
+    let (database, table) = table.split_once('.').unwrap_or((database, table));
+    format!("{} {host:?} {port} {database:?} {table:?}", kind.name)
+}
+
 /// The `target` of a table in a file. These databases ignore the case of names.
 fn file_target(kind: &DatabaseType, at: &DatabaseAt, table: &str, schema: &str) -> String {
     let path: PathBuf = Path::new(file(at))

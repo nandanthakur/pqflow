@@ -1,16 +1,13 @@
 //! Publishing to MySQL.
 
-use super::{server_target, WritableType};
+use super::{database_target, WritableType};
 use crate::connectors::database::mysql;
 
 pub(super) const TYPE: WritableType = WritableType {
     kind: &mysql::TYPE,
     max_name: 64,
     // MySQL ignores the case of names on some systems only.
-    target: |at, table| {
-        let schema = |connection: &super::Connection| connection.database.clone();
-        server_target(&mysql::TYPE, at, table, schema, str::to_string)
-    },
+    target: |at, table| database_target(&mysql::TYPE, at, table),
     alone: false,
     #[cfg(feature = "mysql")]
     write: Some(|to, rows| Box::pin(super::table::write_rows::<write::Mysql>(to, rows))),
