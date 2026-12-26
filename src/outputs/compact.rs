@@ -14,32 +14,29 @@ use crate::outputs::parquet_write::one_writer;
 use crate::outputs::remote_output::Commits;
 use crate::outputs::snapshot::new_run_id;
 use crate::outputs::state::StateFile;
-use crate::project::config::Config;
-use crate::project::dag::{Dag, Model};
+use crate::project::dag::Model;
+use crate::project::loaded::Loaded;
 use crate::project::output_paths::{model_output, output_root};
 use crate::storage::location::Location;
 use crate::storage::lock;
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::*;
-use std::path::Path;
 
 /// Compact `only` (a model name), or every model, in DAG order, reporting each as it
 /// finishes. Upstream and downstream models are not touched.
 pub async fn compact(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
+    loaded: &Loaded,
     only: Option<&str>,
     events: &Events,
 ) -> Result<Vec<Compaction>> {
     if let Some(name) = only {
-        if dag.get(name).is_none() {
+        if loaded.dag().get(name).is_none() {
             bail!("unknown model '{name}'");
         }
     }
-    let root = output_root(project, cfg)?;
+    let root = output_root(loaded)?;
     let _lock = lock::acquire(&root, events).await?;
-    let ctx = base_context(project, cfg)?;
+    let ctx = base_context(loaded)?;
     events.attach(&ctx);
     let commits = match &root {
         Location::Local(_) => None,
@@ -52,12 +49,13 @@ pub async fn compact(
         }
     };
     let mut outcomes = Vec::new();
-    for model in dag
+    for model in loaded
+        .dag()
         .models()
         .iter()
         .filter(|m| only.is_none_or(|n| m.name == n))
     {
-        let out = model_output(project, cfg, model)?;
+        let out = model_output(loaded, model)?;
         let outcome =
             compact_model(&ctx, &root, model, &out, only.is_some(), commits.as_ref()).await?;
         events.send(Event::Compacted(outcome.clone()));

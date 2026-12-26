@@ -8,10 +8,10 @@ use futures::TryStreamExt;
 use object_store::memory::InMemory;
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt};
-use pqflow::internals::load_project;
 use pqflow::internals::location::{use_store, Scheme};
 use pqflow::internals::report::ModelStats;
 use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{load_project, Work};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -77,8 +77,8 @@ fn project(output: &str, settings: &str) -> TempProject {
 }
 
 async fn run(project: &TempProject) -> ModelStats {
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let stats = runner::run_with(project.path(), &cfg, &dag, &RunOptions::default()).await;
+    let loaded = load_project(project.path()).unwrap();
+    let stats = runner::run_with(&Work::on(&loaded), &RunOptions::default()).await;
     stats.unwrap().remove(0)
 }
 

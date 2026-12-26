@@ -1,6 +1,7 @@
 //! Reading what is built: ad-hoc queries and plans over sources and model outputs.
 
 use crate::inputs::sources::{self, output_context, reads_of};
+use crate::inputs::work::Work;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::state::{self, State};
 use crate::project::config::{Config, Source};
@@ -14,7 +15,6 @@ use datafusion::prelude::*;
 use datafusion::sql::parser::{DFParser, Statement};
 use datafusion::sql::sqlparser::ast::Statement as SqlStatement;
 use std::collections::BTreeSet;
-use std::path::Path;
 
 /// The indented physical plan of a model's SELECT.
 pub(crate) async fn explain_model(ctx: &SessionContext, model: &Model) -> Result<String> {
@@ -51,11 +51,12 @@ pub(crate) async fn plan_as_view(ctx: &SessionContext, model: &Model) -> Result<
 
 /// A model's physical plan, planned against sources and the model outputs
 /// built so far (its inputs must exist).
-pub async fn explain(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Result<String> {
-    let model = dag
+pub async fn explain(work: &Work<'_>, name: &str) -> Result<String> {
+    let model = work
+        .dag()
         .get(name)
         .with_context(|| format!("unknown model '{name}'"))?;
-    let ctx = context_with_models_for(project, cfg, dag, &reads_of([model])).await?;
+    let ctx = context_with_models_for(work, &reads_of([model])).await?;
     explain_model(&ctx, model).await
 }
 
@@ -63,47 +64,40 @@ pub async fn explain(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Res
 /// several sets of tables opens each of them once. Registering an output lists its files
 /// and reads their footers, so one that nothing reads is left alone.
 pub struct Reader<'a> {
-    project: &'a Path,
-    pub(crate) cfg: &'a Config,
-    pub(crate) dag: &'a Dag,
+    pub(crate) work: &'a Work<'a>,
     /// Made by the first `context`, with the run state as it was then.
     opened: Option<(SessionContext, State)>,
 }
 
 impl<'a> Reader<'a> {
-    pub fn new(project: &'a Path, cfg: &'a Config, dag: &'a Dag) -> Self {
-        Self {
-            project,
-            cfg,
-            dag,
-            opened: None,
-        }
+    pub fn new(work: &'a Work<'a>) -> Self {
+        Self { work, opened: None }
     }
 
     /// The context, with the sources and the built outputs that reading `tables` needs,
     /// through views too, and those of earlier calls.
     pub async fn context(&mut self, tables: &BTreeSet<String>) -> Result<SessionContext> {
-        let (project, cfg, dag) = (self.project, self.cfg, self.dag);
+        let work = self.work;
         let (ctx, state) = match &self.opened {
             Some(opened) => opened,
             None => {
-                let ctx = output_context(project, cfg, None)?;
-                let state = state::read_saved(&ctx, &output_root(project, cfg)?).await?;
+                let ctx = output_context(work, None)?;
+                let state = state::read_saved(&ctx, &output_root(work)?).await?;
                 self.opened.insert((ctx, state))
             }
         };
-        let tables = with_registered_names(dag, tables);
-        sources::open(ctx, project, cfg, dag, &tables).await?;
-        let read = models_read(dag, &tables);
+        let tables = with_registered_names(work.dag(), tables);
+        sources::open(ctx, work, &tables).await?;
+        let read = models_read(work.dag(), &tables);
         for model in read.into_iter().filter(|m| m.has_output()) {
             if !ctx.table_exist(model.name.as_str())? {
-                let output = Output::saved(project, cfg, state, model)?;
+                let output = Output::saved(work, state, model)?;
                 output.register(ctx, state.built_as_defined(model)).await?;
             }
         }
         // A view that does not plan (an input is not built, or was not asked for)
         // stays unregistered, so queries that do not name it still work.
-        for model in dag.models().iter().filter(|m| !m.has_output()) {
+        for model in work.dag().models().iter().filter(|m| !m.has_output()) {
             if !ctx.table_exist(model.name.as_str())? {
                 let _ = register_view(ctx, model).await;
             }
@@ -123,25 +117,19 @@ fn with_registered_names(dag: &Dag, tables: &BTreeSet<String>) -> BTreeSet<Strin
 
 /// A context with every source and every model output built so far. Sheets are
 /// fetched only if a model reads them.
-pub async fn context_with_models(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
-) -> Result<SessionContext> {
-    let mut tables = reads_of(dag.models());
-    tables.extend(listed_sources(cfg));
-    tables.extend(outputs(dag));
-    context_with_models_for(project, cfg, dag, &tables).await
+pub async fn context_with_models(work: &Work<'_>) -> Result<SessionContext> {
+    let mut tables = reads_of(work.dag().models());
+    tables.extend(listed_sources(work.config()));
+    tables.extend(outputs(work.dag()));
+    context_with_models_for(work, &tables).await
 }
 
 /// `context_with_models`, with only the sources and the outputs that reading `tables` needs.
 pub async fn context_with_models_for(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
+    work: &Work<'_>,
     tables: &BTreeSet<String>,
 ) -> Result<SessionContext> {
-    Reader::new(project, cfg, dag).context(tables).await
+    Reader::new(work).context(tables).await
 }
 
 /// Every source but those that opening would read whole.
@@ -176,8 +164,8 @@ pub(crate) fn tables_of_query(cfg: &Config, dag: &Dag, sql: &str) -> Result<BTre
 }
 
 /// The rows of `sql` over the sources and the built outputs, not computed yet.
-pub async fn query(project: &Path, cfg: &Config, dag: &Dag, sql: &str) -> Result<DataFrame> {
-    let tables = tables_of_query(cfg, dag, sql)?;
-    let ctx = context_with_models_for(project, cfg, dag, &tables).await?;
-    vars::plan_query(&ctx, sql, &cfg.resolved_vars).await
+pub async fn query(work: &Work<'_>, sql: &str) -> Result<DataFrame> {
+    let tables = tables_of_query(work.config(), work.dag(), sql)?;
+    let ctx = context_with_models_for(work, &tables).await?;
+    vars::plan_query(&ctx, sql, work.vars()).await
 }

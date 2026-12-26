@@ -1,13 +1,13 @@
 //! `[metrics.<name>]`: a named aggregate over a source or model, run by `pqflow metric`.
 
 use crate::engine::query;
+use crate::inputs::work::Work;
 use crate::project::config::{Config, Metric};
 use crate::project::dag::Dag;
 use crate::util::sql::quote_ident;
 use anyhow::{bail, Result};
 use datafusion::prelude::DataFrame;
 use std::collections::BTreeSet;
-use std::path::Path;
 
 /// Check every `[metrics.<name>]` entry; the first problem names the metric.
 pub fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
@@ -94,23 +94,17 @@ pub fn sql(name: &str, metric: &Metric, by: &[String]) -> Result<String> {
 }
 
 /// The rows of the metric `name` grouped by `by`, not computed yet.
-pub async fn run(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
-    name: &str,
-    by: &[String],
-) -> Result<DataFrame> {
-    let metric = lookup(cfg, name)?;
+pub async fn run(work: &Work<'_>, name: &str, by: &[String]) -> Result<DataFrame> {
+    let metric = lookup(work.config(), name)?;
     let query = sql(name, metric, by)?;
     // A built output is read as data, so its model's variables don't apply.
     if let Some(model) = metric
         .table
         .as_deref()
-        .and_then(|t| dag.get(t))
+        .and_then(|t| work.dag().get(t))
         .filter(|model| !model.has_output())
     {
-        crate::project::vars::check(dag, model)?;
+        crate::project::vars::check(work.dag(), model)?;
     }
-    query::query(project, cfg, dag, &query).await
+    query::query(work, &query).await
 }

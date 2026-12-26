@@ -13,27 +13,24 @@ use crate::engine::runner::{check_upstream_built, record_built, record_failure, 
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::{ModelResult, ModelStats, ModelStatus};
 use crate::inputs::sources::{self, output_context, reads_of};
+use crate::inputs::work::Work;
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::remote_output::Commits;
 use crate::outputs::snapshot;
 use crate::outputs::state::{self, Inputs, State, StateFile};
-use crate::project::config::Config;
-use crate::project::dag::{reads, Dag, Model};
+use crate::project::dag::{reads, Model};
 use crate::project::output_paths::output_root;
 use crate::project::settings::Materialization;
 use crate::storage::location::Location;
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// One `pqflow run`: what its stages share.
 pub(super) struct Run<'a> {
-    project: &'a Path,
-    cfg: &'a Config,
-    dag: &'a Dag,
+    work: &'a Work<'a>,
     options: &'a RunOptions<'a>,
     records: &'a mut [ModelResult],
     ctx: SessionContext,
@@ -84,42 +81,43 @@ impl<'a> Run<'a> {
     /// Open the sources the selected models read, and the run state. Nothing is
     /// written but the output directory.
     pub(super) async fn start(
-        project: &'a Path,
-        cfg: &'a Config,
-        dag: &'a Dag,
+        work: &'a Work<'a>,
         options: &'a RunOptions<'a>,
         records: &'a mut [ModelResult],
         gate: Option<Gate<'a>>,
     ) -> Result<Self> {
         let run_id = snapshot::new_run_id();
-        let selected = || dag.models().iter().filter(|m| options.selects(&m.name));
+        let selected = || {
+            work.dag()
+                .models()
+                .iter()
+                .filter(|m| options.selects(&m.name))
+        };
         options.events.send(Event::RunStarted {
             run_id: run_id.clone(),
             models: selected().map(|m| m.name.clone()).collect(),
         });
         let started = Instant::now();
         let now = options.now.unwrap_or_else(unix_now);
-        let ctx = output_context(project, cfg, cfg.memory_limit.as_ref())?;
+        let ctx = output_context(work, work.config().memory_limit.as_ref())?;
         options.events.attach(&ctx);
         // A view that is neither selected nor read by a selected model may not plan
         // without its sources; it is then one of `broken_views`.
-        sources::open(&ctx, project, cfg, dag, &reads_of(selected())).await?;
+        sources::open(&ctx, work, &reads_of(selected())).await?;
 
-        let root = output_root(project, cfg)?;
+        let root = output_root(work)?;
         // A reset starts empty, but a remote state's version is still read, so the
         // first save replaces that object only if no other run changed it.
         let (state_file, mut state) = StateFile::open(&ctx, &root, !options.reset_state).await?;
-        check_upstream_built(&ctx, project, cfg, dag, &state, options).await?;
+        check_upstream_built(&ctx, work, &state, options).await?;
         if let Some(dir) = root.local_path() {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let commits = Commits::new(state_file, state.clone());
         let saved = (!options.reset_state).then(|| state.clone());
-        state.retain_models(dag);
+        state.retain_models(work.dag());
         Ok(Self {
-            project,
-            cfg,
-            dag,
+            work,
             options,
             records,
             ctx,
@@ -182,7 +180,7 @@ impl<'a> Run<'a> {
     /// Report the end of the run. Fails when a test failed or a model was not published.
     pub(super) fn finish(mut self) -> Result<Vec<ModelStats>> {
         // Stats in run order, whatever order the models finished in.
-        let order = |name: &str| self.dag.models().iter().position(|m| m.name == name);
+        let order = |name: &str| self.work.dag().models().iter().position(|m| m.name == name);
         self.stats.sort_by_key(|s| order(&s.name));
         self.options.events.send(Event::RunFinished {
             built: self.stats.clone(),
@@ -258,7 +256,7 @@ impl<'a> Run<'a> {
     /// Register the `unread` outputs that `model` reads, through views too. What
     /// plans the model's SQL needs them.
     async fn register_read(&mut self, model: &Model) -> Result<()> {
-        for table in reads(self.dag, model).tables.into_values() {
+        for table in reads(self.work.dag(), model).tables.into_values() {
             self.register(table).await?;
         }
         Ok(())
@@ -275,7 +273,7 @@ impl<'a> Run<'a> {
 
     /// The model's output as the stages so far have left it.
     fn output<'m>(&self, model: &'m Model) -> Result<Output<'m>> {
-        Output::saved(self.project, self.cfg, &self.state, model)
+        Output::saved(self.work, &self.state, model)
     }
 
     async fn prepare_view(&mut self, model: &'a Model, stage: &mut Stage<'a>) -> Result<()> {
@@ -298,7 +296,7 @@ impl<'a> Run<'a> {
     async fn prepare_output(&mut self, model: &'a Model, stage: &mut Stage<'a>) -> Result<()> {
         self.check_views_read(model)?;
         let output = self.output(model)?;
-        let inputs = state::measure(&self.ctx, self.project, self.cfg, self.dag, model).await?;
+        let inputs = state::measure(&self.ctx, self.work, model).await?;
         // An incremental model starts again when a variable it uses has a new value.
         let restart = self.note_changed_values(model) && is_incremental(model);
         if !restart && self.is_up_to_date(&inputs, &output).await? {
@@ -344,7 +342,7 @@ impl<'a> Run<'a> {
             replace: ReplaceRun {
                 root: self.root.clone(),
                 run_id: self.run_id.clone(),
-                keep: snapshot::keep(self.cfg, model),
+                keep: snapshot::keep(self.work.config(), model),
                 commits: self.commits.clone(),
                 stop: self.options.stop,
             },
@@ -373,7 +371,7 @@ impl<'a> Run<'a> {
     }
 
     fn reads_any(&self, model: &Model, names: &BTreeSet<String>) -> bool {
-        let read = reads(self.dag, model).tables;
+        let read = reads(self.work.dag(), model).tables;
         read.keys().any(|t| names.contains(*t))
     }
 
@@ -412,8 +410,8 @@ impl<'a> Run<'a> {
 
     /// The model's query on the cluster, if it runs there.
     async fn cluster_job(&self, model: &Model) -> Result<Option<Job>> {
-        let (ctx, project, cfg, dag) = (&self.ctx, self.project, self.cfg, self.dag);
-        let Some(place) = cluster::place(ctx, project, cfg, dag, model).await? else {
+        let (ctx, work) = (&self.ctx, self.work);
+        let Some(place) = cluster::place(ctx, work, model).await? else {
             return Ok(None);
         };
         if self.options.explain {
@@ -426,9 +424,7 @@ impl<'a> Run<'a> {
         if !place.on_cluster {
             return Ok(None);
         }
-        Job::new(ctx, project, cfg, dag, &self.state, model)
-            .await
-            .map(Some)
+        Job::new(ctx, work, &self.state, model).await.map(Some)
     }
 
     /// Nothing renames a remote output into place atomically, so a run that
@@ -455,14 +451,16 @@ impl<'a> Run<'a> {
             &self.commits,
             std::mem::take(&mut stage.build),
             self.options,
-            self.cfg.memory_limit.as_ref(),
+            self.work.config().memory_limit.as_ref(),
             self.records,
         )
         .await;
         self.commits.end_stage(&mut self.state).await;
         for model in built {
             let name = &model.stats.name;
-            if let (Some(defined), Some(inputs)) = (self.dag.get(name), stage.inputs.remove(name)) {
+            if let (Some(defined), Some(inputs)) =
+                (self.work.dag().get(name), stage.inputs.remove(name))
+            {
                 self.state.record(defined, inputs, model.refreshed);
                 if model.keeps_rows && self.state.sql_changed(defined) {
                     warn_of_old_rows(&self.options.events, self.records, defined);
@@ -495,8 +493,8 @@ impl<'a> Run<'a> {
     /// Have the state remember that the models reading `name` need its new values too,
     /// for when they are not built in this run.
     fn mark_readers(&mut self, name: &str) {
-        for model in self.dag.models() {
-            if reads(self.dag, model).tables.contains_key(name) {
+        for model in self.work.dag().models() {
+            if reads(self.work.dag(), model).tables.contains_key(name) {
                 self.state.mark_vars_changed(&model.name);
             }
         }
@@ -534,7 +532,7 @@ impl<'a> Run<'a> {
             }
         }
         let tables = planned.test.tables();
-        sources::open(&self.ctx, self.project, self.cfg, self.dag, &tables).await?;
+        sources::open(&self.ctx, self.work, &tables).await?;
         for &model in &planned.reads {
             if model.has_output() {
                 self.register(model).await?;
@@ -543,7 +541,7 @@ impl<'a> Run<'a> {
                 register_view(&self.ctx, model).await?;
             }
         }
-        let rows = planned.test.failing_rows(&self.ctx, self.cfg, self.dag);
+        let rows = planned.test.failing_rows(&self.ctx, self.work);
         Ok(Outcome::Rows(rows.await?))
     }
 
@@ -556,7 +554,7 @@ impl<'a> Run<'a> {
         self.waiting = waiting;
         let models = self.without_held(ready);
         let failures = publish_stage(
-            self.project,
+            self.work.root(),
             &self.ctx,
             models,
             &mut self.state,

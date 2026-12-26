@@ -3,7 +3,7 @@ use datafusion::prelude::*;
 use pqflow::internals::catalog::{catalog, to_json};
 use pqflow::internals::checks::{self, FreshnessStatus};
 use pqflow::internals::runner::{self, RunOptions};
-use pqflow::internals::{load_project, Loading};
+use pqflow::internals::{load_project, Work};
 use std::fs::File;
 use std::time::{Duration, SystemTime};
 
@@ -51,12 +51,12 @@ async fn write_file(p: &TempProject, rel: &str, kind: &str, codec: &str, values:
 }
 
 async fn build(p: &TempProject) -> anyhow::Result<Vec<String>> {
-    let (cfg, dag) = load_project(p.path())?;
+    let loaded = load_project(p.path())?;
     let options = RunOptions {
         skip_up_to_date: true,
         ..RunOptions::default()
     };
-    let stats = runner::run_with(p.path(), &cfg, &dag, &options).await?;
+    let stats = runner::run_with(&Work::on(&loaded), &options).await?;
     Ok(stats.into_iter().map(|s| s.name).collect())
 }
 
@@ -378,12 +378,12 @@ async fn rewriting_a_compressed_file_rebuilds_its_model() {
 async fn freshness_uses_the_newest_compressed_file() {
     let p = project("t = { path = \"data/t.csv.gz\", freshness = \"24h\" }");
     write_file(&p, "data/t.csv.gz", "CSV", "gzip", ROWS).await;
-    let cfg = Loading::of(p.path()).config().unwrap();
+    let loaded = load_project(p.path()).unwrap();
     let now = SystemTime::now();
     let status = |now| {
-        let (path, cfg) = (p.path().to_path_buf(), &cfg);
+        let loaded = &loaded;
         async move {
-            checks::run_freshness(&path, cfg, now)
+            checks::run_freshness(loaded, now)
                 .await
                 .unwrap()
                 .remove(0)
@@ -414,9 +414,9 @@ async fn catalog_shows_each_sources_compression() {
     write_file(&p, "data/mixed/a.csv", "CSV", "none", ROWS).await;
     write_file(&p, "data/mixed/b.csv.gz", "CSV", "gzip", ROWS).await;
     p.write("models/m.sql", "SELECT * FROM z");
-    let (cfg, dag) = load_project(p.path()).unwrap();
+    let loaded = load_project(p.path()).unwrap();
     let json: serde_json::Value =
-        serde_json::from_str(&to_json(&catalog(p.path(), &cfg, &dag).await.unwrap()).unwrap())
+        serde_json::from_str(&to_json(&catalog(&Work::on(&loaded)).await.unwrap()).unwrap())
             .unwrap();
     let got: Vec<(String, serde_json::Value)> = json["sources"]
         .as_array()

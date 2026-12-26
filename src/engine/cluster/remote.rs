@@ -4,8 +4,8 @@ use super::QueryFailed;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::remote_output::objects;
 use crate::outputs::state::State;
-use crate::project::config::Config;
-use crate::project::dag::{reads, Dag, Model};
+use crate::project::dag::{reads, Model};
+use crate::project::loaded::Loaded;
 use crate::project::vars;
 use crate::util::column_types::portable_type;
 use anyhow::{Context, Result};
@@ -28,7 +28,6 @@ use datafusion::physical_plan::ExecutionPlan;
 use datafusion::prelude::{DataFrame, Expr, SessionConfig, SessionContext};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{poll_fn, Future};
-use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,14 +51,12 @@ impl Job {
     /// `ctx` has every table `model` reads registered.
     pub(crate) async fn new(
         ctx: &SessionContext,
-        project: &Path,
-        cfg: &Config,
-        dag: &Dag,
+        loaded: &Loaded,
         state: &State,
         model: &Model,
     ) -> Result<Self> {
-        let cluster = cfg.cluster.as_ref().context("no [cluster]")?;
-        let read = reads(dag, model);
+        let cluster = loaded.config().cluster.as_ref().context("no [cluster]")?;
+        let read = reads(loaded.dag(), model);
         let mut tables = Vec::new();
         for name in read.sources {
             tables.push((
@@ -69,7 +66,7 @@ impl Job {
         }
         for (name, table) in read.tables {
             let provider = plain_text(ctx.table_provider(name).await?)?;
-            let output = Output::saved(project, cfg, state, table)?;
+            let output = Output::saved(loaded, state, table)?;
             let provider = match output.listed() {
                 Some(list) => {
                     let out = &output.location;
@@ -86,13 +83,13 @@ impl Job {
         let mut behind = BTreeSet::new();
         let mut todo = vec![model];
         while let Some(next) = todo.pop() {
-            for view in next.deps.iter().filter_map(|d| dag.get(d)) {
+            for view in next.deps.iter().filter_map(|d| loaded.dag().get(d)) {
                 if !view.has_output() && behind.insert(view.name.as_str()) {
                     todo.push(view);
                 }
             }
         }
-        let views = dag.models().iter();
+        let views = loaded.dag().models().iter();
         let views = views.filter(|m| behind.contains(m.name.as_str()));
         Ok(Self {
             scheduler: cluster.scheduler.clone(),

@@ -3,60 +3,52 @@
 
 use crate::engine::query::tables_of_query;
 use crate::inputs::sources::{self, output_context, reads_of};
+use crate::inputs::work::Work;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::output_types::register_output;
 use crate::outputs::snapshot::{check_name, entries, require_local, snapshot_dir};
-use crate::project::config::Config;
-use crate::project::dag::{Dag, Model};
+use crate::project::dag::Model;
 use crate::project::output_paths::{model_output, output_root};
 use crate::project::vars;
 use crate::storage::location::Location;
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::{DataFrame, ParquetReadOptions, SessionContext};
 use std::collections::BTreeSet;
-use std::path::Path;
 
 /// A context with the sources the models read, and every model output as of `run_id`: from
 /// that run's snapshot where the model has one, from its current output
 /// otherwise. Views are planned on top. Fails when no model has such a snapshot.
-pub async fn context_as_of(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
-    run_id: &str,
-) -> Result<SessionContext> {
-    context_as_of_for(project, cfg, dag, run_id, &reads_of(dag.models())).await
+pub async fn context_as_of(work: &Work<'_>, run_id: &str) -> Result<SessionContext> {
+    context_as_of_for(work, run_id, &reads_of(work.dag().models())).await
 }
 
 /// `context_as_of`, opening only the sources that reading `tables` needs.
 async fn context_as_of_for(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
+    work: &Work<'_>,
     run_id: &str,
     tables: &BTreeSet<String>,
 ) -> Result<SessionContext> {
     check_name("run id", run_id)?;
-    let root = output_root(project, cfg)?;
+    let root = output_root(work)?;
     require_local(&root, "read a snapshot")?;
-    let ctx = output_context(project, cfg, None)?;
-    sources::open(&ctx, project, cfg, dag, tables).await?;
+    let ctx = output_context(work, None)?;
+    sources::open(&ctx, work, tables).await?;
     let mut found = false;
-    for model in dag.models().iter().filter(|m| m.has_output()) {
+    for model in work.dag().models().iter().filter(|m| m.has_output()) {
         let snapshot = snapshot_dir(&root, &model.name, run_id);
         if let [(entry, stored)] = entries(&snapshot, &model.name).as_slice() {
             register_stored(&ctx, model, entry, stored).await?;
             found = true;
             continue;
         }
-        let out = model_output(project, cfg, model)?;
+        let out = model_output(work, model)?;
         Output::new(model, out, None).register(&ctx, false).await?;
     }
     if !found {
         bail!("no model has a snapshot for run id '{run_id}'");
     }
     // A view that does not plan stays unregistered, as in `query`.
-    for model in dag.models().iter().filter(|m| !m.has_output()) {
+    for model in work.dag().models().iter().filter(|m| !m.has_output()) {
         let _ = register_view(&ctx, model).await;
     }
     Ok(ctx)
@@ -87,14 +79,8 @@ async fn register_stored(
 
 /// `pqflow query --as-of <run-id>`: the rows of `sql` in `context_as_of`, not
 /// computed yet.
-pub async fn query_as_of(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
-    run_id: &str,
-    sql: &str,
-) -> Result<DataFrame> {
-    let tables = tables_of_query(cfg, dag, sql)?;
-    let ctx = context_as_of_for(project, cfg, dag, run_id, &tables).await?;
-    vars::plan_query(&ctx, sql, &cfg.resolved_vars).await
+pub async fn query_as_of(work: &Work<'_>, run_id: &str, sql: &str) -> Result<DataFrame> {
+    let tables = tables_of_query(work.config(), work.dag(), sql)?;
+    let ctx = context_as_of_for(work, run_id, &tables).await?;
+    vars::plan_query(&ctx, sql, work.vars()).await
 }

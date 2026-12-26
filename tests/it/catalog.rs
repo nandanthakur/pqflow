@@ -1,7 +1,7 @@
 use crate::common::{write_events, Row, TempProject};
 use pqflow::internals::catalog::{catalog, to_json};
 use pqflow::internals::runner::{self, RunOptions};
-use pqflow::internals::{load_project, metrics};
+use pqflow::internals::{load_project, metrics, Work};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -21,15 +21,15 @@ async fn project(config: &str, models: &[(&str, &str)]) -> TempProject {
 }
 
 async fn build(project: &TempProject) {
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    runner::run_with(project.path(), &cfg, &dag, &RunOptions::default())
+    let loaded = load_project(project.path()).unwrap();
+    runner::run_with(&Work::on(&loaded), &RunOptions::default())
         .await
         .unwrap();
 }
 
 async fn render(project: &TempProject) -> String {
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    to_json(&catalog(project.path(), &cfg, &dag).await.unwrap()).unwrap()
+    let loaded = load_project(project.path()).unwrap();
+    to_json(&catalog(&Work::on(&loaded)).await.unwrap()).unwrap()
 }
 
 async fn json(project: &TempProject) -> Value {
@@ -335,10 +335,10 @@ async fn metrics_are_sorted_with_their_ungrouped_sql() {
         .collect();
     assert_eq!(names, ["alpha", "zeta"]);
 
-    let (cfg, _) = load_project(p.path()).unwrap();
+    let loaded = load_project(p.path()).unwrap();
     for m in entries {
         let name = m["name"].as_str().unwrap();
-        let metric = metrics::lookup(&cfg, name).unwrap();
+        let metric = metrics::lookup(loaded.config(), name).unwrap();
         assert_eq!(m["table"], metric.table.as_deref().unwrap());
         assert_eq!(m["expression"], metric.expression.as_deref().unwrap());
         assert_eq!(m["dimensions"], json!(metric.dimensions));

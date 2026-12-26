@@ -6,7 +6,7 @@ use datafusion::arrow::util::display::array_value_to_string;
 use object_store::memory::InMemory;
 use pqflow::internals::event::Events;
 use pqflow::internals::location::{use_store, Scheme};
-use pqflow::internals::{compact, load_project, runner};
+use pqflow::internals::{compact, load_project, runner, Work};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -32,15 +32,15 @@ fn set_ids(p: &TempProject, ids: &[i64]) {
 }
 
 async fn run(p: &TempProject) -> anyhow::Result<()> {
-    let (cfg, dag) = load_project(p.path())?;
-    runner::run(p.path(), &cfg, &dag, None).await?;
+    let loaded = load_project(p.path())?;
+    runner::run(&Work::on(&loaded), None).await?;
     Ok(())
 }
 
 /// Each row of the output as `id|c|d`.
 async fn rows(p: &TempProject) -> Vec<String> {
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let ctx = runner::context_with_models(p.path(), &cfg, &dag)
+    let loaded = load_project(p.path()).unwrap();
+    let ctx = runner::context_with_models(&Work::on(&loaded))
         .await
         .unwrap();
     let sql = "SELECT concat_ws('|', id, c, d) FROM m ORDER BY id";
@@ -143,8 +143,8 @@ async fn remote_storage_keeps_both_values() {
 
     set_ids(&p, &[1, 2, 3]);
     run(&p).await.unwrap();
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    compact::compact(p.path(), &cfg, &dag, None, &Events::default())
+    let loaded = load_project(p.path()).unwrap();
+    compact::compact(&loaded, None, &Events::default())
         .await
         .unwrap();
     assert_eq!(rows(&p).await, ["1|a|x", "2|A|y", "3|b|x"]);

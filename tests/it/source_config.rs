@@ -7,7 +7,7 @@ use crate::common::{
     TempProject,
 };
 use datafusion::prelude::SessionContext;
-use pqflow::internals::{load_project, runner, Loading};
+use pqflow::internals::{load_project, runner, Loading, Work};
 
 #[test]
 fn every_mistake_in_a_source_has_its_own_message() {
@@ -260,9 +260,9 @@ async fn the_run_state_saves_the_same_text_for_each_kind_of_file() {
         "models/m.sql",
         "SELECT COUNT(*) AS n FROM plain, text, packed, book",
     );
-    let (cfg, dag) = load_project(p.path()).unwrap();
+    let loaded = load_project(p.path()).unwrap();
 
-    runner::run(p.path(), &cfg, &dag, None).await.unwrap();
+    runner::run(&Work::on(&loaded), None).await.unwrap();
 
     let state = std::fs::read_to_string(p.path().join("out/.pqflow-state.toml")).unwrap();
     let mut state: toml::Table = state.parse().unwrap();

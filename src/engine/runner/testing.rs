@@ -12,12 +12,12 @@ use crate::engine::data_tests::{self, SqlTest};
 use crate::engine::runner::RunOptions;
 use crate::events::event::Event;
 use crate::events::outcomes::{ModelResult, ModelStatus, TestCounts, TestResult, TestStatus};
-use crate::project::config::{Config, Severity};
+use crate::project::config::Severity;
 use crate::project::dag::{models_read, Dag, Model};
+use crate::project::loaded::Loaded;
 use anyhow::{bail, Result};
 use datafusion::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 pub(super) enum Test {
     Column(Case),
@@ -59,17 +59,16 @@ impl Test {
     pub(super) async fn failing_rows(
         &self,
         ctx: &SessionContext,
-        cfg: &Config,
-        dag: &Dag,
+        loaded: &Loaded,
     ) -> Result<usize> {
         match self {
             Test::Column(case) => {
-                for model in case.tables().iter().filter_map(|t| dag.get(t)) {
-                    ensure_readable(ctx, dag, model).await?;
+                for model in case.tables().iter().filter_map(|t| loaded.dag().get(t)) {
+                    ensure_readable(ctx, loaded.dag(), model).await?;
                 }
                 checks::failing_rows(ctx, case).await
             }
-            Test::Sql(test) => data_tests::failing_rows(ctx, cfg, dag, test).await,
+            Test::Sql(test) => data_tests::failing_rows(ctx, loaded, test).await,
         }
     }
 }
@@ -114,24 +113,23 @@ pub(super) struct Gate<'a> {
 impl<'a> Gate<'a> {
     /// Fails for a test whose models can't be told, as it could hold none of them back.
     pub(super) fn new(
-        project: &Path,
-        cfg: &Config,
-        dag: &'a Dag,
+        loaded: &'a Loaded,
         options: &'a RunOptions<'a>,
         results: &'a mut Vec<TestResult>,
     ) -> Result<Self> {
-        checks::known_tables(cfg, dag)?;
-        let sql_tests = data_tests::load(project)?;
+        checks::known_tables(loaded.config(), loaded.dag())?;
+        let sql_tests = data_tests::load(loaded.root())?;
         for test in &sql_tests {
             if let Some(reason) = &test.invalid {
                 bail!("{}: {reason}; nothing was built", test.path());
             }
         }
-        let columns = checks::cases(cfg)
+        let columns = checks::cases(loaded.config())
             .into_iter()
-            .filter(|c| dag.get(&c.table).is_some() && options.selects(&c.table))
+            .filter(|c| loaded.dag().get(&c.table).is_some() && options.selects(&c.table))
             .map(Test::Column);
-        let stages: BTreeMap<&str, usize> = dag
+        let stages: BTreeMap<&str, usize> = loaded
+            .dag()
             .stages()
             .iter()
             .enumerate()
@@ -140,7 +138,7 @@ impl<'a> Gate<'a> {
         let tests: Vec<Planned> = columns
             .chain(sql_tests.into_iter().map(Test::Sql))
             .map(|test| {
-                let reads = models_read(dag, &test.tables());
+                let reads = models_read(loaded.dag(), &test.tables());
                 let after = reads.iter().map(|m| stages[m.name.as_str()]).max();
                 Planned {
                     test,
@@ -151,8 +149,8 @@ impl<'a> Gate<'a> {
             .filter(|t| t.reads.iter().any(|m| options.selects(&m.name)))
             .collect();
         Ok(Self {
-            settled: settled(dag, &tests),
-            dag,
+            settled: settled(loaded.dag(), &tests),
+            dag: loaded.dag(),
             options,
             tests,
             held: BTreeMap::new(),

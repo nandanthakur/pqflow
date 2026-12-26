@@ -15,7 +15,7 @@ use pqflow::internals::remote_output::{is_pqflow_object, Stop};
 use pqflow::internals::report::ModelStats;
 use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::state::{read_saved, State, STATE_FILE};
-use pqflow::internals::{catalog, compact, inspect, load_project};
+use pqflow::internals::{catalog, compact, inspect, load_project, Work};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -74,8 +74,8 @@ impl Remote {
     }
 
     async fn try_run(&self, options: RunOptions<'_>) -> anyhow::Result<Vec<ModelStats>> {
-        let (cfg, dag) = load_project(self.project.path())?;
-        runner::run_with(self.project.path(), &cfg, &dag, &options).await
+        let loaded = load_project(self.project.path())?;
+        runner::run_with(&Work::on(&loaded), &options).await
     }
 
     async fn run(&self) -> Vec<ModelStats> {
@@ -136,8 +136,8 @@ impl Remote {
 
     /// The ids in `m`, as `query` reads them.
     async fn ids(&self) -> Vec<i64> {
-        let (cfg, dag) = load_project(self.project.path()).unwrap();
-        let ctx = runner::context_with_models(self.project.path(), &cfg, &dag)
+        let loaded = load_project(self.project.path()).unwrap();
+        let ctx = runner::context_with_models(&Work::on(&loaded))
             .await
             .unwrap();
         let sql = "SELECT id FROM m ORDER BY id";
@@ -220,31 +220,28 @@ async fn every_reader_follows_the_list_after_a_crash() {
     remote.crash(Stop::AfterStateSave).await;
 
     let project = remote.project.path();
-    let (cfg, dag) = load_project(project).unwrap();
+    let loaded = load_project(project).unwrap();
+    let work = Work::on(&loaded);
     // A downstream model built alone reads the output as it was left.
     let options = RunOptions {
         selected: Some(&["total".to_string()].into()),
         ..RunOptions::default()
     };
-    runner::run_with(project, &cfg, &dag, &options)
-        .await
-        .unwrap();
-    let ctx = runner::context_with_models(project, &cfg, &dag)
-        .await
-        .unwrap();
+    runner::run_with(&work, &options).await.unwrap();
+    let ctx = runner::context_with_models(&work).await.unwrap();
     let total = ctx.sql("SELECT s FROM total").await.unwrap();
     let total = total.collect().await.unwrap();
     assert_eq!(total[0].column(0).as_primitive::<Int64Type>().value(0), 37);
 
-    let totals = inspect::inspect(project, &cfg, &dag, "m").await.unwrap();
+    let totals = inspect::inspect(&loaded, "m").await.unwrap();
     assert_eq!(totals.totals.rows, 4);
-    let catalog = catalog::catalog(project, &cfg, &dag).await.unwrap();
+    let catalog = catalog::catalog(&work).await.unwrap();
     let json: serde_json::Value =
         serde_json::from_str(&catalog::to_json(&catalog).unwrap()).unwrap();
     let m = &json["models"][0];
     assert_eq!((&m["name"], &m["built"]), (&"m".into(), &true.into()));
 
-    let outcomes = compact::compact(project, &cfg, &dag, Some("m"), &Events::default())
+    let outcomes = compact::compact(&loaded, Some("m"), &Events::default())
         .await
         .unwrap();
     assert!(outcomes[0].line().contains("4 rows"), "{outcomes:?}");
@@ -260,12 +257,12 @@ async fn a_crash_during_the_first_build_leaves_no_output() {
         assert!(remote.list().await.is_empty());
         assert!(!remote.objects().await.is_empty());
 
-        let (cfg, dag) = load_project(remote.project.path()).unwrap();
+        let loaded = load_project(remote.project.path()).unwrap();
         let options = RunOptions {
             selected: Some(&["total".to_string()].into()),
             ..RunOptions::default()
         };
-        let error = runner::run_with(remote.project.path(), &cfg, &dag, &options)
+        let error = runner::run_with(&Work::on(&loaded), &options)
             .await
             .unwrap_err();
         assert!(format!("{error:#}").contains("has not been built"));
@@ -303,8 +300,8 @@ async fn objects_pqflow_did_not_write_are_neither_read_nor_deleted() {
         remote.run().await;
         let after = remote.ids().await;
         assert!(after.contains(&4) && after.len() <= 4, "{after:?}\n{model}");
-        let (cfg, dag) = load_project(remote.project.path()).unwrap();
-        compact::compact(remote.project.path(), &cfg, &dag, None, &Events::default())
+        let loaded = load_project(remote.project.path()).unwrap();
+        compact::compact(&loaded, None, &Events::default())
             .await
             .unwrap();
         assert_eq!(remote.ids().await, after);
@@ -425,8 +422,8 @@ async fn a_built_remote_table_claims_its_sort_order() {
     remote.events(OLD).await;
     remote.run().await;
     let project = remote.project.path();
-    let (cfg, dag) = load_project(project).unwrap();
-    let ctx = runner::context_with_models(project, &cfg, &dag)
+    let loaded = load_project(project).unwrap();
+    let ctx = runner::context_with_models(&Work::on(&loaded))
         .await
         .unwrap();
     let plan = ctx.sql("SELECT id FROM m ORDER BY id").await.unwrap();

@@ -10,7 +10,7 @@ use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt};
 use pqflow::internals::location::{Location, Scheme};
 use pqflow::internals::runner::{self, RunOptions};
-use pqflow::internals::{checks, dag::Selector, gen, inspect, load_project};
+use pqflow::internals::{checks, dag::Selector, gen, inspect, load_project, Work};
 use std::collections::HashSet;
 use std::sync::{Arc, Barrier};
 use std::time::SystemTime;
@@ -113,13 +113,18 @@ async fn try_run(
     project: &TempProject,
     selector: Option<&str>,
 ) -> anyhow::Result<Vec<pqflow::internals::report::ModelStats>> {
-    let (cfg, dag) = load_project(project.path())?;
-    let picked = selector.map(|s| dag.select(&s.parse::<Selector>().unwrap()).unwrap());
+    let loaded = load_project(project.path())?;
+    let picked = selector.map(|s| {
+        loaded
+            .dag()
+            .select(&s.parse::<Selector>().unwrap())
+            .unwrap()
+    });
     let options = RunOptions {
         selected: picked.as_ref(),
         ..RunOptions::default()
     };
-    runner::run_with(project.path(), &cfg, &dag, &options).await
+    runner::run_with(&Work::on(&loaded), &options).await
 }
 
 async fn run(
@@ -154,15 +159,14 @@ async fn runs_a_pipeline_on_s3() {
     assert_eq!(stats[1].bytes, size);
 
     // `pqflow test` reads the partitioned S3 output.
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let outcomes = checks::run(project.path(), &cfg, &dag).await.unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    let work = Work::on(&loaded);
+    let outcomes = checks::run(&work).await.unwrap();
     assert!(outcomes.iter().all(|o| o.passed()), "{outcomes:?}");
-    let report = inspect::inspect(project.path(), &cfg, &dag, "by_country").await;
+    let report = inspect::inspect(&loaded, "by_country").await;
     let totals = report.unwrap().totals;
     assert_eq!((totals.bytes, totals.rows), (size, 8));
-    let plan = runner::explain(project.path(), &cfg, &dag, "by_country")
-        .await
-        .unwrap();
+    let plan = runner::explain(&work, "by_country").await.unwrap();
     assert!(plan.contains("DataSourceExec"), "{plan}");
 }
 
@@ -303,10 +307,8 @@ async fn reports_a_missing_s3_source() {
         ),
     );
     project.write("models/m.sql", "SELECT * FROM customers");
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let err = runner::run(project.path(), &cfg, &dag, None)
-        .await
-        .unwrap_err();
+    let loaded = load_project(project.path()).unwrap();
+    let err = runner::run(&Work::on(&loaded), None).await.unwrap_err();
     assert_eq!(
         err.to_string(),
         format!(
@@ -337,8 +339,8 @@ async fn checks_freshness_of_s3_sources() {
             bucket.url("data/customers.parquet"),
         ),
     );
-    let (cfg, _) = load_project(project.path()).unwrap();
-    let outcomes = checks::run_freshness(project.path(), &cfg, SystemTime::now())
+    let loaded = load_project(project.path()).unwrap();
+    let outcomes = checks::run_freshness(&loaded, SystemTime::now())
         .await
         .unwrap();
     assert!(outcomes[0].passed());
@@ -356,8 +358,8 @@ async fn checks_freshness_of_s3_sources() {
             bucket.url("raw/customers"),
         ),
     );
-    let (cfg, _) = load_project(project.path()).unwrap();
-    let outcomes = checks::run_freshness(project.path(), &cfg, SystemTime::now())
+    let loaded = load_project(project.path()).unwrap();
+    let outcomes = checks::run_freshness(&loaded, SystemTime::now())
         .await
         .unwrap();
     assert!(!outcomes[0].passed());

@@ -2,7 +2,7 @@
 
 use crate::common::TempProject;
 use pqflow::internals::catalog::{catalog, to_json};
-use pqflow::internals::load_project;
+use pqflow::internals::{load_project, Work};
 use serde_json::{json, Value};
 
 /// Model `m` with ids 1 to 3 (view `v` over it), and each `(name, sql)` test.
@@ -227,8 +227,8 @@ fn results_list_sql_tests_with_their_rows_or_error() {
 async fn catalog_lists_sql_tests() {
     let warn = "-- pqflow: severity=warn\nSELECT * FROM m WHERE id < $low";
     let p = project(&[("bad", "SELECT 1; SELECT 2"), ("low", warn)]);
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let text = to_json(&catalog(p.path(), &cfg, &dag).await.unwrap()).unwrap();
+    let loaded = load_project(p.path()).unwrap();
+    let text = to_json(&catalog(&Work::on(&loaded)).await.unwrap()).unwrap();
     let doc: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         doc["data_tests"][1],

@@ -36,8 +36,8 @@ const SELECT: &str = "SELECT * FROM orders";
 #[test]
 fn a_scheduler_gets_the_default_port_and_min_input() {
     let project = project("[cluster]\nscheduler = \"df://cluster.internal\"", SELECT);
-    let (cfg, _) = load_project(project.path()).unwrap();
-    let cluster = cfg.cluster.unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    let cluster = loaded.config().cluster.as_ref().unwrap();
     assert_eq!(cluster.scheduler, "df://cluster.internal:50050");
     assert_eq!(cluster.min_input.text, "10GB");
 }
@@ -111,6 +111,7 @@ mod with_the_feature {
     use object_store::memory::InMemory;
     use pqflow::internals::location::{register_object_stores, use_store, Location, Scheme};
     use pqflow::internals::runner::{run_with, RunOptions};
+    use pqflow::internals::Work;
     use std::sync::Arc;
 
     #[test]
@@ -168,16 +169,16 @@ mod with_the_feature {
     #[tokio::test]
     async fn a_small_model_runs_here() {
         let project = on_s3("cluster-small", "scheduler = \"df://127.0.0.1:1\"").await;
-        let (cfg, dag) = load_project(project.path()).unwrap();
-        let stats = run_with(project.path(), &cfg, &dag, &RunOptions::default()).await;
+        let loaded = load_project(project.path()).unwrap();
+        let stats = run_with(&Work::on(&loaded), &RunOptions::default()).await;
         assert!(!stats.unwrap()[0].cluster);
     }
 
     #[tokio::test]
     async fn an_unreachable_scheduler_fails_the_model_and_keeps_its_output() {
         let project = on_s3("cluster-unreachable", "scheduler = \"df://127.0.0.1:1\"").await;
-        let (cfg, dag) = load_project(project.path()).unwrap();
-        run_with(project.path(), &cfg, &dag, &RunOptions::default())
+        let loaded = load_project(project.path()).unwrap();
+        run_with(&Work::on(&loaded), &RunOptions::default())
             .await
             .unwrap();
         let output = project.path().join("out/big.parquet");
@@ -187,8 +188,8 @@ mod with_the_feature {
             "models/big.sql",
             &format!("-- pqflow: cluster=always\n{SELECT}"),
         );
-        let (cfg, dag) = load_project(project.path()).unwrap();
-        let e = run_with(project.path(), &cfg, &dag, &RunOptions::default())
+        let loaded = load_project(project.path()).unwrap();
+        let e = run_with(&Work::on(&loaded), &RunOptions::default())
             .await
             .unwrap_err();
         let e = format!("{e:#}");

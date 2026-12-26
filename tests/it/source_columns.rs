@@ -3,7 +3,7 @@ use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::prelude::*;
 use pqflow::internals::catalog::{catalog, to_json};
 use pqflow::internals::runner::{self, RunOptions};
-use pqflow::internals::{load_project, unit_tests};
+use pqflow::internals::{load_project, unit_tests, Work};
 
 const V1: &str = "id,amount,qty,updated_at\n1,10,1,2024-01-01\n";
 const V2: &str = "id,qty,amount,updated_at\n2,5,20,2024-01-02\n";
@@ -25,8 +25,8 @@ fn write(project: &TempProject, rel: &str, text: &str) {
 }
 
 async fn run(project: &TempProject) -> anyhow::Result<()> {
-    let (cfg, dag) = load_project(project.path())?;
-    runner::run_with(project.path(), &cfg, &dag, &RunOptions::default()).await?;
+    let loaded = load_project(project.path())?;
+    runner::run_with(&Work::on(&loaded), &RunOptions::default()).await?;
     Ok(())
 }
 
@@ -316,8 +316,8 @@ async fn catalog_lists_the_union_columns() {
         "data/t/v2.csv",
         "id,qty,amount,updated_at,extra\n2,5,20,2024-01-02,x\n",
     );
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let json = to_json(&catalog(p.path(), &cfg, &dag).await.unwrap()).unwrap();
+    let loaded = load_project(p.path()).unwrap();
+    let json = to_json(&catalog(&Work::on(&loaded)).await.unwrap()).unwrap();
     let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
     let names: Vec<&str> = doc["sources"][0]["columns"]
         .as_array()
@@ -344,8 +344,8 @@ async fn a_unit_test_given_table_has_the_union_columns() {
         "data/t/v2.csv",
         "id,qty,amount,updated_at,extra\n2,5,20,2024-01-02,x\n",
     );
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let outcomes = unit_tests::run(p.path(), &cfg, &dag).await.unwrap();
+    let loaded = load_project(p.path()).unwrap();
+    let outcomes = unit_tests::run(&loaded).await.unwrap();
     assert!(outcomes[0].passed(), "{outcomes:?}");
 }
 
@@ -511,8 +511,8 @@ async fn parquet_folders_that_agree_keep_filter_pushdown() {
         .await;
         let sql = format!("SELECT 2 AS id, {amount} AS amount");
         copy(&p, "data/t/b.parquet", "PARQUET", &sql).await;
-        let (cfg, dag) = load_project(p.path()).unwrap();
-        let plan = runner::explain(p.path(), &cfg, &dag, "m").await.unwrap();
+        let loaded = load_project(p.path()).unwrap();
+        let plan = runner::explain(&Work::on(&loaded), "m").await.unwrap();
         assert!(
             plan.contains("DataSourceExec") && plan.contains("predicate=amount"),
             "{plan}"

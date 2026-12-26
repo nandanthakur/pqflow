@@ -1,7 +1,7 @@
 use crate::common::TempProject;
 use pqflow::internals::report::{disk_size, duration, human_bytes, summary, thousands, ModelStats};
 use pqflow::internals::runner::{self, RunOptions};
-use pqflow::internals::{dag::Selector, gen, load_project};
+use pqflow::internals::{dag::Selector, gen, load_project, Work};
 use std::path::Path;
 use std::time::Duration;
 
@@ -90,9 +90,10 @@ async fn project() -> TempProject {
 #[tokio::test]
 async fn returns_stats_for_selected_models() {
     let project = project().await;
-    let (cfg, dag) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    let work = Work::on(&loaded);
 
-    let all = runner::run(project.path(), &cfg, &dag, None).await.unwrap();
+    let all = runner::run(&work, None).await.unwrap();
     let names: Vec<&str> = all.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["all_customers", "by_country"]);
     for s in &all {
@@ -105,12 +106,11 @@ async fn returns_stats_for_selected_models() {
     // The partitioned model's size covers every partition file.
     assert!(Path::new(&all[1].location).is_dir());
 
-    let picked = dag
+    let picked = loaded
+        .dag()
         .select(&"by_country".parse::<Selector>().unwrap())
         .unwrap();
-    let one = runner::run(project.path(), &cfg, &dag, Some(&picked))
-        .await
-        .unwrap();
+    let one = runner::run(&work, Some(&picked)).await.unwrap();
     assert_eq!(one.len(), 1);
     assert_eq!(one[0].name, "by_country");
 }
@@ -123,22 +123,22 @@ async fn reports_rows_added_and_total_for_incremental_appends() {
         "-- pqflow: materialized=incremental\n-- pqflow: updated_at=customer_id\n\
          SELECT customer_id, name FROM customers",
     );
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let picked = dag.select(&"inc".parse::<Selector>().unwrap()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    let work = Work::on(&loaded);
+    let picked = loaded
+        .dag()
+        .select(&"inc".parse::<Selector>().unwrap())
+        .unwrap();
     let options = RunOptions {
         selected: Some(&picked),
         ..RunOptions::default()
     };
 
-    let first = runner::run_with(project.path(), &cfg, &dag, &options)
-        .await
-        .unwrap();
+    let first = runner::run_with(&work, &options).await.unwrap();
     assert_eq!((first[0].rows_written, first[0].total_rows), (8, None));
 
     gen::generate(project.path(), 10, 11).await.unwrap();
-    let second = runner::run_with(project.path(), &cfg, &dag, &options)
-        .await
-        .unwrap();
+    let second = runner::run_with(&work, &options).await.unwrap();
     assert_eq!(
         (second[0].rows_written, second[0].total_rows),
         (3, Some(11))
@@ -148,19 +148,16 @@ async fn reports_rows_added_and_total_for_incremental_appends() {
 #[tokio::test]
 async fn explains_a_model() {
     let project = project().await;
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    runner::run(project.path(), &cfg, &dag, None).await.unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    let work = Work::on(&loaded);
+    runner::run(&work, None).await.unwrap();
 
-    let plan = runner::explain(project.path(), &cfg, &dag, "by_country")
-        .await
-        .unwrap();
+    let plan = runner::explain(&work, "by_country").await.unwrap();
     assert!(
         plan.contains("DataSourceExec") || plan.contains("ParquetExec"),
         "{plan}"
     );
 
-    let err = runner::explain(project.path(), &cfg, &dag, "nope")
-        .await
-        .unwrap_err();
+    let err = runner::explain(&work, "nope").await.unwrap_err();
     assert_eq!(err.to_string(), "unknown model 'nope'");
 }

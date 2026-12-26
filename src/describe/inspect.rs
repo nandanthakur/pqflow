@@ -8,8 +8,8 @@ mod suggest;
 use crate::inputs::sources::base_context;
 use crate::outputs::output::Output;
 use crate::outputs::state::read_saved;
-use crate::project::config::Config;
-use crate::project::dag::{Dag, Model, SortKey};
+use crate::project::dag::{Model, SortKey};
+use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
 use crate::storage::location::Location;
 use crate::util::units::{human_bytes, thousands};
@@ -18,7 +18,6 @@ use datafusion::prelude::SessionContext;
 use facts::{file_facts, overlap_percent, ColumnFacts, FileFacts, Range};
 use serde::Serialize;
 use std::collections::BTreeSet;
-use std::path::Path;
 
 const PARALLEL_READS: usize = 16;
 
@@ -91,17 +90,18 @@ pub struct Suggestion {
     pub setting: String,
 }
 
-pub async fn inspect(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Result<Report> {
-    let model = dag
+pub async fn inspect(loaded: &Loaded, name: &str) -> Result<Report> {
+    let model = loaded
+        .dag()
         .get(name)
         .with_context(|| format!("unknown model '{name}'"))?;
     if !model.has_output() {
         bail!("model '{name}' is a view and has no output to inspect");
     }
-    let ctx = base_context(project, cfg)?;
-    let root = output_root(project, cfg)?;
+    let ctx = base_context(loaded)?;
+    let root = output_root(loaded)?;
     let state = read_saved(&ctx, &root).await?;
-    let output = Output::saved(project, cfg, &state, model)?;
+    let output = Output::saved(loaded, &state, model)?;
     let files = output_files(&ctx, &output)
         .await
         .with_context(|| format!("model '{name}'"))?;

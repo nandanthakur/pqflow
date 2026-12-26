@@ -8,29 +8,28 @@ use crate::inputs::arrow_source;
 use crate::inputs::excel;
 use crate::inputs::json_source;
 use crate::inputs::source_columns::{self, Folder};
+use crate::inputs::work::Work;
 use crate::project::config::{
     Compression, Config, Connector, FileSource, MemoryLimit, Source, SourceFormat,
 };
-use crate::project::connector::Opening;
 use crate::project::dag::{reads, Dag, Model};
+use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
 use crate::project::session::session_with;
 use crate::storage::location::{list_meta, register_object_stores, Location, Scheme};
-use anyhow::{anyhow, bail, Context, Result};
-use datafusion::catalog::TableProvider;
+use anyhow::{bail, Context, Result};
 use datafusion::datasource::file_format::options::ArrowReadOptions;
 use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::error::DataFusionError;
 use datafusion::prelude::*;
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::sync::Arc;
 
 /// A SessionContext with object stores for every bucket in the config; no table
 /// is registered yet.
-pub(crate) fn base_context(project: &Path, cfg: &Config) -> Result<SessionContext> {
-    let ctx = output_context(project, cfg, None)?;
-    let sources = source_locations(project, cfg)?;
+pub(crate) fn base_context(loaded: &Loaded) -> Result<SessionContext> {
+    let ctx = output_context(loaded, None)?;
+    let sources = source_locations(loaded)?;
     register_object_stores(&ctx, sources.iter().map(|(_, l)| l))?;
     Ok(ctx)
 }
@@ -38,25 +37,24 @@ pub(crate) fn base_context(project: &Path, cfg: &Config) -> Result<SessionContex
 /// A SessionContext with the object store of the outputs, and a spilling memory
 /// pool of `limit` when one is given. `open` adds the sources that are read.
 pub(crate) fn output_context(
-    project: &Path,
-    cfg: &Config,
+    loaded: &Loaded,
     limit: Option<&MemoryLimit>,
 ) -> Result<SessionContext> {
     let ctx = session_with(limit)?;
-    register_object_stores(&ctx, [&output_root(project, cfg)?])?;
+    register_object_stores(&ctx, [&output_root(loaded)?])?;
     Ok(ctx)
 }
 
 /// Where each source's files are. A connector that reads no file has none.
-pub(crate) fn source_locations<'a>(
-    project: &Path,
-    cfg: &'a Config,
-) -> Result<Vec<(&'a String, Location)>> {
-    cfg.sources
+pub(crate) fn source_locations(loaded: &Loaded) -> Result<Vec<(&String, Location)>> {
+    loaded
+        .config()
+        .sources
         .iter()
         .filter_map(|(name, source)| Some((name, source.path()?)))
         .map(|(name, path)| {
-            let loc = Location::parse(project, path).with_context(|| format!("source '{name}'"))?;
+            let loc =
+                Location::parse(loaded.root(), path).with_context(|| format!("source '{name}'"))?;
             Ok((name, loc))
         })
         .collect()
@@ -100,14 +98,12 @@ fn needed<'a>(
 /// The first failure stops the command; a source nothing reads is never opened.
 pub(crate) async fn open(
     ctx: &SessionContext,
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
+    work: &Work<'_>,
     tables: &BTreeSet<String>,
 ) -> Result<()> {
-    for (name, source) in needed(cfg, dag, tables) {
+    for (name, source) in needed(work.config(), work.dag(), tables) {
         if !ctx.table_exist(name)? {
-            register(ctx, project, cfg, name, source).await?;
+            register(ctx, work, name, source).await?;
         }
     }
     Ok(())
@@ -115,18 +111,18 @@ pub(crate) async fn open(
 
 async fn register(
     ctx: &SessionContext,
-    project: &Path,
-    cfg: &Config,
+    work: &Work<'_>,
     name: &str,
     source: &Source,
 ) -> Result<()> {
     let file = match source {
         Source::File(file) => file,
         Source::Connector(connector) => {
-            return register_connector(ctx, project, cfg, name, connector).await;
+            return register_connector(ctx, work, name, connector).await;
         }
     };
-    let loc = Location::parse(project, &file.path).with_context(|| format!("source '{name}'"))?;
+    let loc =
+        Location::parse(work.root(), &file.path).with_context(|| format!("source '{name}'"))?;
     register_object_stores(ctx, [&loc])?;
     if !loc
         .exists(ctx)
@@ -153,37 +149,16 @@ async fn register(
 /// Opens a source with a `type` and registers its table.
 pub(crate) async fn register_connector(
     ctx: &SessionContext,
-    project: &Path,
-    cfg: &Config,
+    work: &Work<'_>,
     name: &str,
     connector: &Connector,
 ) -> Result<()> {
-    let table = table_of(project, cfg, name, connector)
+    let table = work
+        .table_of(name, connector)
         .await
         .with_context(|| format!("registering source '{name}'"))?;
     ctx.register_table(name, table)?;
     Ok(())
-}
-
-/// The table of a source with a `type`. One that reads all its rows is opened on the first
-/// ask, and the others get what that one got.
-pub async fn table_of(
-    project: &Path,
-    cfg: &Config,
-    name: &str,
-    connector: &Connector,
-) -> Result<Arc<dyn TableProvider>> {
-    let source = &connector.source;
-    let opening = Opening::new(name, project);
-    if !source.reads_on_open() {
-        return source.open(opening).await;
-    }
-    let mut opened = cfg.sources.opened.0.lock().await;
-    if !opened.contains_key(name) {
-        let result = source.open(opening).await.map_err(|e| format!("{e:#}"));
-        opened.insert(name.to_string(), result);
-    }
-    opened[name].clone().map_err(|message| anyhow!(message))
 }
 
 /// The compression `register_file` reads a source with. A single file, or a

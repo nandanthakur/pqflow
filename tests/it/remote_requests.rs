@@ -12,7 +12,7 @@ use object_store::{ObjectStore, ObjectStoreExt};
 use pqflow::internals::location::{register_object_stores, use_store, Location, Scheme};
 use pqflow::internals::remote_output::Stop;
 use pqflow::internals::runner::{self, RunOptions};
-use pqflow::internals::{checks, dag::Selector, load_project};
+use pqflow::internals::{checks, dag::Selector, load_project, Work};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -76,14 +76,19 @@ impl Remote {
 
     /// The models a run built, not counting views.
     async fn run(&self, selector: Option<&str>) -> Vec<String> {
-        let (cfg, dag) = load_project(self.project.path()).unwrap();
-        let selected = selector.map(|s| dag.select(&s.parse::<Selector>().unwrap()).unwrap());
+        let loaded = load_project(self.project.path()).unwrap();
+        let selected = selector.map(|s| {
+            loaded
+                .dag()
+                .select(&s.parse::<Selector>().unwrap())
+                .unwrap()
+        });
         let options = RunOptions {
             selected: selected.as_ref(),
             skip_up_to_date: true,
             ..RunOptions::default()
         };
-        let stats = runner::run_with(self.project.path(), &cfg, &dag, &options)
+        let stats = runner::run_with(&Work::on(&loaded), &options)
             .await
             .unwrap();
         let tables = stats.into_iter().filter(|s| !s.view);
@@ -152,17 +157,16 @@ async fn requests_for_a_small_model(days: u32) -> [u32; 3] {
     project.write("pqflow.toml", &toml);
     remote.run(None).await;
     remote.store.take_requests();
-    let (cfg, dag) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    let work = Work::on(&loaded);
     let mut requests = [0; 3];
     for (i, table) in ["tiny", "v"].iter().enumerate() {
         let sql = format!("SELECT * FROM {table}");
-        let rows = runner::query(project.path(), &cfg, &dag, &sql)
-            .await
-            .unwrap();
+        let rows = runner::query(&work, &sql).await.unwrap();
         rows.collect().await.unwrap();
         requests[i] = remote.store.take_requests();
     }
-    let outcomes = checks::run(project.path(), &cfg, &dag).await.unwrap();
+    let outcomes = checks::run(&work).await.unwrap();
     assert!(outcomes.iter().all(|o| o.passed()) && outcomes.len() == 1);
     requests[2] = remote.store.take_requests();
     requests
@@ -272,15 +276,15 @@ async fn sixteen_objects_are_copied_or_deleted_at_a_time() {
     assert_eq!(remote.store.take_copies_at_once(), 16);
     assert_eq!(remote.store.take_deletes_at_once(), 16);
 
-    let (cfg, dag) = load_project(remote.project.path()).unwrap();
-    let selected = dag.select(&"fct".parse().unwrap()).unwrap();
+    let loaded = load_project(remote.project.path()).unwrap();
+    let selected = loaded.dag().select(&"fct".parse().unwrap()).unwrap();
     let options = RunOptions {
         selected: Some(&selected),
         full_refresh: true,
         stop: Some(Stop::AfterDeletes(30)),
         ..RunOptions::default()
     };
-    let stopped = runner::run_with(remote.project.path(), &cfg, &dag, &options).await;
+    let stopped = runner::run_with(&Work::on(&loaded), &options).await;
     assert!(format!("{:#}", stopped.unwrap_err()).contains("stopped"));
     assert_eq!(remote.store.take_copies_at_once(), 16);
     assert_eq!(remote.store.take_deletes_at_once(), 16);
@@ -324,9 +328,9 @@ async fn count_a_source(bucket: &str, row_group_rows: u32) -> FooterRead {
         &format!("[sources]\nevents = \"s3://{bucket}/events.parquet\"\n"),
     );
     project.write("models/total.sql", "SELECT COUNT(*) AS n FROM events");
-    let (cfg, dag) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
     let options = RunOptions::default();
-    let stats = runner::run_with(project.path(), &cfg, &dag, &options).await;
+    let stats = runner::run_with(&Work::on(&loaded), &options).await;
     assert_eq!(stats.unwrap().len(), 1);
     let total = project.path().join("target/pqflow/total.parquet");
     let table = ctx.read_parquet(total.to_str().unwrap(), ParquetReadOptions::default());

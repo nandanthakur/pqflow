@@ -1,7 +1,7 @@
 use crate::common::{write_events, Row, TempProject};
 use datafusion::prelude::SessionContext;
 use pqflow::internals::runner::{self, RunOptions};
-use pqflow::internals::{load_project, metrics};
+use pqflow::internals::{load_project, metrics, Work};
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -39,10 +39,10 @@ fn stderr(out: &Output) -> String {
 
 /// Rows of the metric's SQL as text columns, through the path `pqflow metric` takes.
 async fn metric_rows(project: &TempProject, name: &str, by: &[&str]) -> Vec<Vec<String>> {
-    let (cfg, dag) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
     let by: Vec<String> = by.iter().map(|s| s.to_string()).collect();
-    let sql = metrics::sql(name, metrics::lookup(&cfg, name).unwrap(), &by).unwrap();
-    let ctx = runner::context_with_models(project.path(), &cfg, &dag)
+    let sql = metrics::sql(name, metrics::lookup(loaded.config(), name).unwrap(), &by).unwrap();
+    let ctx = runner::context_with_models(&Work::on(&loaded))
         .await
         .unwrap();
     rows_as_text(&ctx, &sql).await
@@ -96,13 +96,13 @@ async fn by_groups_and_names_columns() {
         metric_rows(&project, "events_total", &["country"]).await,
         vec![vec!["DK", "1"], vec!["SE", "3"]]
     );
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let ctx = runner::context_with_models(project.path(), &cfg, &dag)
+    let loaded = load_project(project.path()).unwrap();
+    let ctx = runner::context_with_models(&Work::on(&loaded))
         .await
         .unwrap();
     let sql = metrics::sql(
         "events_total",
-        metrics::lookup(&cfg, "events_total").unwrap(),
+        metrics::lookup(loaded.config(), "events_total").unwrap(),
         &["country".to_string()],
     )
     .unwrap();
@@ -135,13 +135,12 @@ async fn metric_over_a_built_model_matches_a_hand_written_query() {
         "models/by_country.sql",
         "SELECT country, COUNT(*) AS n FROM events GROUP BY country",
     );
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    runner::run_with(project.path(), &cfg, &dag, &RunOptions::default())
+    let loaded = load_project(project.path()).unwrap();
+    let work = Work::on(&loaded);
+    runner::run_with(&work, &RunOptions::default())
         .await
         .unwrap();
-    let ctx = runner::context_with_models(project.path(), &cfg, &dag)
-        .await
-        .unwrap();
+    let ctx = runner::context_with_models(&work).await.unwrap();
     let expected = rows_as_text(
         &ctx,
         "SELECT country, SUM(n) FROM by_country GROUP BY country ORDER BY country",
@@ -299,9 +298,9 @@ async fn quoted_dimension_is_escaped_and_runs() {
         .await
         .unwrap();
 
-    let (cfg, _) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
     let by = ["sales \"region\"".to_string()];
-    let sql = metrics::sql("n", metrics::lookup(&cfg, "n").unwrap(), &by).unwrap();
+    let sql = metrics::sql("n", metrics::lookup(loaded.config(), "n").unwrap(), &by).unwrap();
     assert!(sql.contains("\"sales \"\"region\"\"\""), "{sql}");
     assert_eq!(
         metric_rows(&project, "n", &["sales \"region\""]).await,
@@ -322,8 +321,8 @@ async fn metric_command_writes_no_files() {
 fn no_metrics_is_reported_by_lookup() {
     let project = TempProject::new();
     project.write("pqflow.toml", &config(""));
-    let (cfg, _) = load_project(project.path()).unwrap();
-    let err = format!("{:#}", metrics::lookup(&cfg, "x").unwrap_err());
+    let loaded = load_project(project.path()).unwrap();
+    let err = format!("{:#}", metrics::lookup(loaded.config(), "x").unwrap_err());
     assert!(
         err.contains("no metrics are defined in pqflow.toml"),
         "{err}"

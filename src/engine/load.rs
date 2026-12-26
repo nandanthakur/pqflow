@@ -11,6 +11,7 @@ use crate::events::event::Events;
 use crate::project::config::Config;
 use crate::project::connector::Connectors;
 use crate::project::dag::Dag;
+use crate::project::loaded::Loaded;
 use crate::project::settings;
 use crate::project::vars;
 use anyhow::Result;
@@ -50,25 +51,26 @@ impl Loading {
     }
 
     /// Load pqflow.toml and build the model DAG with its settings applied.
-    pub fn load(&self) -> Result<(Config, Dag)> {
-        let mut cfg = self.config()?;
-        cfg.resolved_vars = vars::resolve(&vars::from_config(&cfg.vars)?, &self.vars)?;
+    pub fn load(&self) -> Result<Loaded> {
+        let cfg = self.config()?;
+        let vars = vars::resolve(&vars::from_config(&cfg.vars)?, &self.vars)?;
         let defaults = settings::ParquetWrite::of_config(&cfg)?;
         let dag = Dag::load(&self.project, &cfg.source_names())?
             .with_settings(&cfg.models.settings)?
             .with_destinations(&cfg.models.settings, &self.connectors)?
             .with_parquet_defaults(&defaults)
-            .with_vars(&cfg.resolved_vars);
+            .with_vars(&vars);
         metrics::validate(&cfg, &dag)?;
         unit_tests::validate(&cfg, &dag)?;
-        publish::validate(&self.project, &cfg, &dag)?;
         cluster::validate(&cfg, &dag)?;
         checks::validate(&cfg, &dag)?;
-        Ok((cfg, dag))
+        let loaded = Loaded::new(&self.project, cfg, dag, vars);
+        publish::validate(&loaded)?;
+        Ok(loaded)
     }
 }
 
 /// `Loading::load` with nothing but the directory.
-pub fn load_project(project: &Path) -> Result<(Config, Dag)> {
+pub fn load_project(project: &Path) -> Result<Loaded> {
     Loading::of(project).load()
 }

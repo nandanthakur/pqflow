@@ -7,9 +7,9 @@ use datafusion::parquet::basic::{LogicalType, TimeUnit as ParquetUnit};
 use datafusion::prelude::*;
 use pqflow::internals::compact::compact;
 use pqflow::internals::event::Events;
-use pqflow::internals::load_project;
 use pqflow::internals::report::ModelStats;
 use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{load_project, Work};
 use std::path::{Path, PathBuf};
 
 /// The text and seconds-timestamp columns of the source: `label` reads back as
@@ -52,14 +52,14 @@ async fn write_src(project: &TempProject, rows: i64) {
 }
 
 async fn run(project: &TempProject) -> anyhow::Result<Vec<ModelStats>> {
-    let (cfg, dag) = load_project(project.path())?;
-    runner::run_with(project.path(), &cfg, &dag, &RunOptions::default()).await
+    let loaded = load_project(project.path())?;
+    runner::run_with(&Work::on(&loaded), &RunOptions::default()).await
 }
 
 /// The first column of `sql`, read through pqflow, as text.
 async fn query(project: &TempProject, sql: &str) -> Vec<String> {
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let ctx = runner::context_with_models(project.path(), &cfg, &dag)
+    let loaded = load_project(project.path()).unwrap();
+    let ctx = runner::context_with_models(&Work::on(&loaded))
         .await
         .unwrap();
     let batches = ctx.sql(sql).await.unwrap().collect().await.unwrap();
@@ -250,10 +250,8 @@ async fn appended_and_compacted_files_have_portable_types() {
 
     let before = rows(&out, true).await;
     assert_eq!(before.len(), 5);
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    compact(project.path(), &cfg, &dag, None, &Events::default())
-        .await
-        .unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    compact(&loaded, None, &Events::default()).await.unwrap();
     assert_all_portable(&out, 2);
     assert_eq!(rows(&out, true).await, before);
 }
@@ -366,10 +364,8 @@ async fn text_appends_to_an_output_written_with_views() {
     assert_eq!(files.len(), 2);
     let new = files.iter().find(|f| !f.ends_with("old.parquet")).unwrap();
     assert_portable(new);
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    compact(project.path(), &cfg, &dag, None, &Events::default())
-        .await
-        .unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    compact(&loaded, None, &Events::default()).await.unwrap();
     assert_all_portable(&out, 1);
     let labels = query(&project, "SELECT label FROM m ORDER BY id").await;
     assert_eq!(labels, ["a", "b", "c", "d", "e"]);
@@ -500,10 +496,8 @@ async fn an_old_seconds_timestamp_fails_an_append_with_the_full_refresh_hint() {
 async fn compacting_an_old_seconds_timestamp_lets_it_append() {
     let project = project(&format!("{INCREMENTAL}SELECT id, label, ts FROM src")).await;
     old_output(&project, "", "1, 2", true).await;
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    compact(project.path(), &cfg, &dag, None, &Events::default())
-        .await
-        .unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    compact(&loaded, None, &Events::default()).await.unwrap();
     run(&project).await.unwrap_or_else(|e| panic!("{e:?}"));
     let out = project.path().join("out/m");
     assert_all_portable(&out, 2);

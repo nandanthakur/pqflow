@@ -373,8 +373,8 @@ async fn unit_test_with_given_rows_never_opens_the_database() {
              expect = [{{ id = 1 }}, {{ id = 2 }}]\n"
         ),
     );
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let outcomes = unit_tests::run(p.path(), &cfg, &dag).await.unwrap();
+    let loaded = load_project(p.path()).unwrap();
+    let outcomes = unit_tests::run(&loaded).await.unwrap();
     assert!(outcomes.iter().all(|o| o.passed()), "{outcomes:?}");
     let o = cli(&p, &["test", "--unit"]);
     assert!(o.status.success(), "{}", text(&o));
@@ -424,16 +424,13 @@ fn watch_does_not_watch_a_database_source() {
     let p = project(SQLITE);
     std::fs::create_dir_all(p.path().join("data")).unwrap();
     std::fs::write(p.path().join("data/shop.db"), "one").unwrap();
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let before = snapshot(p.path(), Some(&cfg));
+    let loaded = load_project(p.path()).unwrap();
+    let before = snapshot(p.path(), Some(&loaded));
     assert!(
         before.keys().all(|path| !path.ends_with("shop.db")),
         "{before:?}"
     );
     std::fs::write(p.path().join("data/shop.db"), "changed, and longer").unwrap();
-    let after = snapshot(p.path(), Some(&cfg));
-    assert_eq!(
-        changes(p.path(), &cfg, &dag, &before, &after),
-        Changes::Nothing
-    );
+    let after = snapshot(p.path(), Some(&loaded));
+    assert_eq!(changes(&loaded, &before, &after), Changes::Nothing);
 }

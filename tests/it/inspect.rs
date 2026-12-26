@@ -8,7 +8,7 @@ use pqflow::internals::event::Events;
 use pqflow::internals::inspect::{self, Report, NO_SUGGESTIONS};
 use pqflow::internals::location::{use_store, Scheme};
 use pqflow::internals::runner;
-use pqflow::internals::{compact, load_project};
+use pqflow::internals::{compact, load_project, Work};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -39,13 +39,13 @@ fn project(output_dir: &str, models: &[(&str, String)]) -> TempProject {
 }
 
 async fn run(project: &TempProject) {
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    runner::run(project.path(), &cfg, &dag, None).await.unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    runner::run(&Work::on(&loaded), None).await.unwrap();
 }
 
 async fn try_inspect(project: &TempProject, name: &str) -> anyhow::Result<Report> {
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    inspect::inspect(project.path(), &cfg, &dag, name).await
+    let loaded = load_project(project.path()).unwrap();
+    inspect::inspect(&loaded, name).await
 }
 
 async fn report(project: &TempProject, name: &str) -> Report {
@@ -180,8 +180,8 @@ async fn many_small_files_suggest_compact_which_settles_it() {
     let r = report(&project, "m").await;
     assert_eq!(setting(&r, "many_small_files"), "pqflow compact m");
 
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    compact::compact(project.path(), &cfg, &dag, Some("m"), &Events::default())
+    let loaded = load_project(project.path()).unwrap();
+    compact::compact(&loaded, Some("m"), &Events::default())
         .await
         .unwrap();
     let after = report(&project, "m").await;

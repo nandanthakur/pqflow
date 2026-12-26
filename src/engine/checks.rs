@@ -7,14 +7,15 @@
 
 use crate::engine::query::Reader;
 use crate::inputs::sources::base_context;
+use crate::inputs::work::Work;
 use crate::project::config::{Check, Config, Freshness, Severity};
 use crate::project::dag::{Dag, Model};
+use crate::project::loaded::Loaded;
 use crate::storage::location::Location;
 use crate::util::sql::{quote_ident, quote_literal};
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::SessionContext;
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,14 +140,14 @@ pub fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
 }
 
 /// `run_with` in a context of its own.
-pub async fn run(project: &Path, cfg: &Config, dag: &Dag) -> Result<Vec<Outcome>> {
-    run_with(&mut Reader::new(project, cfg, dag)).await
+pub async fn run(work: &Work<'_>) -> Result<Vec<Outcome>> {
+    run_with(&mut Reader::new(work)).await
 }
 
 /// Run every check. Fails early if a table is unknown or a model is unbuilt;
 /// failing checks are reported in the outcomes, not as an error.
 pub async fn run_with(reader: &mut Reader<'_>) -> Result<Vec<Outcome>> {
-    let (cfg, dag) = (reader.cfg, reader.dag);
+    let (cfg, dag) = (reader.work.config(), reader.work.dag());
     let cases = cases(cfg);
     if cases.is_empty() {
         return Ok(Vec::new());
@@ -269,12 +270,9 @@ impl FreshnessOutcome {
 
 /// Check every source that sets `freshness`, against one `now`. Needs no
 /// models and no tables; a failed read of a source is an error, not a failure.
-pub async fn run_freshness(
-    project: &Path,
-    cfg: &Config,
-    now: SystemTime,
-) -> Result<Vec<FreshnessOutcome>> {
-    let checked: Vec<_> = cfg
+pub async fn run_freshness(loaded: &Loaded, now: SystemTime) -> Result<Vec<FreshnessOutcome>> {
+    let checked: Vec<_> = loaded
+        .config()
         .sources
         .files()
         .filter_map(|(name, f)| Some((name, f, f.freshness.as_ref()?)))
@@ -282,11 +280,11 @@ pub async fn run_freshness(
     if checked.is_empty() {
         return Ok(Vec::new());
     }
-    let ctx = base_context(project, cfg)?;
+    let ctx = base_context(loaded)?;
     let mut outcomes = Vec::with_capacity(checked.len());
     for (name, file, freshness) in checked {
         let label = || format!("source '{name}'");
-        let loc = Location::parse(project, &file.path).with_context(label)?;
+        let loc = Location::parse(loaded.root(), &file.path).with_context(label)?;
         let status = if !loc.exists(&ctx).await.with_context(label)? {
             FreshnessStatus::Missing(loc.to_string())
         } else {

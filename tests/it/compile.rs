@@ -1,12 +1,12 @@
 use crate::common::{write_events, TempProject};
 use pqflow::internals::compile::{self, Report};
-use pqflow::internals::load_project;
+use pqflow::internals::{load_project, Work};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 async fn compile(project: &Path, substrait: bool) -> anyhow::Result<Report> {
-    let (cfg, dag) = load_project(project)?;
-    compile::compile(project, &cfg, &dag, substrait).await
+    let loaded = load_project(project)?;
+    compile::compile(&Work::on(&loaded), substrait).await
 }
 
 async fn project(models: &[(&str, &str)]) -> TempProject {
