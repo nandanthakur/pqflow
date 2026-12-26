@@ -6,7 +6,7 @@
 //! readers take columns by position, so `register_by_name` reads each file on its own
 //! and registers a view over them all.
 
-use crate::connectors::arrow_source;
+use crate::connectors::{arrow_source, json_source};
 use crate::project::config::{Compression, FileSource, SourceFormat};
 use crate::storage::location::list_meta;
 use crate::util::column_types::comparable;
@@ -16,9 +16,7 @@ use datafusion::arrow::datatypes::{
     DataType, Field, Schema, SchemaRef, DECIMAL128_MAX_PRECISION, DECIMAL256_MAX_PRECISION,
 };
 use datafusion::common::{plan_err, Column, ScalarValue};
-use datafusion::datasource::file_format::arrow::ArrowFormat;
 use datafusion::datasource::file_format::csv::CsvFormat;
-use datafusion::datasource::file_format::json::JsonFormat;
 use datafusion::datasource::file_format::options::ArrowReadOptions;
 use datafusion::datasource::file_format::parquet::ParquetFormat;
 use datafusion::datasource::file_format::FileFormat;
@@ -26,7 +24,6 @@ use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::logical_expr::Expr;
 use datafusion::prelude::*;
-use std::any::Any;
 use std::sync::Arc;
 
 /// One file of a folder: where to read it and the schema it has on its own.
@@ -34,6 +31,13 @@ pub(crate) struct FileSchema {
     path: String,
     url: String,
     pub(crate) schema: SchemaRef,
+}
+
+/// What reads the schema of one file.
+enum SchemaReader<'a> {
+    Arrow,
+    Json(Compression),
+    DataFusion(&'a dyn FileFormat),
 }
 
 /// How `register_by_name` left a folder.
@@ -152,7 +156,10 @@ pub(crate) async fn folder_schema(
     compression: Compression,
 ) -> Result<Option<Schema>> {
     let files = source_files(ctx, source, url, compression).await?;
-    if files.len() < 2 {
+    // DataFusion infers one Parquet file as well as this does, but not the order
+    // of a JSON file's columns: see `json_source`.
+    let is_own = files.len() == 1 && source.format != SourceFormat::Json;
+    if files.is_empty() || is_own {
         return Ok(None);
     }
     Ok(Some(Schema::new(union_columns(name, &files)?)))
@@ -220,14 +227,14 @@ async fn source_files(
                 .with_has_header(source.has_header)
                 .with_delimiter(source.delimiter)
                 .with_file_compression_type(compression.to_file_compression());
-            file_schemas(ctx, url, &format!(".csv{suffix}"), &format).await
+            let reader = SchemaReader::DataFusion(&format);
+            file_schemas(ctx, url, &format!(".csv{suffix}"), reader).await
         }
         SourceFormat::Json => {
-            let format =
-                JsonFormat::default().with_file_compression_type(compression.to_file_compression());
-            file_schemas(ctx, url, &format!(".json{suffix}"), &format).await
+            let reader = SchemaReader::Json(compression);
+            file_schemas(ctx, url, &format!(".json{suffix}"), reader).await
         }
-        SourceFormat::Arrow => file_schemas(ctx, url, ".arrow", &ArrowFormat::default()).await,
+        SourceFormat::Arrow => file_schemas(ctx, url, ".arrow", SchemaReader::Arrow).await,
         SourceFormat::Parquet => parquet_file_schemas(ctx, url).await,
         // `excel::register` reads the files itself and calls `combine`.
         SourceFormat::Excel => Ok(Vec::new()),
@@ -241,16 +248,16 @@ pub(crate) async fn parquet_file_schemas(
 ) -> Result<Vec<FileSchema>> {
     let options = ctx.state().default_table_options().parquet.clone();
     let format = ParquetFormat::default().with_options(options);
-    file_schemas(ctx, url, ".parquet", &format).await
+    file_schemas(ctx, url, ".parquet", SchemaReader::DataFusion(&format)).await
 }
 
 /// The non-empty files under `url` that end in `suffix`, in path order, each
-/// with the schema `format` infers from it alone.
+/// with the schema `reader` finds in it alone.
 async fn file_schemas(
     ctx: &SessionContext,
     url: &str,
     suffix: &str,
-    format: &dyn FileFormat,
+    reader: SchemaReader<'_>,
 ) -> Result<Vec<FileSchema>> {
     let table_url = ListingTableUrl::parse(url)?;
     let store = ctx.runtime_env().object_store(&table_url)?;
@@ -265,11 +272,15 @@ async fn file_schemas(
     let root = store_url.as_str().trim_end_matches('/');
     let mut files = Vec::with_capacity(metas.len());
     for meta in metas {
-        let schema = if (format as &dyn Any).is::<ArrowFormat>() {
-            arrow_source::of_object(&state, &store, &meta).await?
-        } else {
-            let object = std::slice::from_ref(&meta);
-            format.infer_schema(&state, &store, object).await?
+        let schema = match reader {
+            SchemaReader::Arrow => arrow_source::of_object(&state, &store, &meta).await?,
+            SchemaReader::Json(compression) => {
+                json_source::of_object(&store, &meta, compression).await?
+            }
+            SchemaReader::DataFusion(format) => {
+                let object = std::slice::from_ref(&meta);
+                format.infer_schema(&state, &store, object).await?
+            }
         };
         files.push(FileSchema {
             path: format!("{root}/{}", meta.location),

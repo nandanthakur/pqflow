@@ -11,5 +11,6 @@ pub(crate) mod excel;
 pub(crate) mod file_destination;
 pub mod google_sheet;
 pub(crate) mod http_destination;
+pub(crate) mod json_source;
 pub(crate) mod source_columns;
 pub mod sources;

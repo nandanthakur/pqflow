@@ -416,10 +416,9 @@ async fn every_format_matches_by_name_and_widens_whole_numbers() {
         )
         .await;
         run(&p).await.unwrap_or_else(|e| panic!("{format}: {e:?}"));
-        // DataFusion lists one JSON file's columns by name, or as the file has them when the
-        // substrait feature turns on serde_json's `preserve_order`.
+        // The columns of a JSON file are ordered by name.
         let expected = match format {
-            "json" if !cfg!(feature = "substrait") => ["amount", "id", "qty", "note"],
+            "json" => ["amount", "id", "qty", "note"],
             _ => ["id", "amount", "qty", "note"],
         };
         assert_eq!(columns(&p).await, expected, "{format}");

@@ -50,6 +50,10 @@ CSV takes two options: `has_header` (default `true`) and `delimiter` (default `,
 character). `has_header` also applies to Excel; setting either on any other source fails when the
 project loads. Column names and types are inferred from the data.
 
+The columns of a JSON source are in the order of their names, as are the fields of a nested object:
+`{"zebra": 1, "apple": 2}` has the columns `apple`, `zebra`. A column that the first row lacks comes
+after those of the rows before it.
+
 ### Files whose columns differ
 The files of one source folder may add, drop, reorder and widen columns, in every format:
 
