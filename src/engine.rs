@@ -1,0 +1,18 @@
+//! What the commands do with a project: run its models, test, query, compile and publish them.
+
+pub mod as_of;
+pub mod checks;
+pub mod cluster;
+pub mod compile;
+pub mod data_tests;
+pub mod gen;
+pub(crate) mod load;
+pub mod metrics;
+pub mod publish;
+pub mod query;
+pub mod report;
+pub mod results;
+pub mod runner;
+pub mod test_select;
+pub mod unit_tests;
+pub mod watch;
