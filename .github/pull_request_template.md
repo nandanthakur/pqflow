@@ -15,5 +15,10 @@ Closes #
 ## Before merging
 
 - [ ] The base is `main`, or will be before the pull request below this one is merged
-- [ ] The page in `docs/` says what users need to know
+- [ ] The pages of `docs/` and `wiki/` that describe this are true again. If it needs none, a line says why:
+
+<!-- Move this out of the comment and finish it:
+Docs: not needed, because
+-->
+
 - [ ] No limit in `tests/it/structure.rs` was raised

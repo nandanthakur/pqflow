@@ -1,0 +1,59 @@
+# The pages that describe a file: when the file changes, one of them has to change in the same pull
+# request, or the pull request says why not (scripts/docs-needed.sh). The first line whose pattern
+# matches counts, and `*` also matches `/`. tests/it/structure.rs checks that the patterns and pages
+# exist and that every file of src/ has a line.
+
+src/main.rs                            docs/commands.md
+src/lib.rs                             docs/library.md docs/architecture.md
+src/interface*                         docs/library.md
+src/util*                              docs/architecture.md
+src/events*                            docs/library.md docs/running.md
+
+src/storage*                           docs/sources.md docs/outputs.md wiki/How-a-Run-Works.md
+
+src/project/connector*                 docs/connectors.md
+src/project/config/sources*            docs/sources.md
+src/project/config/publish.rs          docs/outputs.md
+src/project/config/tests.rs            docs/testing.md
+src/project/config/cluster.rs          docs/running.md
+src/project/config/vars.rs             docs/models.md
+src/project/config*                    docs/configuration.md
+src/project/settings.rs                docs/models.md docs/configuration.md docs/outputs.md
+src/project/dag.rs                     docs/models.md docs/running.md
+src/project/vars.rs                    docs/models.md
+src/project/output_paths.rs            docs/outputs.md
+src/project/session.rs                 docs/running.md
+src/project.rs                         docs/architecture.md
+
+src/connectors/*destination*           docs/outputs.md docs/connectors.md
+src/connectors/encoded_file.rs         docs/outputs.md
+src/connectors/google_sheet*           docs/sources.md docs/outputs.md
+src/connectors*                        docs/sources.md docs/connectors.md
+
+src/outputs/state.rs                   docs/running.md wiki/How-a-Run-Works.md
+src/outputs*                           docs/outputs.md wiki/How-a-Run-Works.md
+
+src/engine/cluster*                    docs/running.md
+src/engine/publish.rs                  docs/outputs.md
+src/engine/runner/publishing.rs        docs/outputs.md
+src/engine/runner/testing.rs           docs/testing.md wiki/How-a-Run-Works.md
+src/engine/runner/merge.rs             docs/models.md wiki/Choosing-an-Update-Strategy.md
+src/engine/runner/partitions.rs        docs/models.md wiki/Choosing-an-Update-Strategy.md
+src/engine/runner*                     docs/running.md docs/models.md wiki/How-a-Run-Works.md
+src/engine/watch.rs                    docs/running.md
+src/engine/results.rs                  docs/running.md
+src/engine/checks.rs                   docs/testing.md
+src/engine/*test*                      docs/testing.md
+src/engine/as_of.rs                    docs/outputs.md
+src/engine/metrics.rs                  docs/metrics-and-catalog.md
+src/engine/compile.rs                  docs/metrics-and-catalog.md
+src/engine*                            docs/commands.md docs/running.md
+
+src/describe/inspect*                  docs/outputs.md
+src/describe*                          docs/metrics-and-catalog.md
+
+dev/*                                  docs/development.md
+docker-compose.yml                     docs/development.md
+Dockerfile                             docs/deploying.md
+deploy/*                               docs/deploying.md
+examples/production/*                  docs/production.md

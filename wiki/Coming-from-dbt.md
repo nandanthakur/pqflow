@@ -1,0 +1,64 @@
+pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out for you, tests next to the models. The main difference is where the SQL runs. dbt sends it to a warehouse; pqflow **is** the engine, and its tables are Parquet files.
+
+## The same idea, by name
+
+| In dbt | In pqflow |
+|--------|-----------|
+| `dbt_project.yml`, `profiles.yml` | `pqflow.toml`, with `${NAME}` for what differs per environment |
+| `{{ ref('stg_orders') }}`, `{{ source('raw', 'orders') }}` | the plain name: `FROM stg_orders`, `FROM orders` |
+| `{{ config(materialized='incremental') }}` | `-- pqflow: materialized=incremental` |
+| `{{ var('country') }}` | `$country`, bound as a query parameter |
+| `table`, `view`, `incremental` | the same three |
+| `is_incremental()` and a hand-written filter | `updated_at=<column>`; pqflow adds the filter |
+| `unique_key` with the `merge` strategy | `unique_key`; the output is rewritten with the changed rows merged in |
+| `on_schema_change` | `on_schema_change`, with `fail` (default) and `append_new_columns` |
+| generic tests: `not_null`, `unique`, `accepted_values`, `relationships` | the same four, under `[tests.<table>]` |
+| singular tests | `data_tests/<name>.sql` |
+| unit tests | `[unit_tests.<name>]` |
+| `dbt source freshness` | `freshness = "24h"` on a source, checked by `pqflow test` |
+| `dbt run --select +model+` | `pqflow run --select +model+` |
+| `dbt test --select model+` | `pqflow test --select model+` |
+| `dbt build` | `pqflow run --test`, for column checks and SQL tests on models |
+| `dbt run --full-refresh` | `pqflow run --full-refresh` |
+| `dbt compile` | `pqflow compile`, which prints query plans |
+| `manifest.json`, `catalog.json` | `pqflow catalog`, which includes column lineage |
+| `run_results.json` | `--results <file>` |
+
+## Same word, different thing
+
+- **Snapshots.** In dbt a snapshot records how rows change over time (SCD type 2). In pqflow it is a kept copy of a whole replaced output, for `rollback` and `query --as-of`. pqflow has no SCD type 2 feature.
+- **`--full` and `--full-refresh`.** `--full-refresh` restarts incremental models, as in dbt. `--full` ignores the run state, so models that are up to date run too; an incremental one still only adds to its output.
+
+## Habits to change
+
+- **`run` skips models by default.** A model whose SQL, settings and inputs are unchanged isn't built again. Use `--full` to run it anyway.
+- **No Jinja, macros or packages.** Model files are plain SQL. Shared logic goes in a model that others read.
+- **A setting has one home.** Setting a key in both the model header and `pqflow.toml` is an error; neither overrides the other.
+- **There is no `build` command.** `pqflow run --test` tests each model as it is built, doesn't publish one that fails, and doesn't build what reads it. It leaves out unit tests, `freshness` and checks on sources, so schedule `pqflow run --test && pqflow test`.
+- **`--select` takes one selector**: `model`, `+model`, `model+` or `+model+`. There are no tags or path selectors.
+- **The dialect is DataFusion's.** See its [SQL reference](https://datafusion.apache.org/user-guide/sql/index.html).
+
+## Porting a model
+
+```sql
+-- dbt
+{{ config(materialized='incremental', unique_key='order_id') }}
+SELECT order_id, updated_at, status
+FROM {{ source('shop', 'orders') }}
+{% if is_incremental() %}
+WHERE updated_at > (SELECT MAX(updated_at) FROM {{ this }})
+{% endif %}
+```
+
+```sql
+-- pqflow
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=updated_at
+-- pqflow: unique_key=order_id
+SELECT order_id, updated_at, status
+FROM orders
+```
+
+## When dbt is the better choice
+
+Stay with dbt when the data already lives in a warehouse, or when you rely on macros, packages or its integrations. pqflow fits when the data is files, sheets or tables from several databases, and one machine can do the work.

@@ -9,6 +9,7 @@ pqflow is a dbt-style transformation runner in Rust on Apache DataFusion: Parque
 | `dev/` | building and testing in Docker |
 | `scripts/` | the suites that need servers, and `bench.sh`; `dev/run` and CI call them |
 | `docs/` | the user documentation, a page per topic; `README.md` is its index |
+| `wiki/` | the pages of the wiki: a tutorial, the ideas, how it works inside. `main` publishes them |
 | `models/`, `data_tests/`, `pqflow.toml` | the sample project of the quick start |
 | `examples/production/` | the project of [Running in production](docs/production.md) |
 | `deploy/`, `Dockerfile` | the released container image and recipes for it |
@@ -44,17 +45,33 @@ dev/run exec cargo run -- run               # any other command
 
 1. `dev/run changed` passes. It includes the suites, such as `gcs` or `postgres`, of what you touched.
 2. A bug fix has a test that fails without it.
-3. The topic page in `docs/` describes what changed for users. A new setting is in the table of `docs/configuration.md`.
+3. The documentation is true again, in the same pull request: see [Documentation](#documentation).
 4. A new module has a `//!` comment, a line in `docs/architecture.md`, and one in `dev/affected.map` if little else uses it.
 
 `cargo clippy` warnings are errors. A dependency change includes `Cargo.lock`. Don't skip, disable or loosen a test to make it pass.
+
+## Documentation
+
+A change to behaviour, structure or components includes its documentation. `dev/docs.map` names the pages for each file; `dev/run changed` prints those that a change left untouched, and the check `links` fails for them.
+
+| You changed | Update |
+|---|---|
+| a command, flag, setting, type of source or destination, output or message | its page in `docs/`, and `README.md` if it names it |
+| how a run works, what a crash leaves behind, or how models are updated | `wiki/How-a-Run-Works.md`, `wiki/Choosing-an-Update-Strategy.md` |
+| a module, a layer, or where something is | `docs/architecture.md`, `wiki/Architecture.md` |
+| the steps to add something | `wiki/Extending-pqflow.md`, "Where new code goes" in `docs/architecture.md` |
+| building, testing or CI | `docs/development.md`, this file |
+
+- Search `docs/`, `wiki/` and `README.md` for the name of what you changed. One changed page satisfies the check, but every page has to stay true.
+- When nobody can notice the change, the pull request says so on a line of its own: `Docs: not needed, because <the reason>`. Don't use it for something that you didn't look up.
+- Change the wiki in `wiki/`, never on GitHub, where the next merge overwrites it.
 
 ## Rules that tests enforce
 
 - **Layers** (`tests/it/layers.rs`): a module of `src/` imports its own layer and earlier ones, never a later one. To fix a violation, move the shared item to an earlier layer; don't add an exception.
 - **Structure** (`tests/it/structure.rs`): known problems have a limit that may only go down. If your change goes over one, the message names the issue that explains the better place. Don't raise a limit.
 - **Output** (`clippy.toml`, `lib.rs`): only `main.rs` prints. Return a result, or send an `Event` and give it a line in `events/report.rs`.
-- **Documentation** (`tests/it/docs.rs`, `tests/it/doc_links.rs`): settings are documented, links lead somewhere.
+- **Documentation** (`tests/it/docs.rs`, `doc_links.rs`, `structure.rs`): every command, flag, setting, type and module is documented, documents name files that exist, and links lead somewhere, also in the wiki.
 
 ## Conventions
 
