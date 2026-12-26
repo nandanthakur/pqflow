@@ -98,10 +98,10 @@ The three object storages share one test body, `tests/common/remote.rs`, and
 
 ## CI
 
-CI tests a pull request in `factory-checks` (no features), `database-tests` (the image's
+CI tests a pull request in `checks` (no features), `database-tests` (the image's
 features with `cassandra`, `flight_sql` and `odbc`, then Oracle and DuckDB), `storage-tests`,
 `cluster-tests` and `substrait-tests`. All but the first start only when a file under their `paths`
-changes, so a new file such a workflow needs has to match them. `factory-checks` always starts, and
+changes, so a new file such a workflow needs has to match them. `checks` always starts, and
 skips its steps when only files that `cargo test` doesn't read have changed: a check that is
 required to merge must report on every pull request. `docs-checks` always runs too: it is
 `scripts/docs-test.sh`, which checks the links between the documents, the layers and the structure of

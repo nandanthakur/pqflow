@@ -87,7 +87,3 @@ dev/run exec cargo run -- run               # any other command
 - Commit, push and publish only when the person you work for asks.
 
 Open work is in the issues: [231](https://github.com/nandanthakur/pqflow/issues/231) for the architecture. Milestones on hold, not to be started unasked: M52, ADBC sources ([127](https://github.com/nandanthakur/pqflow/issues/127)), and M65, publishing to Cassandra, Flight SQL and ODBC ([210](https://github.com/nandanthakur/pqflow/issues/210)). Finished ones are in the [roadmap](docs/roadmap.md); the next number is M66.
-
-## Software factory
-
-The software factory is installed outside this repository, in its factory home (`factory-home` of the superpowers-factory plugin prints it). `/factory run` builds every open issue labeled `factory`, one pull request per issue. Issues labeled `factory:planned` carry a spec and a plan approved before filing, usually filed with `/factory-handoff`; they skip intake and the spec writer. Add these labels only when asked to. The factory's checks are the home's `factory/checks.sh`, which uses `dev/run`; CI runs the same commands in `.github/workflows/factory-checks.yml`.
