@@ -10,7 +10,8 @@
 #   dev/run test ARGS         `cargo test ARGS` with every feature: dev/run test --test it lookback::
 #   dev/run SUITE...          tests that need a server or a driver, for example: dev/run gcs postgres
 #                             storage: s3 gcs azure   databases: postgres mysql clickhouse mssql
-#                             mongodb cassandra oracle   others: odbc cluster (Ballista)
+#                             mongodb cassandra oracle   others: odbc cluster (Ballista) upgrade (a
+#                             project that the last release built)
 #   dev/run features          lints with each feature alone, and with those of the released image
 #   dev/run all               everything; ends with what failed
 #
@@ -40,7 +41,7 @@ readonly NEEDED_GB=15
 readonly MARGIN_GB=4
 readonly STORAGE="s3 gcs azure"
 readonly DATABASES="postgres mysql clickhouse mssql mongodb cassandra oracle"
-readonly SUITES="$STORAGE $DATABASES odbc cluster"
+readonly SUITES="$STORAGE $DATABASES odbc cluster upgrade"
 
 checkout="$(pwd -P | cksum | cut -d' ' -f1)"
 ballista="$(cksum < dev/ballista.Dockerfile | cut -d' ' -f1)"
@@ -175,8 +176,8 @@ remove_dead() {
 build_tests() { inside sh -c 'cargo test --locked --features "$FEATURES" --no-run'; }
 
 # Start a server, run a command and remove the server. The job, which makes the bucket, starts the
-# server itself and has to end well before the command starts.
-with_server() { # server job-or-"" command...
+# server itself and has to end well before the command starts. A suite can also need only a job.
+with_server() { # server-or-"" job-or-"" command...
   local server="$1" job="$2" status=0
   shift 2
   if [[ -n "$job" ]]; then
@@ -188,9 +189,9 @@ with_server() { # server job-or-"" command...
   if [[ "$status" == 0 ]]; then
     inside "$@" || status=$?
   else
-    compose logs --tail 20 "$server" ${job:+"$job"} >&2
+    compose logs --tail 20 ${server:+"$server"} ${job:+"$job"} >&2
   fi
-  compose rm --stop --force --volumes "$server" ${job:+"$job"} > /dev/null 2>&1 || true
+  compose rm --stop --force --volumes ${server:+"$server"} ${job:+"$job"} > /dev/null 2>&1 || true
   return "$status"
 }
 
@@ -229,6 +230,7 @@ suite() {
     odbc) inside scripts/odbc-test.sh ;;
     s3) with_minio scripts/s3-test.sh ;;
     cluster) with_minio scripts/cluster-test.sh ;;
+    upgrade) with_server "" last-release scripts/upgrade-test.sh ;;
     gcs) gcs_image && with_server fake-gcs-server create-gcs-bucket scripts/gcs-test.sh ;;
     azure) with_server azurite create-azure-container scripts/azure-test.sh ;;
     *) with_server "$1" "" scripts/db-test.sh "$1" ;;
@@ -338,7 +340,7 @@ print_jobs() { # [base]
   if grep -qvxE 'docs|features' <<< "$names"; then
     jobs+=("{\"name\":\"tests\",\"run\":\"$rest\"}")
   fi
-  for group in features "$STORAGE odbc" "$DATABASES" cluster; do
+  for group in features "$STORAGE odbc upgrade" "$DATABASES" cluster; do
     found=""
     for name in $group; do
       ! grep -qxF "$name" <<< "$names" || found="$found $name"

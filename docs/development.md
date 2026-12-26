@@ -72,6 +72,7 @@ result without running it:
 | `tests/it/gcs.rs` or `scripts/gcs-test.sh` | `gcs` |
 | the Postgres connector | `postgres`, and the test modules that load and publish with it |
 | `src/storage/` | every test, and the suites for storage and Ballista |
+| `src/outputs/state.rs` | the same, and `upgrade` |
 | `src/describe/` | every test that needs no server |
 | `Cargo.lock`, `src/lib.rs`, or any file without a line in the map | everything |
 | documents only | `docs`, a second |
@@ -113,6 +114,7 @@ servers of `docker-compose.yml` answer:
 | `db-test.sh [name...]` | databases, all but Oracle unless you name some | their servers; for `oracle` also Oracle Instant Client |
 | `odbc-test.sh` | ODBC through the SQLite driver | unixODBC and `libsqliteodbc` |
 | `cluster-test.sh` | Ballista schedulers and workers that it starts itself | MinIO, and `cargo install --locked ballista-scheduler@56.0.0 ballista-executor@56.0.0` |
+| `upgrade-test.sh` | this code on a project that the last release built | that project, which `last-release` in `dev/compose.yml` makes, and `sqlite3` |
 
 Each script sets the emulator's local defaults for any variable you haven't set. fake-gcs-server runs
 from the `tustvold/fake-gcs-server` fork, the one `object_store`'s own CI uses, because upstream doesn't
@@ -127,6 +129,18 @@ account can edit, in which the test makes a tab `pqflow test`. Then run
 
 The three object storages share one test body, `tests/common/remote.rs`, and
 `scripts/create-azurite-container.sh` makes Azurite's container.
+
+### Upgrading from the last release
+
+`dev/run upgrade` has the image of the last release run a small project, `tests/fixtures/upgrade/`, with a
+model of each kind. Then `tests/it/upgrade.rs` runs the current code on it, at the same path, and fails when:
+
+- a model is rebuilt or published again although nothing changed, or a `refresh` model checks a partition
+  that isn't due;
+- an output, a snapshot, the state file or a published table of the release can't be used any more.
+
+If a change has to rebuild something, name the models in `REBUILT_ONCE` of that file in the same pull request,
+with the reason. The image is for amd64, so other machines emulate it, which takes a few seconds.
 
 ## CI
 
@@ -187,11 +201,14 @@ breaks it fails `cargo test`.
 
 1. A pull request sets the version in `Cargo.toml`, `Cargo.lock` and every page and example that names the
    last one: `git grep -nF 0.1.0`. A change that breaks something for users raises the middle number.
-2. Build a project with the last released image, then run the new code on it. The notes say what is rebuilt
-   once, and what going back takes.
+   Leave the image of `last-release` in `dev/compose.yml`: the new one doesn't exist yet.
+2. `dev/run upgrade` passes. The notes say what is rebuilt once, which `REBUILT_ONCE` in `tests/it/upgrade.rs`
+   lists, and what going back takes.
 3. Once `main` is green, push an annotated tag: `git tag -a v0.2.0 -m "pqflow v0.2.0"`. `image.yml` tests and
    pushes the image of that name.
 4. When the image is there, `gh release create v0.2.0 --verify-tag --title "pqflow v0.2.0" --notes-file <notes>`.
+5. A pull request sets the image of `last-release` in `dev/compose.yml` to the new version, and empties
+   `REBUILT_ONCE`.
 
 ## The code
 

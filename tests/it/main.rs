@@ -100,6 +100,7 @@ mod structure;
 mod substrait;
 mod test_select;
 mod unit_tests;
+mod upgrade;
 mod vars;
 mod views;
 mod watch;
