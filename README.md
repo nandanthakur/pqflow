@@ -97,7 +97,7 @@ below are the reference.
 | [Sources and storage](docs/sources.md) | Parquet, CSV, JSON, Arrow, Excel, `https://`, Google Sheets and database sources; S3, Google Cloud and Azure storage |
 | [Models](docs/models.md) | partitioned output, incremental models, `lookback`, tiered refresh, views, variables |
 | [Running models](docs/running.md) | selecting models, skipping unchanged ones, parallel runs, memory limits, Ballista clusters, watch mode, run results |
-| [Outputs](docs/outputs.md) | safe writes, snapshots and rollback, compaction, sorting, Parquet options, publishing to databases, to files and over HTTP |
+| [Outputs](docs/outputs.md) | safe writes, snapshots and rollback, compaction, sorting, Parquet options, publishing to databases, files and Google Sheets, and over HTTP |
 | [Testing](docs/testing.md) | column checks, SQL tests, source freshness, unit tests, testing during the run |
 | [Using pqflow as a library](docs/library.md) | running projects from a Rust program, with results as values and progress as events |
 | [Your own sources and destinations](docs/connectors.md) | adding a type of source or of `publish` from a Rust program |
@@ -105,7 +105,8 @@ below are the reference.
 | [Deploying](docs/deploying.md) | container image, Kubernetes, AWS, Azure and Google Cloud |
 | [Running in production](docs/production.md) | a guide by workflow, with [an example project](examples/production/) |
 | [Troubleshooting](docs/troubleshooting.md) | error messages and what to do about them |
-| [Development](docs/development.md) | building, testing and changing pqflow itself |
+| [Development](docs/development.md) | building, testing and changing pqflow itself, in Docker |
+| [Architecture](docs/architecture.md) | the layers and modules of the code, and where new code goes |
 | [Roadmap](docs/roadmap.md) | the milestones pqflow was built in |
 
 ## License

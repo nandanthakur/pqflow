@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+# Build and test pqflow in Docker. Nothing is compiled on your machine.
+#
+#   dev/run check             format and lints, without and with every feature
+#   dev/run test              all tests that need no server, without and with every feature
+#   dev/run test ARGS         `cargo test ARGS` with every feature: dev/run test --test it lookback::
+#   dev/run odbc|storage|databases|oracle|cluster
+#                             the tests that need a driver, servers or a Ballista cluster
+#   dev/run all               all of the above; ends with what failed
+#
+#   dev/run exec CMD...       any command in the container: dev/run exec cargo run -- run
+#   dev/run shell             a shell in it
+#   dev/run up, dev/run down  keep the container between commands, and remove it
+#   dev/run disk              what this setup takes on disk
+#   dev/run clean             remove all of it; the next run builds it again
+#
+# Without `up`, the container and the servers are removed when the command ends, also when it fails.
+# What stays is two images and two volumes, `pqflow-dev-target` (compiled code) and
+# `pqflow-dev-cargo` (downloaded packages). PQFLOW_DEV_CACHE_GB is the most the first may hold (30):
+# above it, it is emptied. PQFLOW_DEV_JOBS is how many crates compile at once (6).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+readonly CACHE_GB="${PQFLOW_DEV_CACHE_GB:-30}"
+# A full build writes about this much.
+readonly NEEDED_GB=15
+# And this much has to be free for tests and servers, also when nothing is left to build.
+readonly MARGIN_GB=4
+readonly BUCKET_JOBS="create-bucket create-gcs-bucket create-azure-container"
+readonly DATABASES="postgres mysql clickhouse mssql mongodb cassandra"
+
+checkout="$(pwd -P | cksum | cut -d' ' -f1)"
+tools="$(cat dev/Dockerfile dev/ld.sh | cksum | cut -d' ' -f1)"
+readonly PROJECT="pqflow-dev-$checkout"
+export PQFLOW_DEV_DIR="/work/$checkout"
+export PQFLOW_DEV_IMAGE="pqflow-dev:$tools"
+export PQFLOW_DEV_MINIO_IMAGE="pqflow-dev-minio:$tools"
+
+say() { printf '\n== %s\n' "$*" >&2; }
+die() { printf 'dev/run: %s\n' "$*" >&2; exit 1; }
+
+# Run a command with each line of the input. `xargs` runs it once without any on Linux.
+each() {
+  local line
+  while IFS= read -r line; do "$@" "$line" < /dev/null; done
+}
+
+compose() { docker compose -p "$PROJECT" -f docker-compose.yml -f dev/compose.yml "$@"; }
+inside() { compose exec -T dev "$@"; }
+
+free_gb() { awk 'NR == 2 { print int($4 / 1048576) }'; }
+
+# One image after the other: both at once would need more memory than Docker often has.
+build_image() { # target image
+  docker image inspect "$2" > /dev/null 2>&1 && return
+  say "building the image $2 (once; the first one takes several minutes)"
+  docker build --target "$1" --tag "$2" dev
+  # Those of an earlier Dockerfile.
+  docker image ls --format '{{.Repository}}:{{.Tag}}' "${2%%:*}" | grep -vxF "$2" \
+    | each docker image rm > /dev/null || true
+}
+
+start() {
+  docker info > /dev/null 2>&1 || die "Docker isn't running"
+  local free
+  free="$(df -Pk . | free_gb)"
+  [[ "$free" -ge "$NEEDED_GB" ]] || die "$free GB free on this disk; it needs $NEEDED_GB"
+  build_image dev "$PQFLOW_DEV_IMAGE"
+  docker volume create pqflow-dev-target > /dev/null
+  docker volume create pqflow-dev-cargo > /dev/null
+  compose --progress quiet up -d dev
+  limit_cache
+  free="$(inside df -Pk /cache/target | free_gb)"
+  # What is compiled already isn't written again.
+  local needed=$((NEEDED_GB - $(cache_gb)))
+  [[ "$free" -ge $((needed > MARGIN_GB ? needed : MARGIN_GB)) ]] \
+    || die "$free GB free on Docker's disk, too little to build. See \`docker system df\`"
+}
+
+cache_gb() { inside du -sk /cache/target | awk '{ print int($1 / 1048576) }'; }
+
+# Cargo never removes what it no longer needs, such as the build of an old Cargo.lock.
+limit_cache() {
+  local used
+  used="$(cache_gb)"
+  [[ "$used" -gt "$CACHE_GB" ]] || return 0
+  if [[ "$(docker ps -q --filter volume=pqflow-dev-target | wc -l)" -gt 1 ]]; then
+    say "the build cache holds $used GB, but another checkout is using it; not emptied"
+    return
+  fi
+  say "the build cache holds $used GB, more than $CACHE_GB; emptying it"
+  inside find /cache/target -mindepth 1 -delete
+}
+
+stop() { compose down --volumes --remove-orphans --timeout 2 > /dev/null 2>&1 || true; }
+
+# Before the servers start, so that the compiler has the memory to itself.
+build_tests() { inside sh -c 'cargo test --locked --features "$FEATURES" --no-run'; }
+
+with_servers() { # "servers" command...
+  local servers="$1" status=0
+  shift
+  # shellcheck disable=SC2086  # a list of names
+  { compose up -d --wait $servers && inside "$@"; } || status=$?
+  # shellcheck disable=SC2086
+  compose rm --stop --force --volumes $servers > /dev/null 2>&1 || true
+  return "$status"
+}
+
+with_buckets() { # command...
+  local job status=0
+  build_image minio "$PQFLOW_DEV_MINIO_IMAGE" || return
+  # shellcheck disable=SC2086
+  compose up -d $BUCKET_JOBS || return
+  # `up -d` returns before the buckets are there.
+  for job in $BUCKET_JOBS; do
+    if [[ "$(docker wait "$(compose ps -aq "$job")")" != 0 ]]; then
+      compose logs --tail 20 "$job" >&2
+      status=1
+    fi
+  done
+  [[ "$status" != 0 ]] || inside "$@" || status=$?
+  # shellcheck disable=SC2086
+  compose rm --stop --force --volumes $BUCKET_JOBS minio fake-gcs-server azurite > /dev/null 2>&1 || true
+  return "$status"
+}
+
+check() {
+  inside cargo fmt --all -- --check \
+    && inside cargo clippy --all-targets --locked -- -D warnings \
+    && inside sh -c 'cargo clippy --all-targets --locked --features "$FEATURES" -- -D warnings'
+}
+
+run_tests() {
+  if [[ $# -gt 0 ]]; then
+    inside sh -c 'cargo test --locked --features "$FEATURES" "$@"' sh "$@"
+    return
+  fi
+  local status=0
+  inside cargo test --locked --no-fail-fast || status=$?
+  inside sh -c 'cargo test --locked --no-fail-fast --features "$FEATURES"' || status=$?
+  return "$status"
+}
+
+# scripts/*-test.sh take FEATURES from the container, and so use the build of all features.
+suite() {
+  case "$1" in
+    check) check ;;
+    test) run_tests ;;
+    odbc) build_tests && inside scripts/odbc-test.sh ;;
+    storage) build_tests && with_buckets bash -c \
+      'failed=0; for s in s3 gcs azure; do scripts/$s-test.sh || failed=1; done; exit $failed' ;;
+    # shellcheck disable=SC2086
+    databases) build_tests && with_servers "$DATABASES" scripts/db-test.sh $DATABASES ;;
+    oracle) build_tests && with_servers oracle scripts/db-test.sh oracle ;;
+    cluster) build_tests && with_buckets scripts/cluster-test.sh ;;
+  esac
+}
+
+run_all() {
+  local name failed=""
+  for name in check test odbc storage databases oracle cluster; do
+    say "$name"
+    suite "$name" || failed="$failed $name"
+  done
+  [[ -z "$failed" ]] || die "failed:$failed"
+  say "everything passed"
+}
+
+# Several commands can use this checkout's container at once, so each leaves a file with its process
+# id as its name, and the last to end removes the container. `up` leaves one that only `down` takes.
+readonly USERS="$HOME/.cache/pqflow-dev/$checkout"
+
+release() { # process id
+  local user
+  rm -f "$USERS/$1"
+  for user in "$USERS"/*; do
+    [[ -e "$user" ]] || continue
+    user="${user##*/}"
+    if [[ "$user" == up ]] || kill -0 "$user" 2> /dev/null; then
+      return
+    fi
+    rm -f "$USERS/$user"
+  done
+  stop
+}
+
+borrow() {
+  mkdir -p "$USERS"
+  touch "$USERS/$$"
+  # A trap doesn't run when this is killed outright, as by a timeout, so a second process waits for
+  # that. `set -m` gives it a process group of its own, or it would be killed as well.
+  set -m
+  (
+    trap '' HUP INT
+    while kill -0 $$ 2> /dev/null; do sleep 2; done
+    release $$
+  ) < /dev/null > /dev/null 2>&1 &
+  watcher=$!
+  disown "$watcher"
+  set +m
+  trap 'kill "$watcher"; release $$' EXIT
+  start
+}
+
+command="${1:-help}"
+[[ $# -eq 0 ]] || shift
+case "$command" in
+  up)
+    mkdir -p "$USERS"
+    touch "$USERS/up"
+    start
+    ;;
+  down)
+    rm -rf "$USERS"
+    stop
+    ;;
+  # Not `borrow && …`: `set -e` doesn't hold on the left of `&&`.
+  test) borrow; run_tests "$@" ;;
+  check | odbc | storage | databases | oracle | cluster) borrow; suite "$command" ;;
+  all) borrow; run_all ;;
+  exec) borrow; inside "$@" ;;
+  shell) borrow; compose exec dev bash ;;
+  disk)
+    docker image ls --filter reference='pqflow-dev*' --format '{{.Repository}}:{{.Tag}}	{{.Size}}'
+    docker system df -v --format '{{range .Volumes}}{{.Name}}	{{.Size}}{{println}}{{end}}' | grep '^pqflow-dev' || true
+    ;;
+  clean)
+    # Every checkout's.
+    rm -rf "${USERS%/*}"
+    stop
+    docker ps -aq --filter volume=pqflow-dev-target | each docker rm --force --volumes
+    docker volume ls -q | grep -xE 'pqflow-dev-(target|cargo)' | each docker volume rm
+    docker image ls --filter reference='pqflow-dev*' --format '{{.Repository}}:{{.Tag}}' \
+      | each docker image rm
+    ;;
+  help | -h | --help) sed -n '2,/^set -/{/^set -/d;s/^# \{0,1\}//;p;}' "$0" ;;
+  *) die "unknown command '$command'; see dev/run help" ;;
+esac

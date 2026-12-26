@@ -1,10 +1,16 @@
-//! Google Sheet sources: one tab of a spreadsheet, read through the Sheets API by `api`,
-//! which is compiled only with the `google-sheets` feature.
+//! Google Sheets: one tab of a spreadsheet, as a source, read by `api`, and as a destination,
+//! `publish`, written by `write`. Both use the Sheets API through `client`, and those three are
+//! compiled only with the `google-sheets` feature.
 //!
 //! The API has no queries, so a sheet is read whole when it is opened, once in a command.
 
 #[cfg(feature = "google-sheets")]
-pub mod api;
+mod api;
+#[cfg(feature = "google-sheets")]
+pub mod client;
+mod publish;
+#[cfg(feature = "google-sheets")]
+mod write;
 
 use crate::project::connector::{BoxFuture, Opening, Place, Settings, Source, SourceType};
 use anyhow::{bail, Error, Result};
@@ -32,15 +38,20 @@ impl SourceType for GoogleSheet {
         }
         settings.only(&["url", "sheet"])?;
         let url = settings.text("url")?;
-        let sheet = match settings.value("sheet") {
-            None => None,
-            Some(toml::Value::String(title)) if !title.is_empty() => Some(title.clone()),
-            Some(toml::Value::String(_)) => bail!("sheet is empty"),
-            Some(other) => bail!("sheet must be a tab title string, got {}", other.type_str()),
-        };
+        let sheet = tab_title(settings)?;
         Ok(Arc::new(
             SheetSource::parse(url, sheet).map_err(Error::msg)?,
         ))
+    }
+}
+
+/// The title in `sheet`.
+fn tab_title(settings: &Settings) -> Result<Option<String>> {
+    match settings.value("sheet") {
+        None => Ok(None),
+        Some(toml::Value::String(title)) if !title.is_empty() => Ok(Some(title.clone())),
+        Some(toml::Value::String(_)) => bail!("sheet is empty"),
+        Some(other) => bail!("sheet must be a tab title string, got {}", other.type_str()),
     }
 }
 
@@ -59,6 +70,12 @@ impl Source for SheetSource {
 
     fn reads_on_open(&self) -> bool {
         true
+    }
+
+    /// Only a title says which tab it is without asking Google.
+    fn target(&self) -> Option<String> {
+        let title = self.sheet.as_ref()?;
+        Some(publish::target(&self.id, title))
     }
 }
 

@@ -62,7 +62,7 @@ fn broken_links(file: &Path, text: &str) -> Vec<String> {
 #[test]
 fn links_between_documents_resolve() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = vec![root.join("README.md")];
+    let mut files = vec![root.join("README.md"), root.join("AGENTS.md")];
     for dir in ["docs", "deploy", "examples/production"] {
         let entries = std::fs::read_dir(root.join(dir)).unwrap();
         let paths = entries.map(|e| e.unwrap().path());

@@ -16,4 +16,5 @@ export PQFLOW_S3_TEST_BUCKET="${PQFLOW_S3_TEST_BUCKET:-pqflow-test}"
 [[ -d "$HOME/.cargo/bin" ]] && export PATH="$HOME/.cargo/bin:$PATH"
 # Arguments replace this filter: `$0 s3::<test>` runs one test.
 [[ $# -gt 0 ]] || set -- s3::
-cargo test --test it -- --ignored "$@"
+# FEATURES builds with those features, to share a build that has them.
+cargo test --locked ${FEATURES:+--features "$FEATURES"} --test it -- --ignored "$@"

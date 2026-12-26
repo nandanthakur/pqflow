@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 const NEEDS: &str = "set by scripts/db-test.sh";
 
-/// The servers this build reads, which are those a test runs against.
+/// The servers this build reads.
 const KINDS: &[&str] = &[
     #[cfg(feature = "postgres")]
     "postgres",
@@ -34,6 +34,16 @@ const KINDS: &[&str] = &[
     #[cfg(feature = "oracle")]
     "oracle",
 ];
+
+/// The servers a test runs against: those of this build that `scripts/db-test.sh` was given. A
+/// test of one server has its name in its own, by which the script leaves it out.
+fn kinds() -> impl Iterator<Item = &'static str> {
+    let given = std::env::var("PQFLOW_TEST_SERVERS").ok();
+    KINDS.iter().copied().filter(move |kind| {
+        let given = given.as_deref();
+        given.is_none_or(|names| names.split(',').any(|name| name == *kind))
+    })
+}
 
 fn connection(kind: &str) -> String {
     #[cfg(feature = "mssql")]
@@ -94,7 +104,7 @@ mod mssql {
 
 /// Every server a test runs against: its `type` and connection.
 fn servers() -> impl Iterator<Item = (&'static str, String)> {
-    KINDS.iter().map(|kind| (*kind, connection(kind)))
+    kinds().map(|kind| (kind, connection(kind)))
 }
 
 /// The year of the last day every date type of the server holds.
@@ -551,10 +561,9 @@ async fn filters_return_the_rows_datafusion_would() {
 
 /// The servers that get the keys of a join.
 fn servers_with_join_keys() -> impl Iterator<Item = (&'static str, String)> {
-    KINDS
-        .iter()
+    kinds()
         .filter(|kind| ["postgres", "mysql"].contains(kind))
-        .map(|kind| (*kind, connection(kind)))
+        .map(|kind| (kind, connection(kind)))
 }
 
 /// Builds `m` from `sql`, which joins `t` to `keys`, a model of one query.
@@ -789,7 +798,7 @@ async fn empty_tables_other_schemas_and_joins_work() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 #[ignore = "needs the servers: scripts/db-test.sh"]
-async fn a_table_name_keeps_its_case() {
+async fn a_postgres_table_name_keeps_its_case() {
     let (p, _) = build(
         "postgres",
         &connection("postgres"),
@@ -916,7 +925,7 @@ fn missing_tables_and_unreadable_columns_are_named() {
             ["source 't'", "UTF"],
         ),
     ] {
-        if !KINDS.contains(&kind) {
+        if !kinds().any(|given| given == kind) {
             continue;
         }
         let p = project(kind, table, sql);

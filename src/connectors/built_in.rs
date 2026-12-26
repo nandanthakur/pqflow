@@ -18,6 +18,7 @@ pub fn built_in() -> Connectors {
             sources.with_source(GoogleSheet),
             Connectors::with_destination,
         )
+        .with_destination(GoogleSheet)
         .with_destination(File)
         .with_destination(Http)
 }

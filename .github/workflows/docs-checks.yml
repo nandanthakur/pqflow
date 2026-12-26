@@ -1,7 +1,8 @@
 name: docs-checks
 
-# The links between the documents (tests/it/doc_links.rs), without building pqflow. It takes
-# seconds, so it runs on every change: moving any file can break a link.
+# The links between the documents, the layers and the structure of the code (tests/it/doc_links.rs,
+# layers.rs and structure.rs), without building pqflow. It takes seconds, so it runs on every change:
+# moving any file can break a link.
 
 on:
   pull_request:

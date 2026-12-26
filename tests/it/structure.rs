@@ -1,0 +1,267 @@
+//! Known problems in the structure of the code may shrink but not grow, and what is written in two
+//! places stays the same in both.
+//!
+//! Each limit is what the code has today, and names the issue that removes it. A change that goes
+//! over one belongs somewhere else; the issue says where. A change that gets below one lowers it.
+//!
+//! This uses the standard library alone: `scripts/docs-test.sh` compiles it with rustc.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+const ISSUES: &str = "https://github.com/nandanthakur/pqflow/issues";
+
+/// Functions that take a project, its config and its DAG as three arguments.
+const LOOSE_PROJECTS: usize = 36;
+
+/// Databases described in `connectors/database/` and again in `connectors/database_destination/`.
+const SPLIT_DATABASES: [&str; 8] = [
+    "clickhouse",
+    "duckdb",
+    "mongodb",
+    "mssql",
+    "mysql",
+    "oracle",
+    "postgres",
+    "sqlite",
+];
+
+/// The files outside `connectors/` that import it. `engine/load.rs` stays: it lists pqflow's own.
+const IMPORT_CONNECTORS: [&str; 13] = [
+    "describe/catalog.rs",
+    "describe/inspect.rs",
+    "engine/as_of.rs",
+    "engine/checks.rs",
+    "engine/compile.rs",
+    "engine/load.rs",
+    "engine/publish.rs",
+    "engine/query.rs",
+    "engine/runner.rs",
+    "engine/runner/stages.rs",
+    "engine/unit_tests.rs",
+    "outputs/compact.rs",
+    "outputs/output_types.rs",
+];
+
+/// Lines of a file before its tests.
+const LONGEST_FILE: usize = 750;
+
+/// The files that are longer, and how long they may be.
+const LONGER_FILES: [(&str, usize); 1] = [("outputs/state.rs", 843)];
+
+fn read(path: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+}
+
+/// Every Rust file under `src/`, as its path from there and its text before its tests.
+fn sources() -> Vec<(String, String)> {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut todo = vec![src.clone()];
+    let mut files = Vec::new();
+    while let Some(path) = todo.pop() {
+        if path.is_dir() {
+            todo.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let name = path.strip_prefix(&src).unwrap().to_str().unwrap();
+            files.push((name.to_string(), before_tests(&text)));
+        }
+    }
+    files.sort();
+    assert!(files.len() > 50, "{}", files.len());
+    files
+}
+
+fn before_tests(text: &str) -> String {
+    text.lines()
+        .take_while(|line| *line != "#[cfg(test)]")
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+/// The arguments of each `fn` in `text`, as they are written.
+fn arguments(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    for item in text.split("fn ").skip(1) {
+        let Some(open) = item.find('(') else { continue };
+        let mut depth = 0;
+        let end = item[open..].find(|c| {
+            depth += match c {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            depth == 0
+        });
+        found.extend(end.map(|end| &item[open + 1..open + end]));
+    }
+    found
+}
+
+fn takes_a_loose_project(arguments: &str) -> bool {
+    let names: BTreeSet<&str> = arguments
+        .split(',')
+        .filter_map(|argument| argument.split_once(':'))
+        .map(|(name, _)| name.trim())
+        .collect();
+    ["project", "cfg", "dag"].iter().all(|n| names.contains(n))
+}
+
+/// Compares what the code has with the list that says what it may have.
+fn same_as_listed(found: &BTreeSet<String>, listed: &[&str], list: &str, issue: u32) {
+    let listed: BTreeSet<String> = listed.iter().map(|name| name.to_string()).collect();
+    let new: Vec<_> = found.difference(&listed).collect();
+    assert!(
+        new.is_empty(),
+        "{new:?} would add to a known problem; {ISSUES}/{issue} says where it belongs"
+    );
+    let gone: Vec<_> = listed.difference(found).collect();
+    assert!(gone.is_empty(), "solved: take {gone:?} out of {list}");
+}
+
+#[test]
+fn no_more_functions_take_a_project_in_pieces() {
+    let count = sources()
+        .iter()
+        .flat_map(|(_, text)| arguments(text))
+        .filter(|arguments| takes_a_loose_project(arguments))
+        .count();
+    assert!(
+        count <= LOOSE_PROJECTS,
+        "{count} functions take `project`, `cfg` and `dag`, {LOOSE_PROJECTS} did before; \
+         see {ISSUES}/221"
+    );
+    assert_eq!(count, LOOSE_PROJECTS, "better: lower LOOSE_PROJECTS");
+}
+
+#[test]
+fn no_more_databases_are_in_two_places() {
+    let files: BTreeSet<String> = sources().into_iter().map(|(name, _)| name).collect();
+    let both = files
+        .iter()
+        .filter_map(|name| name.strip_prefix("connectors/database/"))
+        .filter(|name| files.contains(&format!("connectors/database_destination/{name}")))
+        // Not databases, but what several of them share.
+        .filter(|name| *name != "table.rs")
+        .map(|name| name.trim_end_matches(".rs").to_string())
+        .collect();
+    same_as_listed(&both, &SPLIT_DATABASES, "SPLIT_DATABASES", 219);
+}
+
+#[test]
+fn no_more_modules_import_the_connectors() {
+    let importing = sources()
+        .into_iter()
+        .filter(|(name, _)| !name.starts_with("connectors") && name != "lib.rs")
+        .filter(|(_, text)| {
+            let mut code = text.lines().filter(|l| !l.trim_start().starts_with("//"));
+            code.any(|line| line.contains("crate::connectors"))
+        })
+        .map(|(name, _)| name)
+        .collect();
+    same_as_listed(&importing, &IMPORT_CONNECTORS, "IMPORT_CONNECTORS", 220);
+}
+
+#[test]
+fn files_stay_short_enough_to_review() {
+    for (name, text) in sources() {
+        let lines = text.lines().count();
+        let longer = LONGER_FILES.iter().find(|(file, _)| *file == name);
+        let limit = longer.map_or(LONGEST_FILE, |(_, limit)| *limit);
+        assert!(
+            lines <= limit,
+            "src/{name} has {lines} lines before its tests, more than {limit}; split it by what \
+             it does, as {ISSUES}/222 does for the longest"
+        );
+        assert!(
+            longer.is_none() || lines > LONGEST_FILE,
+            "better: take {name} out of LONGER_FILES"
+        );
+    }
+}
+
+/// A feature that isn't in the list is never compiled or tested by `dev/run`.
+#[test]
+fn the_docker_build_has_every_feature() {
+    let manifest = read("Cargo.toml");
+    let table = manifest.split("\n[features]\n").nth(1).unwrap();
+    let table = table.split("\n[").next().unwrap();
+    let declared: BTreeSet<&str> = table
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split_once(" = "))
+        .map(|(name, _)| name)
+        // `database-…` are what several types share, and add nothing on their own.
+        .filter(|name| *name != "default" && !name.starts_with("database-"))
+        .collect();
+    let compose = read("dev/compose.yml");
+    let line = compose
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("FEATURES: "));
+    let built: BTreeSet<&str> = line.unwrap().split(',').collect();
+    assert_eq!(built, declared, "FEATURES in dev/compose.yml, Cargo.toml");
+}
+
+/// The value after `key` where it is first written in `file`, without quotes.
+fn version(file: &str, key: &str) -> String {
+    let text = read(file);
+    let rest = text
+        .split_once(key)
+        .unwrap_or_else(|| panic!("{file} has no {key}"));
+    let value = rest.1.split_whitespace().next().unwrap();
+    value.trim_matches('"').to_string()
+}
+
+#[test]
+fn tools_have_one_version_everywhere() {
+    let ballista = version("dev/Dockerfile", "ARG BALLISTA_VERSION=");
+    let minio = version("dev/Dockerfile", "ARG MINIO_RELEASE=");
+    let workflows = ".github/workflows";
+    for (wanted, file, key) in [
+        (
+            &ballista,
+            "docker-compose.yml",
+            "datafusion-ballista-scheduler:",
+        ),
+        (
+            &ballista,
+            "docker-compose.yml",
+            "datafusion-ballista-executor:",
+        ),
+        (
+            &ballista,
+            &format!("{workflows}/cluster-tests.yml"),
+            "BALLISTA_VERSION: ",
+        ),
+        (&minio, "docker-compose.yml", "minio/minio:"),
+        (
+            &minio,
+            &format!("{workflows}/cluster-tests.yml"),
+            "MINIO_RELEASE: ",
+        ),
+        (
+            &minio,
+            &format!("{workflows}/storage-tests.yml"),
+            "MINIO_RELEASE: ",
+        ),
+    ] {
+        assert_eq!(
+            &version(file, key),
+            wanted,
+            "{key} in {file}, dev/Dockerfile"
+        );
+    }
+}
+
+#[test]
+fn a_function_that_takes_the_three_is_found() {
+    let text = "async fn a(\n    project: &Path,\n    cfg: &Config,\n    dag: &Dag,\n) {}\n\
+                fn b(cfg: &Config, dag: &Dag) {}\n\
+                fn c(f: impl Fn(&str) -> bool, project: &Path, cfg: &Config, dag: &Dag) {}\n";
+    let found: Vec<bool> = arguments(text)
+        .into_iter()
+        .map(takes_a_loose_project)
+        .collect();
+    assert_eq!(found, [true, false, true]);
+}

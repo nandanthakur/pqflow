@@ -11,4 +11,5 @@ export PQFLOW_AZURE_TEST_CONTAINER="${PQFLOW_AZURE_TEST_CONTAINER:-pqflow-test}"
 [[ -d "$HOME/.cargo/bin" ]] && export PATH="$HOME/.cargo/bin:$PATH"
 # Arguments replace this filter: `$0 azure::<test>` runs one test.
 [[ $# -gt 0 ]] || set -- azure::
-cargo test --test it -- --ignored "$@"
+# FEATURES builds with those features, to share a build that has them.
+cargo test --locked ${FEATURES:+--features "$FEATURES"} --test it -- --ignored "$@"

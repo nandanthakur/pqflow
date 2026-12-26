@@ -788,6 +788,61 @@ async fn reads_a_real_sheet() {
     println!("{} columns, {} rows", batch.num_columns(), batch.num_rows());
 }
 
+/// Makes a tab `pqflow test` in the sheet at `PQFLOW_TEST_PUBLISH_SHEET_URL`, which the service
+/// account can edit, publishes to it twice and reads it back. Run as `reads_a_real_sheet`.
+#[tokio::test]
+#[ignore = "needs a real sheet and a service account key"]
+async fn publishes_to_a_real_sheet() {
+    let url = std::env::var("PQFLOW_TEST_PUBLISH_SHEET_URL").unwrap();
+    let tab = format!("type = \"google_sheet\", url = \"{url}\", sheet = \"pqflow test\"");
+    let (p, back) = (TempProject::new(), TempProject::new());
+    p.write(
+        "pqflow.toml",
+        &format!("output_dir = \"out\"\n[sources]\n[models.m]\npublish = {{ {tab} }}\n"),
+    );
+    back.write(
+        "pqflow.toml",
+        &format!("output_dir = \"out\"\n[sources]\npets = {{ {tab} }}\n"),
+    );
+    // The second time has fewer rows, which must not leave some of the first.
+    for count in [5, 2] {
+        p.write(
+            "models/m.sql",
+            &format!(
+                "SELECT value AS id, '=1+1' AS formula, '007' AS code, 1.5 AS amount, \
+                 9007199254740993 AS large, true AS flag, CAST(NULL AS INT) AS nothing \
+                 FROM generate_series(1, {count}) ORDER BY value"
+            ),
+        );
+        let (cfg, dag) = load_project(p.path()).unwrap();
+        runner::run_with(p.path(), &cfg, &dag, &RunOptions::default())
+            .await
+            .unwrap();
+        let read = table(
+            &ctx_for(&back).await,
+            "SELECT id, formula, code, amount, large, flag, nothing FROM pets ORDER BY id",
+        )
+        .await;
+        let wanted: Vec<Vec<String>> = (1..=count)
+            .map(|id| {
+                let id = id.to_string();
+                [
+                    &id,
+                    "=1+1",
+                    "007",
+                    "1.5",
+                    "9007199254740993",
+                    "true",
+                    "NULL",
+                ]
+                .map(str::to_string)
+                .to_vec()
+            })
+            .collect();
+        assert_eq!(read, wanted);
+    }
+}
+
 #[tokio::test]
 async fn a_sheet_is_fetched_only_by_commands_that_read_it() {
     let id = "lazy-sheet";

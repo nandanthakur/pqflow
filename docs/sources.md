@@ -547,8 +547,9 @@ has no file age to check.
 5. Set `GOOGLE_APPLICATION_CREDENTIALS` to the path of the key file:
    `export GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/sheets-key.json`.
 
-pqflow asks only for the `spreadsheets.readonly` scope, reads the key file's path from
-`GOOGLE_APPLICATION_CREDENTIALS` and nowhere else, and sends the token only to Google's Sheets
+To read, pqflow asks only for the `spreadsheets.readonly` scope; for a model that is published to a sheet
+it asks for `spreadsheets`. It reads the key file's path from
+`GOOGLE_APPLICATION_CREDENTIALS` and nowhere else, and sends a token only to Google's Sheets
 API (`sheets.googleapis.com`). A missing variable, an unreadable key file and an HTTP 403 (the
 sheet is not shared with the account) each fail with a message that names the source and says
 what to do. No error, log, catalog entry or state file holds the token or the key.
@@ -590,7 +591,7 @@ SELECT CAST("Lease Expiration" AS DATE) AS expires FROM budget
   that has to read it fails naming the source and the feature, and `pqflow catalog` gives that
   as the source's `reason`.
 - Limits: one tab per source, no A1 ranges or named ranges, no formulas (the API gives each
-  cell's value), no merged cell handling, no writing back. In a column that mixes decimals with whole numbers
+  cell's value), no merged cell handling. To write to a sheet, [publish](outputs.md#publishing-to-a-google-sheet) a model to it. In a column that mixes decimals with whole numbers
   (`DOUBLE`), whole numbers above 2^53 lose precision.
 
 ## Object storage

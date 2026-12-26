@@ -28,5 +28,5 @@ export BALLISTA_SCHEDULER BALLISTA_EXECUTOR
 
 # Arguments replace this filter: `$0 cluster::<test>` runs one test.
 [[ $# -gt 0 ]] || set -- cluster::
-# One at a time: each test starts its own cluster.
-cargo test --features cluster --test it -- --ignored --test-threads=1 "$@"
+# One at a time: each test starts its own cluster. FEATURES replaces the features of the build.
+cargo test --locked --features "${FEATURES:-cluster}" --test it -- --ignored --test-threads=1 "$@"
