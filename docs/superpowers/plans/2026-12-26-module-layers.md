@@ -47,7 +47,7 @@ cargo test --locked
 - Modify: `src/parquet_write.rs`, `src/row_cache.rs`, `src/dag.rs`, `src/outputs.rs`, `src/output_write.rs`, `src/local_output.rs`, `src/snapshot.rs`, `src/compact.rs`, `src/runner/{merge,partitions,stages,write}.rs`, `src/lib.rs`, `src/main.rs`
 - Test: `tests/it/snapshots.rs`, `tests/it/partition_types.rs` (paths only)
 
-- [ ] **Step 1: Move the executed plans.** Create `src/executed_plans.rs` with this header, then move `type Blocks`, `struct Plans` and `impl Plans` into it from `src/parquet_write.rs`:
+- [x] **Step 1: Move the executed plans.** Create `src/executed_plans.rs` with this header, then move `type Blocks`, `struct Plans` and `impl Plans` into it from `src/parquet_write.rs`:
 
 ```rust
 //! The executed plans `--analyze` prints, collected while a model is written.
@@ -60,7 +60,7 @@ In `src/parquet_write.rs` import `std::sync::Arc` alone, add `use crate::execute
 
 In `src/row_cache.rs`, `src/compact.rs`, `src/output_write.rs` and `src/runner/{merge,partitions,stages,write}.rs`, import `Plans` from `crate::executed_plans` instead of `crate::parquet_write`. `one_writer`, `write_empty` and `write_staged` stay where they are. Add `mod executed_plans;` to `src/lib.rs`.
 
-- [ ] **Step 2: Make `sort_exprs` a method.** Delete `sort_exprs` from `src/parquet_write.rs`. In `src/dag.rs` add `use datafusion::logical_expr::SortExpr;` and, in `impl Model` before `resolve`:
+- [x] **Step 2: Make `sort_exprs` a method.** Delete `sort_exprs` from `src/parquet_write.rs`. In `src/dag.rs` add `use datafusion::logical_expr::SortExpr;` and, in `impl Model` before `resolve`:
 
 ```rust
     /// The `sort_by` keys as sort expressions: ASC puts NULLs last and DESC first,
@@ -72,7 +72,7 @@ In `src/row_cache.rs`, `src/compact.rs`, `src/output_write.rs` and `src/runner/{
 
 Change the two callers from `sort_exprs(model)` to `model.sort_exprs()`: `write_staged` in `src/parquet_write.rs` and `Output::register` in `src/outputs.rs`. Remove the `sort_exprs` import from `src/outputs.rs`.
 
-- [ ] **Step 3: Move `move_to_keep`.** Cut it from `src/snapshot.rs` and put it in `src/local_output.rs` before `discard`. `snapshot::local_path` is private, so the check is written out:
+- [x] **Step 3: Move `move_to_keep`.** Cut it from `src/snapshot.rs` and put it in `src/local_output.rs` before `discard`. `snapshot::local_path` is private, so the check is written out:
 
 ```rust
 /// Move `from` to `to` in a snapshot, whose directory is made just before: one left empty
@@ -95,7 +95,7 @@ pub(crate) async fn move_to_keep(
 
 Remove `use crate::snapshot::move_to_keep;` from `src/local_output.rs`. In `src/snapshot.rs` write `use crate::local_output::{self, move_to_keep};`.
 
-- [ ] **Step 4: Move reading a snapshot out of keeping one.** Create `src/as_of.rs` with this header, then move `context_as_of`, `context_as_of_for`, `register_stored` and `query_as_of` into it from `src/snapshot.rs`. In `query_as_of`, `crate::vars::plan_query` becomes `vars::plan_query`.
+- [x] **Step 4: Move reading a snapshot out of keeping one.** Create `src/as_of.rs` with this header, then move `context_as_of`, `context_as_of_for`, `register_stored` and `query_as_of` into it from `src/snapshot.rs`. In `query_as_of`, `crate::vars::plan_query` becomes `vars::plan_query`.
 
 ```rust
 //! `pqflow query --as-of <run-id>`: reading every model as a run left it, from the
@@ -132,14 +132,14 @@ and remove those of `output_types`, `query`, `sources` and `std::collections::BT
 
 Add `pub mod as_of;` to `src/lib.rs`.
 
-- [ ] **Step 5: Follow the new path.** `src/main.rs`: import `as_of` from `pqflow` and call `as_of::query_as_of(...)`. `tests/it/snapshots.rs`: add `use pqflow::as_of;` and change its two `snapshot::context_as_of` to `as_of::context_as_of`. `tests/it/partition_types.rs`: add `as_of` to `use pqflow::{...}` and change its one call.
+- [x] **Step 5: Follow the new path.** `src/main.rs`: import `as_of` from `pqflow` and call `as_of::query_as_of(...)`. `tests/it/snapshots.rs`: add `use pqflow::as_of;` and change its two `snapshot::context_as_of` to `as_of::context_as_of`. `tests/it/partition_types.rs`: add `as_of` to `use pqflow::{...}` and change its one call.
 
-- [ ] **Step 6: See that the loop is gone.**
+- [x] **Step 6: See that the loop is gone.**
 
 Run: `grep -nE 'crate::(parquet_write|write_checks|partition_case)' src/outputs.rs; grep -n 'crate::parquet_write' src/row_cache.rs; grep -n 'crate::snapshot' src/local_output.rs; grep -nE 'crate::(query|sources)' src/snapshot.rs`
 Expected: no output.
 
-- [ ] **Step 7: Run the checks, then commit.**
+- [x] **Step 7: Run the checks, then commit.**
 
 ```bash
 git add src tests && git commit -m "refactor: break the import loop around outputs"
@@ -153,7 +153,7 @@ git add src tests && git commit -m "refactor: break the import loop around outpu
 - Create: `src/column_types.rs`
 - Modify: `src/output_types.rs`, `src/source_columns.rs`, `src/write_checks.rs`, `src/cluster/remote.rs`, `src/lib.rs`
 
-- [ ] **Step 1: Move the type functions.** Create `src/column_types.rs` with this header, then move `comparable`, `portable_type` and `map_leaves` into it from `src/output_types.rs`:
+- [x] **Step 1: Move the type functions.** Create `src/column_types.rs` with this header, then move `comparable`, `portable_type` and `map_leaves` into it from `src/output_types.rs`:
 
 ```rust
 //! Column types as pqflow compares them and as it writes them.
@@ -164,22 +164,22 @@ use std::sync::Arc;
 
 Add `mod column_types;` to `src/lib.rs`.
 
-- [ ] **Step 2: Fix the imports.** In `src/output_types.rs` add `use crate::column_types::{comparable, portable_type};`, import only `DataType, Field, Schema` from `datafusion::arrow::datatypes` and remove `use std::sync::Arc;`. Import from `crate::column_types` instead of `crate::output_types`:
+- [x] **Step 2: Fix the imports.** In `src/output_types.rs` add `use crate::column_types::{comparable, portable_type};`, import only `DataType, Field, Schema` from `datafusion::arrow::datatypes` and remove `use std::sync::Arc;`. Import from `crate::column_types` instead of `crate::output_types`:
   - `src/source_columns.rs`: `comparable`
   - `src/write_checks.rs`: `comparable`, `portable_type`
   - `src/cluster/remote.rs`: `portable_type`
 
-- [ ] **Step 3: See that the loop is gone.**
+- [x] **Step 3: See that the loop is gone.**
 
 Run: `grep -n 'crate::output_types' src/source_columns.rs`
 Expected: no output.
 
-- [ ] **Step 4: Run the checks, and Clippy with the feature that gates `remote.rs`:**
+- [x] **Step 4: Run the checks, and Clippy with the feature that gates `remote.rs`:**
 
 Run: `cargo clippy --all-targets --locked --features cluster -- -D warnings`
 Expected: no warnings.
 
-- [ ] **Step 5: Commit.**
+- [x] **Step 5: Commit.**
 
 ```bash
 git add src && git commit -m "refactor: give column types a module of their own"
@@ -193,7 +193,7 @@ git add src && git commit -m "refactor: give column types a module of their own"
 - Create: `src/units.rs`
 - Modify: `src/dag.rs`, `src/state.rs`, `src/publish.rs`, `src/report.rs`, `src/sources.rs`, `src/cluster.rs`, `src/cluster/remote.rs`, `src/compact.rs`, `src/inspect.rs`, `src/inspect/suggest.rs`, `src/test_select.rs`, `src/runner/stages.rs`, `src/lib.rs`
 
-- [ ] **Step 1: Move `Reads` and `reads`** from `src/state.rs` to `src/dag.rs`, before `models_read`. Import `reads` from `crate::dag` in `src/sources.rs`, `src/cluster.rs`, `src/cluster/remote.rs`, `src/test_select.rs` and `src/runner/stages.rs`, whose three `state::reads(` become `reads(`. In `src/state.rs`:
+- [x] **Step 1: Move `Reads` and `reads`** from `src/state.rs` to `src/dag.rs`, before `models_read`. Import `reads` from `crate::dag` in `src/sources.rs`, `src/cluster.rs`, `src/cluster/remote.rs`, `src/test_select.rs` and `src/runner/stages.rs`, whose three `state::reads(` become `reads(`. In `src/state.rs`:
 
 ```rust
 use crate::dag::{reads, Dag, Model, Reads};
@@ -202,9 +202,9 @@ use std::collections::BTreeMap;
 
 and add `use std::collections::BTreeSet;` to its `mod tests`, which still uses it.
 
-- [ ] **Step 2: Move `struct Published`** with its derives and comments from `src/publish.rs` to `src/state.rs`, before `pub struct State`. Remove `use crate::publish::Published;` from `src/state.rs`. In `src/publish.rs` add `use crate::state::Published;` and remove `use serde::{Deserialize, Serialize};`. Don't rename the struct or its fields: they are the format of the state file.
+- [x] **Step 2: Move `struct Published`** with its derives and comments from `src/publish.rs` to `src/state.rs`, before `pub struct State`. Remove `use crate::publish::Published;` from `src/state.rs`. In `src/publish.rs` add `use crate::state::Published;` and remove `use serde::{Deserialize, Serialize};`. Don't rename the struct or its fields: they are the format of the state file.
 
-- [ ] **Step 3: Move the formatting functions.** Create `src/units.rs` with this header, then move `thousands`, `human_bytes` and `duration` into it from `src/report.rs`:
+- [x] **Step 3: Move the formatting functions.** Create `src/units.rs` with this header, then move `thousands`, `human_bytes` and `duration` into it from `src/report.rs`:
 
 ```rust
 //! Counts, sizes and times as pqflow prints them.
@@ -214,17 +214,17 @@ use std::time::Duration;
 
 `tests/it/observability.rs` reads them from `report`, so `src/report.rs` keeps the names: `pub use crate::units::{duration, human_bytes, thousands};`. In `src/compact.rs`, `src/publish.rs`, `src/cluster.rs`, `src/inspect.rs` and `src/inspect/suggest.rs` import them from `crate::units`. Add `mod units;` to `src/lib.rs`.
 
-- [ ] **Step 4: See that the imports are gone.**
+- [x] **Step 4: See that the imports are gone.**
 
 Run: `grep -n 'crate::state' src/sources.rs; grep -n 'crate::publish' src/state.rs; grep -n 'crate::report' src/compact.rs`
 Expected: no output.
 
-- [ ] **Step 5: Run the checks, and Clippy for the gated code:**
+- [x] **Step 5: Run the checks, and Clippy for the gated code:**
 
 Run: `cargo clippy --all-targets --locked --features postgres,cluster -- -D warnings`
 Expected: no warnings. The tests that pin the fingerprints (`state::tests`) must pass unedited.
 
-- [ ] **Step 6: Commit.**
+- [x] **Step 6: Commit.**
 
 ```bash
 git add src && git commit -m "refactor: move shared items below the modules that use them"
@@ -240,7 +240,7 @@ git add src && git commit -m "refactor: move shared items below the modules that
 - Create: `src/load.rs`
 - Modify: `src/query.rs`, `src/compile.rs`, `src/unit_tests.rs`, `src/watch.rs`, `src/lib.rs`
 
-- [ ] **Step 1: Move `plan`** from `src/compile.rs` to `src/query.rs`, after `explain_model`, and rename it to say what it does. Its body and comment stay:
+- [x] **Step 1: Move `plan`** from `src/compile.rs` to `src/query.rs`, after `explain_model`, and rename it to say what it does. Its body and comment stay:
 
 ```rust
 pub(crate) async fn plan_as_view(ctx: &SessionContext, model: &Model) -> Result<String> {
@@ -258,7 +258,7 @@ use anyhow::Context;
 use anyhow::{bail, Result};
 ```
 
-- [ ] **Step 2: Move `load_project` and `load_project_with`** from `src/lib.rs` to a new `src/load.rs`:
+- [x] **Step 2: Move `load_project` and `load_project_with`** from `src/lib.rs` to a new `src/load.rs`:
 
 ```rust
 //! Loading a project: its config, the DAG with its settings, and every check that
@@ -301,12 +301,12 @@ pub fn load_project_with(project: &Path, cli_vars: &[String]) -> Result<(Config,
 
 In `src/lib.rs` add `mod load;`, remove the imports of `anyhow` and `Path`, and end the file with `pub use load::{load_project, load_project_with};`. In `src/watch.rs` import `crate::load::load_project_with` and call it without `crate::`.
 
-- [ ] **Step 3: Run the checks, and Clippy for the gated code:**
+- [x] **Step 3: Run the checks, and Clippy for the gated code:**
 
 Run: `cargo clippy --all-targets --locked --features substrait -- -D warnings` (needs `protoc`)
 Expected: no warnings.
 
-- [ ] **Step 4: Commit.**
+- [x] **Step 4: Commit.**
 
 ```bash
 git add src && git commit -m "refactor: load a project from a module, not the crate root"
@@ -321,7 +321,7 @@ git add src && git commit -m "refactor: load a project from a module, not the cr
 - Move: every module but `database` into `src/<layer>/`; `src/outputs.rs` becomes `src/outputs/output.rs`
 - Modify: `src/lib.rs`, `tests/it/main.rs`, `tests/it/lock.rs`
 
-- [ ] **Step 1: Write the test.** Create `tests/it/layers.rs` and add `mod layers;` after `mod large_copies;` in `tests/it/main.rs`:
+- [x] **Step 1: Write the test.** Create `tests/it/layers.rs` and add `mod layers;` after `mod large_copies;` in `tests/it/main.rs`:
 
 ```rust
 //! The layers of `src/`: a module imports only its own layer and those below it, and the
@@ -477,7 +477,7 @@ fn a_loop_is_reported() {
 }
 ```
 
-- [ ] **Step 2: See it fail.** It needs only the standard library, so it runs in seconds without DataFusion:
+- [x] **Step 2: See it fail.** It needs only the standard library, so it runs in seconds without DataFusion:
 
 ```bash
 mkdir -p target/layers && CARGO_MANIFEST_DIR="$PWD" rustc --test --edition 2021 -o target/layers/test tests/it/layers.rs && target/layers/test
@@ -485,7 +485,7 @@ mkdir -p target/layers && CARGO_MANIFEST_DIR="$PWD" rustc --test --edition 2021 
 
 Expected: `every_import_goes_down` fails with lines such as `src/watch.rs is in no layer`. The two `..._is_reported` tests pass.
 
-- [ ] **Step 3: One `use` per path.** The script rewrites `crate::<module>`, so the one brace import of modules goes first. In `src/location.rs` replace `use crate::{object_copy, web};` with:
+- [x] **Step 3: One `use` per path.** The script rewrites `crate::<module>`, so the one brace import of modules goes first. In `src/location.rs` replace `use crate::{object_copy, web};` with:
 
 ```rust
 use crate::object_copy;
@@ -495,7 +495,7 @@ use crate::web;
 Run: `grep -rn 'crate::{' src`
 Expected: no output.
 
-- [ ] **Step 4: Move the files.** Save this outside the repository as `move.py`, and run `python3 <path>/move.py` once from the repository's root, with a clean `src/`. It is not committed.
+- [x] **Step 4: Move the files.** Save this outside the repository as `move.py`, and run `python3 <path>/move.py` once from the repository's root, with a clean `src/`. It is not committed.
 
 ```python
 """Move the modules of src/ into their layers and rewrite the paths to them."""
@@ -527,7 +527,8 @@ for layer, names in LAYERS.items():
         new = RENAMED.get(name, name)
         place[name] = f"{layer}::{new}"
         subprocess.run(["git", "mv", f"src/{name}.rs", f"src/{layer}/{new}.rs"], check=True)
-        if (src / name).is_dir() and name not in LAYERS:
+        # Git doesn't track an empty folder that an earlier change left behind.
+        if name not in LAYERS and any((src / name).rglob("*.rs")):
             subprocess.run(["git", "mv", f"src/{name}", f"src/{layer}/{new}"], check=True)
 
 path = re.compile(r"\bcrate::(\w+)")
@@ -546,7 +547,7 @@ for layer, names in LAYERS.items():
     (src / f"{layer}.rs").write_text("\n".join(lines) + "\n")
 ```
 
-- [ ] **Step 5: Say what each layer is.** The script wrote the `mod` lines of each `src/<layer>.rs`. Put this above them, with an empty line between:
+- [x] **Step 5: Say what each layer is.** The script wrote the `mod` lines of each `src/<layer>.rs`. Put this above them, with an empty line between:
 
 `src/util.rs`:
 
@@ -595,7 +596,7 @@ for layer, names in LAYERS.items():
 //! Describing a project and its outputs without changing them.
 ```
 
-- [ ] **Step 6: Replace `src/lib.rs`:**
+- [x] **Step 6: Replace `src/lib.rs`:**
 
 ```rust
 //! pqflow — Parquet -> SQL -> Parquet, dbt-style, on Apache DataFusion.
@@ -635,22 +636,22 @@ pub use storage::{location, lock, web};
 pub use util::expand;
 ```
 
-- [ ] **Step 7: Fix the one path in a comment.** In `tests/it/lock.rs`, `src/lock.rs` becomes `src/storage/lock.rs`. Then run `cargo fmt`.
+- [x] **Step 7: Fix the one path in a comment.** In `tests/it/lock.rs`, `src/lock.rs` becomes `src/storage/lock.rs`. Then run `cargo fmt`.
 
-- [ ] **Step 8: See the test pass.** Run the command of Step 2 again.
+- [x] **Step 8: See the test pass.** Run the command of Step 2 again.
 Expected: `4 passed; 0 failed`.
 
-- [ ] **Step 9: Check that Git sees moves.**
+- [x] **Step 9: Check that Git sees moves.**
 
 Run: `git add -A src tests && git diff --cached -M --summary | grep -c rename`
 Expected: 76.
 
-- [ ] **Step 10: Run the checks, and Clippy for all the gated code in files that moved:**
+- [x] **Step 10: Run the checks, and Clippy for all the gated code in files that moved:**
 
 Run: `cargo clippy --all-targets --locked --features postgres,cluster,google-sheets,substrait -- -D warnings`
 Expected: no warnings; `cargo test --locked` passes 94, 930 and 1.
 
-- [ ] **Step 11: Commit** the moves alone, so that `git log --follow` works for every file.
+- [x] **Step 11: Commit** the moves alone, so that `git log --follow` works for every file.
 
 ```bash
 git commit -m "refactor: put the modules in layers and check their imports"
@@ -665,14 +666,14 @@ git commit -m "refactor: put the modules in layers and check their imports"
 
 `tests/it/docs.rs` reads the `models/<name>.sql` line of `CLAUDE.md`: leave that line as it is.
 
-- [ ] **Step 1: Say what pqflow is now.** In `CLAUDE.md` replace "It is a learning and portfolio project. Keep it small, readable and fast to build." with:
+- [x] **Step 1: Say what pqflow is now.** In `CLAUDE.md` replace "It is a learning and portfolio project. Keep it small, readable and fast to build." with:
 
 ```markdown
 It is becoming a product that other projects run and build on. Keep it readable and fast to build,
 and keep its behaviour stable: the command line, `pqflow.toml`, the output files and the state file.
 ```
 
-- [ ] **Step 2: Replace the layout.** In `CLAUDE.md` replace everything from `Command line and project (`src/`):` up to `Outside `src/`:` with:
+- [x] **Step 2: Replace the layout.** In `CLAUDE.md` replace everything from `Command line and project (`src/`):` up to `Outside `src/`:` with:
 
 ```markdown
 `src/` is in layers, listed here from the lowest. A module imports its own layer and earlier ones,
@@ -720,13 +721,13 @@ Above the layers: `main.rs` — the clap CLI; `lib.rs` — the layers and the pu
 
 ```
 
-- [ ] **Step 3: Update the convention.** In `CLAUDE.md` replace the line that starts "- Imports go one way:" with:
+- [x] **Step 3: Update the convention.** In `CLAUDE.md` replace the line that starts "- Imports go one way:" with:
 
 ```markdown
 - Imports go one way, towards the start of the list of layers (see Layout). `tests/it/layers.rs` names an import that breaks this. To fix it, move the shared item to an earlier layer; don't add an exception.
 ```
 
-- [ ] **Step 4: Tell contributors about the fast check.** In `docs/development.md`, after the paragraph that starts "`CLAUDE.md` maps the code", add:
+- [x] **Step 4: Tell contributors about the fast check.** In `docs/development.md`, after the paragraph that starts "`CLAUDE.md` maps the code", add:
 
 ````markdown
 The modules of `src/` are in layers that import only downwards. `cargo test --test it layers::` checks
@@ -737,7 +738,7 @@ mkdir -p target/layers && CARGO_MANIFEST_DIR="$PWD" rustc --test --edition 2021 
 ```
 ````
 
-- [ ] **Step 5: Record the milestone.** At the end of `docs/roadmap.md` add:
+- [x] **Step 5: Record the milestone.** At the end of `docs/roadmap.md` add:
 
 ```markdown
 M57 to M59 turn pqflow into a library that other projects build on.
@@ -752,12 +753,12 @@ In the roadmap section of `CLAUDE.md` write "(M1–M51 and M53–M57)", change t
 - [ ] **M59 — Pluggable connectors.** `Source` and `Destination` traits with a registry, so another crate can add one. The built-in ones use the same traits, and `database` moves into `connectors`.
 ```
 
-- [ ] **Step 6: Check the documents.**
+- [x] **Step 6: Check the documents.**
 
 Run: `scripts/docs-test.sh && cargo test --locked --test it docs::`
 Expected: every test passes.
 
-- [ ] **Step 7: Commit.**
+- [x] **Step 7: Commit.**
 
 ```bash
 git add CLAUDE.md docs && git commit -m "docs: describe the layers"

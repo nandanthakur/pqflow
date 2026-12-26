@@ -3,7 +3,8 @@
 ## What this is
 A tiny **dbt-style transformation runner** in Rust on Apache DataFusion:
 Parquet sources → SQL models (`models/*.sql`) → one Parquet file per model.
-It is a learning and portfolio project. Keep it small, readable and fast to build.
+It is becoming a product that other projects run and build on. Keep it readable and fast to build,
+and keep its behaviour stable: the command line, `pqflow.toml`, the output files and the state file.
 
 ## Layout
 One line per module. How a module works, and why, is in the `//!` comment at its top: read that
@@ -15,36 +16,48 @@ Project files:
 - `data_tests/<name>.sql` — one SELECT per test, which must return no rows
 - `data/` — generated inputs, `target/pqflow/` — model outputs (both gitignored)
 
-Command line and project (`src/`):
-- `main.rs` — the clap CLI; `lib.rs` — `load_project`: config, DAG, settings and every check at load
+`src/` is in layers, listed here from the lowest. A module imports its own layer and earlier ones,
+never a later one, and the modules of a layer don't import each other in a loop;
+`tests/it/layers.rs` checks both. In `src/` write the layer in the path (`crate::storage::location`):
+the short names in `lib.rs` are for `main.rs` and `tests/`.
+
+`util/` — knows nothing of configs, models or files:
+- `sql.rs` — quoting and placeholders; `expand.rs` — `${NAME}` in config values; `column_types.rs` — types as compared and as written; `units.rs` — counts, sizes and times as printed; `files.rs` — times and sizes of local files, and the `.sql` files of a folder
+
+`storage/` — paths and what is at them:
+- `location.rs` — local and remote paths; `web.rs` (`https://`); `lock.rs` — one writer per local `output_dir`; `parquet_footer.rs` — reading a footer
+- `object_copy.rs` — copying an object, in parts when S3 finds it too large; `azure_copy.rs` — waiting for a copy that Azure finishes later
+
+`database/` — what a database type is and the list of them, below `project` because the config is checked against it:
+- one file per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `mongodb`, `cassandra`, a feature each), `scan` (what DataFusion sees and which filters are pushed down), `join_keys` (sends the keys of a join to Postgres and MySQL), `table` (the SELECT, filters and casts of those pqflow writes a SELECT for), `server` (what those that take SQL share), `connection` (the URLs)
+
+`project/` — what a project says:
 - `config.rs` + `config/` — `pqflow.toml`, one module per table: `sources` (`sources/parse`), `models` (the one list of model settings), `header` (`-- pqflow:` lines), `tests`, `cluster`, `publish`, `vars`, `values`, `expansion`
-- `expand.rs` — `${NAME}` in config values; `settings.rs` — what a model's settings mean and the rules between them
-- `dag.rs` — models, their order, stages and `--select`; `vars.rs` — `$key` variables in SQL
+- `settings.rs` — what a model's settings mean and the rules between them; `dag.rs` — models, their order, stages, what each reads and `--select`; `vars.rs` — `$key` variables in SQL
+- `output_paths.rs` — where outputs are; `session.rs` — DataFusion sessions and memory limits
 
-Sources:
-- `sources.rs` — opens the sources a command reads; `source_columns.rs` — folders whose files differ; `arrow_source.rs` — remote Arrow files
-- `excel.rs`, `web.rs` (`https://`), `sheet_source.rs` + `google_sheets.rs` (feature `google-sheets`)
-- `database.rs` + `database/` — what a database type is and the list of them; one file per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `mongodb`, `cassandra`, a feature each), `scan` (what DataFusion sees and which filters are pushed down), `join_keys` (sends the keys of a join to Postgres and MySQL), `table` (the SELECT, filters and casts of those pqflow writes a SELECT for), `server` (what those that take SQL share), `connection` (the URLs)
+`connectors/` — opening sources as tables:
+- `sources.rs` — opens the sources a command reads; `source_columns.rs` — folders whose files differ; `arrow_source.rs` — remote Arrow files; `excel.rs`; `sheet_source.rs` + `google_sheets.rs` (feature `google-sheets`)
 
-Running models:
+`outputs/` — the Parquet outputs:
+- `output.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `parquet_write.rs` — the only Parquet writer; `write_checks.rs` — column checks before a write
+- `local_output.rs` — adding to and replacing directory outputs on a local disk; `remote_output.rs` — directory outputs in remote storage; `snapshot.rs` — keeping snapshots, rollback; `compact.rs`
+- `state.rs` — the run state and what makes a model up to date
+- `output_types.rs`, `partition_types.rs` — the types files are written and read with; `partition_case.rs` — partitions a disk that ignores case takes for one
+- `row_cache.rs` — rows computed once, read several times; `executed_plans.rs` — the plans `--analyze` prints
+
+`engine/` — what the commands do:
+- `load.rs` — `load_project`: config, DAG, settings and every check at load
 - `runner.rs` + `runner/` — `stages` (the loop, in crash-safe order), `build`, `write` (picks how), `merge` (`unique_key`), `partitions` (`lookback`, `refresh`), `publishing`, `testing` (`run --test`)
-- `session.rs` — DataFusion sessions and memory limits; `row_cache.rs` — rows computed once, read several times
-- `cluster.rs` + `cluster/remote.rs` — SELECTs on Ballista (feature `cluster`)
-- `state.rs` — the run state and what makes a model up to date; `lock.rs` — one writer per local `output_dir`
+- `cluster.rs` + `cluster/remote.rs` — SELECTs on Ballista (feature `cluster`); `publish.rs` + `publish/postgres` (copies an output to Postgres)
 - `watch.rs` — `run --watch`; `report.rs` — the printed run lines; `results.rs` — the `--results` file
-
-Outputs:
-- `parquet_write.rs` — the only Parquet writer; `write_checks.rs` — column checks before a write
-- `outputs.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `output_paths.rs` — where they are; `location.rs` — local and remote paths; `object_copy.rs` — copying objects, several at once, or in parts when S3 finds one too large; `azure_copy.rs` — waiting for a copy that Azure finishes later
-- `partition_case.rs` — partitions a disk that ignores case takes for one
-- `output_types.rs`, `partition_types.rs` — the types files are written and read with; `parquet_footer.rs` — reading a footer
-- `local_output.rs` — adding to and replacing directory outputs on a local disk; `remote_output.rs` — directory outputs in remote storage; `snapshot.rs` — snapshots, rollback, `--as-of`
-- `compact.rs`, `publish.rs` + `publish/postgres` (copies an output to Postgres), `inspect.rs` + `inspect/` (`facts`, `suggest`)
-
-Reading and testing:
-- `query.rs` (and `Reader`, the context other commands read in), `metrics.rs`, `compile.rs` (plans; Substrait with feature `substrait`), `catalog.rs`, `lineage.rs` — what those commands print
+- `query.rs` (and `Reader`, the context other commands read in), `as_of.rs` (`query --as-of`), `metrics.rs`, `compile.rs` (plans; Substrait with feature `substrait`), `gen.rs` — sample data
 - `checks.rs` (column checks, freshness), `data_tests.rs` (SQL tests), `unit_tests.rs`, `test_select.rs` (`test --select`)
-- `sql.rs` — quoting and placeholders; `files.rs` — times and sizes of local files, and the `.sql` files of a folder; `gen.rs` — sample data
+
+`describe/` — describing a project without changing it:
+- `catalog.rs`, `lineage.rs`, `inspect.rs` + `inspect/` (`facts`, `suggest`)
+
+Above the layers: `main.rs` — the clap CLI; `lib.rs` — the layers and the public names.
 
 Outside `src/`:
 - `README.md` — quick start and an index of `docs/`. A feature is documented in its topic page there, not in the README; `tests/it/doc_links.rs` checks the links (`scripts/docs-test.sh`, in a second)
@@ -81,12 +94,15 @@ Outside `src/`:
 - Prefer DataFusion SQL and DataFrame APIs over hand-rolled Arrow code.
 - Add new dependencies only when there is a clear reason, and say why in the commit message.
 - Tests go in `tests/` and use a temp dir with small generated Parquet files. Don't commit binary fixtures.
-- Imports go one way: nothing under `config` imports a module that reads it, nothing under `database` imports `config`, and `sql` and `files` import no other module.
+- Imports go one way, towards the start of the list of layers (see Layout). `tests/it/layers.rs` names an import that breaks this. To fix it, move the shared item to an earlier layer; don't add an exception.
 
 ## Roadmap
-M52 is GitHub issue 127: ADBC sources. The finished ones (M1–M51 and M53–M56) are in `docs/roadmap.md`. Write a new one here as
-`- [ ] **M57 — Name.** What to build and its limits`, work through them one at a time (finish it,
+M52 is GitHub issue 127: ADBC sources. The finished ones (M1–M51 and M53–M57) are in `docs/roadmap.md`. Write a new one here as
+`- [ ] **M60 — Name.** What to build and its limits`, work through them one at a time (finish it,
 test it, then commit), and move it to `docs/roadmap.md` when it is done.
+
+- [ ] **M58 — Library interface.** `Project::load(path)?.run(options)` returns results and events, and only the command line prints. Replaces the flat names in `lib.rs`.
+- [ ] **M59 — Pluggable connectors.** `Source` and `Destination` traits with a registry, so another crate can add one. The built-in ones use the same traits, and `database` moves into `connectors`.
 
 ## Software factory
 
