@@ -90,13 +90,14 @@ async fn latest_per_key(model: &Model, rows: DataFrame, updated_at: &str) -> Res
         .distinct()?
         .with_column(RANK_COLUMN, rank)?
         .filter(ident(RANK_COLUMN).eq(lit(1u64)))?;
+    // The count takes the rank's name, the one name no key can have.
     let tied = latest
         .clone()
         .aggregate(
             keys.iter().map(ident).collect(),
-            vec![count(lit(1)).alias("n")],
+            vec![count(lit(1)).alias(RANK_COLUMN)],
         )?
-        .filter(ident("n").gt(lit(1i64)))?
+        .filter(ident(RANK_COLUMN).gt(lit(1i64)))?
         .count()
         .await?;
     if tied > 0 {

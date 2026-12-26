@@ -262,6 +262,19 @@ async fn rewrites_only_the_changed_partition() {
 }
 
 #[tokio::test]
+async fn a_partition_column_named_n_is_compared_and_rewritten() {
+    let header = format!("{INCREMENTAL}{LOOKBACK}").replace("partition_by=day", "partition_by=n");
+    let project = project(&header, "SELECT id, day AS n, amount, ts FROM events").await;
+    run(&project, false).await.unwrap();
+
+    let mut rows = WEEK.to_vec();
+    rows[5].2 = 61;
+    write_events(&project, &rows).await;
+    let line = run(&project, false).await.unwrap();
+    assert!(line.contains("rewrote 1 of 7 partitions"), "{line}");
+}
+
+#[tokio::test]
 async fn leaves_an_unchanged_output_alone() {
     let project = standard().await;
     run(&project, false).await.unwrap();

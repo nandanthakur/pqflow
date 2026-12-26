@@ -438,9 +438,9 @@ pub(super) async fn check_no_null_days(df: &DataFrame, model: &Model, setting: &
 
 /// How many of `rows` each date in `column` has.
 async fn rows_per_day(rows: &DataFrame, column: &str) -> Result<BTreeMap<Day, usize>> {
-    let counts = rows
-        .clone()
-        .aggregate(vec![ident(column)], vec![count(lit(1i64)).alias("n")])?;
+    // Built from the column's name, so it is never the same name.
+    let counted = count(lit(1i64)).alias(format!("{column}_rows"));
+    let counts = rows.clone().aggregate(vec![ident(column)], vec![counted])?;
     let mut days = BTreeMap::new();
     for batch in counts.collect().await? {
         let dates = batch.column(0).as_primitive::<Date32Type>().iter();
