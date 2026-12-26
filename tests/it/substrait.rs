@@ -5,8 +5,7 @@ use datafusion::prelude::*;
 use datafusion_substrait::logical_plan::consumer::from_substrait_plan;
 use datafusion_substrait::serializer::deserialize_bytes;
 use pqflow::internals::compile::{self, Report};
-use pqflow::internals::event::Events;
-use pqflow::internals::{load_project, load_project_with};
+use pqflow::internals::{load_project, Loading};
 use std::path::Path;
 
 async fn compile(project: &Path, substrait: bool) -> anyhow::Result<Report> {
@@ -134,7 +133,7 @@ async fn a_plan_with_variables_is_written_from_the_bound_plan() {
     );
 
     let vars = ["country=DK".to_string()];
-    let (cfg, dag) = load_project_with(p.path(), &vars, &Events::default()).unwrap();
+    let (cfg, dag) = Loading::of(p.path()).with_vars(vars).load().unwrap();
     let report = compile::compile(p.path(), &cfg, &dag, true).await.unwrap();
 
     assert_eq!((report.failed, report.total), (0, 1));

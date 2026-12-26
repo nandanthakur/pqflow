@@ -51,7 +51,6 @@ mod sqlite;
 #[cfg(feature = "database-table")]
 pub(crate) mod table;
 
-pub(crate) use connection::has_written_password;
 pub use connection::{Connection, RawConnection};
 
 use connection::ServerUrl;

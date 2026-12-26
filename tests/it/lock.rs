@@ -4,7 +4,7 @@ use pqflow::internals::location::Location;
 use pqflow::internals::lock::{self, LockHeld, LOCK_FILE};
 use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::watch::{self, Snapshot};
-use pqflow::internals::{compact, load_project, snapshot};
+use pqflow::internals::{compact, load_project, snapshot, Loading};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
@@ -240,13 +240,11 @@ async fn watch_step_keeps_its_snapshot_while_locked() {
     let project = project().await;
     let before = Snapshot::new();
     let held = hold(&project);
-    let (after, ran) =
-        watch::step_with(project.path(), &before, 1, false, &[], &Events::default()).await;
+    let (after, ran) = watch::step_with(&Loading::of(project.path()), &before, 1, false).await;
     assert_eq!(after, before);
     assert_locked(&ran.unwrap().unwrap_err(), &project);
     drop(held);
-    let (after, ran) =
-        watch::step_with(project.path(), &before, 1, false, &[], &Events::default()).await;
+    let (after, ran) = watch::step_with(&Loading::of(project.path()), &before, 1, false).await;
     assert_ne!(after, before);
     ran.unwrap().unwrap();
 }
@@ -254,17 +252,10 @@ async fn watch_step_keeps_its_snapshot_while_locked() {
 #[tokio::test]
 async fn idle_watch_step_takes_no_lock() {
     let project = project().await;
-    let (now, ran) = watch::step_with(
-        project.path(),
-        &Snapshot::new(),
-        1,
-        false,
-        &[],
-        &Events::default(),
-    )
-    .await;
+    let (now, ran) =
+        watch::step_with(&Loading::of(project.path()), &Snapshot::new(), 1, false).await;
     ran.unwrap().unwrap();
-    let (_, ran) = watch::step_with(project.path(), &now, 1, false, &[], &Events::default()).await;
+    let (_, ran) = watch::step_with(&Loading::of(project.path()), &now, 1, false).await;
     assert!(ran.is_none());
     assert!(is_free(&project));
 }

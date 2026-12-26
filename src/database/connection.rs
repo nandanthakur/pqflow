@@ -298,28 +298,6 @@ fn decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Whether a `connection` as written in pqflow.toml, before `${NAME}` is
-/// expanded, spells out a password.
-pub fn has_written_password(raw: &str) -> bool {
-    let mut text = String::new();
-    let mut rest = raw;
-    while let Some((before, after)) = rest.split_once("${") {
-        text.push_str(before);
-        let (inner, tail) = after.split_once('}').unwrap_or((after, ""));
-        if let Some((_, default)) = inner.split_once(":-") {
-            text.push_str(default);
-        }
-        rest = tail;
-    }
-    text.push_str(rest);
-    let Some((_, rest)) = text.split_once("://") else {
-        return super::odbc::has_password(&text);
-    };
-    rest.rsplit_once('@')
-        .and_then(|(login, _)| login.split_once(':'))
-        .is_some_and(|(_, password)| !password.is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,29 +413,5 @@ mod tests {
         assert_eq!(c.clean("no role \"bob\""), "no role (user)");
         assert!(!c.clean("bad hunter2 here").contains("hunter2"));
         assert_eq!(c.clean("no such table"), "no such table");
-    }
-
-    #[test]
-    fn finds_a_password_written_in_the_file() {
-        for raw in [
-            "postgres://u:pw@h/d",
-            "postgres://${U}:pw@h/d",
-            "postgres://u:${PW:-dev}@h/d",
-            "${URL:-postgres://u:pw@h/d}",
-            "Driver={X};UID=u;PWD=pw",
-            "DSN=shop;Password=${PW:-dev}",
-        ] {
-            assert!(has_written_password(raw), "{raw}");
-        }
-        for raw in [
-            "${URL}",
-            "postgres://u:${PW}@h/d",
-            "postgres://${U:-bob}@h/d",
-            "postgres://u@h:5432/d",
-            "data/shop.db",
-            "Driver={X};UID=u;PWD=${PW}",
-        ] {
-            assert!(!has_written_password(raw), "{raw}");
-        }
     }
 }

@@ -5,7 +5,7 @@ use crate::describe::catalog::{self, Catalog};
 use crate::describe::inspect;
 use crate::engine::compile;
 use crate::engine::data_tests::{self, SqlTest};
-use crate::engine::load::load_project_with;
+use crate::engine::load::Loading;
 use crate::engine::runner;
 use crate::engine::{as_of, metrics, query, test_run, watch};
 use crate::events::event::{Event, Events};
@@ -24,17 +24,12 @@ use std::path::{Path, PathBuf};
 
 /// How a project is loaded: `Project::loader(path).vars(["country=DE"]).load()?`.
 #[derive(Clone)]
-pub struct Loader {
-    path: PathBuf,
-    vars: Vec<String>,
-    events: Events,
-}
+pub struct Loader(Loading);
 
 impl Loader {
     /// Set model variables, each as `key=value`, over the defaults in `[vars]`.
-    pub fn vars<V: Into<String>>(mut self, vars: impl IntoIterator<Item = V>) -> Self {
-        self.vars.extend(vars.into_iter().map(Into::into));
-        self
+    pub fn vars<V: Into<String>>(self, vars: impl IntoIterator<Item = V>) -> Self {
+        Self(self.0.with_vars(vars))
     }
 
     /// Call `handler` with every event of the loading and of what the project then does. The
@@ -42,13 +37,13 @@ impl Loader {
     /// the same time can call it from several threads. Without a handler, events are dropped,
     /// warnings too.
     pub fn on_event(mut self, handler: impl Fn(Event) + Send + Sync + 'static) -> Self {
-        self.events = Events::to(handler);
+        self.0.events = Events::to(handler);
         self
     }
 
     /// Read `pqflow.toml` and the models, and check all that can be checked without data.
     pub fn load(self) -> Result<Project> {
-        let (cfg, dag) = load_project_with(&self.path, &self.vars, &self.events)?;
+        let (cfg, dag) = self.0.load()?;
         Ok(Project {
             loader: self,
             cfg,
@@ -60,26 +55,28 @@ impl Loader {
     /// ends only with a variable that can't be set, or when the caller drops the future: a
     /// failed run is an event (`Event::RunFailed`).
     pub async fn watch(&self, options: &WatchOptions) -> Result<Infallible> {
-        let quiet = Events::default();
+        let quiet = Loading {
+            events: Events::default(),
+            ..self.0.clone()
+        };
         // A pqflow.toml that doesn't load may be repaired while this watches; variables can't.
-        if let Ok(cfg) = Config::load(&self.path, &quiet) {
-            vars::resolve(&vars::from_config(&cfg.vars)?, &self.vars)?;
+        if let Ok(cfg) = quiet.config() {
+            vars::resolve(&vars::from_config(&cfg.vars)?, &quiet.vars)?;
         }
-        if let Ok((_, dag)) = load_project_with(&self.path, &self.vars, &quiet) {
-            let sql_tests = tests_of_run(&self.path, options.test)?;
+        if let Ok((_, dag)) = quiet.load() {
+            let sql_tests = tests_of_run(&quiet.project, options.test)?;
             self.warn_unused_vars(&dag, &sql_tests, None);
         }
-        let (jobs, test) = (options.jobs, options.test);
-        watch::watch(&self.path, jobs, test, &self.vars, &self.events).await
+        watch::watch(&self.0, options.jobs, options.test).await
     }
 
     /// Warn about each variable that was set and that no model, none of `sql_tests` and not
     /// `query` uses.
     fn warn_unused_vars(&self, dag: &Dag, sql_tests: &[SqlTest], query: Option<&str>) {
-        for key in vars::unused_keys(&self.vars, dag, query) {
+        for key in vars::unused_keys(&self.0.vars, dag, query) {
             if !sql_tests.iter().any(|t| t.variables.contains(&key)) {
                 let warning = format!("--vars key '{key}' is not used by any model");
-                self.events.warn(warning);
+                self.0.events.warn(warning);
             }
         }
     }
@@ -111,11 +108,7 @@ impl Project {
     }
 
     pub fn loader(path: impl Into<PathBuf>) -> Loader {
-        Loader {
-            path: path.into(),
-            vars: Vec::new(),
-            events: Events::default(),
-        }
+        Loader(Loading::of(path))
     }
 
     /// Build the models and write each to Parquet.
@@ -230,11 +223,11 @@ impl Project {
     }
 
     pub fn path(&self) -> &Path {
-        &self.loader.path
+        &self.loader.0.project
     }
 
     fn events(&self) -> &Events {
-        &self.loader.events
+        &self.loader.0.events
     }
 
     /// The config for one command: the copy has fetched no sheets yet.
@@ -254,6 +247,8 @@ impl fmt::Debug for Project {
 impl fmt::Debug for Loader {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut loader = f.debug_struct("Loader");
-        loader.field("path", &self.path).finish_non_exhaustive()
+        loader
+            .field("path", &self.0.project)
+            .finish_non_exhaustive()
     }
 }

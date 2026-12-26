@@ -93,7 +93,7 @@ pub mod internals {
     pub use crate::connectors::google_sheets;
     pub use crate::connectors::sheet_source;
     pub use crate::describe::{catalog, inspect, lineage};
-    pub use crate::engine::load::{load_project, load_project_with};
+    pub use crate::engine::load::{load_project, Loading};
     pub use crate::engine::{
         as_of, checks, cluster, compile, data_tests, gen, metrics, publish, query, results, runner,
         test_run, test_select, unit_tests, watch,

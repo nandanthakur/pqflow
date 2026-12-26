@@ -29,8 +29,8 @@ pub use sources::{
 pub use tests::{Check, Metric, Severity, TestCheck, Tests, UnitTest};
 pub use values::{bad_memory_limit, MemoryLimit, RawLimit, RawRows, RawText};
 
-use crate::database::has_written_password;
 use crate::events::event::Events;
+use crate::util::connection_text::has_written_password;
 use anyhow::{Context, Result};
 use expansion::expand_table;
 use models::default_keep_snapshots;

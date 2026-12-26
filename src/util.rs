@@ -2,6 +2,7 @@
 //! numbers as they are printed. The lowest layer (see `tests/it/layers.rs`).
 
 pub(crate) mod column_types;
+pub(crate) mod connection_text;
 pub mod expand;
 pub(crate) mod files;
 pub(crate) mod sql;
