@@ -39,8 +39,8 @@ pub(super) trait Pool: Send + Sync {
 }
 
 /// Runs what a client library can only do while its thread waits.
-#[cfg(any(feature = "odbc", feature = "oracle"))]
-pub(super) async fn blocking<T: Send + 'static>(
+#[cfg(any(feature = "odbc", feature = "oracle", feature = "duckdb"))]
+pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> std::result::Result<T, LibraryError> + Send + 'static,
 ) -> std::result::Result<T, LibraryError> {
     tokio::task::spawn_blocking(work).await?

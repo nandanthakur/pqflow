@@ -97,4 +97,4 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --all-targets --features duckdb --locked -- -D warnings
-      - run: "cargo test --features duckdb --locked --test it -- duckdb_sources:: db_source_load::"
+      - run: "cargo test --features duckdb --locked --test it -- duckdb_sources:: publish_databases:: db_source_load::"

@@ -9,6 +9,9 @@ SET SQLBLANKLINES ON
 CREATE USER pqflow_reader IDENTIFIED BY "pq/flow@reader" QUOTA UNLIMITED ON users;
 GRANT CREATE SESSION TO pqflow_reader;
 CREATE USER shop NO AUTHENTICATION QUOTA UNLIMITED ON users;
+-- Owns the tables that the publishing tests write to.
+CREATE USER pqflow_writer IDENTIFIED BY "pq/flow@writer" QUOTA UNLIMITED ON users;
+GRANT CREATE SESSION, CREATE TABLE TO pqflow_writer;
 ALTER SESSION SET CURRENT_SCHEMA = pqflow_reader;
 ALTER SESSION SET TIME_ZONE = '+09:00';
 

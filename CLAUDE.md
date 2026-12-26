@@ -105,8 +105,8 @@ Outside `src/`:
 - Imports go one way, towards the start of the list of layers (see Layout). `tests/it/layers.rs` names an import that breaks this. To fix it, move the shared item to an earlier layer; don't add an exception.
 
 ## Roadmap
-M52 is GitHub issue 127: ADBC sources. M61 to M65 are issues 206 to 210: publishing to databases, HTTP
-and Google Sheets. The finished ones (M1–M51 and M53–M60) are in `docs/roadmap.md`. Write a new one here as
+M52 is GitHub issue 127: ADBC sources. M62 to M65 are issues 207 to 210: publishing to ClickHouse and
+MongoDB, HTTP and Google Sheets. The finished ones (M1–M51 and M53–M61) are in `docs/roadmap.md`. Write a new one here as
 `- [ ] **M66 — Name.** What to build and its limits`, work through them one at a time (finish it,
 test it, then commit), and move it to `docs/roadmap.md` when it is done.
 

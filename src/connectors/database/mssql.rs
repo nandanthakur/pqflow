@@ -3,7 +3,7 @@
 
 use super::{DatabaseType, Form, ServerUrl};
 
-pub(super) const TYPE: DatabaseType = DatabaseType {
+pub(crate) const TYPE: DatabaseType = DatabaseType {
     name: "mssql",
     title: "SQL Server",
     form: Form::Server {
@@ -32,6 +32,9 @@ pub(super) const URL: ServerUrl = ServerUrl {
 };
 
 #[cfg(feature = "mssql")]
+pub(crate) use read::connect;
+
+#[cfg(feature = "mssql")]
 mod read {
     use crate::connectors::database::server::{self, decimal, Server};
     use crate::connectors::database::table::{Column, Comparable, LibraryError, Pool};
@@ -51,35 +54,7 @@ mod read {
 
     impl Server for Mssql {
         async fn connect(&mut self) -> Result<Box<dyn Pool>, LibraryError> {
-            let connection = &self.0;
-            let mode = connection.sslmode.as_deref().unwrap_or("verify-full");
-            if connection.sslrootcert.is_some() && mode != "verify-full" {
-                return Err("sslrootcert needs sslmode=verify-full, which is the default".into());
-            }
-            let mut params = HashMap::from([
-                ("host".to_string(), connection.host.clone()),
-                ("port".to_string(), connection.port.to_string()),
-                ("database".to_string(), connection.database.clone()),
-                ("user".to_string(), connection.user.clone()),
-                (
-                    "password".to_string(),
-                    connection.password.clone().unwrap_or_default(),
-                ),
-                ("application_name".to_string(), "pqflow".to_string()),
-                (
-                    "encrypt".to_string(),
-                    if mode == "disable" { "off" } else { "true" }.to_string(),
-                ),
-                (
-                    "trust_server_certificate".to_string(),
-                    (mode == "require").to_string(),
-                ),
-            ]);
-            if let Some(ca) = &connection.sslrootcert {
-                params.insert("trust_cert_ca".to_string(), ca.clone());
-            }
-            let pool = MsSqlConnectionPool::new(to_secret_map(params)).await?;
-            Ok(server::pool(pool))
+            Ok(server::pool(connect(&self.0).await?))
         }
 
         fn clean(&self, error: &str) -> String {
@@ -181,5 +156,37 @@ mod read {
                 _ => standard,
             })
         }
+    }
+
+    pub(crate) async fn connect(
+        connection: &Connection,
+    ) -> Result<MsSqlConnectionPool, LibraryError> {
+        let mode = connection.sslmode.as_deref().unwrap_or("verify-full");
+        if connection.sslrootcert.is_some() && mode != "verify-full" {
+            return Err("sslrootcert needs sslmode=verify-full, which is the default".into());
+        }
+        let mut params = HashMap::from([
+            ("host".to_string(), connection.host.clone()),
+            ("port".to_string(), connection.port.to_string()),
+            ("database".to_string(), connection.database.clone()),
+            ("user".to_string(), connection.user.clone()),
+            (
+                "password".to_string(),
+                connection.password.clone().unwrap_or_default(),
+            ),
+            ("application_name".to_string(), "pqflow".to_string()),
+            (
+                "encrypt".to_string(),
+                if mode == "disable" { "off" } else { "true" }.to_string(),
+            ),
+            (
+                "trust_server_certificate".to_string(),
+                (mode == "require").to_string(),
+            ),
+        ]);
+        if let Some(ca) = &connection.sslrootcert {
+            params.insert("trust_cert_ca".to_string(), ca.clone());
+        }
+        Ok(MsSqlConnectionPool::new(to_secret_map(params)).await?)
     }
 }

@@ -7,6 +7,7 @@ pub(super) const TYPE: WritableType = WritableType {
     kind: &postgres::TYPE,
     // Postgres silently cuts a longer one.
     max_name: 63,
+    alone: false,
     target: |at, table| match at {
         DatabaseAt::Server(connection) => postgres::target(connection, table),
         _ => unreachable!("Postgres is a server"),
@@ -22,7 +23,7 @@ pub(super) const TYPE: WritableType = WritableType {
 /// Postgres casts every value from text: a column travels as one `text[]` parameter.
 #[cfg(feature = "postgres")]
 mod write {
-    use crate::connectors::database::{postgres, Connection, DatabaseAt};
+    use crate::connectors::database::postgres;
     use crate::connectors::database_destination::table::{
         next_batch, texts, Column, Result, Writer,
     };
@@ -40,17 +41,10 @@ mod write {
         target: String,
     }
 
-    fn server(to: &DatabaseTable) -> &Connection {
-        match &to.at {
-            DatabaseAt::Server(connection) => connection,
-            _ => unreachable!("Postgres is a server"),
-        }
-    }
-
     impl Writer for Postgres {
         async fn connect(to: &DatabaseTable, _: &Path) -> Result<Self> {
             let (schema, table) = postgres::schema_and_table(&to.table);
-            let pool = postgres::connect(server(to)).await?;
+            let pool = postgres::connect(to.server()).await?;
             Ok(Self {
                 connection: pool.connect_direct().await?,
                 schema: schema.to_string(),
@@ -59,11 +53,11 @@ mod write {
             })
         }
 
-        fn clean(to: &DatabaseTable, error: &str) -> String {
-            server(to).explain(error)
+        fn clean(to: &DatabaseTable, _: &Path, error: &str) -> String {
+            to.server().explain(error)
         }
 
-        fn column_type(data_type: &DataType) -> Option<(String, DataType)> {
+        fn column_type(data_type: &DataType, _: bool) -> Option<(String, DataType)> {
             postgres_type(data_type)
         }
 

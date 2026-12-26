@@ -5,21 +5,41 @@
 //! connection's table is told from any other, and implements `table::Writer`; `table` has what
 //! all of them share, such as which tables pqflow may write to.
 //!
-//! Tests: `tests/it/publish.rs`.
+//! Tests: `tests/it/publish.rs` (Postgres, and what needs no database), `publish_databases.rs`.
 
+mod duckdb;
+mod mssql;
+mod mysql;
+mod oracle;
 mod postgres;
-#[cfg(feature = "postgres")]
+mod sqlite;
+#[cfg(any(
+    feature = "postgres",
+    feature = "mysql",
+    feature = "sqlite",
+    feature = "duckdb",
+    feature = "mssql",
+    feature = "oracle"
+))]
 mod table;
 
-use crate::connectors::database::{Database, DatabaseAt, DatabaseType};
+use crate::connectors::database::{Connection, Database, DatabaseAt, DatabaseType};
 use crate::project::config::PUBLISH_SHAPE;
 use crate::project::connector::{BoxFuture, Destination, DestinationType, Rows, Settings, Written};
 use crate::util::sql::is_table_name;
 use anyhow::{anyhow, bail, Error, Result};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 /// Every type, in the order messages list them.
-pub(crate) static TYPES: [&WritableType; 1] = [&postgres::TYPE];
+pub(crate) static TYPES: [&WritableType; 6] = [
+    &postgres::TYPE,
+    &mysql::TYPE,
+    &sqlite::TYPE,
+    &duckdb::TYPE,
+    &mssql::TYPE,
+    &oracle::TYPE,
+];
 
 pub(crate) struct WritableType {
     kind: &'static DatabaseType,
@@ -28,6 +48,8 @@ pub(crate) struct WritableType {
     /// One table of one database, whoever logs in: the same text however its connection is
     /// written.
     target: fn(&DatabaseAt, &str) -> String,
+    /// Whether the database is a file that nothing else in the process may have open.
+    alone: bool,
     /// `None` in a build without the feature.
     write: Option<Write>,
 }
@@ -38,6 +60,49 @@ type Write = for<'a> fn(&'a DatabaseTable, Rows<'a>) -> BoxFuture<'a, Result<Wri
 pub(crate) fn target(source: &Database) -> Option<String> {
     let kind = TYPES.into_iter().find(|t| t.kind == source.kind)?;
     Some((kind.target)(&source.at, &source.table))
+}
+
+/// The `target` of a table on a server. `schema` is that of a table named without one, and `fold`
+/// makes the names one that the server takes for the same.
+fn server_target(
+    kind: &DatabaseType,
+    at: &DatabaseAt,
+    table: &str,
+    schema: impl Fn(&Connection) -> String,
+    fold: fn(&str) -> String,
+) -> String {
+    let DatabaseAt::Server(connection) = at else {
+        unreachable!("{} is a server", kind.title);
+    };
+    let (host, port) = (connection.host.to_ascii_lowercase(), connection.port);
+    let table = match table.contains('.') {
+        true => table.to_string(),
+        false => format!("{}.{table}", schema(connection)),
+    };
+    let (database, table) = (&connection.database, fold(&table));
+    format!("{} {host:?} {port} {database:?} {table:?}", kind.name)
+}
+
+/// The `target` of a table in a file. These databases ignore the case of names.
+fn file_target(kind: &DatabaseType, at: &DatabaseAt, table: &str, schema: &str) -> String {
+    let path: PathBuf = Path::new(file(at))
+        .components()
+        .filter(|part| *part != Component::CurDir)
+        .collect();
+    let table = match table.contains('.') {
+        true => table.to_string(),
+        false => format!("{schema}.{table}"),
+    };
+    let table = table.to_ascii_lowercase();
+    format!("{} {:?} {table:?}", kind.name, path.display().to_string())
+}
+
+/// The path of the database's file, as written.
+fn file(at: &DatabaseAt) -> &str {
+    match at {
+        DatabaseAt::File(path) => path,
+        _ => unreachable!("the type's databases are files"),
+    }
 }
 
 struct DatabaseTable {
@@ -84,6 +149,26 @@ impl DestinationType for &'static WritableType {
 }
 
 impl DatabaseTable {
+    /// The path of the database's file.
+    #[cfg(any(feature = "sqlite", feature = "duckdb"))]
+    fn path(&self, project: &Path) -> PathBuf {
+        project.join(file(&self.at))
+    }
+
+    /// The connection to the database's server.
+    #[cfg(any(
+        feature = "postgres",
+        feature = "mysql",
+        feature = "mssql",
+        feature = "oracle"
+    ))]
+    fn server(&self) -> &Connection {
+        match &self.at {
+            DatabaseAt::Server(connection) => connection,
+            _ => unreachable!("the type's databases are servers"),
+        }
+    }
+
     fn write(&self) -> Result<Write> {
         let DatabaseType { name, title, .. } = self.kind.kind;
         self.kind.write.ok_or_else(|| {
@@ -103,6 +188,10 @@ impl Destination for DatabaseTable {
         (self.kind.target)(&self.at, &self.table)
     }
 
+    fn alone_in(&self) -> Option<&str> {
+        self.kind.alone.then(|| file(&self.at))
+    }
+
     fn check(&self) -> Result<()> {
         self.write().map(drop)
     }
@@ -113,4 +202,17 @@ impl Destination for DatabaseTable {
             Err(error) => Box::pin(async { Err(error) }),
         }
     }
+}
+
+/// An error about a file without its path, which a connection hides like any other.
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
+fn clean_file(to: &DatabaseTable, project: &Path, error: &str) -> String {
+    let path = to.path(project);
+    let mut paths = vec![path.display().to_string(), file(&to.at).to_string()];
+    // The database may print the path it resolved itself.
+    paths.extend(std::fs::canonicalize(&path).map(|p| p.display().to_string()));
+    paths.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    paths
+        .iter()
+        .fold(error.to_string(), |text, path| text.replace(path, "(file)"))
 }

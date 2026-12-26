@@ -17,7 +17,7 @@ publish = { type = "webhook", url = "${HOOK_URL}" }
 - [What to expect](#what-to-expect)
 
 pqflow's own [databases](sources.md#databases), [Google Sheets](sources.md#google-sheets) and
-[publishing](outputs.md#publishing-to-postgres) are written with the same traits, in
+[publishing](outputs.md#publishing-to-other-databases) are written with the same traits, in
 `src/connectors/`.
 
 ## A source
@@ -101,9 +101,10 @@ A `DestinationType` reads the settings of a model's `publish`, and a `Destinatio
 | `check()` | whether a run can publish at all; an error stops the run before it builds anything |
 | `write(rows)` | writes the output of one model, and returns how many rows it wrote |
 
-One more method matters to a destination that writes a file: `file` names it, as a path relative to the
+Two more methods matter to a destination that writes a file: `file` names it, as a path relative to the
 project or a URL such as `s3://bucket/key`. A path that the project needs, such as a source or an
-output, then fails `load`.
+output, then fails `load`. `alone_in` names a database file that nothing else may have open during the
+write, and refuses a source that reads it.
 
 `write` gets the project's directory, the model's name, its `unique_key`, `all` its rows as a DataFrame, and `changed`: only the
 rows that are new or changed since the output the table holds, or `None` when the whole table must be

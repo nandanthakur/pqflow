@@ -4,7 +4,7 @@
 cargo fmt && cargo clippy -- -D warnings && cargo test
 cargo clippy --all-targets --features google-sheets -- -D warnings && cargo test --features google-sheets
 cargo clippy --all-targets --features postgres,mysql,sqlite -- -D warnings && cargo test --features postgres,mysql,sqlite
-cargo clippy --all-targets --features duckdb -- -D warnings && cargo test --features duckdb --test it duckdb_sources::
+cargo clippy --all-targets --features duckdb -- -D warnings && cargo test --features duckdb --test it -- duckdb_sources:: publish_databases::
 cargo clippy --all-targets --features flight_sql -- -D warnings && cargo test --features flight_sql --test it flight_sources::
 cargo clippy --all-targets --features clickhouse,mssql -- -D warnings   # their tests need the servers, below
 cargo clippy --all-targets --features cluster -- -D warnings && cargo test --features cluster

@@ -24,7 +24,7 @@
 mod cassandra;
 mod clickhouse;
 mod connection;
-mod duckdb;
+pub(crate) mod duckdb;
 mod flight_sql;
 #[cfg(feature = "database-scan")]
 #[cfg_attr(
@@ -33,10 +33,10 @@ mod flight_sql;
 )]
 mod join_keys;
 mod mongodb;
-mod mssql;
-mod mysql;
+pub(crate) mod mssql;
+pub(crate) mod mysql;
 mod odbc;
-mod oracle;
+pub(crate) mod oracle;
 pub(crate) mod postgres;
 // Cassandra uses only how it names a source in errors.
 #[cfg(feature = "database-scan")]
@@ -47,7 +47,7 @@ pub(crate) mod postgres;
 mod scan;
 #[cfg(feature = "database-server")]
 mod server;
-mod sqlite;
+pub(crate) mod sqlite;
 #[cfg(feature = "database-table")]
 pub(crate) mod table;
 

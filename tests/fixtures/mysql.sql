@@ -1,5 +1,5 @@
 -- Loaded once into the test database (docker-compose.yml, tests/server_sources.rs).
--- The tests only read, as a login that may do nothing else.
+-- The source tests only read, as a login that may do nothing else.
 SET sql_mode = '';
 CREATE DATABASE IF NOT EXISTS shop;
 CREATE USER 'pqflow_reader'@'%' IDENTIFIED BY 'pq/flow@reader';
@@ -44,3 +44,8 @@ CREATE VIEW guarded AS SELECT id, country, day, placed, refuse(id) AS q FROM ord
 
 GRANT SELECT, EXECUTE ON pqflow_test.* TO 'pqflow_reader'@'%';
 GRANT SELECT ON shop.* TO 'pqflow_reader'@'%';
+
+-- What the publishing tests write to, as a login that may do nothing else.
+CREATE DATABASE bi;
+CREATE USER 'pqflow_writer'@'%' IDENTIFIED BY 'pq/flow@writer';
+GRANT ALL ON bi.* TO 'pqflow_writer'@'%';

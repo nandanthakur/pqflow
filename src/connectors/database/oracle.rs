@@ -8,7 +8,7 @@
 
 use super::{DatabaseType, Form, ServerUrl};
 
-pub(super) const TYPE: DatabaseType = DatabaseType {
+pub(crate) const TYPE: DatabaseType = DatabaseType {
     name: "oracle",
     title: "Oracle",
     form: Form::Server {
@@ -30,6 +30,9 @@ pub(super) const URL: ServerUrl = ServerUrl {
     web: false,
     cluster: false,
 };
+
+#[cfg(feature = "oracle")]
+pub(crate) use read::{connect, first_line, quoted};
 
 #[cfg(feature = "oracle")]
 mod read {
@@ -97,7 +100,7 @@ mod read {
 
     /// The table's name as Oracle stores one that was created without quotes. Quoted, it may
     /// also be a reserved word.
-    fn quoted(table: &str) -> String {
+    pub(crate) fn quoted(table: &str) -> String {
         let parts = table.split('.');
         let quoted = parts.map(|part| format!("\"{}\"", part.to_ascii_uppercase()));
         quoted.collect::<Vec<_>>().join(".")
@@ -108,31 +111,8 @@ mod read {
     struct Oracle(Arc<Connection>);
 
     impl Oracle {
-        fn connect(&self) -> std::result::Result<oracle::Connection, LibraryError> {
-            let connection = &self.0;
-            let encrypted = connection.sslmode.as_deref() != Some("disable");
-            let address = address(connection, encrypted)?;
-            let password = connection.password.as_deref().unwrap_or_default();
-            let mut connector = Connector::new(connection.user.as_str(), password, address);
-            connector.driver_name("pqflow").connect().map_err(|e| {
-                let hint = match (e.oci_code(), e.dpi_code()) {
-                    (Some(BAD_LOGIN), _) => "\nThe user or the password is wrong",
-                    (_, Some(NO_CLIENT)) => {
-                        "\nReading Oracle needs Oracle Instant Client, installed where the system \
-                         looks for libraries: see the Oracle section of docs/sources.md"
-                    }
-                    _ if encrypted => {
-                        "\nThe connection uses TLS, which needs a port that has it and a \
-                         certificate the client trusts; ?sslmode=disable turns it off"
-                    }
-                    _ => "",
-                };
-                format!("could not connect to the server: {}{hint}", first_line(&e)).into()
-            })
-        }
-
         fn columns(&self, from: &str) -> std::result::Result<Vec<Column>, LibraryError> {
-            let connection = self.connect()?;
+            let connection = connect(&self.0)?;
             let described = match types(&connection, &format!("SELECT * FROM {from}")) {
                 Ok(described) => described,
                 Err(e) if e.oci_code() == Some(NO_SUCH_TABLE) => {
@@ -151,7 +131,7 @@ mod read {
         }
 
         fn read(&self, sql: &str) -> std::result::Result<Running, LibraryError> {
-            let connection = self.connect()?;
+            let connection = connect(&self.0)?;
             let types = types(&connection, sql).map_err(|e| first_line(&e))?;
             let width: usize = types.iter().map(|(_, kind)| width(kind)).sum();
             let size = (FETCH_BYTES / width.max(1)).clamp(1, FETCH_ROWS);
@@ -171,6 +151,30 @@ mod read {
                 rows,
             })
         }
+    }
+
+    pub(crate) fn connect(
+        connection: &Connection,
+    ) -> std::result::Result<oracle::Connection, LibraryError> {
+        let encrypted = connection.sslmode.as_deref() != Some("disable");
+        let address = address(connection, encrypted)?;
+        let password = connection.password.as_deref().unwrap_or_default();
+        let mut connector = Connector::new(connection.user.as_str(), password, address);
+        connector.driver_name("pqflow").connect().map_err(|e| {
+            let hint = match (e.oci_code(), e.dpi_code()) {
+                (Some(BAD_LOGIN), _) => "\nThe user or the password is wrong",
+                (_, Some(NO_CLIENT)) => {
+                    "\nOracle needs Oracle Instant Client, installed where the system \
+                         looks for libraries: see the Oracle section of docs/sources.md"
+                }
+                _ if encrypted => {
+                    "\nThe connection uses TLS, which needs a port that has it and a \
+                         certificate the client trusts; ?sslmode=disable turns it off"
+                }
+                _ => "",
+            };
+            format!("could not connect to the server: {}{hint}", first_line(&e)).into()
+        })
     }
 
     /// A query whose rows are being fetched, `size` at a time.
@@ -216,7 +220,7 @@ mod read {
     }
 
     /// An error without the link to Oracle's website that newer clients add.
-    fn first_line(error: &oracle::Error) -> String {
+    pub(crate) fn first_line(error: &oracle::Error) -> String {
         let text = error.to_string();
         let lines = text.lines().filter(|line| !line.starts_with("Help: "));
         lines.collect::<Vec<_>>().join("\n")

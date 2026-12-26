@@ -129,6 +129,12 @@ pub trait Destination: Send + Sync {
         None
     }
 
+    /// A local file that nothing else in the process may have open while it is written, relative
+    /// to the project. pqflow then refuses a source that reads it.
+    fn alone_in(&self) -> Option<&str> {
+        None
+    }
+
     /// Whether a run can publish at all; an error stops it before anything is built.
     fn check(&self) -> Result<()> {
         Ok(())
