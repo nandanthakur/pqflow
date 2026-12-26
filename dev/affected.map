@@ -82,17 +82,17 @@ src/inputs/json_source.rs                    formats:: source_columns:: https:: 
 src/inputs/source*.rs                        tests storage cluster
 
 # Connectors: one database, then what several share.
-src/connectors/database*/postgres.rs         postgres db_source_load:: source_config:: publish:: run_tests:: features
-src/connectors/database*/mysql.rs            mysql db_source_load:: source_config:: publish_databases:: features
-src/connectors/database*/clickhouse.rs       clickhouse db_source_load:: source_config:: publish_databases:: features
-src/connectors/database*/mssql.rs            mssql db_source_load:: source_config:: publish_databases:: features
-src/connectors/database*/oracle.rs           oracle db_source_load:: source_config:: publish_databases:: features
-src/connectors/database*/mongodb*            mongodb db_source_load:: source_config:: mongodb_sources:: publish_databases:: features
-src/connectors/database*/cassandra*          cassandra db_source_load:: source_config:: cassandra_sources:: features
-src/connectors/database*/sqlite.rs           upgrade sqlite_sources:: db_source_load:: source_config:: publish_databases:: features
-src/connectors/database*/duckdb.rs           duckdb_sources:: db_source_load:: source_config:: publish_databases:: features
-src/connectors/database*/flight_sql.rs       flight_sources:: db_source_load:: source_config:: features
-src/connectors/database*/odbc.rs             odbc db_source_load:: source_config:: features
+src/connectors/databases/postgres*           postgres db_source_load:: source_config:: publish:: run_tests:: features
+src/connectors/databases/mysql*              mysql db_source_load:: source_config:: publish_databases:: features
+src/connectors/databases/clickhouse*         clickhouse db_source_load:: source_config:: publish_databases:: features
+src/connectors/databases/mssql*              mssql db_source_load:: source_config:: publish_databases:: features
+src/connectors/databases/oracle*             oracle db_source_load:: source_config:: publish_databases:: features
+src/connectors/databases/mongodb*            mongodb db_source_load:: source_config:: mongodb_sources:: publish_databases:: features
+src/connectors/databases/cassandra*          cassandra db_source_load:: source_config:: cassandra_sources:: features
+src/connectors/databases/sqlite*             upgrade sqlite_sources:: db_source_load:: source_config:: publish_databases:: features
+src/connectors/databases/duckdb*             duckdb_sources:: db_source_load:: source_config:: publish_databases:: features
+src/connectors/databases/flight_sql*         flight_sources:: db_source_load:: source_config:: features
+src/connectors/databases/odbc*               odbc db_source_load:: source_config:: features
 src/connectors/databases/shared/join_keys.rs postgres mysql db_source_load:: features
 src/connectors/databases/shared/swap.rs      clickhouse mongodb publish_databases:: features
 src/connectors/database*                     tests databases odbc upgrade features

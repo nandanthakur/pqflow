@@ -34,7 +34,7 @@ Tests are modules of one program in `tests/it/`, because every test program link
 
 ## Add a database to read
 
-A database type is one file in [`connectors/databases/`](https://github.com/nandanthakur/pqflow/tree/main/src/connectors/databases), plus a few lines elsewhere: its `mod` line, its entry in `TYPES` and its feature in `Cargo.toml` and `dev/compose.yml`. The file declares a `TYPE` that says what the config needs, and how a table is opened when the feature is on.
+A database type is one module in [`connectors/databases/`](https://github.com/nandanthakur/pqflow/tree/main/src/connectors/databases), plus a few lines elsewhere: its `mod` line, its entry in `TYPES` and its feature in `Cargo.toml` and `dev/compose.yml`. The module declares a `TYPE` that says what the config needs, and how a table is opened when the feature is on. The code for that is in its `read.rs`.
 
 Which code you share depends on the database:
 
@@ -53,7 +53,7 @@ Rules every type follows:
 
 Add its section to [`docs/sources.md`](https://github.com/nandanthakur/pqflow/blob/main/docs/sources.md) and its tests to `tests/it/`.
 
-A database to publish to is a file in [`connectors/databases/destination/`](https://github.com/nandanthakur/pqflow/tree/main/src/connectors/databases/destination). For other types, [Architecture](https://github.com/nandanthakur/pqflow/blob/main/docs/architecture.md#where-new-code-goes) says where new code goes. A type that only your program needs can stay in it: see [Your own sources and destinations](https://github.com/nandanthakur/pqflow/blob/main/docs/connectors.md).
+A database to publish to has a `WRITE` and a `write.rs` in the same module, such as [`postgres/write.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/databases/postgres/write.rs), and a line in `TYPES` of [`destination.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/databases/destination.rs). For other types, [Architecture](https://github.com/nandanthakur/pqflow/blob/main/docs/architecture.md#where-new-code-goes) says where new code goes. A type that only your program needs can stay in it: see [Your own sources and destinations](https://github.com/nandanthakur/pqflow/blob/main/docs/connectors.md).
 
 ## Ideas and bugs
 

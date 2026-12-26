@@ -23,8 +23,8 @@ comment at its top (`dev/run exec cargo doc --no-deps --document-private-items`)
 | a command | `main.rs` for its arguments, a method in `interface/project.rs`, the work in `engine/` or, if it changes nothing, `describe/` |
 | a model setting | the list in `project/config/models.rs`, its meaning in `project/settings.rs`, and the table in [Configuration](configuration.md). The compiler asks whether it is part of the fingerprint |
 | a key of `pqflow.toml` | the module of its table in `project/config/` |
-| a database to read | a file in `connectors/databases/`, its line in `TYPES`, its feature in `Cargo.toml` and in `dev/compose.yml` |
-| a database to publish to | a file in `connectors/databases/destination/` and its line in `TYPES` |
+| a database to read | a module in `connectors/databases/` with its `read.rs`, its line in `TYPES`, its feature in `Cargo.toml` and in `dev/compose.yml` |
+| a database to publish to | the same module: its `WRITE`, its `write.rs`, and its line in `TYPES` of `connectors/databases/destination.rs` |
 | another type of source or destination | a file in `connectors/` and its line in `connectors/built_in.rs` |
 | a file format | `project/config/sources/file_format.rs`, `inputs/sources.rs` to read it, `connectors/encoded_file.rs` to publish it |
 | a kind of remote storage | `storage/location.rs` |
@@ -64,7 +64,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 
 `connectors/` — the types of source and destination, which know nothing of a project:
 - `built_in.rs` — the list of pqflow's own types: a new one is a file here and a line there
-- `databases.rs` + `databases/` — what a database type is, and one file per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `mongodb`, `cassandra` with its `tls`, a feature each), `source` (the types as sources), `destination` + `destination/` (publishing to one, and one file per type)
+- `databases.rs` + `databases/` — what a database type is, and one module per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `mongodb`, `cassandra` with its `tls`; a feature each) with `read` (reading a table) and, for those that can be published to, `write`; `source` (the types as sources), `destination` (publishing to one)
 - `databases/shared/` — what several databases use: `connection` (the URLs), `scan` (what DataFusion sees and which filters are pushed down), `join_keys` (sends the keys of a join to Postgres and MySQL), `select` (the SELECT, filters and casts of those pqflow writes a SELECT for), `server` (what those that take SQL share), `replace` (what publishing shares), `swap` (publishing without a transaction)
 - `google_sheet.rs` + `google_sheet/` (`publish`, and with the feature `google-sheets` `client`, the requests, `api`, reading, and `write`); `file_destination.rs` (publishing to a file) and `http_destination.rs` (over HTTP), which share `encoded_file.rs` (the formats)
 
@@ -99,7 +99,6 @@ lists what is planned and in which order. Until then `tests/it/structure.rs` kee
 | Limit | Issue |
 |---|---|
 | functions that take the project, its config and its DAG as three arguments | [221](https://github.com/nandanthakur/pqflow/issues/221) |
-| databases whose reading and publishing are in two places | [219](https://github.com/nandanthakur/pqflow/issues/219) |
 
 The test also fails when the code has become better than its limit. Lower the limit in the same change.
 
