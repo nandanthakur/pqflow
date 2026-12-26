@@ -8,10 +8,10 @@
 //! gets one file with the columns and no rows, and the next run starts it again.
 
 use crate::dag::Model;
+use crate::executed_plans::Plans;
 use crate::location::Location;
 use crate::output_write::OutputWrite;
 use crate::outputs::Output;
-use crate::parquet_write::Plans;
 use crate::remote_output::{Commits, Stop};
 use crate::runner::build::Build;
 use crate::runner::merge::merged_rows;

@@ -3,6 +3,7 @@
 //! The modules are public for the command line in `main.rs` and for `tests/`.
 
 mod arrow_source;
+pub mod as_of;
 mod azure_copy;
 pub mod catalog;
 pub mod checks;
@@ -14,6 +15,7 @@ pub mod dag;
 pub mod data_tests;
 pub mod database;
 mod excel;
+mod executed_plans;
 pub mod expand;
 mod files;
 pub mod gen;

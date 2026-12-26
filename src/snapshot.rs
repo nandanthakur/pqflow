@@ -1,26 +1,22 @@
 //! Output snapshots: when a run replaces a model's whole output, the old one
 //! moves to `<output_dir>/.snapshots/<model>/<run-id>/` (local outputs only),
 //! `pqflow rollback` restores the newest, and `pqflow query --as-of <run-id>`
-//! reads them. Each snapshot directory holds the old output as it was, a
+//! reads them (`as_of`). Each snapshot directory holds the old output as it was, a
 //! `<model>.parquet` file or a `<model>/` directory.
 //!
 //! The old output moves only once the new one is staged.
 
 use crate::config::Config;
 use crate::dag::{Dag, Model};
-use crate::local_output;
+use crate::local_output::{self, move_to_keep};
 use crate::location::Location;
 use crate::lock;
-use crate::output_paths::{model_output, output_root, staging_output};
-use crate::output_types::register_output;
-use crate::outputs::{register_view, swap_layout, Output};
-use crate::query::tables_of_query;
+use crate::output_paths::{output_root, staging_output};
+use crate::outputs::swap_layout;
 use crate::session::session;
-use crate::sources::{self, output_context, reads_of};
 use crate::state::State;
 use anyhow::{bail, Context, Result};
-use datafusion::prelude::{ParquetReadOptions, SessionContext};
-use std::collections::BTreeSet;
+use datafusion::prelude::SessionContext;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -102,7 +98,7 @@ pub(crate) fn model_snapshots(root: &Location, name: &str) -> Location {
     snapshots_root(root).join(name)
 }
 
-fn snapshot_dir(root: &Location, name: &str, run_id: &str) -> Location {
+pub(crate) fn snapshot_dir(root: &Location, name: &str, run_id: &str) -> Location {
     model_snapshots(root, name).join(run_id)
 }
 
@@ -135,7 +131,7 @@ fn label(root: &Location) -> &'static str {
 }
 
 /// Fail unless `output_dir` is local: snapshots are never kept on remote storage.
-fn require_local(root: &Location, action: &str) -> Result<()> {
+pub(crate) fn require_local(root: &Location, action: &str) -> Result<()> {
     if root.local_path().is_none() {
         bail!(
             "cannot {action}: output_dir {root} is on {} and snapshots are local only",
@@ -190,25 +186,12 @@ fn list(root: &Location, name: &str) -> Result<Vec<String>> {
 
 /// The output entries a model has in `dir`: its `.parquet` file and its
 /// directory, whichever exist, with the entry name.
-fn entries(dir: &Location, name: &str) -> Vec<(String, Location)> {
+pub(crate) fn entries(dir: &Location, name: &str) -> Vec<(String, Location)> {
     [format!("{name}.parquet"), name.to_string()]
         .into_iter()
         .map(|entry| (entry.clone(), dir.join(&entry)))
         .filter(|(_, path)| local_path(path).is_ok_and(Path::exists))
         .collect()
-}
-
-/// Move `from` to `to` in a snapshot, whose directory is made just before: one left empty
-/// by a run that was killed would pass for a snapshot.
-pub(crate) async fn move_to_keep(
-    ctx: &SessionContext,
-    from: &Location,
-    to: &Location,
-) -> Result<()> {
-    if let Some(dir) = local_path(to)?.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    }
-    from.rename_to(ctx, to).await
 }
 
 /// Move each `(from, to)` pair back, `to` to `from`.
@@ -361,90 +344,4 @@ pub async fn rollback(project: &Path, cfg: &Config, dag: &Dag, name: &str) -> Re
         );
     }
     Ok(restored.clone())
-}
-
-/// A context with the sources the models read, and every model output as of `run_id`: from
-/// that run's snapshot where the model has one, from its current output
-/// otherwise. Views are planned on top. Fails when no model has such a snapshot.
-pub async fn context_as_of(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
-    run_id: &str,
-) -> Result<SessionContext> {
-    context_as_of_for(project, cfg, dag, run_id, &reads_of(dag.models())).await
-}
-
-/// `context_as_of`, opening only the sources that reading `tables` needs.
-async fn context_as_of_for(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
-    run_id: &str,
-    tables: &BTreeSet<String>,
-) -> Result<SessionContext> {
-    check_name("run id", run_id)?;
-    let root = output_root(project, cfg)?;
-    require_local(&root, "read a snapshot")?;
-    let ctx = output_context(project, cfg, None)?;
-    sources::open(&ctx, project, cfg, dag, tables).await?;
-    let mut found = false;
-    for model in dag.models().iter().filter(|m| m.has_output()) {
-        let snapshot = snapshot_dir(&root, &model.name, run_id);
-        if let [(entry, stored)] = entries(&snapshot, &model.name).as_slice() {
-            register_stored(&ctx, model, entry, stored).await?;
-            found = true;
-            continue;
-        }
-        let out = model_output(project, cfg, model)?;
-        Output::new(model, out, None).register(&ctx, false).await?;
-    }
-    if !found {
-        bail!("no model has a snapshot for run id '{run_id}'");
-    }
-    // A view that does not plan stays unregistered, as in `query`.
-    for model in dag.models().iter().filter(|m| !m.has_output()) {
-        let _ = register_view(&ctx, model).await;
-    }
-    Ok(ctx)
-}
-
-/// Register a snapshot's output. One in the model's current layout goes
-/// through `Output::register`; one from before a layout change is read as it
-/// is, without partition columns.
-async fn register_stored(
-    ctx: &SessionContext,
-    model: &Model,
-    entry: &str,
-    stored: &Location,
-) -> Result<()> {
-    if (entry == model.name) == model.writes_directory() {
-        let output = Output::new(model, stored.clone(), None);
-        return output.register(ctx, false).await;
-    }
-    let url = if entry == model.name {
-        format!("{}/", stored.url())
-    } else {
-        stored.url()
-    };
-    register_output(ctx, &model.name, &url, ParquetReadOptions::default())
-        .await
-        .with_context(|| format!("registering model '{}' from its snapshot", model.name))
-}
-
-/// `pqflow query --as-of <run-id>`: run `sql` against `context_as_of` and print the result.
-pub async fn query_as_of(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
-    run_id: &str,
-    sql: &str,
-) -> Result<()> {
-    let tables = tables_of_query(cfg, dag, sql)?;
-    let ctx = context_as_of_for(project, cfg, dag, run_id, &tables).await?;
-    crate::vars::plan_query(&ctx, sql, &cfg.resolved_vars)
-        .await?
-        .show()
-        .await?;
-    Ok(())
 }

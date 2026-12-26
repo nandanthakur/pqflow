@@ -8,7 +8,7 @@
 //! the smaller side of a join with it: the query has to put that side on the left.
 //! `tests/cached_rows.rs` measures the peak memory with a counting allocator.
 
-use crate::parquet_write::Plans;
+use crate::executed_plans::Plans;
 use anyhow::Result;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::arrow::record_batch::RecordBatch;

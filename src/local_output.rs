@@ -12,7 +12,6 @@
 
 use crate::location::Location;
 use crate::output_paths::{pending_append, replaced_output, staging_output};
-use crate::snapshot::move_to_keep;
 use anyhow::{Context, Result};
 use datafusion::prelude::SessionContext;
 
@@ -90,6 +89,23 @@ pub(crate) async fn replace(
         return Err(undone(e, undo.await));
     }
     Ok(())
+}
+
+/// Move `from` to `to` in a snapshot, whose directory is made just before: one left empty
+/// by a run that was killed would pass for a snapshot.
+pub(crate) async fn move_to_keep(
+    ctx: &SessionContext,
+    from: &Location,
+    to: &Location,
+) -> Result<()> {
+    if let Some(dir) = to
+        .local_path()
+        .with_context(|| format!("{to} is not a local path"))?
+        .parent()
+    {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    from.rename_to(ctx, to).await
 }
 
 /// Delete `old` as `staging`, a name nothing reads: one deleted halfway under its own

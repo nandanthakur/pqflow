@@ -8,7 +8,7 @@ use datafusion::prelude::*;
 use object_store::memory::InMemory;
 use pqflow::location::{use_store, Scheme};
 use pqflow::runner::{self, RunOptions};
-use pqflow::{catalog, compact, load_project, snapshot};
+use pqflow::{as_of, catalog, compact, load_project, snapshot};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -252,7 +252,7 @@ async fn snapshots_keep_the_type_they_were_written_with() {
     let (cfg, dag) = load_project(p.path()).unwrap();
     let snapshots = std::fs::read_dir(p.path().join("out/.snapshots/m")).unwrap();
     let run_id = snapshots.last().unwrap().unwrap().file_name();
-    let old = snapshot::context_as_of(p.path(), &cfg, &dag, run_id.to_str().unwrap())
+    let old = as_of::context_as_of(p.path(), &cfg, &dag, run_id.to_str().unwrap())
         .await
         .unwrap();
     let sql = "SELECT DISTINCT arrow_typeof(day) FROM m";

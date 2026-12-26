@@ -12,6 +12,7 @@ use crate::settings::{
 };
 use crate::sql::placeholders;
 use anyhow::{bail, Context, Result};
+use datafusion::logical_expr::SortExpr;
 use datafusion::sql::parser::Statement;
 use datafusion::sql::resolve::resolve_table_references;
 use datafusion::sql::sqlparser::dialect::GenericDialect;
@@ -76,6 +77,12 @@ impl Model {
     /// A view writes nothing, so it has no output on disk.
     pub fn has_output(&self) -> bool {
         self.materialization != Materialization::View
+    }
+
+    /// The `sort_by` keys as sort expressions: ASC puts NULLs last and DESC first,
+    /// as `ORDER BY` does.
+    pub(crate) fn sort_exprs(&self) -> Vec<SortExpr> {
+        self.sort_by.iter().map(SortKey::sort_expr).collect()
     }
 
     fn resolve(self, config: &ModelSettings) -> Result<Self> {

@@ -3,10 +3,10 @@
 use crate::cluster::{self, Job};
 use crate::config::Config;
 use crate::dag::{Dag, Model};
+use crate::executed_plans::Plans;
 use crate::location::Location;
 use crate::output_paths::output_root;
 use crate::outputs::{register_view, Output};
-use crate::parquet_write::Plans;
 use crate::query::explain_model;
 use crate::remote_output::Commits;
 use crate::report::{skipped_line, summary, ModelStats};

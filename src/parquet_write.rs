@@ -1,9 +1,10 @@
-//! Every Parquet write of a model's rows, and the executed plans `--analyze` prints.
+//! Every Parquet write of a model's rows.
 //!
 //! `write_staged` is the only writer, so every way of building an output gets the
 //! model's Parquet settings, sort order and portable types.
 
 use crate::dag::{Model, SortKey};
+use crate::executed_plans::Plans;
 use crate::location::Location;
 use crate::output_paths::output_url;
 use crate::output_types::portable_types;
@@ -23,40 +24,7 @@ use datafusion::logical_expr::{LogicalPlanBuilder, SortExpr};
 use datafusion::physical_plan::{collect, ExecutionPlan};
 use datafusion::prelude::*;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-
-/// The executed plans of one model's write, in execution order, each with
-/// its label; kept only when `--analyze` asks for them.
-pub(crate) type Blocks = Vec<(String, Arc<dyn ExecutionPlan>)>;
-
-/// Where a model's write path keeps the plans it executed. Off, it keeps nothing.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Plans(Option<Arc<Mutex<Blocks>>>);
-
-impl Plans {
-    pub(crate) fn new(on: bool) -> Self {
-        Plans(on.then(Default::default))
-    }
-
-    pub(crate) fn push(&self, label: &str, plan: &Arc<dyn ExecutionPlan>) {
-        if let Some(blocks) = &self.0 {
-            blocks
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push((label.to_string(), plan.clone()));
-        }
-    }
-
-    pub(crate) fn take(&self) -> Blocks {
-        self.0.as_ref().map_or_else(Vec::new, |blocks| {
-            std::mem::take(
-                &mut *blocks
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
-            )
-        })
-    }
-}
+use std::sync::Arc;
 
 /// What `DataFrame::write_parquet` does, keeping the executed plan: a COPY of
 /// `df` to `url`, with `single_file_output` set only when given. Returns the rows
@@ -141,7 +109,7 @@ pub(crate) async fn write_staged(
     check_bloom_columns(model, &df)?;
     let df = portable_types(df)?;
     let url = output_url(model, staging);
-    let sort = sort_exprs(model);
+    let sort = model.sort_exprs();
     let df = sorted(df, &sort)?;
     // DataFusion spreads an unpartitioned write over several files; one writer
     // keeps each file's rows in order.
@@ -236,12 +204,6 @@ pub(crate) async fn write_staged(
         rows += written;
     }
     Ok(rows)
-}
-
-/// The `sort_by` keys as sort expressions: ASC puts NULLs last and DESC first,
-/// as `ORDER BY` does.
-pub(crate) fn sort_exprs(model: &Model) -> Vec<SortExpr> {
-    model.sort_by.iter().map(SortKey::sort_expr).collect()
 }
 
 /// `df` sorted by `sort`, or as it is when `sort` is empty.

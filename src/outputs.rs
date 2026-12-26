@@ -10,7 +10,6 @@ use crate::location::Location;
 use crate::output_paths::{model_output, output_url};
 use crate::output_types::{read_output, register_output};
 use crate::parquet_footer::read_footer;
-use crate::parquet_write::sort_exprs;
 use crate::partition_types;
 use crate::remote_output::{self, listed_objects, Commits};
 use crate::state::State;
@@ -205,7 +204,7 @@ impl<'a> Output<'a> {
         }
         let mut options = self.read_options(ctx).await.with_context(registering)?;
         if sorted && !model.writes_directory() && !model.sort_by.is_empty() {
-            options = options.file_sort_order(vec![sort_exprs(model)]);
+            options = options.file_sort_order(vec![model.sort_exprs()]);
         }
         register_output(
             ctx,

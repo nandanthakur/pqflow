@@ -4,8 +4,9 @@
 //! `sort_by` and the Parquet settings apply to it.
 
 use crate::dag::Model;
+use crate::executed_plans::Plans;
 use crate::outputs::Output;
-use crate::parquet_write::{one_writer, Plans};
+use crate::parquet_write::one_writer;
 use crate::row_cache::cache_rows;
 use crate::sql::{newer_than, quote_ident};
 use crate::write_checks::check_append_schema;

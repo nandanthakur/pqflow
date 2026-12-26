@@ -6,12 +6,13 @@
 
 use crate::config::Config;
 use crate::dag::{Dag, Model};
+use crate::executed_plans::Plans;
 use crate::local_output;
 use crate::location::Location;
 use crate::lock;
 use crate::output_paths::{model_output, output_root};
 use crate::output_write::OutputWrite;
-use crate::parquet_write::{one_writer, Plans};
+use crate::parquet_write::one_writer;
 use crate::remote_output::Commits;
 use crate::report::thousands;
 use crate::snapshot::new_run_id;

@@ -6,11 +6,12 @@
 //! don't see which.
 
 use crate::dag::Model;
+use crate::executed_plans::Plans;
 use crate::local_output;
 use crate::location::Location;
 use crate::output_paths::staging_output;
 use crate::outputs::Output;
-use crate::parquet_write::{write_empty, write_staged, Plans};
+use crate::parquet_write::{write_empty, write_staged};
 use crate::partition_case::check_appended;
 use crate::remote_output::{is_stop, Commits, Stop, Write};
 use crate::snapshot;

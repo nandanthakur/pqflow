@@ -1,10 +1,10 @@
 //! `lookback` and `refresh` models: rewriting only the date partitions that changed.
 
 use crate::dag::Model;
+use crate::executed_plans::Plans;
 use crate::output_types::portable_types;
 use crate::output_write::OutputWrite;
 use crate::outputs::Output;
-use crate::parquet_write::Plans;
 use crate::row_cache::cache_rows_sized;
 use crate::runner::write::Written;
 use crate::session::exhausted;
