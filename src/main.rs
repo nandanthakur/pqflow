@@ -4,7 +4,7 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use pqflow::{
-    catalog, checks, compact, compile,
+    as_of, catalog, checks, compact, compile,
     dag::{Dag, Selector},
     data_tests, gen, inspect, load_project, load_project_with, metrics,
     query::Reader,
@@ -288,7 +288,7 @@ async fn main() -> Result<()> {
             let (cfg, dag) = load_project_with(project, &vars)?;
             vars::warn_unused(&vars, &dag, Some(&sql));
             match as_of {
-                Some(run_id) => snapshot::query_as_of(project, &cfg, &dag, &run_id, &sql).await,
+                Some(run_id) => as_of::query_as_of(project, &cfg, &dag, &run_id, &sql).await,
                 None => runner::query(project, &cfg, &dag, &sql).await,
             }
         }

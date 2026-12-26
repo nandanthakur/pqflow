@@ -1,0 +1,196 @@
+//! `pqflow.toml`: the file, and how it is loaded. Each table of it has a module.
+//!
+//! Nothing under `config` imports `dag`, `settings`, `vars` or `publish`: they all read
+//! it, so an import the other way is a loop. `database` is the other way round: it says
+//! what each type of database needs, and `config` reads that.
+
+mod cluster;
+mod expansion;
+mod header;
+mod models;
+mod publish;
+mod sources;
+mod tests;
+mod values;
+pub(crate) mod vars;
+
+pub use cluster::{Cluster, ClusterRule};
+pub(crate) use header::header_lines;
+pub use header::{header_keys, parse_header};
+pub use models::{Materialized, ModelSettings, Models, OnSchemaChange, RefreshTier};
+pub(crate) use publish::schema_and_table;
+pub use publish::Publish;
+#[cfg(feature = "postgres")]
+pub(crate) use publish::MAX_NAME;
+pub(crate) use sources::is_table_name;
+pub use sources::{
+    Compression, FileSource, Freshness, SheetCache, SheetSource, Source, SourceFormat, Sources,
+};
+pub use tests::{Check, Metric, Severity, TestCheck, Tests, UnitTest};
+pub use values::{bad_memory_limit, MemoryLimit, RawLimit, RawRows, RawText};
+
+use crate::database::has_written_password;
+use anyhow::{Context, Result};
+use expansion::expand_table;
+use models::default_keep_snapshots;
+use serde::Deserialize;
+use sources::sources;
+use std::collections::{BTreeMap, BTreeSet};
+use std::env::VarError;
+use std::path::Path;
+use tests::tests;
+use values::memory_limit;
+
+#[derive(Debug, Deserialize)]
+pub struct Config {
+    #[serde(default = "default_output_dir")]
+    pub output_dir: String,
+    /// table name -> path (relative to project dir), as a string or
+    /// `{ path, freshness, format, has_header, delimiter }`, or a database table
+    /// or Google Sheet as `{ type, ... }`
+    #[serde(deserialize_with = "sources")]
+    pub sources: Sources,
+    /// Per-model settings as `[models.<name>]`, plus the pre-M2 `order` list.
+    #[serde(default)]
+    pub models: Models,
+    /// table -> column -> checks, e.g. `[tests.stg_orders] order_id = ["not_null"]`
+    #[serde(default, deserialize_with = "tests")]
+    pub tests: Tests,
+    /// Named aggregates as `[metrics.<name>]`, run by `pqflow metric`.
+    #[serde(default)]
+    pub metrics: BTreeMap<String, Metric>,
+    /// Model unit tests as `[unit_tests.<name>]`, run by `pqflow test`.
+    #[serde(default)]
+    pub unit_tests: BTreeMap<String, UnitTest>,
+    /// Memory `pqflow run` may use for DataFusion's operators, such as `"2GB"`.
+    #[serde(default, deserialize_with = "memory_limit")]
+    pub memory_limit: Option<MemoryLimit>,
+    /// The Ballista cluster large models run their SELECT on.
+    #[serde(default)]
+    pub cluster: Option<Cluster>,
+    /// How many replaced outputs each model keeps; a model's own setting wins.
+    #[serde(default, deserialize_with = "default_keep_snapshots")]
+    pub keep_snapshots: u32,
+    /// Parquet write defaults for every model that doesn't set its own.
+    #[serde(default)]
+    pub compression: Option<String>,
+    #[serde(default)]
+    pub max_row_group_size: Option<RawRows>,
+    #[serde(default)]
+    pub bloom_filter_columns: Option<Vec<String>>,
+    #[serde(default)]
+    pub statistics: Option<String>,
+    #[serde(default)]
+    pub max_page_rows: Option<RawRows>,
+    #[serde(default)]
+    pub writer_version: Option<RawText>,
+    /// Only a model sets `encodings`; kept here so `pqflow.toml` can refuse it by name.
+    #[serde(default)]
+    pub encodings: Option<BTreeMap<String, RawText>>,
+    /// `[vars]` defaults for `$key` in model SQL, as written.
+    #[serde(default)]
+    pub vars: BTreeMap<String, toml::Value>,
+    /// The defaults with `--vars` on top; set by `load_project_with`.
+    #[serde(skip)]
+    pub resolved_vars: vars::Values,
+}
+
+fn default_output_dir() -> String {
+    "target/pqflow".into()
+}
+
+impl Config {
+    pub fn load(project: &Path) -> Result<Self> {
+        Self::load_with(project, |name| match std::env::var(name) {
+            Ok(value) => Ok(Some(value)),
+            Err(VarError::NotPresent) => Ok(None),
+            Err(e) => Err(e),
+        })
+    }
+
+    /// `load` with the variable lookup injected. `${NAME}` and `${NAME:-default}`
+    /// are expanded in `output_dir`, the source paths, `[cluster].scheduler` and the `memory_limit`s,
+    /// after parsing, so a value can't change the TOML around it.
+    pub fn load_with(
+        project: &Path,
+        lookup: impl Fn(&str) -> Result<Option<String>, VarError>,
+    ) -> Result<Self> {
+        let path = project.join("pqflow.toml");
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let mut table: toml::Table =
+            parse_toml(&text).with_context(|| format!("parsing {}", path.display()))?;
+        warn_written_passwords(&table);
+        expand_table(&mut table, &lookup).with_context(|| format!("parsing {}", path.display()))?;
+        // Through text, not `Value::try_into`, which would turn a TOML date in
+        // `[vars]` into a string and hide the error `vars` reports for it.
+        // The text is regenerated, so its line numbers mean nothing: keep the message only.
+        let expanded =
+            toml::to_string(&table).with_context(|| format!("parsing {}", path.display()))?;
+        let cfg: Self = toml::from_str(&expanded)
+            .map_err(|e| anyhow::anyhow!("{}", e.message()))
+            .with_context(|| format!("parsing {}", path.display()))?;
+        crate::storage::web::refuse_output_dir(&cfg.output_dir)
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("parsing {}", path.display()))?;
+        if cfg.has_legacy_order() {
+            eprintln!(
+                "warning: {}: [models].order is ignored; run order is now inferred from each \
+                 model's SQL. Remove it to silence this warning.",
+                path.display()
+            );
+        }
+        Ok(cfg)
+    }
+
+    pub fn has_legacy_order(&self) -> bool {
+        self.models.order.is_some()
+    }
+
+    pub fn source_names(&self) -> BTreeSet<String> {
+        self.sources.keys().cloned().collect()
+    }
+}
+
+/// Parses pqflow.toml. The error leaves out the line it is about when that line
+/// may hold a database password.
+fn parse_toml(text: &str) -> Result<toml::Table> {
+    toml::from_str(text).map_err(|e: toml::de::Error| {
+        let at = e.span().map_or(0, |span| span.start.min(text.len()));
+        let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let line = text[start..].lines().next().unwrap_or_default();
+        if line.contains("://") {
+            let number = text[..start].lines().count() + 1;
+            return anyhow::anyhow!("line {number} is not valid TOML");
+        }
+        e.into()
+    })
+}
+
+fn warn_written_passwords(table: &toml::Table) {
+    let sources = table.get("sources").and_then(toml::Value::as_table);
+    for (name, source) in sources.into_iter().flatten() {
+        let connection = source.get("connection").and_then(toml::Value::as_str);
+        if connection.is_some_and(has_written_password) {
+            eprintln!(
+                "warning: source '{name}': the connection has a password written in pqflow.toml; \
+                 put it in an environment variable and write ${{NAME}} instead"
+            );
+        }
+    }
+    let Some(toml::Value::Table(models)) = table.get("models") else {
+        return;
+    };
+    for (name, model) in models {
+        let connection = model
+            .get("publish")
+            .and_then(|p| p.get("connection"))
+            .and_then(toml::Value::as_str);
+        if connection.is_some_and(has_written_password) {
+            eprintln!(
+                "warning: model '{name}': the publish connection has a password written in \
+                 pqflow.toml; put it in an environment variable and write ${{NAME}} instead"
+            );
+        }
+    }
+}

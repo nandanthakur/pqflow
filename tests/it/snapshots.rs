@@ -1,6 +1,7 @@
 use crate::common::{ids, write_events, Row, TempProject};
 use datafusion::arrow::array::Int64Array;
 use datafusion::prelude::*;
+use pqflow::as_of;
 use pqflow::runner::{self, RunOptions};
 use pqflow::snapshot;
 use pqflow::{load_project, state};
@@ -112,7 +113,7 @@ async fn current_ids(project: &TempProject, model: &str) -> Vec<i64> {
 
 async fn ids_as_of(project: &TempProject, model: &str, run_id: &str) -> Vec<i64> {
     let (cfg, dag) = load_project(project.path()).unwrap();
-    let ctx = snapshot::context_as_of(project.path(), &cfg, &dag, run_id)
+    let ctx = as_of::context_as_of(project.path(), &cfg, &dag, run_id)
         .await
         .unwrap();
     first_column(&ctx, &format!("SELECT id FROM {model} ORDER BY id")).await
@@ -125,7 +126,7 @@ async fn rollback(project: &TempProject, model: &str) -> anyhow::Result<String> 
 
 async fn as_of_error(project: &TempProject, run_id: &str) -> String {
     let (cfg, dag) = load_project(project.path()).unwrap();
-    let err = snapshot::context_as_of(project.path(), &cfg, &dag, run_id)
+    let err = as_of::context_as_of(project.path(), &cfg, &dag, run_id)
         .await
         .err()
         .expect("--as-of should fail");

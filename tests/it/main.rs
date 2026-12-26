@@ -46,6 +46,7 @@ mod https;
 mod incremental;
 mod inspect;
 mod large_copies;
+mod layers;
 mod lineage;
 mod location;
 mod lock;

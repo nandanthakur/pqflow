@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// How long `try_lock` retries a held lock, and the pause between tries, as in
-/// `src/lock.rs`: other tests in this program spawn processes, and each one
+/// `src/storage/lock.rs`: other tests in this program spawn processes, and each one
 /// briefly holds a copy of every open lock.
 const RETRY_TOTAL: Duration = Duration::from_millis(250);
 const RETRY_STEP: Duration = Duration::from_millis(10);

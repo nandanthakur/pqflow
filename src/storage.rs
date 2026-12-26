@@ -1,0 +1,9 @@
+//! Paths and what is at them, on a local disk or in remote storage. Nothing here knows what
+//! a model is.
+
+pub(crate) mod azure_copy;
+pub mod location;
+pub mod lock;
+pub(crate) mod object_copy;
+pub(crate) mod parquet_footer;
+pub mod web;

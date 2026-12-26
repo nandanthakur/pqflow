@@ -90,3 +90,10 @@ breaks it fails `cargo test`.
 `CLAUDE.md` maps the code and holds the conventions; how a module works is in the comment at its
 top (`cargo doc --no-deps --document-private-items --open` shows them all). Finished milestones are in the
 [roadmap](roadmap.md). The diagram in the README is `docs/workflow.svg`, and the logo is `docs/logo.svg` (mark only: `docs/logo-mark.svg`); edit them as text.
+
+The modules of `src/` are in layers that import only downwards. `cargo test --test it layers::` checks
+it; without building DataFusion, so does
+
+```bash
+mkdir -p target/layers && CARGO_MANIFEST_DIR="$PWD" rustc --test --edition 2021 -o target/layers/test tests/it/layers.rs && target/layers/test
+```
