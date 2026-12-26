@@ -11,7 +11,7 @@ use pqflow::internals::config::Config;
 use pqflow::internals::dag::Dag;
 use pqflow::internals::event::Events;
 use pqflow::internals::runner::{self, RunOptions};
-use pqflow::internals::{load_project, snapshot, Loading};
+use pqflow::internals::{load_project, snapshot, Loading, Work};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -61,8 +61,8 @@ fn merge_model(header: &str) -> String {
 }
 
 async fn run_with(project: &TempProject, options: &RunOptions<'_>) -> anyhow::Result<Vec<String>> {
-    let (cfg, dag) = load_project(project.path())?;
-    let stats = runner::run_with(project.path(), &cfg, &dag, options).await?;
+    let loaded = load_project(project.path())?;
+    let stats = runner::run_with(&Work::on(&loaded), options).await?;
     Ok(stats.into_iter().map(|s| s.name).collect())
 }
 
@@ -543,8 +543,8 @@ async fn keep_snapshots_keeps_the_pre_merge_output_for_rollback() {
     run(&project).await.unwrap();
     assert_eq!(rows(&project, false).await, ["1|a|one-new", "2|a|two"]);
 
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    snapshot::rollback(project.path(), &cfg, &dag, "m", &Events::default())
+    let loaded = load_project(project.path()).unwrap();
+    snapshot::rollback(&loaded, "m", &Events::default())
         .await
         .unwrap();
     assert_eq!(rows(&project, false).await, ["1|a|one"]);
@@ -733,11 +733,10 @@ async fn unique_key_changes_the_fingerprint_and_shows_in_the_catalog() {
     assert_eq!(built(run_with(&project, &skipping).await.unwrap()), 1);
     assert_eq!(built(run_with(&project, &skipping).await.unwrap()), 0);
 
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let doc: serde_json::Value = serde_json::from_str(
-        &to_json(&catalog(project.path(), &cfg, &dag).await.unwrap()).unwrap(),
-    )
-    .unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_str(&to_json(&catalog(&Work::on(&loaded)).await.unwrap()).unwrap())
+            .unwrap();
     let setting = |name: &str| {
         doc["models"]
             .as_array()
@@ -792,12 +791,12 @@ async fn a_changed_variable_rebuilds_the_whole_output_from_the_select() {
         let project = &project;
         async move {
             let vars: Vec<String> = vars.iter().map(|v| v.to_string()).collect();
-            let (cfg, dag) = Loading::of(project.path()).with_vars(vars).load()?;
+            let loaded = Loading::of(project.path()).with_vars(vars).load()?;
             let options = RunOptions {
                 skip_up_to_date: true,
                 ..RunOptions::default()
             };
-            runner::run_with(project.path(), &cfg, &dag, &options).await
+            runner::run_with(&Work::on(&loaded), &options).await
         }
     };
     run_vars(&[]).await.unwrap();

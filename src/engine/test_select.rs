@@ -4,6 +4,7 @@
 use crate::engine::data_tests::SqlTest;
 use crate::project::config::Config;
 use crate::project::dag::{models_read, reads, Dag};
+use crate::project::loaded::Loaded;
 use std::collections::BTreeSet;
 
 /// `cfg` and `sql_tests` with only the tests of the models `selected`:
@@ -13,11 +14,11 @@ use std::collections::BTreeSet;
 /// - SQL tests that read a selected model, through views too. One that can't be parsed
 ///   stays, as it may be one of them.
 pub fn narrow(
-    mut cfg: Config,
+    loaded: &Loaded,
     sql_tests: Vec<SqlTest>,
-    dag: &Dag,
     selected: &BTreeSet<String>,
-) -> (Config, Vec<SqlTest>) {
+) -> (Loaded, Vec<SqlTest>) {
+    let (mut cfg, dag) = (loaded.config().clone(), loaded.dag());
     let models = selected.iter().filter_map(|name| dag.get(name));
     let sources: BTreeSet<&str> = models.flat_map(|m| reads(dag, m).sources).collect();
     cfg.unit_tests
@@ -36,7 +37,7 @@ pub fn narrow(
         .into_iter()
         .filter(|test| test.invalid.is_some() || reads_any(dag, &test.reads, selected))
         .collect();
-    (cfg, sql_tests)
+    (loaded.with_config(cfg), sql_tests)
 }
 
 /// Whether `pqflow test` (with `unit`, `pqflow test --unit`) has nothing to run.

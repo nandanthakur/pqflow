@@ -25,19 +25,19 @@ use crate::engine::runner::testing::Gate;
 use crate::events::event::Events;
 use crate::events::outcomes::{ModelResult, ModelStats, ModelStatus, TestResult};
 use crate::inputs::sources::source_locations;
+use crate::inputs::work::Work;
 use crate::outputs::output::Output;
 use crate::outputs::remote_output::Stop;
 use crate::outputs::snapshot;
 use crate::outputs::state::State;
-use crate::project::config::Config;
 use crate::project::dag::{Dag, Model};
+use crate::project::loaded::Loaded;
 use crate::project::output_paths::{output_root, pending_append, replaced_output, staging_output};
 use crate::project::vars;
 use crate::storage::lock;
 use anyhow::{bail, Result};
 use datafusion::prelude::*;
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::time::Duration;
 
 /// Run the models in `selected` (all of them when `None`) in DAG order.
@@ -88,17 +88,12 @@ impl RunOptions<'_> {
     }
 }
 
-pub async fn run(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
-    selected: Option<&BTreeSet<String>>,
-) -> Result<Vec<ModelStats>> {
+pub async fn run(work: &Work<'_>, selected: Option<&BTreeSet<String>>) -> Result<Vec<ModelStats>> {
     let options = RunOptions {
         selected,
         ..RunOptions::default()
     };
-    run_with(project, cfg, dag, &options).await
+    run_with(work, &options).await
 }
 
 /// Refuse to run when `output_dir`, or anything a run writes or removes for
@@ -106,10 +101,10 @@ pub async fn run(
 /// Compares paths only; nothing is read, created or deleted. Every model path
 /// lies under `output_dir`, so the models are checked first to name the more
 /// specific one; `output_dir` is reported when only it overlaps.
-fn check_outputs_apart_from_sources(project: &Path, cfg: &Config, dag: &Dag) -> Result<()> {
-    let root = output_root(project, cfg)?;
+fn check_outputs_apart_from_sources(loaded: &Loaded) -> Result<()> {
+    let root = output_root(loaded)?;
     let mut targets = Vec::new();
-    for model in dag.models() {
+    for model in loaded.dag().models() {
         let name = &model.name;
         let paths = [
             ("output", root.join(&format!("{name}.parquet"))),
@@ -124,12 +119,12 @@ fn check_outputs_apart_from_sources(project: &Path, cfg: &Config, dag: &Dag) -> 
     }
     targets.extend(snapshot::guarded_paths(
         &root,
-        dag.models().iter().map(|m| m.name.as_str()),
+        loaded.dag().models().iter().map(|m| m.name.as_str()),
     ));
     targets.push(("output_dir".to_string(), root));
-    for (name, source) in source_locations(project, cfg)? {
+    for (name, source) in source_locations(loaded)? {
         if let Some((what, target)) = targets.iter().find(|(_, t)| source.overlaps(t)) {
-            if cfg.sources[name].connector().is_some() {
+            if loaded.config().sources[name].connector().is_some() {
                 bail!(
                     "source '{name}' overlaps {what} ({target}): \
                      change output_dir or the connection; nothing was written"
@@ -145,21 +140,14 @@ fn check_outputs_apart_from_sources(project: &Path, cfg: &Config, dag: &Dag) -> 
 }
 
 /// Run the selected models in DAG order and return the stats of each that was built.
-pub async fn run_with(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
-    options: &RunOptions<'_>,
-) -> Result<Vec<ModelStats>> {
-    run_recorded(project, cfg, dag, options, &mut Vec::new(), &mut Vec::new()).await
+pub async fn run_with(work: &Work<'_>, options: &RunOptions<'_>) -> Result<Vec<ModelStats>> {
+    run_recorded(work, options, &mut Vec::new(), &mut Vec::new()).await
 }
 
 /// `run_with`, also recording each selected model's outcome in `records`, in
 /// run order, and that of each test in `tests`, whether the run succeeds or fails.
 pub async fn run_recorded(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
+    work: &Work<'_>,
     options: &RunOptions<'_>,
     records: &mut Vec<ModelResult>,
     tests: &mut Vec<TestResult>,
@@ -167,12 +155,13 @@ pub async fn run_recorded(
     records.clear();
     tests.clear();
     records.extend(
-        dag.models()
+        work.dag()
+            .models()
             .iter()
             .filter(|m| options.selects(&m.name))
             .map(|m| ModelResult::not_run(&m.name)),
     );
-    run_stages(project, cfg, dag, options, records, tests).await
+    run_stages(work, options, records, tests).await
 }
 
 fn record_failure(
@@ -208,29 +197,32 @@ fn millis(d: Duration) -> u64 {
 }
 
 async fn run_stages(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
+    work: &Work<'_>,
     options: &RunOptions<'_>,
     records: &mut [ModelResult],
     tests: &mut Vec<TestResult>,
 ) -> Result<Vec<ModelStats>> {
-    cluster::check_supported(cfg)?;
-    check_outputs_apart_from_sources(project, cfg, dag)?;
-    let root = output_root(project, cfg)?;
+    cluster::check_supported(work.config())?;
+    check_outputs_apart_from_sources(work)?;
+    let root = output_root(work)?;
     let _lock = lock::acquire(&root, &options.events).await?;
-    let selected = || dag.models().iter().filter(|m| options.selects(&m.name));
+    let selected = || {
+        work.dag()
+            .models()
+            .iter()
+            .filter(|m| options.selects(&m.name))
+    };
     for model in selected() {
-        vars::check(dag, model)?;
+        vars::check(work.dag(), model)?;
     }
-    snapshot::check_run_local(cfg, &root, selected())?;
+    snapshot::check_run_local(work.config(), &root, selected())?;
     publish::check(selected())?;
     let gate = match options.test {
-        true => Some(Gate::new(project, cfg, dag, options, tests)?),
+        true => Some(Gate::new(work, options, tests)?),
         false => None,
     };
-    let mut run = Run::start(project, cfg, dag, options, records, gate).await?;
-    for (number, models) in dag.stages().into_iter().enumerate() {
+    let mut run = Run::start(work, options, records, gate).await?;
+    for (number, models) in work.dag().stages().into_iter().enumerate() {
         if let Err(e) = run.stage(number, models).await {
             return Err(run.stopped(e));
         }
@@ -242,18 +234,21 @@ async fn run_stages(
 /// not run and has no output yet.
 async fn check_upstream_built(
     ctx: &SessionContext,
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
+    loaded: &Loaded,
     state: &State,
     options: &RunOptions<'_>,
 ) -> Result<()> {
-    for model in dag.models().iter().filter(|m| options.selects(&m.name)) {
+    for model in loaded
+        .dag()
+        .models()
+        .iter()
+        .filter(|m| options.selects(&m.name))
+    {
         for dep in model.deps.iter().filter(|d| !options.selects(d)) {
-            let mut built = dag.get(dep).is_some();
+            let mut built = loaded.dag().get(dep).is_some();
             // A view is built when every table behind it is.
-            for table in tables_behind(dag, dep).filter(|t| !options.selects(&t.name)) {
-                let output = Output::saved(project, cfg, state, table)?;
+            for table in tables_behind(loaded.dag(), dep).filter(|t| !options.selects(&t.name)) {
+                let output = Output::saved(loaded, state, table)?;
                 built &= output.is_built(ctx).await?;
             }
             if !built {

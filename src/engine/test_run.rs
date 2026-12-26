@@ -8,20 +8,17 @@ use crate::engine::test_select::{is_empty, narrow};
 use crate::engine::unit_tests;
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::{TestCounts, TestResult, TestStatus};
-use crate::project::config::Config;
-use crate::project::dag::Dag;
+use crate::inputs::work::Work;
+use crate::project::loaded::Loaded;
 use anyhow::{bail, Result};
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::time::SystemTime;
 
 /// Run the unit tests and, unless `unit`, the others with `sql_tests`; of all of them only
 /// those that belong to the models `selected`, if given. What came of each is in `results`,
 /// also when this fails: because a test did, or because the tests could not run.
 pub async fn run(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
+    loaded: &Loaded,
     (unit, selected): (bool, Option<&BTreeSet<String>>),
     sql_tests: Vec<SqlTest>,
     results: &mut Vec<TestResult>,
@@ -33,26 +30,24 @@ pub async fn run(
         counts: TestCounts::default(),
     };
     let Some(selected) = selected else {
-        return run_all(project, cfg, dag, unit, sql_tests, tally).await;
+        return run_all(&Work::on(loaded), unit, sql_tests, tally).await;
     };
-    let (cfg, sql_tests) = narrow(cfg.clone(), sql_tests, dag, selected);
-    if is_empty(&cfg, &sql_tests, unit) {
+    let (loaded, sql_tests) = narrow(loaded, sql_tests, selected);
+    if is_empty(loaded.config(), &sql_tests, unit) {
         let why = "no tests selected".to_string();
         events.send(Event::NoTests { why });
         return Ok(());
     }
-    run_all(project, &cfg, dag, unit, sql_tests, tally).await
+    run_all(&Work::on(&loaded), unit, sql_tests, tally).await
 }
 
 async fn run_all(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
+    work: &Work<'_>,
     unit: bool,
     sql_tests: Vec<SqlTest>,
     mut tally: Tally<'_>,
 ) -> Result<()> {
-    let units = unit_tests::run(project, cfg, dag).await?;
+    let units = unit_tests::run(work).await?;
     if unit && units.is_empty() {
         let why = "no unit tests defined".to_string();
         tally.events.send(Event::NoTests { why });
@@ -62,12 +57,12 @@ async fn run_all(
         tally.add(unit_result(o), false, text);
     }
     if !unit {
-        let fresh = checks::run_freshness(project, cfg, SystemTime::now()).await?;
+        let fresh = checks::run_freshness(work, SystemTime::now()).await?;
         for (o, text) in fresh.iter().zip(checks::freshness_lines(&fresh)) {
             tally.add(freshness_result(o), false, text);
         }
         // Shared, so that no source is opened twice.
-        let mut reader = Reader::new(project, cfg, dag);
+        let mut reader = Reader::new(work);
         let columns = checks::run_with(&mut reader).await?;
         for (o, text) in columns.iter().zip(checks::lines(&columns)) {
             tally.add(column_result(o), o.is_warning(), text);

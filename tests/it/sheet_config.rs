@@ -6,7 +6,7 @@ use pqflow::connector::Place;
 use pqflow::internals::config::Config;
 use pqflow::internals::event::Events;
 use pqflow::internals::google_sheet::SheetSource;
-use pqflow::internals::{built_in, load_project, unit_tests, watch};
+use pqflow::internals::{built_in, load_project, unit_tests, watch, Work};
 
 const URL: &str = "https://docs.google.com/spreadsheets/d/ID123/edit#gid=0";
 
@@ -161,9 +161,9 @@ fn a_sheet_with_no_reader_loads() {
         "pets = {{ type = \"google_sheet\", url = \"{URL}\" }}\nevents = \"data/e.parquet\"\n"
     ));
     p.write("models/m.sql", "SELECT * FROM events");
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    assert_eq!(cfg.sources.connectors().count(), 1);
-    assert_eq!(dag.models().len(), 1);
+    let loaded = load_project(p.path()).unwrap();
+    assert_eq!(loaded.config().sources.connectors().count(), 1);
+    assert_eq!(loaded.dag().models().len(), 1);
 }
 
 #[test]
@@ -172,8 +172,8 @@ fn a_model_reading_a_sheet_sees_it_as_a_source() {
         "pets = {{ type = \"google_sheet\", url = \"{URL}\" }}\n"
     ));
     p.write("models/m.sql", "SELECT * FROM pets");
-    let (_, dag) = load_project(p.path()).unwrap();
-    assert_eq!(dag.get("m").unwrap().sources, ["pets"]);
+    let loaded = load_project(p.path()).unwrap();
+    assert_eq!(loaded.dag().get("m").unwrap().sources, ["pets"]);
 }
 
 #[test]
@@ -206,8 +206,8 @@ async fn unit_test_rows_replace_a_sheet_with_no_fetch_and_no_credentials() {
         ),
     );
     p.write("models/doubled.sql", "SELECT n * 2 AS d FROM pets");
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let outcomes = unit_tests::run(p.path(), &cfg, &dag).await.unwrap();
+    let loaded = load_project(p.path()).unwrap();
+    let outcomes = unit_tests::run(&loaded).await.unwrap();
     assert_eq!(outcomes.len(), 1);
     assert!(outcomes[0].passed(), "{:?}", outcomes[0].failure);
 }
@@ -218,10 +218,10 @@ async fn watching_ignores_sheets() {
         "pets = {{ type = \"google_sheet\", url = \"{URL}\" }}\nevents = \"data/e.parquet\"\n"
     ));
     p.write("models/m.sql", "SELECT * FROM pets");
-    let (cfg, dag) = load_project(p.path()).unwrap();
+    let loaded = load_project(p.path()).unwrap();
     std::fs::create_dir_all(p.path().join("data")).unwrap();
     std::fs::write(p.path().join("data/e.parquet"), b"x").unwrap();
-    let before = watch::snapshot(p.path(), Some(&cfg));
+    let before = watch::snapshot(p.path(), Some(&loaded));
     let watched: Vec<_> = before
         .keys()
         .map(|k| {
@@ -235,9 +235,9 @@ async fn watching_ignores_sheets() {
     assert_eq!(watched, ["data/e.parquet", "models/m.sql", "pqflow.toml"]);
     // A change to the file source maps to no model that reads only the sheet.
     std::fs::write(p.path().join("data/e.parquet"), b"changed").unwrap();
-    let after = watch::snapshot(p.path(), Some(&cfg));
+    let after = watch::snapshot(p.path(), Some(&loaded));
     assert_eq!(
-        watch::changes(p.path(), &cfg, &dag, &before, &after),
+        watch::changes(&loaded, &before, &after),
         watch::Changes::Nothing
     );
 }
@@ -264,8 +264,8 @@ mod without_the_feature {
     #[tokio::test]
     async fn run_names_the_source_and_the_feature() {
         let p = reading_project();
-        let (cfg, dag) = load_project(p.path()).unwrap();
-        let err = runner::run_with(p.path(), &cfg, &dag, &RunOptions::default())
+        let loaded = load_project(p.path()).unwrap();
+        let err = runner::run_with(&Work::on(&loaded), &RunOptions::default())
             .await
             .unwrap_err();
         assert_names_the_feature(&format!("{err:#}"));
@@ -274,8 +274,8 @@ mod without_the_feature {
     #[tokio::test]
     async fn query_names_the_source_and_the_feature() {
         let p = reading_project();
-        let (cfg, dag) = load_project(p.path()).unwrap();
-        let err = runner::query(p.path(), &cfg, &dag, "SELECT * FROM pets")
+        let loaded = load_project(p.path()).unwrap();
+        let err = runner::query(&Work::on(&loaded), "SELECT * FROM pets")
             .await
             .unwrap_err();
         assert_names_the_feature(&format!("{err:#}"));
@@ -284,8 +284,8 @@ mod without_the_feature {
     #[tokio::test]
     async fn compile_names_the_source_and_the_feature() {
         let p = reading_project();
-        let (cfg, dag) = load_project(p.path()).unwrap();
-        let err = compile::compile(p.path(), &cfg, &dag, false)
+        let loaded = load_project(p.path()).unwrap();
+        let err = compile::compile(&Work::on(&loaded), false)
             .await
             .err()
             .expect("compile fails");
@@ -295,9 +295,9 @@ mod without_the_feature {
     #[tokio::test]
     async fn catalog_gives_it_as_the_sources_reason() {
         let p = reading_project();
-        let (cfg, dag) = load_project(p.path()).unwrap();
+        let loaded = load_project(p.path()).unwrap();
         let doc: serde_json::Value = serde_json::from_str(
-            &catalog::to_json(&catalog::catalog(p.path(), &cfg, &dag).await.unwrap()).unwrap(),
+            &catalog::to_json(&catalog::catalog(&Work::on(&loaded)).await.unwrap()).unwrap(),
         )
         .unwrap();
         let source = &doc["sources"][0];
@@ -330,29 +330,30 @@ async fn an_unread_sheet_is_not_fetched_by_any_command() {
     );
     p.write("models/m.sql", "SELECT id FROM events");
     write_events(&p, &[(1, 1, "SE"), (2, 2, "DK")]).await;
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    runner::run_with(p.path(), &cfg, &dag, &RunOptions::default())
+    let loaded = load_project(p.path()).unwrap();
+    let work = Work::on(&loaded);
+    runner::run_with(&work, &RunOptions::default())
         .await
         .unwrap();
-    runner::query(p.path(), &cfg, &dag, "SELECT * FROM events")
+    runner::query(&work, "SELECT * FROM events")
         .await
         .unwrap()
         .collect()
         .await
         .unwrap();
-    runner::query(p.path(), &cfg, &dag, "SELECT * FROM m")
+    runner::query(&work, "SELECT * FROM m")
         .await
         .unwrap()
         .collect()
         .await
         .unwrap();
-    metrics::run(p.path(), &cfg, &dag, "n", &[])
+    metrics::run(&work, "n", &[])
         .await
         .unwrap()
         .collect()
         .await
         .unwrap();
-    let outcomes = checks::run(p.path(), &cfg, &dag).await.unwrap();
+    let outcomes = checks::run(&work).await.unwrap();
     assert!(outcomes.iter().all(|o| o.passed()));
-    compile::compile(p.path(), &cfg, &dag, false).await.unwrap();
+    compile::compile(&work, false).await.unwrap();
 }

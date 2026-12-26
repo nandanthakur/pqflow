@@ -57,9 +57,11 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `config.rs` + `config/` — `pqflow.toml`, one module per table: `sources` (`sources/parse`, and `sources/file_format`, which destinations share), `models` (the one list of model settings), `header` (`-- pqflow:` lines), `tests`, `cluster`, `publish`, `vars`, `values`, `expansion`
 - `connector.rs` — the traits of a source and a destination type, and `Connectors`, the types a project can name; `connector/settings.rs` — the keys one of them reads
 - `settings.rs` — what a model's settings mean and the rules between them; `dag.rs` — models, their order, stages, what each reads and `--select`; `vars.rs` — `$key` variables in SQL
+- `loaded.rs` — `Loaded`: the folder, the config, the models and the variables of one load, which never change after it
 - `output_paths.rs` — where outputs are; `session.rs` — DataFusion sessions and memory limits
 
 `inputs/` — opening what a project reads:
+- `work.rs` — `Work`: a loaded project and the sources that one command has opened, so that it asks for none twice
 - `sources.rs` — opens the sources a command reads, files and those with a `type`; `source_columns.rs` — folders whose files differ; `json_source.rs` — the order of a JSON file's columns; `arrow_source.rs` — remote Arrow files; `excel.rs`
 
 `connectors/` — the types of source and destination, which know nothing of a project:
@@ -76,7 +78,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `row_cache.rs` — rows computed once, read several times; `executed_plans.rs` — the plans `--analyze` prints
 
 `engine/` — what the commands do:
-- `load.rs` — `Loading`, what a project is loaded from, and `load`: config, DAG, settings and every check
+- `load.rs` — `Loading`, what a project is loaded from, and `load`: config, DAG, settings and every check, as a `Loaded`
 - `runner.rs` + `runner/` — `stages` (the loop, in crash-safe order), `build`, `write` (picks how), `merge` (`unique_key`), `partitions` (`lookback`, `refresh`), `publishing`, `testing` (`run --test`)
 - `cluster.rs` + `cluster/remote.rs` — SELECTs on Ballista (feature `cluster`); `publish.rs` — copies an output to its destination
 - `test_run.rs` — what `test` runs, in order; `watch.rs` — `run --watch`; `results.rs` — the `--results` file
@@ -91,15 +93,12 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 
 Above the layers: `main.rs` — the clap CLI; `lib.rs` — the layers and the public names.
 
-## Limits that only go down
+## What the code is held to
 
-Some of this isn't where it should be yet. [Issue 231](https://github.com/nandanthakur/pqflow/issues/231)
-lists what is planned and in which order. Until then `tests/it/structure.rs` keeps it from growing:
+`tests/it/structure.rs` keeps what was put in order that way:
 
-| Limit | Issue |
-|---|---|
-| functions that take the project, its config and its DAG as three arguments | [221](https://github.com/nandanthakur/pqflow/issues/221) |
+- No function takes a project, its config and its models as three arguments: it takes a `Loaded`, or a `Work` when it opens sources.
+- Only `engine/load.rs` imports `connectors/`.
+- No file of `src/` has more than 750 lines before its tests. Split a longer one by what it does.
 
-The test also fails when the code has become better than its limit. Lower the limit in the same change.
-
-It also keeps every file of `src/` to 750 lines before its tests. Split a longer one by what it does.
+What is planned next, and in which order, is in [issue 231](https://github.com/nandanthakur/pqflow/issues/231).

@@ -10,12 +10,13 @@ use crate::engine::runner;
 use crate::engine::{as_of, metrics, query, test_run, watch};
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::{Compaction, ModelResult, TestResult};
+use crate::inputs::work::Work;
 use crate::interface::options::{RunOptions, TestOptions, WatchOptions};
 use crate::interface::report::{reported, Failed, RunReport, TestReport};
 use crate::outputs::{compact, snapshot};
-use crate::project::config::Config;
 use crate::project::connector::{DestinationType, SourceType};
 use crate::project::dag::{render_dag, Dag};
+use crate::project::loaded::Loaded;
 use crate::project::vars;
 use anyhow::Result;
 use datafusion::prelude::DataFrame;
@@ -57,11 +58,10 @@ impl Loader {
 
     /// Read `pqflow.toml` and the models, and check all that can be checked without data.
     pub fn load(self) -> Result<Project> {
-        let (cfg, dag) = self.0.load()?;
+        let loaded = self.0.load()?;
         Ok(Project {
             loader: self,
-            cfg,
-            dag,
+            loaded,
         })
     }
 
@@ -77,9 +77,9 @@ impl Loader {
         if let Ok(cfg) = quiet.config() {
             vars::resolve(&vars::from_config(&cfg.vars)?, &quiet.vars)?;
         }
-        if let Ok((_, dag)) = quiet.load() {
+        if let Ok(loaded) = quiet.load() {
             let sql_tests = tests_of_run(&quiet.project, options.test)?;
-            self.warn_unused_vars(&dag, &sql_tests, None);
+            self.warn_unused_vars(loaded.dag(), &sql_tests, None);
         }
         watch::watch(&self.0, options.jobs, options.test).await
     }
@@ -111,8 +111,7 @@ fn tests_of_run(path: &Path, test: bool) -> Result<Vec<SqlTest>> {
 /// project don't mix: the second fails with `LockHeld`. The others can run at any time.
 pub struct Project {
     loader: Loader,
-    cfg: Config,
-    dag: Dag,
+    loaded: Loaded,
 }
 
 impl Project {
@@ -140,9 +139,10 @@ impl Project {
         tests: &mut Vec<TestResult>,
     ) -> Result<()> {
         let sql_tests = tests_of_run(self.path(), options.test)?;
-        self.loader.warn_unused_vars(&self.dag, &sql_tests, None);
+        self.loader
+            .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
         let selected = options.select.as_ref();
-        let selected = selected.map(|s| self.dag.select(s)).transpose()?;
+        let selected = selected.map(|s| self.loaded.dag().select(s)).transpose()?;
         let options = runner::RunOptions {
             selected: selected.as_ref(),
             full_refresh: options.full_refresh,
@@ -157,8 +157,7 @@ impl Project {
             events: self.events().clone(),
             stop: None,
         };
-        let (path, cfg) = (self.path(), self.config());
-        runner::run_recorded(path, &cfg, &self.dag, &options, models, tests).await?;
+        runner::run_recorded(&self.work(), &options, models, tests).await?;
         Ok(())
     }
 
@@ -172,68 +171,68 @@ impl Project {
 
     async fn run_tests(&self, options: &TestOptions, tests: &mut Vec<TestResult>) -> Result<()> {
         let sql_tests = tests_of_run(self.path(), !options.unit)?;
-        self.loader.warn_unused_vars(&self.dag, &sql_tests, None);
+        self.loader
+            .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
         let selected = options.select.as_ref();
-        let selected = selected.map(|s| self.dag.select(s)).transpose()?;
+        let selected = selected.map(|s| self.loaded.dag().select(s)).transpose()?;
         let which = (options.unit, selected.as_ref());
-        let (path, cfg, events) = (self.path(), self.config(), self.events());
-        test_run::run(path, &cfg, &self.dag, which, sql_tests, tests, events).await
+        test_run::run(&self.loaded, which, sql_tests, tests, self.events()).await
     }
 
     /// The rows of `sql` over the sources and the built outputs. They are read when the
     /// `DataFrame` is collected or streamed.
     pub async fn query(&self, sql: &str) -> Result<DataFrame> {
-        self.loader.warn_unused_vars(&self.dag, &[], Some(sql));
-        query::query(self.path(), &self.config(), &self.dag, sql).await
+        self.loader
+            .warn_unused_vars(self.loaded.dag(), &[], Some(sql));
+        query::query(&self.work(), sql).await
     }
 
     /// `query`, reading each model from its snapshot of the run `run_id` where it has one.
     pub async fn query_as_of(&self, run_id: &str, sql: &str) -> Result<DataFrame> {
-        self.loader.warn_unused_vars(&self.dag, &[], Some(sql));
-        as_of::query_as_of(self.path(), &self.config(), &self.dag, run_id, sql).await
+        self.loader
+            .warn_unused_vars(self.loaded.dag(), &[], Some(sql));
+        as_of::query_as_of(&self.work(), run_id, sql).await
     }
 
     /// The rows of the metric `name`, grouped by the dimensions `by`.
     pub async fn metric(&self, name: &str, by: &[String]) -> Result<DataFrame> {
-        metrics::run(self.path(), &self.config(), &self.dag, name, by).await
+        metrics::run(&self.work(), name, by).await
     }
 
     /// Rewrite directory outputs into fewer files: that of `model`, or all of them.
     pub async fn compact(&self, model: Option<&str>) -> Result<Vec<Compaction>> {
-        let (path, cfg, events) = (self.path(), self.config(), self.events());
-        compact::compact(path, &cfg, &self.dag, model, events).await
+        compact::compact(&self.loaded, model, self.events()).await
     }
 
     /// Restore the newest snapshot of `model` as its output, and return that snapshot's run id.
     pub async fn rollback(&self, model: &str) -> Result<String> {
-        let (path, cfg, events) = (self.path(), self.config(), self.events());
-        snapshot::rollback(path, &cfg, &self.dag, model, events).await
+        snapshot::rollback(&self.loaded, model, self.events()).await
     }
 
     /// Plan every model without reading outputs; `substrait` also writes Substrait plans.
     pub async fn compile(&self, substrait: bool) -> Result<compile::Report> {
-        self.loader.warn_unused_vars(&self.dag, &[], None);
-        compile::compile(self.path(), &self.config(), &self.dag, substrait).await
+        self.loader.warn_unused_vars(self.loaded.dag(), &[], None);
+        compile::compile(&self.work(), substrait).await
     }
 
     /// Every source and model with its columns, settings and lineage.
     pub async fn catalog(&self) -> Result<Catalog> {
-        catalog::catalog(self.path(), &self.config(), &self.dag).await
+        catalog::catalog(&self.work()).await
     }
 
     /// The Parquet layout of a built output and the settings it points to.
     pub async fn inspect(&self, model: &str) -> Result<inspect::Report> {
-        inspect::inspect(self.path(), &self.config(), &self.dag, model).await
+        inspect::inspect(&self.loaded, model).await
     }
 
     /// The names of the models, in run order.
     pub fn models(&self) -> impl Iterator<Item = &str> {
-        self.dag.models().iter().map(|m| m.name.as_str())
+        self.loaded.dag().models().iter().map(|m| m.name.as_str())
     }
 
     /// A line for each model, in run order, with the tables it reads.
     pub fn render_dag(&self) -> String {
-        render_dag(&self.dag)
+        render_dag(self.loaded.dag())
     }
 
     pub fn path(&self) -> &Path {
@@ -244,9 +243,9 @@ impl Project {
         &self.loader.0.events
     }
 
-    /// The config for one command: the copy has fetched no sheets yet.
-    fn config(&self) -> Config {
-        self.cfg.clone()
+    /// For one command, which opens the sources again.
+    fn work(&self) -> Work<'_> {
+        Work::on(&self.loaded)
     }
 }
 

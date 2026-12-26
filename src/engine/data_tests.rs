@@ -6,8 +6,10 @@
 
 use crate::engine::checks::ensure_readable;
 use crate::engine::query::Reader;
-use crate::project::config::{Config, Severity};
-use crate::project::dag::{table_refs, Dag};
+use crate::inputs::work::Work;
+use crate::project::config::Severity;
+use crate::project::dag::table_refs;
+use crate::project::loaded::Loaded;
 use crate::project::settings::header_lines;
 use crate::project::vars;
 use crate::util::files::sql_files;
@@ -135,18 +137,13 @@ impl Outcome {
 }
 
 /// `run_with` in a context of its own.
-pub async fn run(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
-    tests: Vec<SqlTest>,
-) -> Result<Vec<Outcome>> {
-    run_with(&mut Reader::new(project, cfg, dag), tests).await
+pub async fn run(work: &Work<'_>, tests: Vec<SqlTest>) -> Result<Vec<Outcome>> {
+    run_with(&mut Reader::new(work), tests).await
 }
 
 /// Run every test. One that fails to plan or run doesn't stop the others.
 pub async fn run_with(reader: &mut Reader<'_>, tests: Vec<SqlTest>) -> Result<Vec<Outcome>> {
-    let (cfg, dag) = (reader.cfg, reader.dag);
+    let work = reader.work;
     if tests.is_empty() {
         return Ok(Vec::new());
     }
@@ -154,7 +151,7 @@ pub async fn run_with(reader: &mut Reader<'_>, tests: Vec<SqlTest>) -> Result<Ve
     let ctx = reader.context(&needed).await?;
     let mut outcomes = Vec::with_capacity(tests.len());
     for test in tests {
-        let result = failing_rows(&ctx, cfg, dag, &test)
+        let result = failing_rows(&ctx, work, &test)
             .await
             .map_err(|e| format!("{e:#}"));
         outcomes.push(Outcome { test, result });
@@ -165,17 +162,16 @@ pub async fn run_with(reader: &mut Reader<'_>, tests: Vec<SqlTest>) -> Result<Ve
 /// How many rows the test returns; what it reads is registered on `ctx`.
 pub(crate) async fn failing_rows(
     ctx: &SessionContext,
-    cfg: &Config,
-    dag: &Dag,
+    loaded: &Loaded,
     test: &SqlTest,
 ) -> Result<usize> {
     if let Some(reason) = &test.invalid {
         bail!("{reason}");
     }
-    for model in test.reads.iter().filter_map(|t| dag.get(t)) {
-        ensure_readable(ctx, dag, model).await?;
+    for model in test.reads.iter().filter_map(|t| loaded.dag().get(t)) {
+        ensure_readable(ctx, loaded.dag(), model).await?;
     }
-    let df = vars::plan_query(ctx, &test.sql, &cfg.resolved_vars).await?;
+    let df = vars::plan_query(ctx, &test.sql, loaded.vars()).await?;
     Ok(df.count().await?)
 }
 

@@ -116,7 +116,7 @@ impl Model {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Dag {
     /// In run order: every model comes after the models it reads.
     models: Vec<Model>,

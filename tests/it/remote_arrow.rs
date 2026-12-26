@@ -10,7 +10,7 @@ use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt};
 use pqflow::internals::location::{use_store, Scheme};
 use pqflow::internals::runner::{self, RunOptions};
-use pqflow::internals::{catalog, load_project};
+use pqflow::internals::{catalog, load_project, Work};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -43,8 +43,8 @@ async fn project_on(scheme: Scheme, path: &str, files: &[(&str, Vec<u8>)]) -> Te
 }
 
 async fn try_run(project: &TempProject) -> anyhow::Result<()> {
-    let (cfg, dag) = load_project(project.path())?;
-    runner::run_with(project.path(), &cfg, &dag, &RunOptions::default()).await?;
+    let loaded = load_project(project.path())?;
+    runner::run_with(&Work::on(&loaded), &RunOptions::default()).await?;
     Ok(())
 }
 
@@ -95,8 +95,8 @@ async fn a_big_file_on_azure_is_not_split() {
     let mut scans = Vec::new();
     for scheme in [Scheme::S3, Scheme::Azure] {
         let p = project_on(scheme, "t.arrow", &files).await;
-        let (cfg, dag) = load_project(p.path()).unwrap();
-        let plan = runner::explain(p.path(), &cfg, &dag, "m").await.unwrap();
+        let loaded = load_project(p.path()).unwrap();
+        let plan = runner::explain(&Work::on(&loaded), "m").await.unwrap();
         // A part of a file is printed as `<path>:<start>..<end>`.
         scans.push(plan.contains("t.arrow:0.."));
         assert_eq!(output_ids(&p).await.len(), 400_000);
@@ -122,8 +122,8 @@ async fn reads_a_file_with_thousands_of_columns() {
 #[tokio::test]
 async fn catalog_lists_the_columns() {
     let p = project("t.arrow", &[("t.arrow", arrow_file(64, 1..4))]).await;
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let json = catalog::catalog(p.path(), &cfg, &dag).await.unwrap();
+    let loaded = load_project(p.path()).unwrap();
+    let json = catalog::catalog(&Work::on(&loaded)).await.unwrap();
     let json = serde_json::to_string(&json).unwrap();
     assert!(json.contains("\"label\""), "{json}");
 }

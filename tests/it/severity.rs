@@ -1,5 +1,5 @@
 use crate::common::TempProject;
-use pqflow::internals::{load_project, runner};
+use pqflow::internals::{load_project, runner, Work};
 
 /// A built model `m` with a NULL `c`, and `tests` as the `[tests.m]` body.
 async fn project(tests: &str, build: bool) -> TempProject {
@@ -10,8 +10,8 @@ async fn project(tests: &str, build: bool) -> TempProject {
     );
     p.write("models/m.sql", "SELECT * FROM (VALUES (1), (NULL)) AS t(c)");
     if build {
-        let (cfg, dag) = load_project(p.path()).unwrap();
-        runner::run(p.path(), &cfg, &dag, None).await.unwrap();
+        let loaded = load_project(p.path()).unwrap();
+        runner::run(&Work::on(&loaded), None).await.unwrap();
     }
     p
 }

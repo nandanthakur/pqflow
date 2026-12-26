@@ -1,7 +1,7 @@
 use crate::common::TempProject;
 use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::prelude::*;
-use pqflow::internals::{gen, load_project, runner};
+use pqflow::internals::{gen, load_project, runner, Work};
 
 const TOML: &str = r#"
 output_dir = "out"
@@ -23,8 +23,8 @@ async fn project() -> TempProject {
         "models/customer_revenue.sql",
         include_str!("../../models/customer_revenue.sql"),
     );
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    runner::run(project.path(), &cfg, &dag, None).await.unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    runner::run(&Work::on(&loaded), None).await.unwrap();
     project
 }
 

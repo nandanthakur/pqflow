@@ -5,7 +5,7 @@ use crate::common::{write_events, TempProject};
 use object_store::ObjectStoreExt;
 use pqflow::internals::location::{use_store, Scheme};
 use pqflow::internals::query::Reader;
-use pqflow::internals::{checks, data_tests, load_project, test_select, unit_tests};
+use pqflow::internals::{checks, data_tests, load_project, test_select, unit_tests, Work};
 use serde_json::Value;
 use std::process::Command;
 use std::sync::Arc;
@@ -218,15 +218,16 @@ async fn checks_on_a_table_that_does_not_exist_are_still_an_error() {
 
 /// Whether running every kind of test of the models that `selector` picks passes.
 async fn all_pass(p: &TempProject, selector: &str) -> bool {
-    let (cfg, dag) = load_project(p.path()).unwrap();
+    let loaded = load_project(p.path()).unwrap();
     let sql_tests = data_tests::load(p.path()).unwrap();
-    let selected = dag.select(&selector.parse().unwrap()).unwrap();
-    let (cfg, sql_tests) = test_select::narrow(cfg, sql_tests, &dag, &selected);
-    let units = unit_tests::run(p.path(), &cfg, &dag).await.unwrap();
-    let freshness = checks::run_freshness(p.path(), &cfg, SystemTime::now())
+    let selected = loaded.dag().select(&selector.parse().unwrap()).unwrap();
+    let (loaded, sql_tests) = test_select::narrow(&loaded, sql_tests, &selected);
+    let units = unit_tests::run(&loaded).await.unwrap();
+    let freshness = checks::run_freshness(&loaded, SystemTime::now())
         .await
         .unwrap();
-    let mut reader = Reader::new(p.path(), &cfg, &dag);
+    let work = Work::on(&loaded);
+    let mut reader = Reader::new(&work);
     let columns = checks::run_with(&mut reader).await.unwrap();
     let sql = data_tests::run_with(&mut reader, sql_tests).await.unwrap();
     assert_eq!((units.len(), freshness.len(), columns.len(), sql.len()), {

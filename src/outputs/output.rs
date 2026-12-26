@@ -8,8 +8,8 @@ use crate::outputs::output_types::{read_output, register_output};
 use crate::outputs::partition_types;
 use crate::outputs::remote_output::{self, listed_objects, Commits};
 use crate::outputs::state::State;
-use crate::project::config::Config;
 use crate::project::dag::Model;
+use crate::project::loaded::Loaded;
 use crate::project::output_paths::{model_output, output_url};
 use crate::project::vars;
 use crate::storage::location::Location;
@@ -19,7 +19,6 @@ use datafusion::common::ScalarValue;
 use datafusion::functions_aggregate::expr_fn::max;
 use datafusion::parquet::file::metadata::PageIndexPolicy;
 use datafusion::prelude::*;
-use std::path::Path;
 
 /// The output of one model that has one (not a view), built or not.
 #[derive(Debug, Clone)]
@@ -43,14 +42,9 @@ impl<'a> Output<'a> {
     }
 
     /// The output as the run state has it.
-    pub(crate) fn saved(
-        project: &Path,
-        cfg: &Config,
-        state: &State,
-        model: &'a Model,
-    ) -> Result<Self> {
+    pub(crate) fn saved(loaded: &Loaded, state: &State, model: &'a Model) -> Result<Self> {
         let listed = state.output_list(&model.name).map(<[_]>::to_vec);
-        Ok(Self::new(model, model_output(project, cfg, model)?, listed))
+        Ok(Self::new(model, model_output(loaded, model)?, listed))
     }
 
     /// The output as the models of this run have left it so far.

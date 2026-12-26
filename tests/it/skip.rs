@@ -2,7 +2,7 @@ use crate::common::{write_events, Row, TempProject};
 use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::state::{State, STATE_FILE};
 use pqflow::internals::watch::{step, Snapshot};
-use pqflow::internals::{gen, load_project};
+use pqflow::internals::{gen, load_project, Work};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::Command;
@@ -72,8 +72,8 @@ async fn built(
     project: &TempProject,
     options: &RunOptions<'_>,
 ) -> anyhow::Result<BTreeSet<String>> {
-    let (cfg, dag) = load_project(project.path())?;
-    let stats = runner::run_with(project.path(), &cfg, &dag, options).await?;
+    let loaded = load_project(project.path())?;
+    let stats = runner::run_with(&Work::on(&loaded), options).await?;
     Ok(stats
         .into_iter()
         .filter(|s| !s.view)
@@ -117,8 +117,8 @@ async fn unchanged_models_are_skipped() {
     built(&project, &skipping()).await.unwrap();
     assert!(built(&project, &skipping()).await.unwrap().is_empty());
     // The skipped outputs are still there to read.
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let ctx = runner::context_with_models(project.path(), &cfg, &dag)
+    let loaded = load_project(project.path()).unwrap();
+    let ctx = runner::context_with_models(&Work::on(&loaded))
         .await
         .unwrap();
     let rows = ctx.sql("SELECT * FROM summary").await.unwrap();
@@ -415,9 +415,9 @@ async fn views_are_never_skipped_but_what_reads_them_is() {
         "-- pqflow: materialized=view\nSELECT * FROM customers",
     );
     project.write("models/people_n.sql", "SELECT COUNT(*) AS n FROM people");
-    let (cfg, dag) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
     let options = skipping();
-    let run = || runner::run_with(project.path(), &cfg, &dag, &options);
+    let run = || async { runner::run_with(&Work::on(&loaded), &options).await };
 
     let first = run().await.unwrap();
     assert!(first.iter().any(|s| s.name == "people" && s.view));
@@ -483,12 +483,12 @@ async fn full_refresh_restarts_incremental_models_even_when_up_to_date() {
     built(&project, &skipping()).await.unwrap();
     assert!(built(&project, &skipping()).await.unwrap().is_empty());
 
-    let (cfg, dag) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
     let options = RunOptions {
         full_refresh: true,
         ..skipping()
     };
-    let stats = runner::run_with(project.path(), &cfg, &dag, &options)
+    let stats = runner::run_with(&Work::on(&loaded), &options)
         .await
         .unwrap();
     let recent = stats.iter().find(|s| s.name == "recent").expect("rebuilt");

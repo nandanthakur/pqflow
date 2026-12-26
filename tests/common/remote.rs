@@ -12,7 +12,7 @@ use pqflow::internals::remote_output::Stop;
 use pqflow::internals::report::ModelStats;
 use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::state::{StateFile, STATE_FILE};
-use pqflow::internals::{checks, dag::Selector, gen, inspect, load_project};
+use pqflow::internals::{checks, dag::Selector, gen, inspect, load_project, Work};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -162,13 +162,18 @@ async fn project(remote: &Remote) -> TempProject {
 }
 
 async fn try_run(project: &TempProject, selector: Option<&str>) -> anyhow::Result<Vec<ModelStats>> {
-    let (cfg, dag) = load_project(project.path())?;
-    let picked = selector.map(|s| dag.select(&s.parse::<Selector>().unwrap()).unwrap());
+    let loaded = load_project(project.path())?;
+    let picked = selector.map(|s| {
+        loaded
+            .dag()
+            .select(&s.parse::<Selector>().unwrap())
+            .unwrap()
+    });
     let options = RunOptions {
         selected: picked.as_ref(),
         ..RunOptions::default()
     };
-    runner::run_with(project.path(), &cfg, &dag, &options).await
+    runner::run_with(&Work::on(&loaded), &options).await
 }
 
 /// A run with a remote source and output: a table, a partitioned and an
@@ -193,14 +198,14 @@ pub async fn runs_a_pipeline(remote: &Remote) {
         assert!(by_country.iter().any(|(k, _)| k.starts_with(&dir)), "{dir}");
     }
     let size: u64 = by_country.iter().map(|(_, s)| s).sum();
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let report = inspect::inspect(project.path(), &cfg, &dag, "by_country").await;
+    let loaded = load_project(project.path()).unwrap();
+    let report = inspect::inspect(&loaded, "by_country").await;
     let totals = report.unwrap().totals;
     assert_eq!((totals.bytes, totals.rows), (size, 8));
     assert_eq!(stats[1].bytes, size);
 
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let outcomes = checks::run(project.path(), &cfg, &dag).await.unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    let outcomes = checks::run(&Work::on(&loaded)).await.unwrap();
     assert!(outcomes.iter().all(|o| o.passed()), "{outcomes:?}");
 }
 
@@ -261,8 +266,8 @@ pub async fn checks_freshness(remote: &Remote) {
     };
 
     config("data/customers.parquet");
-    let (cfg, _) = load_project(project.path()).unwrap();
-    let outcomes = checks::run_freshness(project.path(), &cfg, SystemTime::now())
+    let loaded = load_project(project.path()).unwrap();
+    let outcomes = checks::run_freshness(&loaded, SystemTime::now())
         .await
         .unwrap();
     assert!(matches!(outcomes[0].status, FreshnessStatus::Fresh(_)));
@@ -272,8 +277,8 @@ pub async fn checks_freshness(remote: &Remote) {
     );
 
     config("raw/customers");
-    let (cfg, _) = load_project(project.path()).unwrap();
-    let outcomes = checks::run_freshness(project.path(), &cfg, SystemTime::now())
+    let loaded = load_project(project.path()).unwrap();
+    let outcomes = checks::run_freshness(&loaded, SystemTime::now())
         .await
         .unwrap();
     assert!(matches!(outcomes[0].status, FreshnessStatus::Missing(_)));
@@ -377,12 +382,12 @@ pub async fn reads_arrow_sources(remote: &Remote) {
 
 /// The models a skipping run built, in run order; the rest were skipped.
 async fn built(project: &TempProject) -> Vec<String> {
-    let (cfg, dag) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
     let options = RunOptions {
         skip_up_to_date: true,
         ..RunOptions::default()
     };
-    let stats = runner::run_with(project.path(), &cfg, &dag, &options)
+    let stats = runner::run_with(&Work::on(&loaded), &options)
         .await
         .unwrap();
     stats.into_iter().map(|s| s.name).collect()
@@ -407,9 +412,9 @@ pub async fn skips_unchanged_models(remote: &Remote) {
 pub async fn replaces_a_directory_output_all_at_once(remote: &Remote) {
     let project = project(remote).await;
     try_run(&project, None).await.unwrap();
-    let (cfg, dag) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
     let rows = || async {
-        let report = inspect::inspect(project.path(), &cfg, &dag, "by_country").await;
+        let report = inspect::inspect(&loaded, "by_country").await;
         report.unwrap().totals.rows
     };
     // Twice the rows, so old and new differ; then back, for the next stop.
@@ -421,12 +426,12 @@ pub async fn replaces_a_directory_output_all_at_once(remote: &Remote) {
         (Stop::AfterDeletes(2), 16),
     ] {
         project.write("models/by_country.sql", &doubled);
-        let (cfg, dag) = load_project(project.path()).unwrap();
+        let loaded = load_project(project.path()).unwrap();
         let options = RunOptions {
             stop: Some(stop),
             ..RunOptions::default()
         };
-        let stopped = runner::run_with(project.path(), &cfg, &dag, &options).await;
+        let stopped = runner::run_with(&Work::on(&loaded), &options).await;
         assert!(stopped.is_err());
         assert_eq!(rows().await, seen, "{stop:?}");
 
@@ -498,8 +503,8 @@ pub async fn detects_overlapping_runs(remote: &Remote) {
     let project = project(remote).await;
     assert_eq!(built(&project).await, ALL);
 
-    let (cfg, _) = load_project(project.path()).unwrap();
-    let root = Location::parse(project.path(), &cfg.output_dir).unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    let root = Location::parse(project.path(), &loaded.config().output_dir).unwrap();
     let ctx = datafusion::prelude::SessionContext::new();
     register_object_stores(&ctx, [&root]).unwrap();
     let (mut stale, state) = StateFile::open(&ctx, &root, true).await.unwrap();

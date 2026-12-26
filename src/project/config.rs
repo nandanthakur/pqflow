@@ -90,9 +90,6 @@ pub struct Config {
     /// `[vars]` defaults for `$key` in model SQL, as written.
     #[serde(default)]
     pub vars: BTreeMap<String, toml::Value>,
-    /// The defaults with `--vars` on top; set by `load_project_with`.
-    #[serde(skip)]
-    pub resolved_vars: vars::Values,
 }
 
 fn default_output_dir() -> String {

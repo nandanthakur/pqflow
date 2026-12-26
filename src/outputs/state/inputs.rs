@@ -3,8 +3,9 @@
 //! asked, so a list of files is kept as its hash: a source of thousands of files adds one
 //! line to each model that reads it.
 
-use crate::project::config::{Compression, Config, FileSource, Source, SourceFormat};
-use crate::project::dag::{reads, Dag, Model, Reads};
+use crate::project::config::{Compression, FileSource, Source, SourceFormat};
+use crate::project::dag::{reads, Model, Reads};
+use crate::project::loaded::Loaded;
 use crate::project::output_paths::model_output;
 use crate::storage::location::Location;
 use crate::util::files::{record, Snapshot};
@@ -100,17 +101,12 @@ pub struct Inputs {
 /// stamped from its object listing; one that cannot be listed leaves the
 /// result never up to date, so the model is built and the build reports what
 /// is wrong with the source.
-pub async fn measure(
-    ctx: &SessionContext,
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
-    model: &Model,
-) -> Result<Inputs> {
-    let Reads { sources, tables } = reads(dag, model);
+pub async fn measure(ctx: &SessionContext, loaded: &Loaded, model: &Model) -> Result<Inputs> {
+    let Reads { sources, tables } = reads(loaded.dag(), model);
     let mut inputs = Inputs::default();
     for name in sources {
-        let source = cfg
+        let source = loaded
+            .config()
             .sources
             .get(name)
             .with_context(|| format!("model '{}' reads unknown source '{name}'", model.name))?;
@@ -125,7 +121,7 @@ pub async fn measure(
         };
         let text = &file.path;
         let location =
-            Location::parse(project, text).with_context(|| format!("source '{name}'"))?;
+            Location::parse(loaded.root(), text).with_context(|| format!("source '{name}'"))?;
         // A web address can't be listed and its server may change the file
         // without a trace, so a model reading one is never up to date.
         if location.is_web() {
@@ -153,7 +149,7 @@ pub async fn measure(
         }
     }
     for (name, table) in tables {
-        match stamps_of(ctx, &model_output(project, cfg, table)?).await {
+        match stamps_of(ctx, &model_output(loaded, table)?).await {
             Some(files) => {
                 inputs
                     .models

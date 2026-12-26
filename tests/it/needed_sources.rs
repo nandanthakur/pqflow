@@ -2,9 +2,9 @@
 //! the commands that read it.
 
 use crate::common::{write_events, TempProject};
-use pqflow::internals::load_project;
 use pqflow::internals::query::Reader;
 use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{load_project, Work};
 use std::collections::BTreeSet;
 use std::process::Command;
 use std::sync::Arc;
@@ -150,8 +150,9 @@ async fn a_query_that_lists_tables_sees_every_source() {
 #[tokio::test]
 async fn a_reader_opens_each_source_once() {
     let p = project(BROKEN[0].0, BROKEN[0].1).await;
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let mut reader = Reader::new(p.path(), &cfg, &dag);
+    let loaded = load_project(p.path()).unwrap();
+    let work = Work::on(&loaded);
+    let mut reader = Reader::new(&work);
     let mut opened = Vec::new();
     for tables in [["events"], ["v"]] {
         let tables = tables.iter().map(|t| t.to_string()).collect();
@@ -185,18 +186,15 @@ async fn a_cte_named_like_the_source_it_reads_still_reads_it() {
         skip_up_to_date: true,
         ..RunOptions::default()
     };
-    let (cfg, dag) = load_project(p.path()).unwrap();
+    let loaded = load_project(p.path()).unwrap();
+    let work = Work::on(&loaded);
     for rows in [Some(1), None] {
-        let stats = runner::run_with(p.path(), &cfg, &dag, &options)
-            .await
-            .unwrap();
+        let stats = runner::run_with(&work, &options).await.unwrap();
         assert_eq!(stats.first().map(|s| s.rows_written), rows);
     }
     // The model sees that its source changed.
     write_events(&p, &[(1, 1, "SE"), (2, 2, "DK"), (3, 3, "SE")]).await;
-    let stats = runner::run_with(p.path(), &cfg, &dag, &options)
-        .await
-        .unwrap();
+    let stats = runner::run_with(&work, &options).await.unwrap();
     assert_eq!(stats.first().map(|s| s.rows_written), Some(2));
     let (ok, text) = cli(&p, &["query", sql]);
     assert!(ok, "{text}");

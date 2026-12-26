@@ -10,9 +10,10 @@ use crate::engine::data_tests;
 use crate::events::event::Event;
 use crate::inputs::sources::source_locations;
 use crate::outputs::state::Published;
-use crate::project::config::{Config, Publish};
+use crate::project::config::Publish;
 use crate::project::connector::{Destination, Rows};
-use crate::project::dag::{Dag, Model};
+use crate::project::dag::Model;
+use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
 use crate::project::settings::Materialization;
 use crate::project::vars;
@@ -49,8 +50,9 @@ impl Publish {
 
 /// Two models must not replace each other's rows, and no model may write to
 /// a table the project reads, or to a file it needs.
-pub(crate) fn validate(project: &Path, cfg: &Config, dag: &Dag) -> Result<()> {
-    let mut models: Vec<(&Model, &Publish)> = dag
+pub(crate) fn validate(loaded: &Loaded) -> Result<()> {
+    let mut models: Vec<(&Model, &Publish)> = loaded
+        .dag()
         .models()
         .iter()
         .filter_map(|m| Some((m, m.publish.as_ref()?)))
@@ -69,7 +71,7 @@ pub(crate) fn validate(project: &Path, cfg: &Config, dag: &Dag) -> Result<()> {
                 named(&*publish.destination)
             );
         }
-        for (name, source) in cfg.sources.connectors() {
+        for (name, source) in loaded.config().sources.connectors() {
             if source.target().as_ref() == Some(&target) {
                 bail!(
                     "model '{}' publishes to the table {}, which is source '{name}'",
@@ -79,8 +81,8 @@ pub(crate) fn validate(project: &Path, cfg: &Config, dag: &Dag) -> Result<()> {
             }
         }
     }
-    check_alone(project, cfg, &models)?;
-    check_files(project, cfg, &models)
+    check_alone(loaded, &models)?;
+    check_files(loaded, &models)
 }
 
 /// The table, or the file or web address, for messages.
@@ -93,13 +95,13 @@ fn named(destination: &dyn Destination) -> String {
 }
 
 /// A database that must have its file to itself can't publish to one that a source keeps open.
-fn check_alone(project: &Path, cfg: &Config, models: &[(&Model, &Publish)]) -> Result<()> {
+fn check_alone(loaded: &Loaded, models: &[(&Model, &Publish)]) -> Result<()> {
     for (model, publish) in models {
         let Some(file) = publish.destination.alone_in() else {
             continue;
         };
-        let place = Location::parse(project, file).with_context(|| at(model))?;
-        let sources = source_locations(project, cfg)?;
+        let place = Location::parse(loaded.root(), file).with_context(|| at(model))?;
+        let sources = source_locations(loaded)?;
         if let Some((name, _)) = sources.iter().find(|(_, source)| source.overlaps(&place)) {
             bail!(
                 "model '{}' publishes to a table in the file of source '{name}', which can't be \
@@ -113,25 +115,25 @@ fn check_alone(project: &Path, cfg: &Config, models: &[(&Model, &Publish)]) -> R
 
 /// The files that models publish to must be apart from each other, and from what a project reads
 /// or writes otherwise. Compares paths only.
-fn check_files(project: &Path, cfg: &Config, models: &[(&Model, &Publish)]) -> Result<()> {
+fn check_files(loaded: &Loaded, models: &[(&Model, &Publish)]) -> Result<()> {
     // The table is what messages show: an address may have a secret in it.
     let mut files: Vec<(&str, &str, Location)> = Vec::new();
     for (model, publish) in models {
         if let Some(file) = publish.destination.file() {
-            let file = Location::parse(project, file).with_context(|| at(model))?;
+            let file = Location::parse(loaded.root(), file).with_context(|| at(model))?;
             files.push((&model.name, publish.destination.table(), file));
         }
     }
     if files.is_empty() {
         return Ok(());
     }
-    let mut needed: Vec<(String, Location)> = source_locations(project, cfg)?
+    let mut needed: Vec<(String, Location)> = source_locations(loaded)?
         .into_iter()
         .map(|(name, location)| (format!("source '{name}'"), location))
         .collect();
-    needed.push(("output_dir".to_string(), output_root(project, cfg)?));
+    needed.push(("output_dir".to_string(), output_root(loaded)?));
     for name in ["models", data_tests::DIR, "pqflow.toml"] {
-        needed.push((name.to_string(), Location::Local(project.join(name))));
+        needed.push((name.to_string(), Location::Local(loaded.root().join(name))));
     }
     for (i, (model, table, file)) in files.iter().enumerate() {
         if let Some((what, place)) = needed.iter().find(|(_, place)| file.overlaps(place)) {

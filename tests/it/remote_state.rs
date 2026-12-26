@@ -15,7 +15,7 @@ use pqflow::internals::location::{register_object_stores, use_store, Location, S
 use pqflow::internals::report::ModelStats;
 use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::state::{self, State, StateFile, STATE_FILE};
-use pqflow::internals::{gen, load_project};
+use pqflow::internals::{gen, load_project, Work};
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -102,8 +102,8 @@ async fn try_run_with(
     project: &TempProject,
     options: &RunOptions<'_>,
 ) -> anyhow::Result<Vec<ModelStats>> {
-    let (cfg, dag) = load_project(project.path())?;
-    runner::run_with(project.path(), &cfg, &dag, options).await
+    let loaded = load_project(project.path())?;
+    runner::run_with(&Work::on(&loaded), options).await
 }
 
 /// The models a skipping run built, in run order; the rest were skipped.
@@ -263,10 +263,10 @@ async fn the_state_is_an_object_at_the_root_of_the_remote_output_dir() {
     let text = state_text(&store).await;
     assert!(text.contains("[models.by_country"), "{text}");
     let (ctx, root) = context_for(&project, &bucket);
-    let (_, loaded) = StateFile::open(&ctx, &root, true).await.unwrap();
-    let (_, dag) = load_project(project.path()).unwrap();
-    for model in dag.models() {
-        assert!(loaded.built_as_defined(model), "{}", model.name);
+    let (_, saved) = StateFile::open(&ctx, &root, true).await.unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    for model in loaded.dag().models() {
+        assert!(saved.built_as_defined(model), "{}", model.name);
     }
     // The local output_dir has no state object, and a remote one no local file.
     assert!(!project.path().join("out").exists());
@@ -334,8 +334,8 @@ async fn a_failed_model_is_rebuilt_not_skipped() {
     }
     let (ctx, root) = context_for(&project, &bucket);
     let (_, saved) = StateFile::open(&ctx, &root, true).await.unwrap();
-    let (_, dag) = load_project(project.path()).unwrap();
-    assert!(!saved.built_as_defined(dag.get("by_country").unwrap()));
+    let loaded = load_project(project.path()).unwrap();
+    assert!(!saved.built_as_defined(loaded.dag().get("by_country").unwrap()));
 }
 
 #[tokio::test]
@@ -387,14 +387,12 @@ async fn a_source_that_cannot_be_listed_is_never_skipped() {
     );
     assert!(built(&project).await.is_empty());
 
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let model = dag.get("by_country").unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    let model = loaded.dag().get("by_country").unwrap();
     let (ctx, _) = context_for(&project, &bucket);
     let source = Location::parse(project.path(), &format!("s3://{bucket}/data/customers")).unwrap();
     register_object_stores(&ctx, [&source]).unwrap();
-    let good = state::measure(&ctx, project.path(), &cfg, &dag, model)
-        .await
-        .unwrap();
+    let good = state::measure(&ctx, &loaded, model).await.unwrap();
     let mut recorded = State::default();
     recorded.record(model, good.clone(), BTreeMap::new());
     assert!(recorded.is_up_to_date(model, &good));
@@ -406,9 +404,7 @@ async fn a_source_that_cannot_be_listed_is_never_skipped() {
         "the OS does not enforce directory permissions here (running as root?), \
          so this test cannot make the listing fail"
     );
-    let unlistable = state::measure(&ctx, project.path(), &cfg, &dag, model)
-        .await
-        .unwrap();
+    let unlistable = state::measure(&ctx, &loaded, model).await.unwrap();
     // An error is not "no objects", and it never matches the earlier entry.
     assert!(!recorded.is_up_to_date(model, &unlistable));
     assert!(try_run_with(&project, &skipping()).await.is_err());
@@ -571,18 +567,11 @@ async fn changed_incremental_sql_warns_on_a_remote_output() {
         )
     };
     let warned = async |options: &RunOptions<'_>| {
-        let (cfg, dag) = load_project(project.path()).unwrap();
+        let loaded = load_project(project.path()).unwrap();
         let mut records = Vec::new();
-        runner::run_recorded(
-            project.path(),
-            &cfg,
-            &dag,
-            options,
-            &mut records,
-            &mut Vec::new(),
-        )
-        .await
-        .unwrap();
+        runner::run_recorded(&Work::on(&loaded), options, &mut records, &mut Vec::new())
+            .await
+            .unwrap();
         let recent = records.into_iter().find(|r| r.name == "recent").unwrap();
         recent.warning.is_some()
     };

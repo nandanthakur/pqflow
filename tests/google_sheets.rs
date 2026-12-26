@@ -11,15 +11,13 @@ use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::catalog::TableProvider;
 use datafusion::prelude::SessionContext;
 use pqflow::internals::catalog::{catalog, to_json};
-use pqflow::internals::config::Config;
 use pqflow::internals::google_sheets::{use_api, Api};
 use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::state::STATE_FILE;
-use pqflow::internals::{checks, load_project, sources};
+use pqflow::internals::{checks, load_project, Work};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -247,23 +245,23 @@ fn one_tab(id: &str, rows: Value) -> Fake {
     fake
 }
 
-async fn sheet(cfg: &Config, name: &str) -> anyhow::Result<Arc<dyn TableProvider>> {
-    let connector = cfg.sources[name].connector().unwrap();
-    sources::table_of(Path::new("."), cfg, name, connector).await
+async fn sheet(work: &Work<'_>, name: &str) -> anyhow::Result<Arc<dyn TableProvider>> {
+    let connector = work.config().sources[name].connector().unwrap();
+    work.table_of(name, connector).await
 }
 
-async fn rows(cfg: &Config, name: &str) -> anyhow::Result<RecordBatch> {
-    let table = sheet(cfg, name).await?;
+async fn rows(work: &Work<'_>, name: &str) -> anyhow::Result<RecordBatch> {
+    let table = sheet(work, name).await?;
     let schema = table.schema();
     let rows = SessionContext::new().read_table(table)?.collect().await?;
     Ok(concat_batches(&schema, &rows)?)
 }
 
 async fn ctx_for(project: &TempProject) -> SessionContext {
-    let (cfg, _) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
     let ctx = SessionContext::new();
-    for (name, _) in cfg.sources.connectors() {
-        let table = sheet(&cfg, name).await.unwrap();
+    for (name, _) in loaded.config().sources.connectors() {
+        let table = sheet(&Work::on(&loaded), name).await.unwrap();
         ctx.register_table(name, table).unwrap();
     }
     ctx
@@ -292,8 +290,8 @@ async fn table(ctx: &SessionContext, sql: &str) -> Vec<Vec<String>> {
 
 /// The error of reading the sheet source `pets`, as one line of text.
 async fn read_error(project: &TempProject) -> String {
-    let (cfg, _) = load_project(project.path()).unwrap();
-    let err = rows(&cfg, "pets").await.unwrap_err();
+    let loaded = load_project(project.path()).unwrap();
+    let err = rows(&Work::on(&loaded), "pets").await.unwrap_err();
     let text = format!("{err:#}");
     assert!(!text.contains(TOKEN), "{text}");
     text
@@ -392,8 +390,8 @@ async fn the_tab_is_chosen_by_title_then_gid_then_position() {
             "pqflow.toml",
             &format!("output_dir = \"out\"\n[sources]\npets = {source}\n"),
         );
-        let (cfg, _) = load_project(p.path()).unwrap();
-        first_column(&rows(&cfg, "pets").await.unwrap())
+        let loaded = load_project(p.path()).unwrap();
+        first_column(&rows(&Work::on(&loaded), "pets").await.unwrap())
     };
     let url = |tail: &str| format!("https://docs.google.com/spreadsheets/d/{id}/edit{tail}");
     let source = |tail: &str, extra: &str| {
@@ -516,8 +514,8 @@ async fn one_429_is_retried_and_then_the_read_succeeds() {
         inner(seen, nth)
     }));
     hook(id, &fake);
-    let (cfg, _) = load_project(project(id, "", &[]).path()).unwrap();
-    let batch = rows(&cfg, "pets").await.unwrap();
+    let loaded = load_project(project(id, "", &[]).path()).unwrap();
+    let batch = rows(&Work::on(&loaded), "pets").await.unwrap();
     assert_eq!(first_column(&batch), ["1"]);
     assert_eq!(fake.values_requests(), 2);
 }
@@ -569,8 +567,8 @@ async fn the_token_is_never_sent_to_a_redirect_target() {
 async fn the_sheets_url_is_never_requested() {
     let id = "never-requested";
     let fake = one_tab(id, json!([["v"], [1]]));
-    let (cfg, _) = load_project(project(id, "", &[]).path()).unwrap();
-    rows(&cfg, "pets").await.unwrap();
+    let loaded = load_project(project(id, "", &[]).path()).unwrap();
+    rows(&Work::on(&loaded), "pets").await.unwrap();
     // Everything went to the API address: its two requests, the metadata and the values.
     assert_eq!(fake.targets().len(), 2);
     assert!(fake
@@ -596,8 +594,8 @@ async fn a_model_reads_the_sheet_and_is_never_skipped() {
         ..RunOptions::default()
     };
     for round in 1..=2 {
-        let (cfg, dag) = load_project(p.path()).unwrap();
-        let built: Vec<String> = runner::run_with(p.path(), &cfg, &dag, &options)
+        let loaded = load_project(p.path()).unwrap();
+        let built: Vec<String> = runner::run_with(&Work::on(&loaded), &options)
             .await
             .unwrap()
             .into_iter()
@@ -608,8 +606,8 @@ async fn a_model_reads_the_sheet_and_is_never_skipped() {
         // One fetch per command.
         assert_eq!(fake.values_requests(), round);
     }
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let ctx = runner::context_with_models(p.path(), &cfg, &dag)
+    let loaded = load_project(p.path()).unwrap();
+    let ctx = runner::context_with_models(&Work::on(&loaded))
         .await
         .unwrap();
     assert_eq!(table(&ctx, "SELECT total FROM total").await, [["6"]]);
@@ -631,8 +629,8 @@ async fn catalog_lists_the_sheet_and_fetches_it_once() {
         "",
         &[("m", "SELECT n, flag FROM pets"), ("v", "SELECT n FROM m")],
     );
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let text = to_json(&catalog(p.path(), &cfg, &dag).await.unwrap()).unwrap();
+    let loaded = load_project(p.path()).unwrap();
+    let text = to_json(&catalog(&Work::on(&loaded)).await.unwrap()).unwrap();
     assert_eq!(fake.values_requests(), 1);
     assert!(!text.contains(TOKEN));
     let doc: Value = serde_json::from_str(&text).unwrap();
@@ -673,9 +671,9 @@ async fn catalog_gives_a_failed_fetch_as_the_reason() {
     let fake = serve(Box::new(|_, _| Reply::json(403, json!({}))));
     hook(id, &fake);
     let p = project(id, "", &[("m", "SELECT * FROM pets")]);
-    let (cfg, dag) = load_project(p.path()).unwrap();
+    let loaded = load_project(p.path()).unwrap();
     let doc: Value =
-        serde_json::from_str(&to_json(&catalog(p.path(), &cfg, &dag).await.unwrap()).unwrap())
+        serde_json::from_str(&to_json(&catalog(&Work::on(&loaded)).await.unwrap()).unwrap())
             .unwrap();
     assert!(doc["sources"][0]["columns"].is_null());
     assert!(doc["sources"][0]["reason"]
@@ -698,8 +696,8 @@ async fn test_with_checks_on_the_sheet_fetches_once() {
              [tests.pets]\nid = [\"not_null\", \"unique\"]\n"
         ),
     );
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let outcomes = checks::run(p.path(), &cfg, &dag).await.unwrap();
+    let loaded = load_project(p.path()).unwrap();
+    let outcomes = checks::run(&Work::on(&loaded)).await.unwrap();
     assert_eq!(outcomes.len(), 2);
     assert!(
         outcomes.iter().all(|o| !o.passed()),
@@ -713,9 +711,10 @@ async fn a_failed_fetch_is_not_asked_for_twice() {
     let id = "once-failed";
     let fake = serve(Box::new(|_, _| Reply::json(403, json!({}))));
     hook(id, &fake);
-    let (cfg, _) = load_project(project(id, "", &[]).path()).unwrap();
-    let first = rows(&cfg, "pets").await.unwrap_err().to_string();
-    let second = rows(&cfg, "pets").await.unwrap_err().to_string();
+    let loaded = load_project(project(id, "", &[]).path()).unwrap();
+    let work = Work::on(&loaded);
+    let first = rows(&work, "pets").await.unwrap_err().to_string();
+    let second = rows(&work, "pets").await.unwrap_err().to_string();
     assert_eq!(first, second);
     assert_eq!(fake.targets().len(), 1);
 }
@@ -785,8 +784,8 @@ async fn reads_a_real_sheet() {
         "pqflow.toml",
         &format!("output_dir = \"out\"\n[sources]\npets = {{ type = \"google_sheet\", url = \"{url}\" }}\n"),
     );
-    let (cfg, _) = load_project(p.path()).unwrap();
-    let batch = rows(&cfg, "pets").await.unwrap();
+    let loaded = load_project(p.path()).unwrap();
+    let batch = rows(&Work::on(&loaded), "pets").await.unwrap();
     assert!(batch.num_columns() > 0);
     println!("{} columns, {} rows", batch.num_columns(), batch.num_rows());
 }
@@ -817,8 +816,8 @@ async fn publishes_to_a_real_sheet() {
                  FROM generate_series(1, {count}) ORDER BY value"
             ),
         );
-        let (cfg, dag) = load_project(p.path()).unwrap();
-        runner::run_with(p.path(), &cfg, &dag, &RunOptions::default())
+        let loaded = load_project(p.path()).unwrap();
+        runner::run_with(&Work::on(&loaded), &RunOptions::default())
             .await
             .unwrap();
         let read = table(
@@ -865,7 +864,7 @@ async fn a_sheet_is_fetched_only_by_commands_that_read_it() {
              [models.v]\nmaterialized = \"view\"\n"
         ),
     );
-    let (cfg, dag) = load_project(p.path()).unwrap();
+    let loaded = load_project(p.path()).unwrap();
     let only = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
     // Only selecting the view that reads the sheet fetches it.
     for (model, fetched) in [("unrelated", 0), ("v", 1)] {
@@ -873,7 +872,7 @@ async fn a_sheet_is_fetched_only_by_commands_that_read_it() {
             selected: Some(&only(&[model])),
             ..RunOptions::default()
         };
-        runner::run_with(p.path(), &cfg, &dag, &options)
+        runner::run_with(&Work::on(&loaded), &options)
             .await
             .unwrap();
         assert_eq!(fake.values_requests(), fetched, "{model}");
@@ -890,15 +889,14 @@ async fn a_sheet_is_fetched_only_by_commands_that_read_it() {
             ("reader", "SELECT n FROM pets"),
         ],
     );
-    let (cfg, dag) = load_project(p.path()).unwrap();
+    let loaded = load_project(p.path()).unwrap();
+    let work = Work::on(&loaded);
     let options = RunOptions {
         selected: Some(&only(&["unrelated"])),
         ..RunOptions::default()
     };
-    runner::run_with(p.path(), &cfg, &dag, &options)
-        .await
-        .unwrap();
-    runner::query(p.path(), &cfg, &dag, "SELECT * FROM unrelated")
+    runner::run_with(&work, &options).await.unwrap();
+    runner::query(&work, "SELECT * FROM unrelated")
         .await
         .unwrap()
         .collect()
@@ -906,7 +904,7 @@ async fn a_sheet_is_fetched_only_by_commands_that_read_it() {
         .unwrap();
     assert_eq!(fake.targets().len(), 0);
     // A query that names it fetches it once.
-    runner::query(p.path(), &cfg, &dag, "SELECT n FROM pets")
+    runner::query(&work, "SELECT n FROM pets")
         .await
         .unwrap()
         .collect()

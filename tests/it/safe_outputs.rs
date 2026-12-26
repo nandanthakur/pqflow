@@ -3,7 +3,7 @@ use datafusion::arrow::array::Int64Array;
 use datafusion::prelude::*;
 use pqflow::internals::event::Events;
 use pqflow::internals::runner::{self, RunOptions};
-use pqflow::internals::{compact, load_project, snapshot};
+use pqflow::internals::{compact, load_project, snapshot, Work};
 use std::path::Path;
 
 const INCREMENTAL: &str = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n";
@@ -46,12 +46,12 @@ async fn project(sql: &str, rows: &[Row]) -> TempProject {
 }
 
 async fn run(project: &TempProject, full_refresh: bool) -> anyhow::Result<()> {
-    let (cfg, dag) = load_project(project.path())?;
+    let loaded = load_project(project.path())?;
     let options = RunOptions {
         full_refresh,
         ..RunOptions::default()
     };
-    runner::run_with(project.path(), &cfg, &dag, &options).await?;
+    runner::run_with(&Work::on(&loaded), &options).await?;
     Ok(())
 }
 
@@ -381,12 +381,12 @@ async fn half_appended(top: &str, locked: &str) -> TempProject {
 async fn an_append_that_fails_halfway_is_finished_by_the_next_run() {
     for locked in ["SE", "DK"] {
         let project = half_appended("", locked).await;
-        let (cfg, dag) = load_project(project.path()).unwrap();
+        let loaded = load_project(project.path()).unwrap();
         let options = RunOptions {
             skip_up_to_date: true,
             ..RunOptions::default()
         };
-        runner::run_with(project.path(), &cfg, &dag, &options)
+        runner::run_with(&Work::on(&loaded), &options)
             .await
             .unwrap();
 
@@ -432,8 +432,8 @@ async fn a_rollback_finishes_a_half_finished_append_in_the_output_it_replaces() 
         write_src(&project, &rows).await;
         run_with_locked(&project, locked).await.unwrap_err();
 
-        let (cfg, dag) = load_project(project.path()).unwrap();
-        snapshot::rollback(project.path(), &cfg, &dag, "m", &Events::default())
+        let loaded = load_project(project.path()).unwrap();
+        snapshot::rollback(&loaded, "m", &Events::default())
             .await
             .unwrap();
         let out = project.path().join("out");
@@ -499,8 +499,8 @@ async fn a_folder_swap_that_was_killed_is_undone_by_the_next_command() {
         assert!(!out.join(".m.old").exists());
 
         kill_between_the_moves(&project);
-        let (cfg, dag) = load_project(project.path()).unwrap();
-        compact::compact(project.path(), &cfg, &dag, Some("m"), &Events::default())
+        let loaded = load_project(project.path()).unwrap();
+        compact::compact(&loaded, Some("m"), &Events::default())
             .await
             .unwrap();
         assert_eq!(ids(&out.join("m")).await, [1, 2, 3, 4]);

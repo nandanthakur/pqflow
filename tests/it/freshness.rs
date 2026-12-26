@@ -1,7 +1,7 @@
 use crate::common::TempProject;
 use pqflow::internals::checks::{self, FreshnessOutcome};
 use pqflow::internals::config::Freshness;
-use pqflow::internals::{load_project, Loading};
+use pqflow::internals::{load_project, Loading, Work};
 use std::fs::File;
 use std::time::{Duration, SystemTime};
 
@@ -25,8 +25,8 @@ fn project(sources: &str, tests: &str) -> TempProject {
 }
 
 async fn freshness(project: &TempProject) -> Vec<FreshnessOutcome> {
-    let cfg = Loading::of(project.path()).config().unwrap();
-    checks::run_freshness(project.path(), &cfg, SystemTime::now())
+    let loaded = load_project(project.path()).unwrap();
+    checks::run_freshness(&loaded, SystemTime::now())
         .await
         .unwrap()
 }
@@ -253,8 +253,8 @@ async fn pqflow_test_counts_freshness_with_column_checks() {
             .unwrap();
     }
     p.write("models/m.sql", "SELECT customer_id FROM customers");
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    pqflow::internals::runner::run(p.path(), &cfg, &dag, None)
+    let loaded = load_project(p.path()).unwrap();
+    pqflow::internals::runner::run(&Work::on(&loaded), None)
         .await
         .unwrap();
 

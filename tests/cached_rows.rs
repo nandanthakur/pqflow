@@ -5,8 +5,8 @@ mod common;
 
 use common::TempProject;
 use datafusion::prelude::*;
-use pqflow::internals::load_project;
 use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{load_project, Work};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -85,8 +85,8 @@ fn write_project(project: &TempProject, limit: &str, header: &str, select: &str)
 }
 
 async fn run(project: &TempProject) -> anyhow::Result<()> {
-    let (cfg, dag) = load_project(project.path())?;
-    runner::run_with(project.path(), &cfg, &dag, &RunOptions::default()).await?;
+    let loaded = load_project(project.path())?;
+    runner::run_with(&Work::on(&loaded), &RunOptions::default()).await?;
     Ok(())
 }
 

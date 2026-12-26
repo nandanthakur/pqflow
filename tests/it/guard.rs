@@ -1,7 +1,7 @@
 use crate::common::{write_events, TempProject};
-use pqflow::internals::load_project;
 use pqflow::internals::location::{Location, Scheme};
 use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{load_project, Work};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -56,8 +56,8 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
 /// the project directory changed.
 async fn refused(project: &TempProject) -> String {
     let before = snapshot(project.path());
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let err = runner::run_with(project.path(), &cfg, &dag, &RunOptions::default())
+    let loaded = load_project(project.path()).unwrap();
+    let err = runner::run_with(&Work::on(&loaded), &RunOptions::default())
         .await
         .expect_err("run should be refused");
     assert_eq!(snapshot(project.path()), before, "run changed files");
@@ -129,13 +129,13 @@ async fn refuses_dotdot_spellings() {
 async fn guards_models_the_selection_leaves_out() {
     let project = project("out", "out/other.parquet").await;
     project.write("models/other.sql", "SELECT * FROM events");
-    let (cfg, dag) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
     let selected = BTreeSet::from(["m".to_string()]);
     let options = RunOptions {
         selected: Some(&selected),
         ..RunOptions::default()
     };
-    let err = runner::run_with(project.path(), &cfg, &dag, &options)
+    let err = runner::run_with(&Work::on(&loaded), &options)
         .await
         .expect_err("run should be refused");
     let message = format!("{err:#}");
@@ -166,8 +166,8 @@ async fn refuses_a_symlink_to_the_source_directory() {
 #[tokio::test]
 async fn runs_when_outputs_are_apart_from_sources() {
     let project = project("out", "data/events.parquet").await;
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    runner::run_with(project.path(), &cfg, &dag, &RunOptions::default())
+    let loaded = load_project(project.path()).unwrap();
+    runner::run_with(&Work::on(&loaded), &RunOptions::default())
         .await
         .unwrap();
     assert!(project.path().join("out/m.parquet").exists());

@@ -24,8 +24,8 @@ async fn run(project: &TempProject) -> Vec<unit_tests::Outcome> {
 }
 
 async fn run_with(project: &TempProject, vars: &[String]) -> Vec<unit_tests::Outcome> {
-    let (cfg, dag) = Loading::of(project.path()).with_vars(vars).load().unwrap();
-    unit_tests::run(project.path(), &cfg, &dag).await.unwrap()
+    let loaded = Loading::of(project.path()).with_vars(vars).load().unwrap();
+    unit_tests::run(&loaded).await.unwrap()
 }
 
 async fn write_orders(p: &TempProject) {
@@ -246,8 +246,8 @@ async fn variables_bind_from_vars() {
 #[tokio::test]
 async fn repo_unit_tests_pass() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let (cfg, dag) = load_project(root).unwrap();
-    let outcomes = unit_tests::run(root, &cfg, &dag).await.unwrap();
+    let loaded = load_project(root).unwrap();
+    let outcomes = unit_tests::run(&loaded).await.unwrap();
     assert!(!outcomes.is_empty());
     assert!(outcomes.iter().all(|o| o.passed()), "{outcomes:?}");
 }

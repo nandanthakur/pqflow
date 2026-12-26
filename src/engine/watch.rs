@@ -7,8 +7,9 @@ use crate::engine::load::Loading;
 use crate::engine::runner::{self, RunOptions};
 use crate::events::event::Event;
 use crate::events::outcomes::ModelStats;
-use crate::project::config::Config;
+use crate::inputs::work::Work;
 use crate::project::dag::{Dag, Selector};
+use crate::project::loaded::Loaded;
 use crate::storage::location::Location;
 use crate::storage::lock::LockHeld;
 pub use crate::util::files::Snapshot;
@@ -42,29 +43,27 @@ fn models_dir(project: &Path) -> PathBuf {
 }
 
 /// The local file or directory each source reads; remote sources are not watched.
-fn source_paths(project: &Path, cfg: &Config) -> BTreeMap<String, PathBuf> {
-    cfg.sources
+fn source_paths(loaded: &Loaded) -> BTreeMap<String, PathBuf> {
+    loaded
+        .config()
+        .sources
         .files()
         .filter_map(|(name, file)| {
-            let loc = Location::parse(project, &file.path).ok()?;
+            let loc = Location::parse(loaded.root(), &file.path).ok()?;
             Some((name.clone(), loc.local_path()?.to_path_buf()))
         })
         .collect()
 }
 
-/// pqflow.toml, every `.sql` file under `models/` and every local source in `cfg`.
-pub fn snapshot(project: &Path, cfg: Option<&Config>) -> Snapshot {
+/// pqflow.toml, every `.sql` file under `models/` and every local source of `loaded`.
+pub fn snapshot(project: &Path, loaded: Option<&Loaded>) -> Snapshot {
     let mut snapshot = Snapshot::new();
     record(&config_path(project), &mut snapshot);
     // Subfolders too: SQL in one stops the project from loading until it is moved.
     for path in sql_files_below(&models_dir(project)).unwrap_or_default() {
         record(&path, &mut snapshot);
     }
-    for path in cfg
-        .map(|c| source_paths(project, c))
-        .unwrap_or_default()
-        .values()
-    {
+    for path in loaded.map(source_paths).unwrap_or_default().values() {
         record(path, &mut snapshot);
     }
     snapshot
@@ -84,22 +83,16 @@ fn changed_paths<'a>(before: &'a Snapshot, after: &'a Snapshot) -> BTreeSet<&'a 
 }
 
 /// Which models to rerun, given the files that changed between two snapshots.
-/// `cfg` and `dag` describe the project as it is now.
-pub fn changes(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
-    before: &Snapshot,
-    after: &Snapshot,
-) -> Changes {
+/// `loaded` is the project as it is now.
+pub fn changes(loaded: &Loaded, before: &Snapshot, after: &Snapshot) -> Changes {
     let changed = changed_paths(before, after);
     if changed.is_empty() {
         return Changes::Nothing;
     }
-    if changed.contains(config_path(project).as_path()) {
+    if changed.contains(config_path(loaded.root()).as_path()) {
         return Changes::Everything;
     }
-    let models = models_dir(project);
+    let models = models_dir(loaded.root());
     let mut picked = BTreeSet::new();
     for path in &changed {
         if !path.starts_with(&models) || path.extension().is_none_or(|e| e != "sql") {
@@ -110,15 +103,19 @@ pub fn changes(
             return Changes::Everything;
         }
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
-        if dag.get(&name).is_none() {
+        if loaded.dag().get(&name).is_none() {
             // Deleted: models that read it must be planned again.
             return Changes::Everything;
         }
         picked.insert(name.into_owned());
     }
-    for (source, root) in source_paths(project, cfg) {
+    for (source, root) in source_paths(loaded) {
         if changed.iter().any(|p| p.starts_with(&root)) {
-            let readers = dag.models().iter().filter(|m| m.sources.contains(&source));
+            let readers = loaded
+                .dag()
+                .models()
+                .iter()
+                .filter(|m| m.sources.contains(&source));
             picked.extend(readers.map(|m| m.name.clone()));
         }
     }
@@ -157,18 +154,18 @@ pub async fn step_with(
 ) -> (Snapshot, Option<Result<Vec<ModelStats>>>) {
     let project = loading.project.as_path();
     let loaded = loading.load();
-    let after = snapshot(project, loaded.as_ref().ok().map(|(cfg, _)| cfg));
+    let after = snapshot(project, loaded.as_ref().ok());
     if changed_paths(before, &after).is_empty() {
         return (after, None);
     }
-    let (cfg, dag) = match loaded {
-        Ok(project) => project,
+    let loaded = match loaded {
+        Ok(loaded) => loaded,
         Err(e) => return (after, Some(Err(e))),
     };
-    let selected = match changes(project, &cfg, &dag, before, &after) {
+    let selected = match changes(&loaded, before, &after) {
         Changes::Nothing => return (after, None),
         Changes::Everything => None,
-        Changes::Models(models) => match downstream(&dag, &models) {
+        Changes::Models(models) => match downstream(loaded.dag(), &models) {
             Ok(selected) => Some(selected),
             Err(e) => return (after, Some(Err(e))),
         },
@@ -180,7 +177,7 @@ pub async fn step_with(
         events: loading.events.clone(),
         ..RunOptions::default()
     };
-    let result = runner::run_with(project, &cfg, &dag, &options).await;
+    let result = runner::run_with(&Work::on(&loaded), &options).await;
     // Another command holds the output lock: keep the old snapshot so the next poll reruns these changes.
     if matches!(&result, Err(e) if e.downcast_ref::<LockHeld>().is_some()) {
         return (before.clone(), Some(result));

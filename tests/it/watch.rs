@@ -28,13 +28,13 @@ async fn project() -> TempProject {
 }
 
 fn now(project: &TempProject) -> Snapshot {
-    let (cfg, _) = load_project(project.path()).unwrap();
-    snapshot(project.path(), Some(&cfg))
+    let loaded = load_project(project.path()).unwrap();
+    snapshot(project.path(), Some(&loaded))
 }
 
 fn changes_since(project: &TempProject, before: &Snapshot) -> Changes {
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    changes(project.path(), &cfg, &dag, before, &now(project))
+    let loaded = load_project(project.path()).unwrap();
+    changes(&loaded, before, &now(project))
 }
 
 fn models(names: &[&str]) -> Changes {

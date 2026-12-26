@@ -5,10 +5,10 @@ use datafusion::prelude::*;
 use pqflow::internals::catalog::{catalog, to_json};
 use pqflow::internals::config::Config;
 use pqflow::internals::dag::Dag;
-use pqflow::internals::load_project;
 use pqflow::internals::report::ModelStats;
 use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::settings::{parse_header, refresh_tiers, Every, Tier};
+use pqflow::internals::{load_project, Work};
 use std::collections::{BTreeMap, BTreeSet};
 
 const INCREMENTAL: &str = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n";
@@ -91,8 +91,8 @@ fn at(now: i64) -> RunOptions<'static> {
 }
 
 async fn run(project: &TempProject, options: &RunOptions<'_>) -> anyhow::Result<Vec<ModelStats>> {
-    let (cfg, dag) = load_project(project.path())?;
-    runner::run_with(project.path(), &cfg, &dag, options).await
+    let loaded = load_project(project.path())?;
+    runner::run_with(&Work::on(&loaded), options).await
 }
 
 /// The run line of the one model.
@@ -151,8 +151,8 @@ fn time_of(project: &TempProject, day: u32) -> Option<i64> {
 /// `(id, amount)` of every row in the output, read back through `query`'s
 /// registration of the model, sorted.
 async fn output_rows(project: &TempProject) -> Vec<(i64, String)> {
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let ctx = runner::context_with_models(project.path(), &cfg, &dag)
+    let loaded = load_project(project.path()).unwrap();
+    let ctx = runner::context_with_models(&Work::on(&loaded))
         .await
         .unwrap();
     let batches = ctx
@@ -564,11 +564,10 @@ async fn a_failed_model_loses_its_refresh_times() {
 #[tokio::test]
 async fn the_catalog_lists_the_tiers() {
     let project = standard().await;
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let json: serde_json::Value = serde_json::from_str(
-        &to_json(&catalog(project.path(), &cfg, &dag).await.unwrap()).unwrap(),
-    )
-    .unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&to_json(&catalog(&Work::on(&loaded)).await.unwrap()).unwrap())
+            .unwrap();
     assert_eq!(
         json["models"][0]["settings"]["refresh"],
         serde_json::json!([
@@ -578,9 +577,9 @@ async fn the_catalog_lists_the_tiers() {
     );
 
     let plain = project_with_plain_model().await;
-    let (cfg, dag) = load_project(plain.path()).unwrap();
+    let loaded = load_project(plain.path()).unwrap();
     let json: serde_json::Value =
-        serde_json::from_str(&to_json(&catalog(plain.path(), &cfg, &dag).await.unwrap()).unwrap())
+        serde_json::from_str(&to_json(&catalog(&Work::on(&loaded)).await.unwrap()).unwrap())
             .unwrap();
     assert!(json["models"][0]["settings"]["refresh"].is_null());
 }

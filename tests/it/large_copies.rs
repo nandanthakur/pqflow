@@ -9,10 +9,10 @@ use datafusion::prelude::SessionContext;
 use futures::TryStreamExt;
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt};
-use pqflow::internals::load_project;
 use pqflow::internals::location::{register_object_stores, use_store, Location, Scheme};
 use pqflow::internals::query::Reader;
 use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{load_project, Work};
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
@@ -63,19 +63,20 @@ impl Remote {
     }
 
     async fn run(&self, model: &str) -> anyhow::Result<()> {
-        let (cfg, dag) = load_project(self.project.path())?;
-        let selected = dag.select(&model.parse().unwrap()).unwrap();
+        let loaded = load_project(self.project.path())?;
+        let selected = loaded.dag().select(&model.parse().unwrap()).unwrap();
         let options = RunOptions {
             selected: Some(&selected),
             ..RunOptions::default()
         };
-        runner::run_with(self.project.path(), &cfg, &dag, &options).await?;
+        runner::run_with(&Work::on(&loaded), &options).await?;
         Ok(())
     }
 
     async fn ids(&self, model: &str) -> String {
-        let (cfg, dag) = load_project(self.project.path()).unwrap();
-        let mut reader = Reader::new(self.project.path(), &cfg, &dag);
+        let loaded = load_project(self.project.path()).unwrap();
+        let work = Work::on(&loaded);
+        let mut reader = Reader::new(&work);
         let ctx = reader
             .context(&BTreeSet::from([model.to_string()]))
             .await

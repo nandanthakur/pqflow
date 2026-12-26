@@ -5,10 +5,10 @@
 use crate::common::fake_store::FakeStore;
 use crate::common::TempProject;
 use datafusion::prelude::*;
-use pqflow::internals::load_project;
 use pqflow::internals::location::{use_store, Scheme};
 use pqflow::internals::report::ModelStats;
 use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{load_project, Work};
 use std::io::Write;
 use std::path::Path;
 use std::process::Command;
@@ -83,12 +83,12 @@ fn incremental(lookback: u64, settings: &str) -> String {
 /// A run as `pqflow run` does it, and what it built.
 async fn run(project: &TempProject, times: &mut Times) -> Vec<ModelStats> {
     let started = Instant::now();
-    let (cfg, dag) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
     let options = RunOptions {
         skip_up_to_date: true,
         ..RunOptions::default()
     };
-    let built = runner::run_with(project.path(), &cfg, &dag, &options)
+    let built = runner::run_with(&Work::on(&loaded), &options)
         .await
         .unwrap();
     times.0.push(started.elapsed());

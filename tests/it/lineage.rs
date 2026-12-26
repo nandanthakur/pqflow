@@ -1,7 +1,7 @@
 use crate::common::{write_events, Row, TempProject};
 use pqflow::internals::catalog::{catalog, to_json};
-use pqflow::internals::load_project;
 use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{load_project, Work};
 use serde_json::{json, Value};
 
 const ROWS: [Row; 3] = [(1, 1, "SE"), (2, 2, "SE"), (3, 3, "DK")];
@@ -20,8 +20,8 @@ async fn project(models: &[(&str, &str)]) -> TempProject {
 }
 
 async fn render(project: &TempProject) -> String {
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    to_json(&catalog(project.path(), &cfg, &dag).await.unwrap()).unwrap()
+    let loaded = load_project(project.path()).unwrap();
+    to_json(&catalog(&Work::on(&loaded)).await.unwrap()).unwrap()
 }
 
 async fn doc(project: &TempProject) -> Value {
@@ -204,8 +204,8 @@ async fn built_model_matches_unbuilt() {
     ])
     .await;
     let before = doc(&p).await;
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    runner::run_with(p.path(), &cfg, &dag, &RunOptions::default())
+    let loaded = load_project(p.path()).unwrap();
+    runner::run_with(&Work::on(&loaded), &RunOptions::default())
         .await
         .unwrap();
     let after = doc(&p).await;
@@ -235,8 +235,8 @@ async fn unplannable_unbuilt_model_has_no_columns() {
 #[tokio::test]
 async fn built_model_whose_sql_no_longer_plans_keeps_columns() {
     let p = project(&[("m", "SELECT id FROM events")]).await;
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    runner::run_with(p.path(), &cfg, &dag, &RunOptions::default())
+    let loaded = load_project(p.path()).unwrap();
+    runner::run_with(&Work::on(&loaded), &RunOptions::default())
         .await
         .unwrap();
     p.write("models/m.sql", "SELECT id FROM events WHERE nope = 1");
@@ -267,8 +267,8 @@ async fn partitioned_model_follows_columns_by_name() {
         "-- pqflow: partition_by=country\nSELECT country, id AS event_id FROM events",
     )])
     .await;
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    runner::run_with(p.path(), &cfg, &dag, &RunOptions::default())
+    let loaded = load_project(p.path()).unwrap();
+    runner::run_with(&Work::on(&loaded), &RunOptions::default())
         .await
         .unwrap();
     let d = doc(&p).await;

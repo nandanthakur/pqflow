@@ -4,9 +4,9 @@ use datafusion::arrow::datatypes::Int64Type;
 use datafusion::prelude::*;
 use pqflow::internals::config::Config;
 use pqflow::internals::dag::Dag;
-use pqflow::internals::load_project;
 use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::settings::{lookback_days, parse_header};
+use pqflow::internals::{load_project, Work};
 use std::collections::{BTreeMap, BTreeSet};
 
 const INCREMENTAL: &str = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n";
@@ -140,24 +140,24 @@ async fn standard() -> TempProject {
 
 /// Run the pipeline and return the `events_clean` line.
 async fn run(project: &TempProject, full_refresh: bool) -> anyhow::Result<String> {
-    let (cfg, dag) = load_project(project.path())?;
+    let loaded = load_project(project.path())?;
     let options = RunOptions {
         full_refresh,
         ..RunOptions::default()
     };
-    let stats = runner::run_with(project.path(), &cfg, &dag, &options).await?;
+    let stats = runner::run_with(&Work::on(&loaded), &options).await?;
     Ok(stats[0].line(0))
 }
 
 /// Run only the named models (`--select`).
 async fn run_selected(project: &TempProject, names: &[&str]) -> anyhow::Result<()> {
-    let (cfg, dag) = load_project(project.path())?;
+    let loaded = load_project(project.path())?;
     let selected: BTreeSet<String> = names.iter().map(|n| n.to_string()).collect();
     let options = RunOptions {
         selected: Some(&selected),
         ..RunOptions::default()
     };
-    runner::run_with(project.path(), &cfg, &dag, &options).await?;
+    runner::run_with(&Work::on(&loaded), &options).await?;
     Ok(())
 }
 
@@ -512,13 +512,13 @@ async fn an_emptied_output_is_not_up_to_date() {
 
     // Nothing changed, but an output without files can't be read: the next run
     // makes it an empty table, and only then is the model skipped.
-    let (cfg, dag) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
     let options = RunOptions {
         skip_up_to_date: true,
         ..RunOptions::default()
     };
     for built in [1, 0] {
-        let stats = runner::run_with(project.path(), &cfg, &dag, &options)
+        let stats = runner::run_with(&Work::on(&loaded), &options)
             .await
             .unwrap();
         assert_eq!(stats.len(), built);
