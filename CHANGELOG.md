@@ -23,6 +23,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   events, `Event::Building` and `Event::ModelFailed`, and `event::to_json`
 - Rust: a project can be loaded from text instead of files, with `config`, `model` and `data_test` of the `Loader`
   ([A project without files](docs/library.md#a-project-without-files))
+- Each release has the program for Linux (amd64 and arm64) and for macOS on Apple silicon, and the image runs on
+  arm64 machines too ([Without a container](docs/deploying.md#without-a-container))
 
 ### Fixed
 - The columns of a JSON source have the same order in every build. With the feature `substrait` they

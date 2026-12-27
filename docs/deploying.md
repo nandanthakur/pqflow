@@ -32,16 +32,33 @@ account (Workload Identity on GKE, the attached account on Cloud Run) found thro
 its access key or a managed identity setup the `AZURE_*` variables describe. A local run needs
 the data mounted: `docker run --rm -v "$PWD/data:/project/data" pqflow`.
 
-`.github/workflows/image.yml` builds the image and runs the sample pipeline inside it: on
+### Without a container
+
+From 0.3.0 on, each [release](https://github.com/nandanthakur/pqflow/releases) has the program by itself, with the
+same features as the image:
+
+| File | Runs on |
+|---|---|
+| `pqflow-<version>-linux-amd64.tar.gz`, `pqflow-<version>-linux-arm64.tar.gz` | Linux with glibc 2.34 or newer and OpenSSL 3, such as Debian 12, Ubuntu 22.04 and RHEL 9 |
+| `pqflow-<version>-macos-arm64.tar.gz` | macOS on Apple silicon |
+
+`SHA256SUMS` has their checksums: `sha256sum --check --ignore-missing SHA256SUMS`. macOS refuses a program that a
+browser downloaded, because these aren't signed with an Apple certificate: allow it with
+`xattr -d com.apple.quarantine pqflow`. On any other machine, or with other features, build it from the source:
+`cargo install --git https://github.com/nandanthakur/pqflow --tag <version> --features <features>`.
+
+### How the image is published
+
+`.github/workflows/image.yml` builds the image for amd64 and arm64 and runs the sample pipeline inside each: on
 pushes to `main` that change what the image is made of, and on pull requests that change the
-`Dockerfile`, the dependencies or the sample project. Pull requests never log in or push. On `main` and on `v*` tags it pushes
-the one image it built to GitHub Container Registry, and to each of Amazon ECR, Azure
+`Dockerfile`, the dependencies or the sample project. Pull requests never push. On `main` and on `v*` tags it pushes
+what it tested, under one name for both kinds of machine, to GitHub Container Registry, and to each of Amazon ECR, Azure
 Container Registry and Google Artifact Registry whose repository variables are all set
 (Settings > Secrets and variables > Actions > Variables). A registry with a variable missing
 is skipped with a notice naming it; an enabled registry that fails makes the run fail.
 Every registry gets the same tags: the commit SHA, plus the tag name on a `v*` tag or
 `latest` on `main`. No keys are stored: every cloud login is OIDC, so the job gets
-short-lived credentials.
+short-lived credentials. A `v*` tag also makes the [release](development.md#releasing).
 
 | Registry | Enabled by | Image |
 |----------|------------|-------|

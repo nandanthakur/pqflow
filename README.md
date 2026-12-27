@@ -62,6 +62,7 @@ cargo run -- query "SELECT country, SUM(revenue) AS revenue FROM customer_revenu
 
 > **Tip:** `cargo install --path .` puts a `pqflow` binary on your `PATH`, so you can
 > type `pqflow run` instead of `cargo run -- run`. The rest of the docs use `pqflow`.
+> Without Rust, take the program of a [release](docs/deploying.md#without-a-container).
 
 ## Your first model
 A model is a file in `models/` holding a single `SELECT`. Its file name is its table name.
