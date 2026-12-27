@@ -50,9 +50,9 @@ fn project(server: &Server, settings: &str) -> TempProject {
     let url = format!("{}/items?limit=2", server.origin());
     p.write(
         "pqflow.toml",
-        &format!("[sources.items]\ntype = \"http_api\"\nurl = \"{url}\"\n{settings}\n"),
+        &format!("output_dir = \"target\"\n[sources.items]\ntype = \"http_api\"\nurl = \"{url}\"\n{settings}\n"),
     );
-    p.write("models/m.sql", "SELECT * FROM {{ source('items') }}");
+    p.write("models/m.sql", "SELECT * FROM items");
     p
 }
 
