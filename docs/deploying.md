@@ -137,6 +137,27 @@ docker run --rm --entrypoint odbcinst pqflow -q -d   # the names a connection st
 For a driver its vendor packages, build that image with `PACKAGES=unixodbc` and add the driver in
 one of your own (`FROM pqflow`, `USER root`, the vendor's steps, `USER pqflow`).
 
+## An image with an ADBC driver
+[ADBC sources](sources.md#adbc) need no package to build, only the driver's library when pqflow runs. Build pqflow with
+the feature, then add the library and use its path as `driver`. This takes Apache Arrow's driver for
+Snowflake out of its Python package:
+
+```bash
+docker build --build-arg FEATURES=postgres,adbc -t pqflow .
+```
+
+```dockerfile
+FROM python:3-slim AS driver
+RUN pip install --no-cache-dir --no-deps --target /driver adbc-driver-snowflake==1.11.0
+
+FROM pqflow
+COPY --from=driver /driver/adbc_driver_snowflake/libadbc_driver_snowflake.so /opt/adbc/
+```
+
+```toml
+leads = { type = "adbc", driver = "/opt/adbc/libadbc_driver_snowflake.so", connection = "${SNOWFLAKE_URI}", table = "sales.leads" }
+```
+
 ## An image with Oracle Instant Client
 [Oracle sources](sources.md#oracle) need Oracle's client libraries, which are large and have
 a licence of their own, so the released image doesn't have them. Build pqflow with the feature, then add them:

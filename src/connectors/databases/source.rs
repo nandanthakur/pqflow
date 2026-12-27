@@ -5,7 +5,7 @@ use crate::connectors::databases::Database;
 use crate::project::connector::{BoxFuture, Opening, Place, Settings, Source, SourceType};
 use crate::util::errors::ErrorKind;
 use crate::util::sql::is_table_name;
-use anyhow::{anyhow, bail, Error, Result};
+use anyhow::{anyhow, bail, Result};
 use datafusion::arrow::datatypes::DataType;
 use datafusion::catalog::TableProvider;
 use datafusion::error::DataFusionError;
@@ -42,7 +42,7 @@ impl<D: Database> SourceType for ReadsFrom<D> {
     }
 
     fn variables(&self) -> &[&str] {
-        &["connection"]
+        D::KEYS
     }
 
     fn schemes(&self) -> &[&str] {
@@ -51,9 +51,10 @@ impl<D: Database> SourceType for ReadsFrom<D> {
 
     /// `{ type = "postgres", connection, table }`, and `columns` where they can be declared.
     fn parse(&self, settings: &Settings) -> Result<Arc<dyn Source>> {
+        let keys = D::KEYS.join(", ");
         let takes = match D::COLUMN_TYPE {
-            Some(_) => "type, connection, table and columns",
-            None => "type, connection and table",
+            Some(_) => format!("type, {keys}, table and columns"),
+            None => format!("type, {keys} and table"),
         };
         for key in [
             "path",
@@ -70,7 +71,7 @@ impl<D: Database> SourceType for ReadsFrom<D> {
                 );
             }
         }
-        let connection = settings.text("connection")?;
+        let at = D::place(settings)?;
         let columns = declared_columns::<D>(settings)?;
         let table = settings.text("table")?;
         if D::COLUMN_TYPE.is_some() {
@@ -86,7 +87,7 @@ impl<D: Database> SourceType for ReadsFrom<D> {
         Ok(Arc::new(DatabaseSource::<D> {
             table: table.to_string(),
             columns,
-            at: D::locate(connection).map_err(Error::msg)?,
+            at,
         }))
     }
 }

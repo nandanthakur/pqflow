@@ -30,7 +30,7 @@ pub use values::{bad_memory_limit, MemoryLimit, RawLimit, RawRows, RawText};
 use crate::events::event::Events;
 use crate::project::connector::Connectors;
 use crate::project::files::ProjectFiles;
-use crate::util::connection_text::has_written_password;
+use crate::util::connection_text::{has_written_password, is_secret};
 use anyhow::{Context, Result};
 use expansion::expand_table;
 use models::default_keep_snapshots;
@@ -173,7 +173,11 @@ fn parse_toml(text: &str) -> Result<toml::Table> {
         let at = e.span().map_or(0, |span| span.start.min(text.len()));
         let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
         let line = text[start..].lines().next().unwrap_or_default();
-        if line.contains("://") || line.contains("token") || line.contains("headers") {
+        if line.contains("://")
+            || line.contains("token")
+            || line.contains("headers")
+            || line.contains("options")
+        {
             let number = text[..start].lines().count() + 1;
             return anyhow::anyhow!("line {number} is not valid TOML");
         }
@@ -190,6 +194,15 @@ fn warn_written_passwords(table: &toml::Table, events: &Events) {
                 "source '{name}': the connection has a password written in pqflow.toml; \
                  put it in an environment variable and write ${{NAME}} instead"
             ));
+        }
+        let options = source.get("options").and_then(toml::Value::as_table);
+        for (key, value) in options.into_iter().flatten() {
+            if is_secret(key) && value.as_str().is_some_and(|text| !text.contains("${")) {
+                events.warn(format!(
+                    "source '{name}': the option \"{key}\" looks like a secret and is written in \
+                     pqflow.toml; put it in an environment variable and write ${{NAME}} instead"
+                ));
+            }
         }
     }
     let Some(toml::Value::Table(models)) = table.get("models") else {

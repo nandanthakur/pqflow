@@ -19,10 +19,12 @@
 //!
 //! Tests: `tests/it/db_source_load.rs` needs no feature, `tests/it/sqlite_sources.rs` needs
 //! `sqlite`, `tests/it/duckdb_sources.rs` needs `duckdb`, `tests/it/flight_sources.rs` needs
-//! `flight_sql`, `tests/it/odbc_sources.rs` needs `odbc` and a driver, and
+//! `flight_sql`, `tests/it/odbc_sources.rs` needs `odbc` and a driver, `tests/it/adbc_sources.rs` needs `adbc`,
+//! two drivers and a server, and
 //! `tests/it/server_sources.rs`, `tests/it/mongodb_sources.rs` and
 //! `tests/it/cassandra_sources.rs` need the server `scripts/db-test.sh` is given.
 
+mod adbc;
 mod cassandra;
 pub mod clickhouse;
 pub(crate) mod destination;
@@ -40,7 +42,8 @@ mod sqlite;
 
 pub use shared::connection::{Connection, ServerUrl};
 
-use crate::project::connector::Connectors;
+use crate::project::connector::{Connectors, Settings};
+use anyhow::{Error, Result};
 use datafusion::arrow::datatypes::DataType;
 use destination::{PublishesTo, Writable};
 use source::{Open, ReadsFrom};
@@ -56,6 +59,7 @@ pub(crate) fn with_databases(connectors: Connectors) -> Connectors {
     let connectors = with::<oracle::Oracle>(connectors);
     let connectors = with::<flight_sql::FlightSql>(connectors);
     let connectors = with::<odbc::Odbc>(connectors);
+    let connectors = with::<adbc::Adbc>(connectors);
     let connectors = with::<mongodb::Mongodb>(connectors);
     with::<cassandra::Cassandra>(connectors)
 }
@@ -83,11 +87,19 @@ pub(crate) trait Database: Sized + Send + Sync + 'static {
     /// `None` for a type that is only read.
     const WRITE: Option<&'static Writable<Self>> = None;
 
+    /// The keys that say where a database is. Their texts may hold `${NAME}`.
+    const KEYS: &'static [&'static str] = &["connection"];
+
     /// Where a database is: a file, a server, or a text that only this type can read.
     type At: Send + Sync;
 
     /// Reads a `connection`. The error never quotes it.
-    fn locate(connection: &str) -> Result<Self::At, String>;
+    fn locate(connection: &str) -> std::result::Result<Self::At, String>;
+
+    /// Reads the `KEYS` of a source, for a type that has more than a `connection`.
+    fn place(settings: &Settings) -> Result<Self::At> {
+        Self::locate(settings.text("connection")?).map_err(Error::msg)
+    }
 
     /// The path of the database's file, as written, if it is one.
     fn file(_: &Self::At) -> Option<&str> {
@@ -95,4 +107,4 @@ pub(crate) trait Database: Sized + Send + Sync + 'static {
     }
 }
 
-type ColumnType = fn(&str) -> Result<DataType, String>;
+type ColumnType = fn(&str) -> std::result::Result<DataType, String>;

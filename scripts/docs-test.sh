@@ -28,7 +28,7 @@ jobs tests/it/gcs.rs "tests, gcs"
 jobs src/connectors/databases/postgres.rs "tests, features, postgres"
 jobs Dockerfile "features"
 jobs src/outputs/state.rs "tests, s3 gcs azure upgrade, cluster"
-jobs Cargo.lock "tests, features, s3 gcs azure odbc upgrade, postgres mysql clickhouse mssql mongodb cassandra oracle, cluster"
+jobs Cargo.lock "tests, features, s3 gcs azure odbc adbc upgrade, postgres mysql clickhouse mssql mongodb cassandra oracle, cluster"
 
 # The next release can be made: its version has notes, and only a tag of that version gets them.
 scripts/release-notes.sh > /dev/null

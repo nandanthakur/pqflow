@@ -34,7 +34,7 @@ dev/run test                                # every test that needs no server, w
 dev/run test --test it lookback::           # one module, with every feature
 dev/run gcs                                 # one suite with its server; or several: dev/run s3 postgres
 dev/run features                            # lints with each connector's feature alone, as CI does
-dev/run all                                 # everything: storage, databases, odbc, cluster, upgrade too
+dev/run all                                 # everything: storage, databases, odbc, adbc, cluster, upgrade too
 dev/run exec cargo run -- run               # any other command
 ```
 
@@ -107,4 +107,4 @@ A change to behaviour, structure or components includes its documentation. `dev/
 - A pull request on top of another one's branch must be pointed at `main` before the lower one is merged. Otherwise it is merged into a branch that is already done, and never reaches `main`.
 - Commit, push and publish only when the person you work for asks.
 
-Open work is in the issues: [231](https://github.com/nandanthakur/pqflow/issues/231) for the architecture. Milestones on hold, not to be started unasked: M52, ADBC sources ([127](https://github.com/nandanthakur/pqflow/issues/127)), M65, publishing to Cassandra, Flight SQL and ODBC ([210](https://github.com/nandanthakur/pqflow/issues/210)), and M67, Iceberg ([243](https://github.com/nandanthakur/pqflow/issues/243)). Finished ones are in the [roadmap](docs/roadmap.md); the next number is M68.
+Open work is in the issues: [231](https://github.com/nandanthakur/pqflow/issues/231) for the architecture. Milestones on hold, not to be started unasked: the second step of M52, publishing through ADBC, which needs an account at a warehouse to test with ([127](https://github.com/nandanthakur/pqflow/issues/127)), M65, publishing to Cassandra, Flight SQL and ODBC ([210](https://github.com/nandanthakur/pqflow/issues/210)), and M67, Iceberg ([243](https://github.com/nandanthakur/pqflow/issues/243)). Finished ones are in the [roadmap](docs/roadmap.md); the next number is M68.

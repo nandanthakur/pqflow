@@ -84,6 +84,7 @@ fn other_types_fail_naming_the_source_and_the_types() {
         "oracle",
         "flight_sql",
         "odbc",
+        "adbc",
         "mongodb",
         "cassandra",
     ] {
@@ -91,7 +92,7 @@ fn other_types_fail_naming_the_source_and_the_types() {
     }
 }
 
-const SERVERS: [(&str, &str); 9] = [
+const SERVERS: [(&str, &str); 10] = [
     (
         "postgres",
         "postgres://bob:${db_load_pw:-hunter2}@db.invalid/shop",
@@ -121,6 +122,10 @@ const SERVERS: [(&str, &str); 9] = [
         "Driver={No Driver};Server=db.invalid;PWD=${db_load_pw:-hunter2}",
     ),
     (
+        "adbc",
+        "postgresql://bob:${db_load_pw:-hunter2}@db.invalid/shop",
+    ),
+    (
         "mongodb",
         "mongodb://bob:${db_load_pw:-hunter2}@db.invalid,db2.invalid:27018/shop?tls=false",
     ),
@@ -131,7 +136,13 @@ const SERVERS: [(&str, &str); 9] = [
 ];
 
 fn server(kind: &str, connection: &str) -> String {
-    format!("{{ type = \"{kind}\", connection = \"{connection}\", table = \"public.orders\" }}")
+    let driver = match kind {
+        "adbc" => "driver = \"none\", ",
+        _ => "",
+    };
+    format!(
+        "{{ type = \"{kind}\", {driver}connection = \"{connection}\", table = \"public.orders\" }}"
+    )
 }
 
 #[test]
@@ -177,6 +188,7 @@ fn a_bad_server_connection_fails_without_showing_it() {
         ("odbc", "postgres://bob:hunter2@h/d"),
         ("odbc", "Server=h;PWD=hunter2"),
         ("odbc", "Driver={X;PWD=hunter2"),
+        ("adbc", "profile://hunter2"),
         ("mongodb", "postgres://bob:hunter2@h/d"),
         ("mongodb", "mongodb://bob:hunter2@h"),
         ("mongodb", "mongodb://bob:hunter2/x@h/d"),
@@ -212,6 +224,20 @@ fn a_password_in_the_file_gives_a_warning() {
         out.contains("warning: source 'shop'") && !out.contains("hunter2"),
         "{out}"
     );
+    let options = |password: &str| {
+        let options = format!("{{ host = \"h\", \"adbc.x.password\" = \"{password}\" }}");
+        project(&format!(
+            "{{ type = \"adbc\", driver = \"none\", options = {options}, table = \"t\" }}"
+        ))
+    };
+    let out = text(&cli(&options("hunter2"), &["dag"]));
+    assert!(
+        out.contains("warning: source 'shop': the option \"adbc.x.password\"")
+            && !out.contains("hunter2"),
+        "{out}"
+    );
+    let out = text(&cli(&options("${db_load_pw:-hunter2}"), &["dag"]));
+    assert!(!out.contains("warning"), "{out}");
     let p = project(&server("mysql", "mysql://bob:${db_load_pw:-}@h/d"));
     let out = text(&cli(&p, &["dag"]));
     assert!(!out.contains("warning"), "{out}");
@@ -234,6 +260,8 @@ fn a_server_source_without_the_feature_names_it() {
         "flight_sql",
         #[cfg(feature = "odbc")]
         "odbc",
+        #[cfg(feature = "adbc")]
+        "adbc",
         #[cfg(feature = "mongodb")]
         "mongodb",
         #[cfg(feature = "cassandra")]

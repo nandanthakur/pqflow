@@ -40,7 +40,12 @@ pub(crate) trait Pool: Send + Sync {
 }
 
 /// Runs what a client library can only do while its thread waits.
-#[cfg(any(feature = "odbc", feature = "oracle", feature = "duckdb"))]
+#[cfg(any(
+    feature = "odbc",
+    feature = "adbc",
+    feature = "oracle",
+    feature = "duckdb"
+))]
 pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> std::result::Result<T, LibraryError> + Send + 'static,
 ) -> std::result::Result<T, LibraryError> {
@@ -77,7 +82,7 @@ pub(crate) enum Limit {
     #[cfg_attr(not(feature = "oracle"), allow(dead_code))]
     Rownum,
     /// DataFusion, for a database that may do neither.
-    #[cfg_attr(not(feature = "odbc"), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "odbc", feature = "adbc")), allow(dead_code))]
     Here,
 }
 
