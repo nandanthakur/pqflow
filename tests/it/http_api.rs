@@ -376,3 +376,18 @@ fn rows_that_share_no_type_ask_for_columns() {
         "{error}"
     );
 }
+
+#[test]
+fn it_is_fetched_once_in_a_run_and_never_for_unit_tests() {
+    let server = Server::start();
+    server.send(200, "", r#"[{"id": 1}, {"id": 2}]"#);
+    let unit_test =
+        "[unit_tests.kept]\nmodel = \"m\"\ngiven.items = [{ id = 7 }]\nexpect = [{ id = 7 }]";
+    let p = project(&server, &format!("{ID}\n{unit_test}"));
+    p.write("models/n.sql", "SELECT id FROM items WHERE id > 1");
+    let tested = cli(&p, &["test", "--unit"]);
+    assert!(tested.status.success(), "{}", text(&tested));
+    assert_eq!(server.take().len(), 0);
+    succeeds(&p);
+    assert_eq!(server.take().len(), 1);
+}
