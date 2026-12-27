@@ -125,6 +125,7 @@ src/engine/runner*                           tests storage cluster databases upg
 src/engine/*                                 tests
 src/describe/inspect*                        tests storage
 src/describe/*                               tests
+src/interface/connector_testing.rs           connector_example:: publish_databases:: databases
 src/interface/*                              tests
 src/events/*                                 tests
 src/project/config*                          tests

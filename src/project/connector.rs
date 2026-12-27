@@ -206,7 +206,7 @@ impl Connectors {
         self
     }
 
-    pub(crate) fn sources(&self) -> impl Iterator<Item = &dyn SourceType> {
+    pub fn sources(&self) -> impl Iterator<Item = &dyn SourceType> {
         self.sources.iter().map(Arc::as_ref)
     }
 
@@ -220,7 +220,7 @@ impl Connectors {
         self
     }
 
-    pub(crate) fn destinations(&self) -> impl Iterator<Item = &dyn DestinationType> {
+    pub fn destinations(&self) -> impl Iterator<Item = &dyn DestinationType> {
         self.destinations.iter().map(Arc::as_ref)
     }
 

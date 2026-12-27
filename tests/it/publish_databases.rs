@@ -16,6 +16,8 @@
 use crate::common::TempProject;
 use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::prelude::*;
+use pqflow::connector::{testing, Opening, Settings};
+use pqflow::internals::built_in;
 use std::process::{Command, Output};
 
 /// A distinctive directory name, so a leaked path is easy to find.
@@ -43,6 +45,7 @@ macro_rules! tests {
             refuses_a_table_it_did_not_create,
             a_failure_part_way_keeps_the_old_rows,
             readers_never_see_part_of_the_rows,
+            passes_the_checks_for_connectors,
             $($more),+
         );
     };
@@ -557,6 +560,46 @@ async fn creates_the_table_then_replaces_its_rows(kind: &'static str) {
     );
     db.run(&[]);
     assert_eq!(db.count().await, 0, "{kind}");
+}
+
+/// Those that `connector::testing` has for a connector of anybody.
+async fn passes_the_checks_for_connectors(kind: &'static str) {
+    let db = Db::start(kind, "checked", "", "SELECT id, n FROM t").await;
+    let connectors = built_in();
+    let text = format!("connection = {:?}\ntable = {:?}", db.connection, db.table);
+    let settings = Settings::from_toml("a test", &text).unwrap();
+    let to = connectors.destinations().find(|to| to.name() == kind);
+    let to = to.unwrap().parse(&settings).unwrap();
+    let from = connectors.sources().find(|from| from.name() == kind);
+    let from = from.unwrap();
+    // An empty collection has nothing to tell its columns from.
+    let columns = match kind {
+        "mongodb" => {
+            "\ncolumns = { id = \"bigint\", n = \"bigint\", name = \"text\", \"Odd name\" = \"text\" }"
+        }
+        _ => "",
+    };
+    let with_columns = Settings::from_toml("a test", &format!("{text}{columns}")).unwrap();
+    let written = from.parse(&with_columns).unwrap();
+
+    let read = || async {
+        let table = written.open(Opening::new("checked", db.p.path())).await?;
+        let rows = SessionContext::new().read_table(table)?.collect().await?;
+        Ok(rows)
+    };
+    testing::destination(&*to, db.p.path(), read).await.unwrap();
+
+    let sql = "SELECT * FROM (VALUES \
+        (1, 'it''s', 1.5, true, DATE '2026-01-05', TIMESTAMP '2026-01-05T10:00:00.5'), \
+        (2, NULL, NULL, NULL, NULL, NULL), \
+        (3, 'Å %_', -2.25, false, DATE '1999-12-31', TIMESTAMP '1999-12-31T23:59:59'), \
+        (4, 'a', 0.0, true, DATE '2026-01-05', TIMESTAMP '2026-01-05T00:00:00')) \
+        AS t(id, name, f, b, d, ts)";
+    let db = Db::start(kind, "checked", "", sql).await;
+    db.run(&[]);
+    let from = from.parse(&settings).unwrap();
+    let rows = testing::source(&*from, db.p.path()).await.unwrap();
+    assert_eq!(rows.iter().map(|b| b.num_rows()).sum::<usize>(), 4);
 }
 
 async fn every_type_arrives(kind: &'static str) {
