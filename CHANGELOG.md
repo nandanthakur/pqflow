@@ -9,6 +9,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+## 0.3.0
+
+Models are not built again after the upgrade, and going back to 0.2.0 takes nothing.
+
 ### Breaking
 - Rust: `ModelResult` and `Results` have a new field and can no longer be written out with all their fields, so
   the next new field breaks nothing. Take a `ModelResult` from a report, and make `Results` with `Results::run` or
