@@ -121,7 +121,8 @@ pqflow catalog
 - `sources` and `models` are sorted by name; the output is the same on every run.
 - `vars` lists the `[vars]` defaults, and `variables` the `$key`s a model or SQL test uses.
 - A database source has its `type` and `table` instead of `compression`, `location` and `exists`,
-  which would show its connection. An Excel source also has its `sheet`, if one is set.
+  which would show its connection. A Google Sheet or a web API has its type as `format`, and a web API only the
+  server's address as `location`. An Excel source also has its `sheet`, if one is set.
 - `data_tests` lists each `data_tests/<name>.sql` sorted by name, with its `sql`, `severity`,
   `reads` and `variables`; `reason` says why a file can't run, else null.
 - `metrics` lists each `[metrics.<name>]` sorted by name. `sql` is the ungrouped SQL that
@@ -178,6 +179,3 @@ pqflow compile --substrait
 
 `cargo test --features substrait` also runs the round-trip test, which reads each written
 plan back and checks it returns the same rows as the model's SQL.
-
-In a build with this feature, `SELECT *` over a JSON source gives the columns in the order of the
-file; in other builds they are sorted by name.

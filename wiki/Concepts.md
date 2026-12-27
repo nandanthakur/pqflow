@@ -14,7 +14,7 @@ flowchart LR
 
 **Project.** A folder with a `pqflow.toml` and a `models/` directory.
 
-**Source.** A table pqflow reads and never writes: a file, a folder of files, a sheet, or a database table. Each has a name under `[sources]`, and SQL uses that name.
+**Source.** A table pqflow reads and never writes: a file, a folder of files, a sheet, what a web API answers, or a database table. Each has a name under `[sources]`, and SQL uses that name.
 
 **Model.** One `SELECT` in `models/<name>.sql`. The file name is the table name, and other models read it by that name.
 
@@ -22,7 +22,7 @@ flowchart LR
 
 **DAG.** The graph of which model reads which. pqflow parses each model's SQL to build it. A cycle is an error.
 
-**Stage.** Models that don't read each other and whose inputs are ready. Stages run one after another, and the models within one run in parallel, up to `--jobs`.
+**Stage.** How deep a model is in the graph: one more than the deepest model it reads. A run doesn't wait for a stage to end. A model starts as soon as the models it reads are done, up to `--jobs` at a time; only with `-j 1` does one stage follow the other.
 
 **Materialization.** What a model leaves behind:
 

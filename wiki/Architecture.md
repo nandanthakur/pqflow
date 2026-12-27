@@ -11,21 +11,26 @@ flowchart LR
   cli[main.rs<br/>command line] --> api[interface/<br/>Project]
   api --> load[engine/load.rs]
   load --> config[project/config/<br/>pqflow.toml and headers]
-  load --> dag[dag.rs<br/>models and stages]
+  load --> dag[dag.rs<br/>models and what they read]
   load --> settings[settings.rs<br/>rules between settings]
-  api --> runner[engine/runner/<br/>the loop over the models]
+  load --> types[connectors/<br/>databases, Google Sheets,<br/>web APIs, files, HTTP]
+  api --> runner[engine/runner/<br/>run_loop.rs]
   api --> read[query, test, metrics,<br/>catalog, compile, inspect]
+  runner --> schedule[schedule.rs<br/>which model is next]
   runner --> state[state.rs<br/>what is up to date]
-  runner --> sources[sources.rs]
+  runner --> sources[inputs/sources.rs]
   read --> sources
-  sources --> files[files, sheets, web]
-  sources --> db[connectors/databases/]
+  sources --> files[files: local, https://,<br/>object storage]
+  sources --> traits[project/connector.rs<br/>the traits Source<br/>and Destination]
   runner --> gate[testing.rs<br/>run --test]
   gate --> tests[checks.rs<br/>data_tests.rs]
   read --> tests
+  runner --> cluster[cluster.rs<br/>SELECTs on Ballista]
   runner --> write[output_write.rs<br/>parquet_write.rs]
   write --> remote[remote_output.rs]
-  runner --> pub[publish.rs] --> dest[databases, files,<br/>HTTP, Google Sheets]
+  runner --> pub[publish.rs] --> traits
+  types -. implement .-> traits
+  runner --> events[events/<br/>lines and JSON]
 ```
 
 | Part | Start reading at |
@@ -35,12 +40,13 @@ flowchart LR
 | Loading and checking a project | [`load.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/load.rs), [`config.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/project/config.rs), [`settings.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/project/settings.rs) |
 | The graph | [`dag.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/project/dag.rs) |
 | Sources | [`sources.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/inputs/sources.rs), [`databases.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/databases.rs) |
-| Running models | [`runner/run_loop.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/run_loop.rs), then [`build.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/build.rs) and [`write.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/write.rs) |
+| Running models | [`runner/run_loop.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/run_loop.rs) and [`schedule.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/schedule.rs), then [`build.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/build.rs) and [`write.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/write.rs) |
 | Types of source and destination | [`connector.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/project/connector.rs), the traits, and [`built_in.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/built_in.rs), the list |
 | Publishing | [`publish.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/publish.rs), [`databases/destination.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/databases/destination.rs) |
-| Skipping | [`state.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/outputs/state.rs) |
+| Skipping | [`runner/prepare.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/prepare.rs), [`state.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/outputs/state.rs) |
 | Outputs | [`output.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/outputs/output.rs), [`output_write.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/outputs/output_write.rs), [`remote_output.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/outputs/remote_output.rs) |
 | Tests | [`checks.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/checks.rs), [`data_tests.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/data_tests.rs), [`unit_tests.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/unit_tests.rs), then [`runner/testing.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/testing.rs) for `run --test` and [`test_select.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/test_select.rs) for `test --select` |
+| What a command reports | [`event.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/events/event.rs), [`report.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/events/report.rs) for the printed lines and [`json.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/events/json.rs) for `--events` |
 
 The full list, one line per module, and where new code goes are in [Architecture](https://github.com/nandanthakur/pqflow/blob/main/docs/architecture.md) in the docs.
 
@@ -56,7 +62,7 @@ The full list, one line per module, and where new code goes are in [Architecture
 
 **Imports go one way.** The code is in layers: `util`, `events`, `storage`, `project`, `inputs`, `connectors`, `outputs`, `engine`, `describe` and `interface`. A module imports its own layer and earlier ones, never a later one, and a test checks it. `inputs`, which opens the sources of a project, and `connectors`, the types of source and destination, know each other only by the traits in `project/connector.rs`.
 
-**Known problems only shrink.** A test counts what isn't where it should be yet, and fails when a change adds to it. [Issue 231](https://github.com/nandanthakur/pqflow/issues/231) has the plan.
+**What was put in order stays so.** [`structure.rs`](https://github.com/nandanthakur/pqflow/blob/main/tests/it/structure.rs) fails when a function takes a project in pieces, when a module other than `engine/load.rs` imports the connectors, or when a file grows too long. [Issue 231](https://github.com/nandanthakur/pqflow/issues/231) has what is planned next.
 
 **DataFusion first.** SQL and the DataFrame API are preferred over hand-written Arrow code.
 

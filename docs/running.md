@@ -10,6 +10,7 @@ What `pqflow run` builds, in what order, with how much memory, and what it repor
 - [Watch mode](#watch-mode)
 - [Run stats and query plans](#run-stats-and-query-plans)
 - [Results file](#results-file)
+- [Follow a run from a program](#follow-a-run-from-a-program)
 
 ## Run part of the graph
 `--select` (`-s`) takes one selector:
@@ -144,7 +145,7 @@ It needs a pqflow built with `--features cluster` (the release image isn't) and 
 
 **Which models run there.** Those whose input files add up to `min_input` or more, counted
 through views. Everything the model reads must be on `s3://`: a local file, `gs://`, `az://`,
-`https://`, a database, a Google Sheet or an Excel workbook keeps it on this machine.
+`https://`, a database, a Google Sheet, a web API or an Excel workbook keeps it on this machine.
 `cluster = "always"` skips the size check and fails when workers can't read an input;
 `"never"` keeps the model here. A view has no setting: it is computed where the model reading
 it runs. `run` ends a cluster model's line with `(cluster)`, and `run --explain` says which
@@ -194,7 +195,7 @@ watch holds none. If another command holds it, the rebuild fails with the lock e
 the same changes run again at the next poll.
 
 A failing run prints its error and keeps watching, so you can fix the SQL and save
-again. Remote sources, Google Sheets and `data_tests/` aren't watched; with `--test`, the test files are
+again. Remote sources, databases, Google Sheets, web APIs and `data_tests/` aren't watched; with `--test`, the test files are
 read again on each rebuild. `--watch` works with `--jobs`, `--vars` and `--test`, but not with
 `--select`, `--full`, `--full-refresh`, `--include-frozen`, `--explain`, `--analyze` or `--results`.
 
