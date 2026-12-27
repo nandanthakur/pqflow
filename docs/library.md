@@ -18,7 +18,7 @@ pqflow isn't on crates.io yet, so depend on the repository, at a release:
 ```toml
 [dependencies]
 anyhow = "1"
-pqflow = { git = "https://github.com/nandanthakur/pqflow", tag = "v0.2.0" }
+pqflow = { git = "https://github.com/nandanthakur/pqflow", tag = "v0.3.0" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
