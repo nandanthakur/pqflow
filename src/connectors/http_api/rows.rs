@@ -129,7 +129,7 @@ pub(super) struct Rows<'a> {
 }
 
 enum Kept<'a> {
-    Typed(&'a Columns, StreamWriter<BufWriter<File>>),
+    Typed(&'a Columns, Box<StreamWriter<BufWriter<File>>>),
     /// One row per line, and whether there are any.
     Json(BufWriter<File>, bool),
 }
@@ -140,7 +140,8 @@ impl<'a> Rows<'a> {
         let kept = match columns {
             Some(columns) => {
                 let file = create(table_file(&folder))?;
-                Kept::Typed(columns, StreamWriter::try_new(file, &columns.schema())?)
+                let writer = StreamWriter::try_new(file, &columns.schema())?;
+                Kept::Typed(columns, Box::new(writer))
             }
             None => Kept::Json(create(json_file(&folder))?, false),
         };
