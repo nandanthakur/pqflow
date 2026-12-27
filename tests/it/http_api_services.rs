@@ -194,21 +194,17 @@ fn each_service_is_read_as_its_documentation_says() {
         p.write(
             "pqflow.toml",
             &format!(
-                "[sources.items]\ntype = \"http_api\"\nservice = \"{service}\"\nurl = \"{origin}\"\n\
+                "output_dir = \"target\"\n[sources.items]\ntype = \"http_api\"\nservice = \"{service}\"\nurl = \"{origin}\"\n\
                  {settings}\ncolumns = {{ id = \"text\" }}\n"
             ),
         );
-        p.write(
-            "models/m.sql",
-            "SELECT count(*) AS n FROM {{ source('items') }}",
-        );
-        p.write(
-            "data_tests/three.sql",
-            "SELECT * FROM {{ ref('m') }} WHERE n <> 3",
-        );
+        p.write("models/m.sql", "SELECT count(*) AS n FROM items");
+        std::fs::create_dir(p.path().join("data_tests")).unwrap();
+        p.write("data_tests/three.sql", "SELECT * FROM m WHERE n <> 3");
         let output = Command::new(env!("CARGO_BIN_EXE_pqflow"))
-            .args(["run", "--test", "-p"])
+            .arg("-p")
             .arg(p.path())
+            .args(["run", "--test"])
             .output()
             .unwrap();
         let message = String::from_utf8_lossy(&output.stderr);
