@@ -78,6 +78,11 @@ impl Settings {
             .map_err(|_| anyhow!("{key} is not what {} takes there", self.what))
     }
 
+    /// The settings in `table`, of the same owner.
+    pub(crate) fn with(&self, table: toml::Table) -> Self {
+        Self::new(self.what.clone(), table)
+    }
+
     /// All the keys, for the settings that connectors and files share.
     pub(crate) fn table(&self) -> &toml::Table {
         &self.table

@@ -1,0 +1,6 @@
+# https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/
+# https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/
+# The search for issues. Every customer has an address of their own, so there is no url.
+rows = "/issues"
+paging = { type = "cursor", from = "/nextPageToken", parameter = "nextPageToken" }
+query = { maxResults = "100" }

@@ -1,6 +1,7 @@
 //! Web APIs that answer with JSON, as sources: `pages` asks for one page after another, `paging`
 //! says how the next one is asked for, `answer` finds the rows in what comes back, and `rows`
-//! keeps them on disk as the table that models read.
+//! keeps them on disk as the table that models read. `services` has the settings of well-known
+//! APIs.
 //!
 //! What matters most here is never to have fewer rows without an error, as nobody would notice.
 //! So whatever doesn't clearly say that a page was the last one is an error: a cursor of another
@@ -17,12 +18,12 @@ mod answer;
 mod pages;
 mod paging;
 mod rows;
+mod services;
 
 use crate::connectors::http;
 use crate::project::connector::{BoxFuture, Opening, Place, Settings, Source, SourceType};
-use crate::storage::web;
 use answer::Pointer;
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 use datafusion::catalog::TableProvider;
 use paging::Paging;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
@@ -53,7 +54,9 @@ struct Api {
 /// The fields of a JSON object, each as it is written.
 type Body = BTreeMap<String, Box<RawValue>>;
 
-const KEYS: [&str; 11] = [
+const KEYS: [&str; 13] = [
+    "service",
+    "path",
     "url",
     "method",
     "body",
@@ -73,7 +76,9 @@ impl SourceType for HttpApi {
     }
 
     fn variables(&self) -> &[&str] {
-        &["url", "token", "user", "password", "headers", "body"]
+        &[
+            "url", "path", "token", "user", "password", "headers", "body",
+        ]
     }
 
     fn parse(&self, settings: &Settings) -> Result<Arc<dyn Source>> {
@@ -83,7 +88,7 @@ impl SourceType for HttpApi {
             );
         }
         settings.only(&KEYS)?;
-        let url = web::address(settings.text("url")?).map_err(|e| anyhow!("url {e}"))?;
+        let (settings, url) = &services::with_service(settings)?;
         let mut headers = http::headers(settings, &[CONTENT_TYPE])?;
         let login = login(settings, &headers)?;
         // Some services refuse a request that doesn't say what sends it.
@@ -101,10 +106,12 @@ impl SourceType for HttpApi {
                 .filter(|pages| *pages > 0)
                 .context("max_pages must be a whole number above zero")?,
         };
+        // An empty pointer is the whole answer, for a service whose rows are elsewhere.
         let rows = settings.optional_text("rows")?;
+        let rows = rows.filter(|text| !text.is_empty());
         let paging = settings.value("paging");
         Ok(Arc::new(Api {
-            url,
+            url: url.clone(),
             headers,
             login,
             rows: rows.map(|text| Pointer::parse("rows", text)).transpose()?,
@@ -233,7 +240,7 @@ mod tests {
             ),
             (
                 "path = \"x\"",
-                "\"path\" does not apply to a http_api source",
+                "path needs a service; without one, url is the whole address",
             ),
             ("paging = \"link\"", "paging must be a table"),
             (

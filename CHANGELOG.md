@@ -26,7 +26,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - Each release has the program for Linux (amd64 and arm64) and for macOS on Apple silicon, and the image runs on
   arm64 machines too ([Without a container](docs/deploying.md#without-a-container))
 - A web API that answers with JSON can be a source: `type = "http_api"`, with a login, six ways to ask for the next page, and
-  columns with types ([Web APIs](docs/sources.md#web-apis))
+  columns with types ([Web APIs](docs/sources.md#web-apis)). For GitHub, HubSpot, Jira, Notion and Stripe `service` sets
+  most of it ([Known services](docs/sources.md#known-services))
 - Rust: a connector can be tested without a project, with `Settings::from_toml`, `Opening::new` and `Rows::new`, and
   `examples/connector.rs` is one to start from. `connector::testing` checks what a correct one does ([Testing a connector](docs/connectors.md#testing-a-connector))
 
