@@ -234,6 +234,10 @@ pub(crate) async fn register_file(
     url: &str,
     single_file: bool,
 ) -> datafusion::error::Result<()> {
+    // DataFusion sees for itself that a local path is a folder. Of an address it takes the
+    // slash at the end for that, and without one it wants a file with the right extension.
+    let is_folder = !single_file && url.contains("://") && !url.ends_with('/');
+    let url = &format!("{url}{}", if is_folder { "/" } else { "" });
     if source.format == SourceFormat::Excel {
         return excel::register(ctx, name, source, url, single_file).await;
     }
