@@ -19,6 +19,11 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   read it. In Rust, `Source::open` may be called for several sources at once
   ([Your own sources and destinations](docs/connectors.md))
 
+### Fixed
+- An incremental model is rebuilt whole when a variable it uses has a new value, also after a run in which it failed, and
+  also when it reads a database, a Google Sheet or an `https://` file. It kept the rows of the old value and added those
+  of the new one ([Variables](docs/models.md#variables))
+
 ## 0.3.0
 
 Models are not built again after the upgrade, and going back to 0.2.0 takes nothing.
