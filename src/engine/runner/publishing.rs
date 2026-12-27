@@ -1,11 +1,11 @@
-//! Publishing what a stage built or skipped, when its table is behind.
+//! Publishing what a run built or skipped, when its table is behind.
 
 use crate::engine::publish;
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::{ModelResult, ModelStatus};
 use crate::outputs::output::Output;
 use crate::outputs::remote_output::Commits;
-use crate::outputs::state;
+use crate::outputs::state::{self, Published as PublishRecord};
 use crate::project::dag::Model;
 use crate::project::settings::Materialization;
 use crate::storage::location::Location;
@@ -63,62 +63,70 @@ pub(super) async fn published_watermark(
     output.max_value(ctx, updated_at).await.map(Some)
 }
 
-/// Publish the stage's models whose table does not hold their current output.
-/// A failure is returned as text and stops nothing: the output is good and
-/// other models may read it.
-pub(super) async fn publish_stage(
+/// What came of a publish.
+pub(super) struct Published<'a> {
+    pub(super) model: &'a Model,
+    /// The event to report, or `None` if the table held the current output already.
+    pub(super) outcome: Result<Option<Event>>,
+    /// What the state keeps of it; nothing for a view.
+    pub(super) record: Option<PublishRecord>,
+}
+
+/// Publish a model, unless its table holds its current output.
+pub(super) async fn publish_model<'a>(
     project: &Path,
-    ctx: &SessionContext,
-    models: Vec<ToPublish<'_>>,
-    commits: &Commits,
+    ctx: SessionContext,
+    commits: Commits,
+    ToPublish { model, out, since }: ToPublish<'a>,
+) -> Published<'a> {
+    let nothing = Published {
+        model,
+        outcome: Ok(None),
+        record: None,
+    };
+    let Some(publish) = &model.publish else {
+        return nothing;
+    };
+    // A view has no output to compare, so it is published every time.
+    let record = match &out {
+        Some(out) => state::output_id(&ctx, out)
+            .await
+            .map(|id| publish.record(model, id)),
+        None => None,
+    };
+    let is_current = |r| commits.state().is_published(&model.name, r);
+    if record.as_ref().is_some_and(is_current) {
+        return nothing;
+    }
+    let version = record.as_ref().map(|r| r.output.as_str());
+    let published = publish::publish(project, &ctx, model, publish, version, since.as_ref());
+    Published {
+        model,
+        outcome: published.await.of_kind(ErrorKind::Publish).map(Some),
+        record,
+    }
+}
+
+/// Report and record that a publish failed, and return the error as text. It stops
+/// nothing: the output is good and other models may read it.
+pub(super) fn publish_failed(
+    model: &Model,
+    e: &anyhow::Error,
     records: &mut [ModelResult],
     events: &Events,
-) -> Vec<String> {
-    let mut failures = Vec::new();
-    for ToPublish { model, out, since } in models {
-        let Some(publish) = &model.publish else {
-            continue;
-        };
-        let name = &model.name;
-        // A view has no output to compare, so it is published every time.
-        let record = match &out {
-            Some(out) => state::output_id(ctx, out)
-                .await
-                .map(|id| publish.record(model, id)),
-            None => None,
-        };
-        if record
-            .as_ref()
-            .is_some_and(|r| commits.state().is_published(name, r))
-        {
-            continue;
-        }
-        let version = record.as_ref().map(|r| r.output.as_str());
-        let published = publish::publish(project, ctx, model, publish, version, since.as_ref());
-        match published.await.of_kind(ErrorKind::Publish) {
-            Ok(event) => {
-                events.send(event);
-                if let Some(record) = record {
-                    commits.state().record_published(name, record);
-                }
-            }
-            Err(e) => {
-                let error = format!("{e:#}");
-                let kind = kind_of(&e).unwrap_or(ErrorKind::Publish);
-                events.send(Event::ModelFailed {
-                    model: name.clone(),
-                    error: error.clone(),
-                    kind,
-                });
-                if let Some(r) = records.iter_mut().find(|r| r.name == *name) {
-                    // Rows and size stay: the model was built.
-                    r.status = ModelStatus::Failed;
-                    r.error = Some(error.clone());
-                    r.error_kind = Some(kind);
-                }
-                failures.push(error);
-            }
-        }
+) -> String {
+    let error = format!("{e:#}");
+    let kind = kind_of(e).unwrap_or(ErrorKind::Publish);
+    events.send(Event::ModelFailed {
+        model: model.name.clone(),
+        error: error.clone(),
+        kind,
+    });
+    if let Some(r) = records.iter_mut().find(|r| r.name == model.name) {
+        // Rows and size stay: the model was built.
+        r.status = ModelStatus::Failed;
+        r.error = Some(error.clone());
+        r.error_kind = Some(kind);
     }
-    failures
+    error
 }

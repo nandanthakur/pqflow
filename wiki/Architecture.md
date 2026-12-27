@@ -13,7 +13,7 @@ flowchart LR
   load --> config[project/config/<br/>pqflow.toml and headers]
   load --> dag[dag.rs<br/>models and stages]
   load --> settings[settings.rs<br/>rules between settings]
-  api --> runner[engine/runner/<br/>the stage loop]
+  api --> runner[engine/runner/<br/>the loop over the models]
   api --> read[query, test, metrics,<br/>catalog, compile, inspect]
   runner --> state[state.rs<br/>what is up to date]
   runner --> sources[sources.rs]
@@ -35,7 +35,7 @@ flowchart LR
 | Loading and checking a project | [`load.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/load.rs), [`config.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/project/config.rs), [`settings.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/project/settings.rs) |
 | The graph | [`dag.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/project/dag.rs) |
 | Sources | [`sources.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/inputs/sources.rs), [`databases.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/databases.rs) |
-| Running models | [`runner/stages.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/stages.rs), then [`build.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/build.rs) and [`write.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/write.rs) |
+| Running models | [`runner/run_loop.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/run_loop.rs), then [`build.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/build.rs) and [`write.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/write.rs) |
 | Types of source and destination | [`connector.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/project/connector.rs), the traits, and [`built_in.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/built_in.rs), the list |
 | Publishing | [`publish.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/publish.rs), [`databases/destination.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/databases/destination.rs) |
 | Skipping | [`state.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/outputs/state.rs) |
