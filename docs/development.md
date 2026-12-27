@@ -90,6 +90,8 @@ overwrites it, though its history keeps every version.
   changed and none of its pages did; it is part of the check `links`, which has to pass. `dev/run changed`
   prints the same list. A pull request that needs no page has a line
   `Docs: not needed, because <the reason>`.
+- **`CHANGELOG.md`** has a line under "Next" for each change to `src/` that a user can notice; the same check asks
+  for it. [What stays the same between releases](compatibility.md) says what such a change may be.
 - **Tests** compare the pages with the code: `tests/it/docs.rs` the commands, flags, settings and types of
   source and destination; `tests/it/structure.rs` that the architecture page has every module and that
   the documents name files that exist; `tests/it/doc_links.rs` every link, also between the wiki and the
@@ -200,13 +202,15 @@ breaks it fails `cargo test`.
 ## Releasing
 
 1. A pull request sets the version in `Cargo.toml`, `Cargo.lock` and every page and example that names the
-   last one: `git grep -nF 0.1.0`. A change that breaks something for users raises the middle number.
+   last one: `git grep -nF 0.1.0`. A change under "Breaking" raises the middle number. In
+   `CHANGELOG.md`, "Next" gets the version as its name, and an empty "Next" goes above it.
    Leave the image of `last-release` in `dev/compose.yml`: the new one doesn't exist yet.
-2. `dev/run upgrade` passes. The notes say what is rebuilt once, which `REBUILT_ONCE` in `tests/it/upgrade.rs`
-   lists, and what going back takes.
+2. `dev/run upgrade` passes. The changelog says what is rebuilt once, which `REBUILT_ONCE` in
+   `tests/it/upgrade.rs` lists, and what going back takes.
 3. Once `main` is green, push an annotated tag: `git tag -a v0.2.0 -m "pqflow v0.2.0"`. `image.yml` tests and
    pushes the image of that name.
-4. When the image is there, `gh release create v0.2.0 --verify-tag --title "pqflow v0.2.0" --notes-file <notes>`.
+4. When the image is there, `gh release create v0.2.0 --verify-tag --title "pqflow v0.2.0" --notes-file <notes>`,
+   with the text of the version in the changelog.
 5. A pull request sets the image of `last-release` in `dev/compose.yml` to the new version, and empties
    `REBUILT_ONCE`.
 

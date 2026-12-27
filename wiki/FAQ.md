@@ -54,6 +54,10 @@ pqflow has no scheduler. Run `pqflow run && pqflow test` from cron, a Kubernetes
 
 Yes: `ghcr.io/nandanthakur/pqflow`. Pin a version, such as `v0.2.0`, rather than `latest`.
 
+### Can I upgrade without surprises?
+
+A release whose middle number stays the same breaks nothing. When it is raised, the [changelog](https://github.com/nandanthakur/pqflow/blob/main/CHANGELOG.md) says under "Breaking" what to do. [What stays the same between releases](https://github.com/nandanthakur/pqflow/blob/main/docs/compatibility.md) lists what you can rely on.
+
 ### Something else went wrong
 
 [Troubleshooting](https://github.com/nandanthakur/pqflow/blob/main/docs/troubleshooting.md) lists error messages with their fixes. If yours isn't there, [open an issue](https://github.com/nandanthakur/pqflow/issues).

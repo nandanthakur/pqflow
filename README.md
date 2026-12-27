@@ -131,6 +131,7 @@ below are the reference.
 | [Deploying](docs/deploying.md) | container image, Kubernetes, AWS, Azure and Google Cloud |
 | [Running in production](docs/production.md) | a guide by workflow, with [an example project](examples/production/) |
 | [Troubleshooting](docs/troubleshooting.md) | error messages and what to do about them |
+| [What stays the same](docs/compatibility.md) | what you can rely on from one release to the next, and how something goes away; the [changelog](CHANGELOG.md) |
 | [Development](docs/development.md) | building, testing and changing pqflow itself, in Docker |
 | [Architecture](docs/architecture.md) | the layers and modules of the code, and where new code goes |
 | [Security](SECURITY.md) | how to report a vulnerability |

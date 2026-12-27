@@ -105,4 +105,5 @@ To print what `pqflow` prints, give each event to a `pqflow::event::Lines`.
 - **Structs and enums grow.** Options, reports and events get new fields and variants without
   notice, so start from `default()` and end a `match` with `_`.
 - **`pqflow::internals` is not for you.** pqflow's own tests use it, and it can change in any version.
-- **Before 1.0 the names here can still change** between versions.
+- **Before 1.0 the names here can still change** when the middle number of the version does. [What stays the
+  same between releases](compatibility.md) has the rules, and the [changelog](../CHANGELOG.md) names each change.

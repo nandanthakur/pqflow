@@ -90,7 +90,7 @@ fn broken_links(file: &Path, text: &str) -> Vec<String> {
 #[test]
 fn links_between_documents_resolve() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = ["README.md", "AGENTS.md", "SECURITY.md"]
+    let mut files = ["README.md", "AGENTS.md", "CHANGELOG.md", "SECURITY.md"]
         .map(|name| root.join(name))
         .to_vec();
     for dir in ["docs", "wiki", "deploy", "examples/production"] {
