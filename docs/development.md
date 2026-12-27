@@ -143,7 +143,7 @@ model of each kind. Then `tests/it/upgrade.rs` runs the current code on it, at t
 - an output, a snapshot, the state file or a published table of the release can't be used any more.
 
 If a change has to rebuild something, name the models in `REBUILT_ONCE` of that file in the same pull request,
-with the reason. The image is for amd64, so other machines emulate it, which takes a few seconds.
+with the reason.
 
 `dev/run interface` does the same for the Rust interface: [cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks)
 compares it with that of the same release, and fails when something is gone or takes other arguments. It takes a few
