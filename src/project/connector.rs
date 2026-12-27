@@ -49,7 +49,8 @@ pub trait SourceType: Send + Sync {
 /// One source of a project.
 pub trait Source: Send + Sync {
     /// Connect, and give the table that models read. pqflow opens only the sources that a
-    /// command reads, and adds the source's name to the error, which must not hold a secret.
+    /// command reads, several of them at the same time, and adds the source's name to the
+    /// error, which must not hold a secret.
     fn open<'a>(&'a self, opening: Opening<'a>) -> BoxFuture<'a, Result<Arc<dyn TableProvider>>>;
 
     /// What it reads, for `pqflow catalog`. It must not hold a login.

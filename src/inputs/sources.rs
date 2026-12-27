@@ -18,11 +18,13 @@ use crate::project::output_paths::output_root;
 use crate::project::session::session_with;
 use crate::storage::location::{list_meta, register_object_stores, Location, Scheme};
 use crate::util::errors::{ErrorKind, ResultExt};
+use crate::util::requests::in_order;
 use anyhow::{bail, Context, Result};
 use datafusion::datasource::file_format::options::ArrowReadOptions;
 use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::error::DataFusionError;
 use datafusion::prelude::*;
+use futures::TryStreamExt;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -96,19 +98,23 @@ fn needed<'a>(
 }
 
 /// Register the sources that reading `tables` needs and `ctx` doesn't have yet.
-/// The first failure stops the command; a source nothing reads is never opened.
+/// Several are opened at once. Of those that fail, the first by name stops the command,
+/// whichever answered first; a source nothing reads is never opened.
 pub(crate) async fn open(
     ctx: &SessionContext,
     work: &Work<'_>,
     tables: &BTreeSet<String>,
 ) -> Result<()> {
+    let mut opening = Vec::new();
     for (name, source) in needed(work.config(), work.dag(), tables) {
         if !ctx.table_exist(name)? {
-            let registered = register(ctx, work, name, source).await;
-            registered.of_kind(ErrorKind::SourceUnavailable)?;
+            opening.push(register(ctx, work, name, source));
         }
     }
-    Ok(())
+    in_order(opening)
+        .try_collect::<()>()
+        .await
+        .of_kind(ErrorKind::SourceUnavailable)
 }
 
 async fn register(

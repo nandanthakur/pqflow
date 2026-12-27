@@ -66,6 +66,7 @@ mod needed_sources;
 mod observability;
 mod odbc_sources;
 mod parallel;
+mod parallel_sources;
 mod parquet_options;
 mod partition;
 mod partition_case;

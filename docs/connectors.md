@@ -75,6 +75,9 @@ impl Source for Tickets {
 }
 ```
 
+pqflow calls `open` for up to eight sources of a command at the same time. A service that takes fewer calls has
+to be asked in turn by the source itself, for example with a `Mutex` that all sources of the type share.
+
 Give it to the loader, and use the project as any other:
 
 ```rust

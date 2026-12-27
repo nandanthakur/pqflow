@@ -26,6 +26,12 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - Each release has the program for Linux (amd64 and arm64) and for macOS on Apple silicon, and the image runs on
   arm64 machines too ([Without a container](docs/deploying.md#without-a-container))
 
+### Changed
+- A command opens and measures up to eight sources at the same time, and reads the files of a folder's columns the
+  same way, so a project with many remote sources starts sooner. A run measures each source once, however many models
+  read it. In Rust, `Source::open` may be called for several sources at once
+  ([Your own sources and destinations](docs/connectors.md))
+
 ### Fixed
 - The columns of a JSON source have the same order in every build. With the feature `substrait` they
   were in the order of the file, so `SELECT *` gave another table than without it

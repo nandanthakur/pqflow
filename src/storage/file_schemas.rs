@@ -2,12 +2,14 @@
 //! what to do when they disagree, is up to the caller.
 
 use crate::storage::location::list_meta;
+use crate::util::requests::in_order;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::datasource::file_format::parquet::ParquetFormat;
 use datafusion::datasource::file_format::FileFormat;
 use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::prelude::SessionContext;
+use futures::TryStreamExt;
 use object_store::{ObjectMeta, ObjectStore};
 use std::future::Future;
 use std::sync::Arc;
@@ -65,15 +67,16 @@ where
     metas.sort_by(|a, b| a.location.as_ref().cmp(b.location.as_ref()));
     let store_url = table_url.object_store();
     let root = store_url.as_str().trim_end_matches('/');
-    let mut files = Vec::with_capacity(metas.len());
-    for meta in metas {
-        files.push(FileSchema {
-            path: format!("{root}/{}", meta.location),
-            url: format!("{root}/{}", encode_path(meta.location.as_ref())),
-            schema: read(Arc::clone(&store), meta).await?,
-        });
-    }
-    Ok(files)
+    let files = metas.into_iter().map(|meta| {
+        let path = format!("{root}/{}", meta.location);
+        let url = format!("{root}/{}", encode_path(meta.location.as_ref()));
+        let schema = read(Arc::clone(&store), meta);
+        async move {
+            let schema = schema.await?;
+            Ok(FileSchema { path, url, schema })
+        }
+    });
+    in_order(files.collect()).try_collect().await
 }
 
 /// `path` as the path of a URL: each segment percent-encoded, so a `#`, `?`,

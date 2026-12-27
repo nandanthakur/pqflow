@@ -24,8 +24,10 @@ use crate::project::session::session;
 use crate::project::settings::{Every, Materialization};
 use crate::project::vars;
 use crate::storage::location::{register_object_stores, Location};
+use crate::util::requests::in_order;
 use anyhow::{Context, Result};
 use datafusion::prelude::*;
+use futures::StreamExt;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -457,15 +459,17 @@ async fn plan_lineage(
 ) -> Result<BTreeMap<String, ModelLineage>> {
     let ctx = session()?;
     register_object_stores(&ctx, locations.iter())?;
-    let mut known = Boundaries::new();
-    for (name, source) in work.config().sources.iter() {
-        let registered = register_for_plans(&ctx, work, name, source).await;
-        if registered.is_ok() {
-            if let Ok(cols) = table_columns(&ctx, name).await {
-                known.insert(name.clone(), cols);
-            }
-        }
-    }
+    let ctx = &ctx;
+    let sources = work
+        .config()
+        .sources
+        .iter()
+        .map(|(name, source)| async move {
+            register_for_plans(ctx, work, name, source).await.ok()?;
+            Some((name.clone(), table_columns(ctx, name).await.ok()?))
+        });
+    let sources: Vec<_> = in_order(sources.collect()).collect().await;
+    let mut known: Boundaries = sources.into_iter().flatten().collect();
     let mut out = BTreeMap::new();
     for model in work.dag().models() {
         let planned = async {
@@ -478,7 +482,7 @@ async fn plan_lineage(
         out.insert(
             model.name.clone(),
             match planned {
-                Ok(plan) => match table_columns(&ctx, &model.name).await {
+                Ok(plan) => match table_columns(ctx, &model.name).await {
                     Ok(cols) => {
                         known.insert(model.name.clone(), cols);
                         Ok(lineage::trace(&plan, &known).into_iter().collect())
@@ -648,10 +652,9 @@ pub async fn catalog(work: &Work<'_>) -> Result<Catalog> {
     register_object_stores(&ctx, locations.iter())?;
     let state = read_saved(&ctx, &root).await?;
 
-    let mut sources = Vec::new();
-    for (name, source) in work.config().sources.iter() {
-        sources.push(source_entry(&ctx, work, name, source).await);
-    }
+    let sources = work.config().sources.iter();
+    let sources = sources.map(|(name, source)| source_entry(&ctx, work, name, source));
+    let sources: Vec<SourceEntry> = in_order(sources.collect()).collect().await;
 
     let lineage = plan_lineage(work, &locations).await?;
     let mut models = Vec::new();

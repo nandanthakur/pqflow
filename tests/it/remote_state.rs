@@ -392,7 +392,11 @@ async fn a_source_that_cannot_be_listed_is_never_skipped() {
     let (ctx, _) = context_for(&project, &bucket);
     let source = Location::parse(project.path(), &format!("s3://{bucket}/data/customers")).unwrap();
     register_object_stores(&ctx, [&source]).unwrap();
-    let good = state::measure(&ctx, &loaded, model).await.unwrap();
+    let measure_now = || async {
+        let mut measured = state::Measured::default();
+        measured.inputs(&ctx, &loaded, model).await.unwrap()
+    };
+    let good = measure_now().await;
     let mut recorded = State::default();
     recorded.record(model, good.clone(), BTreeMap::new());
     assert!(recorded.is_up_to_date(model, &good));
@@ -404,7 +408,7 @@ async fn a_source_that_cannot_be_listed_is_never_skipped() {
         "the OS does not enforce directory permissions here (running as root?), \
          so this test cannot make the listing fail"
     );
-    let unlistable = state::measure(&ctx, &loaded, model).await.unwrap();
+    let unlistable = measure_now().await;
     // An error is not "no objects", and it never matches the earlier entry.
     assert!(!recorded.is_up_to_date(model, &unlistable));
     assert!(try_run_with(&project, &skipping()).await.is_err());

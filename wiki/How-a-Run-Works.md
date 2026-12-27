@@ -26,7 +26,7 @@ Then, in this order, `run`:
 2. locks a local `output_dir`, so a second `run`, `compact` or `rollback` fails instead of interfering;
 3. checks that every `$key` the selected models use has a value;
 4. with `--test`, reads the SQL tests, and stops if one can't be parsed;
-5. opens the sources those models read, and only those;
+5. opens the sources those models read, and only those, up to eight at the same time;
 6. checks that the unselected models they read have been built.
 
 ## Deciding what to skip
@@ -37,7 +37,7 @@ Files are compared by **modification time and size**, plus the ETag in object st
 
 Some models can't be judged from outside, so they are never skipped: those that read a database, a Google Sheet or an `https://` file, and `refresh` models, whose partitions come due with time.
 
-Inputs are measured **before** a model is built. A file that changes while the model runs therefore looks changed next time, and the model is built again.
+Inputs are measured **before** a model is built. A file that changes while the model runs therefore looks changed next time, and the model is built again. Each is measured once in a run, before the first model that reads it, so a source that ten models read is listed once.
 
 ## Writing safely
 

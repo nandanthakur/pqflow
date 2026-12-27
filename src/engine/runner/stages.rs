@@ -18,7 +18,7 @@ use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::remote_output::Commits;
 use crate::outputs::snapshot;
-use crate::outputs::state::{self, Inputs, State, StateFile};
+use crate::outputs::state::{Inputs, Measured, State, StateFile};
 use crate::project::dag::{reads, Model};
 use crate::project::output_paths::output_root;
 use crate::project::settings::Materialization;
@@ -46,6 +46,8 @@ pub(super) struct Run<'a> {
     /// The models of a stage that write a remote directory output save the
     /// state themselves, through this.
     commits: Commits,
+    /// The inputs of the models so far, as they were before their builds.
+    measured: Measured,
     stats: Vec<ModelStats>,
     skipped: usize,
     /// The models with an output that were built, not skipped, in this run.
@@ -131,6 +133,7 @@ impl<'a> Run<'a> {
             state,
             saved,
             commits,
+            measured: Measured::default(),
             stats: Vec::new(),
             skipped: 0,
             rebuilt: BTreeSet::new(),
@@ -209,6 +212,9 @@ impl<'a> Run<'a> {
     /// Register the views and what they read, and collect what this stage builds.
     async fn prepare(&mut self, models: Vec<&'a Model>) -> Result<Stage<'a>> {
         let mut stage = Stage::default();
+        let may_build = models.iter().copied().filter(|m| self.may_build(m));
+        let may_build: Vec<&Model> = may_build.collect();
+        (self.measured).add(&self.ctx, self.work, may_build).await;
         for model in models {
             let selected = self.options.selects(&model.name);
             if selected && self.is_held(model) {
@@ -227,6 +233,14 @@ impl<'a> Run<'a> {
             }
         }
         Ok(stage)
+    }
+
+    /// Whether `model` is one that is built, or skipped, for what it reads.
+    fn may_build(&self, model: &Model) -> bool {
+        let is_held = |gate: &Gate| gate.held(&model.name).is_some();
+        self.options.selects(&model.name)
+            && model.has_output()
+            && !self.gate.as_ref().is_some_and(is_held)
     }
 
     /// Whether a failed test keeps `model` from being built. Reports it if it does.
@@ -304,7 +318,7 @@ impl<'a> Run<'a> {
     async fn prepare_output(&mut self, model: &'a Model, stage: &mut Stage<'a>) -> Result<()> {
         self.check_views_read(model)?;
         let output = self.output(model)?;
-        let inputs = state::measure(&self.ctx, self.work, model).await?;
+        let inputs = (self.measured).inputs(&self.ctx, self.work, model).await?;
         // An incremental model starts again when a variable it uses has a new value.
         let restart = self.note_changed_values(model) && is_incremental(model);
         if !restart && self.is_up_to_date(&inputs, &output).await? {

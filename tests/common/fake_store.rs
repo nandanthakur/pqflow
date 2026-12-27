@@ -73,6 +73,7 @@ impl Overlap {
 #[derive(Debug)]
 struct Requests {
     count: AtomicU32,
+    answering: Overlap,
     delay: Duration,
 }
 
@@ -80,7 +81,7 @@ impl Requests {
     async fn answer(&self) {
         self.count.fetch_add(1, Ordering::Relaxed);
         if !self.delay.is_zero() {
-            tokio::time::sleep(self.delay).await;
+            self.answering.during(tokio::time::sleep(self.delay)).await;
         }
     }
 }
@@ -112,9 +113,12 @@ impl FakeStore {
     }
 
     fn new(inner: Arc<dyn ObjectStore>, delay: Duration) -> Self {
-        let count = AtomicU32::new(0);
         Self {
-            requests: Arc::new(Requests { count, delay }),
+            requests: Arc::new(Requests {
+                count: AtomicU32::new(0),
+                answering: Overlap::default(),
+                delay,
+            }),
             inner,
             lists: AtomicU32::new(0),
             gets: AtomicU32::new(0),
@@ -146,6 +150,11 @@ impl FakeStore {
     /// All the requests since the last call.
     pub fn take_requests(&self) -> u32 {
         self.requests.count.swap(0, Ordering::Relaxed)
+    }
+
+    /// The most requests of a `slow` store that were waiting at the same time since the last call.
+    pub fn take_requests_at_once(&self) -> u32 {
+        self.requests.answering.take_most()
     }
 
     /// From now on, refuse to copy an object of more than `bytes`.
