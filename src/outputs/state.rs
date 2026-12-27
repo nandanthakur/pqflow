@@ -246,8 +246,9 @@ mod tests {
     fn the_variable_values_are_kept_when_the_entry_is_not() {
         let with = |country: &str| {
             let vars = toml::from_str(&format!("country = \"{country}\"")).unwrap();
-            model("m", "SELECT * FROM orders WHERE country = $country")
-                .with_vars(&crate::project::vars::from_config(&vars).unwrap())
+            let mut model = model("m", "SELECT * FROM orders WHERE country = $country");
+            model.needed_vars = crate::project::vars::from_config(&vars).unwrap();
+            model
         };
         let mut state = State::default();
         assert!(!state.vars_changed(&with("DE")), "never built");
