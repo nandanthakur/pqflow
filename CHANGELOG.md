@@ -9,6 +9,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Breaking
+- A release no longer has the program for macOS, which 0.3.0 had. Use the image, or build it from the source
+  ([Without a container](docs/deploying.md#without-a-container))
+
 ### Added
 - A web API that answers with JSON can be a source: `type = "http_api"`, with a login, six ways to ask for the next page, and
   columns with types ([Web APIs](docs/sources.md#web-apis)). For GitHub, HubSpot, Jira, Notion and Stripe `service` sets

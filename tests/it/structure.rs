@@ -416,22 +416,6 @@ fn required_checks_always_report() {
     }
 }
 
-/// A program is released with the compiler that the tests ran with.
-#[test]
-fn the_macos_program_is_built_with_the_tested_rust() {
-    let workflow = read(".github/workflows/image.yml");
-    assert!(
-        workflow.contains("s/^ARG RUST_VERSION=//p' dev/Dockerfile"),
-        "image.yml doesn't read RUST_VERSION of dev/Dockerfile"
-    );
-    let named: Vec<&str> = workflow
-        .lines()
-        .filter(|line| line.contains("rustup ") || line.contains("cargo "))
-        .filter(|line| !line.contains("$rust"))
-        .collect();
-    assert!(named.is_empty(), "not with that version: {named:?}");
-}
-
 #[test]
 fn a_function_that_takes_the_three_is_found() {
     let text = "async fn a(\n    project: &Path,\n    cfg: &Config,\n    dag: &Dag,\n) {}\n\

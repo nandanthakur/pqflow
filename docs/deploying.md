@@ -43,11 +43,9 @@ same features as the image:
 | File | Runs on |
 |---|---|
 | `pqflow-<version>-linux-amd64.tar.gz`, `pqflow-<version>-linux-arm64.tar.gz` | Linux with glibc 2.34 or newer and OpenSSL 3, such as Debian 12, Ubuntu 22.04 and RHEL 9 |
-| `pqflow-<version>-macos-arm64.tar.gz` | macOS on Apple silicon |
 
-`SHA256SUMS` has their checksums: `sha256sum --check --ignore-missing SHA256SUMS`. macOS refuses a program that a
-browser downloaded, because these aren't signed with an Apple certificate: allow it with
-`xattr -d com.apple.quarantine pqflow`. On any other machine, or with other features, build it from the source:
+`SHA256SUMS` has their checksums: `sha256sum --check --ignore-missing SHA256SUMS`. On any other machine,
+such as a Mac, or with other features, build it from the source:
 `cargo install --git https://github.com/nandanthakur/pqflow --tag <version> --features <features>`.
 
 The released program has no symbols: when it crashes, it names the file and the line, but a full backtrace names no

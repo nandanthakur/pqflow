@@ -80,7 +80,7 @@ export RELEASE_WAIT=0 RELEASE_LOOKS=3
 release() { "$scripts/release-run.sh" "$commit" 2> "$out/why"; }
 usable() { [[ "$(release)" == 9 ]] || fail "release-run.sh refuses $1: $(cat "$out/why")"; }
 unusable() { ! release > /dev/null || fail "release-run.sh accepts $1"; }
-programs="program-linux-amd64"$'\n'"program-linux-arm64"$'\n'"program-macos-arm64"
+programs="program-linux-amd64"$'\n'"program-linux-arm64"
 answers head_sha "9 $commit completed success" artifacts "$programs"
 usable "a run that passed"
 answers head_sha "9 $start completed success" artifacts "$programs"

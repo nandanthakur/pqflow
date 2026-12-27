@@ -24,7 +24,7 @@ for ((look = 0; look < ${RELEASE_LOOKS:-180}; look++)); do
     [[ "$conclusion" == success ]] || no "run $id ended with $conclusion"
     names="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts?per_page=100" \
       --jq '.artifacts[] | select(.expired | not) | .name')" || no "GitHub doesn't say what run $id left"
-    for name in linux-amd64 linux-arm64 macos-arm64; do
+    for name in linux-amd64 linux-arm64; do
       grep -qxF "program-$name" <<< "$names" || no "run $id has no program for $name any more"
     done
     echo "$id"

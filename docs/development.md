@@ -196,7 +196,7 @@ without a commit here. The other workflows:
 | Workflow | What it does |
 |---|---|
 | `docs-checks` | the check `links`: `scripts/docs-test.sh` and `scripts/docs-needed.sh`, in seconds |
-| `image` | builds the released image, and the program for macOS, and [tests them](#the-released-program); `main` and tags push the image, and a tag makes the [release](#releasing) |
+| `image` | builds the released image and [tests it](#the-released-program); `main` and tags push the image, and a tag makes the [release](#releasing) |
 | `codeql-rust`, `codeql-actions` | look for security problems in the code and the workflows |
 | `weekly-numbers` | [speed](#speed) and [coverage](#coverage), as a report on the page of its run |
 | `dependency-checks` | known vulnerabilities, see [Dependencies](#dependencies) |
@@ -214,8 +214,7 @@ dependency changed, and fails for an error or for a security problem that is hig
 The suites test a debug build with every feature. The released program is optimized, has fewer features and no symbols, so
 `dev/run program` builds its image and tests that: it reads a table of Postgres and of MySQL and publishes it, and goes on
 with a project of the last release without building anything again. CI does the same with `scripts/program-test.sh` for both
-Linux images before it publishes one. Its machines for macOS have no Docker, so the program for macOS only runs the sample
-project.
+Linux images before it publishes one. Nothing is built or tested for macOS.
 
 ## Speed
 
@@ -241,8 +240,7 @@ Dependabot opens a pull request when a crate in `Cargo.lock` gets a security fix
 
 A new version of Rust is a pull request too. `RUST_VERSION` in `dev/Dockerfile` decides it, down to the patch
 release. The `Dockerfile` of the released image has the same number, and `rust-version` in `Cargo.toml` the first
-two parts of it; `tests/it/structure.rs` compares them. The program for macOS is built with what `dev/Dockerfile`
-says. `cargo-semver-checks` there may need a newer release as well.
+two parts of it; `tests/it/structure.rs` compares them. `cargo-semver-checks` there may need a newer release as well.
 
 The workflows name each action by its commit, with the version behind it, because a tag can be moved to
 other code. Write a new one the same way. Dependabot moves them on once a week

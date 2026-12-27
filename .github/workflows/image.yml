@@ -1,8 +1,8 @@
 name: image
 
 # Builds the pqflow image for amd64 and arm64, each on a machine of its own kind, and runs the sample
-# pipeline inside it. It does the same with a program for macOS. On main and on v* tags it then pushes
-# the image that it tested, one name for both kinds of machine, with the same tags, to:
+# pipeline inside it. On main and on v* tags it then pushes the image that it tested, one name for both
+# kinds of machine, with the same tags, to:
 #   GHCR  always: ghcr.io/<owner>/pqflow, logged in with the workflow's GITHUB_TOKEN
 # and to each of these registries once all of its repository variables are set
 # (Settings > Secrets and variables > Actions > Variables):
@@ -190,82 +190,9 @@ jobs:
           retention-days: 14
           overwrite: true
 
-  # The only place where pqflow is compiled for macOS. On pull requests too, so that a new package that
-  # doesn't compile there is noticed before the release. These machines have no Docker, so
-  # scripts/program-test.sh tests the programs for Linux only.
-  macos:
-    needs: plan
-    if: needs.plan.outputs.build == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # The packages pqflow uses, compiled. A tag starts from nothing.
-      - id: key
-        run: echo "key=macos-$(dev/run release-key)" >> "$GITHUB_OUTPUT"
-      - id: cache
-        if: github.ref_type != 'tag'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            target
-          key: ${{ steps.key.outputs.key }}
-
-      - name: Build
-        run: |
-          # The version that everything is tested with.
-          rust="$(sed -n 's/^ARG RUST_VERSION=//p' dev/Dockerfile)"
-          [ -n "$rust" ] || { echo "dev/Dockerfile has no version of Rust" >&2; exit 1; }
-          rustup toolchain install "$rust" --profile minimal
-          features="$(sed -n 's/^ARG FEATURES="\(.*\)"$/\1/p' Dockerfile)"
-          [ -n "$features" ] || { echo "Dockerfile has no list of features" >&2; exit 1; }
-          # OpenSSL goes into the program, as macOS has none of its own.
-          OPENSSL_DIR="$(brew --prefix openssl@3)"
-          export OPENSSL_DIR OPENSSL_STATIC=1
-          cargo "+$rust" build --release --locked --features "$features"
-
-      - name: It has no symbols, and needs nothing that macOS doesn't have
-        run: |
-          otool -L target/release/pqflow
-          if nm -U target/release/pqflow 2> /dev/null | grep ' [tT] .*pqflow'; then exit 1; fi
-          ! otool -L target/release/pqflow | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)'
-
-      - name: Run the sample pipeline
-        run: |
-          target/release/pqflow gen-data
-          target/release/pqflow run
-          target/release/pqflow test
-
-      - name: Pack the program
-        run: tar -cf program.tar -C target/release pqflow
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push'
-        with:
-          name: program-macos-arm64
-          path: program.tar
-          if-no-files-found: error
-          retention-days: 14
-          overwrite: true
-
-      # Only main saves, because a pull request can't read another's.
-      - name: Remove pqflow's own programs, which every change compiles again
-        run: |
-          find target/release -mindepth 1 -path '*/release/build/pqflow*' -delete
-          rm -f target/release/pqflow target/release/pqflow.d target/release/libpqflow.*
-          du -sh ~/.cargo/registry target
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
-        with:
-          path: |
-            ~/.cargo/registry
-            target
-          key: ${{ steps.key.outputs.key }}
-
   # A pull request can't be merged before this passes (a rule for `main`).
   image:
-    needs: [plan, linux, macos]
+    needs: [plan, linux]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -273,10 +200,10 @@ jobs:
       - name: Fail if a job did, or didn't run when it had to
         env:
           BUILD: ${{ needs.plan.outputs.build }}
-          RESULTS: ${{ needs.plan.result }} ${{ needs.linux.result }} ${{ needs.macos.result }}
+          RESULTS: ${{ needs.plan.result }} ${{ needs.linux.result }}
         run: |
-          echo "plan, linux, macos: $RESULTS (build: $BUILD)"
-          [[ "$RESULTS" == "success success success" || ( "$BUILD" == false && "$RESULTS" == "success skipped skipped" ) ]]
+          echo "plan, linux: $RESULTS (build: $BUILD)"
+          [[ "$RESULTS" == "success success" || ( "$BUILD" == false && "$RESULTS" == "success skipped" ) ]]
 
   publish:
     needs: [plan, linux]
@@ -421,10 +348,8 @@ jobs:
           docker buildx imagetools create "${tags[@]}" "$SOURCE"
 
   release:
-    needs: [plan, macos, publish]
-    if: >-
-      !cancelled() && github.ref_type == 'tag' && needs.publish.result == 'success'
-      && (needs.macos.result == 'success' || needs.plan.outputs.build == 'false')
+    needs: [plan, publish]
+    if: "!cancelled() && github.ref_type == 'tag' && needs.publish.result == 'success'"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -446,7 +371,7 @@ jobs:
         run: |
           scripts/release-notes.sh "$TAG" > notes.md
           mkdir release
-          for system in linux-amd64 linux-arm64 macos-arm64; do
+          for system in linux-amd64 linux-arm64; do
             name="pqflow-$TAG-$system"
             mkdir "$name"
             tar -xf "programs/program-$system/program.tar" -C "$name"
