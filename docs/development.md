@@ -212,7 +212,7 @@ breaks it fails `cargo test`.
    Leave the image of `last-release` in `dev/compose.yml`: the new one doesn't exist yet.
 2. `dev/run upgrade` passes. The changelog says what is rebuilt once, which `REBUILT_ONCE` in
    `tests/it/upgrade.rs` lists, and what going back takes.
-3. Once `main` is green, push an annotated tag: `git tag -a v0.2.0 -m "pqflow v0.2.0"`. `image.yml` does the
+3. Once `main` is green, push an annotated tag: `git tag -a v0.3.0 -m "pqflow v0.3.0"`. `image.yml` does the
    rest: it builds and tests the image and the programs, pushes the image, and makes the release with the text of
    the version in the changelog. A tag that isn't the version in `Cargo.toml` fails before anything is built. When
    a job fails for a reason outside the code, run it again.
