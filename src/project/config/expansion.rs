@@ -41,6 +41,31 @@ fn expand_secret(
     expand_value(secret, label, true, lookup)
 }
 
+/// Expands every text in the tables and lists of `value`.
+fn expand_texts(
+    value: &mut toml::Value,
+    label: &str,
+    lookup: &impl Fn(&str) -> Result<Option<String>, VarError>,
+) -> Result<()> {
+    match value {
+        toml::Value::Table(values) => {
+            for (name, value) in values.iter_mut() {
+                expand_texts(value, &format!("{label}.{name}"), lookup)?;
+            }
+            Ok(())
+        }
+        toml::Value::Array(values) => {
+            for (i, value) in values.iter_mut().enumerate() {
+                expand_texts(value, &format!("{label}[{i}]"), lookup)?;
+            }
+            Ok(())
+        }
+        // A text that is written empty is meant to be.
+        toml::Value::String(text) if text.is_empty() => Ok(()),
+        text => expand_secret(text, label, lookup),
+    }
+}
+
 /// Expands each of `keys` that `table` sets, and the texts of one that is a table itself;
 /// `owner` starts their labels.
 fn expand_keys(
@@ -55,11 +80,7 @@ fn expand_keys(
         };
         let label = format!("{owner} {key}");
         match value {
-            toml::Value::Table(texts) => {
-                for (name, text) in texts.iter_mut() {
-                    expand_secret(text, &format!("{label}.{name}"), lookup)?;
-                }
-            }
+            toml::Value::Table(_) => expand_texts(value, &label, lookup)?,
             value if *key == "path" => expand_value(value, &label, true, lookup)?,
             value => expand_secret(value, &label, lookup)?,
         }

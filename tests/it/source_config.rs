@@ -146,11 +146,11 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ type = 5 }"#,
-            r#"source 's': type must be a string ("postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql", "oracle", "flight_sql", "odbc", "mongodb", "cassandra" or "google_sheet"), got integer"#,
+            r#"source 's': type must be a string ("postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql", "oracle", "flight_sql", "odbc", "mongodb", "cassandra", "google_sheet" or "http_api"), got integer"#,
         ),
         (
             r#"{ type = "db2", connection = "x", table = "t" }"#,
-            r#"source 's': type "db2" is not supported; the supported types are "postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql", "oracle", "flight_sql", "odbc", "mongodb", "cassandra" and "google_sheet""#,
+            r#"source 's': type "db2" is not supported; the supported types are "postgres", "mysql", "sqlite", "duckdb", "clickhouse", "mssql", "oracle", "flight_sql", "odbc", "mongodb", "cassandra", "google_sheet" and "http_api""#,
         ),
         (
             r#"{ type = "sqlite", table = "t" }"#,
@@ -215,6 +215,14 @@ fn every_mistake_in_a_source_has_its_own_message() {
         (
             r#"{ type = "google_sheet", url = "https://docs.google.com/spreadsheets/d/abc", path = "x" }"#,
             r#"source 's': "path" does not apply to a google_sheet source; it takes only type, url and sheet"#,
+        ),
+        (
+            r#"{ type = "http_api" }"#,
+            r#"source 's': a http_api source needs a url"#,
+        ),
+        (
+            r#"{ type = "http_api", url = "https://h/a", freshness = "1h" }"#,
+            r#"source 's': freshness does not apply to a http_api source: a web API has no file age to check"#,
         ),
     ];
     for (source, expected) in cases {

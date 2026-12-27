@@ -2,7 +2,7 @@
 //! as a source, and as a destination. The one place that decides it; messages never
 //! print the URL when it may carry credentials.
 //!
-//! A destination (`destination`) is an address that a model is sent to. Everywhere else a web address is a remote `Location` that can only be asked for
+//! What a model is sent to, or a web API that is asked for rows, is an `address`. Everywhere else a web address is a remote `Location` that can only be asked for
 //! its one file, with an HTTP store per host. The server may change the file without
 //! a trace, so a model that reads one is never skipped, and unit tests never fetch
 //! one.
@@ -65,12 +65,12 @@ fn check_scheme(scheme: &str, host: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The address that a model is sent to. It can have a query, which some services tell their
+/// The address that a model is sent to, or that an API answers at. It can have a query, which some services tell their
 /// callers apart by. The error continues a sentence that names the setting, and never has the
 /// URL: any part of it but the host can be a secret.
 ///
 /// Checked as parsed by what sends the request, so that both see the same host.
-pub(crate) fn destination(text: &str) -> Result<Url, String> {
+pub(crate) fn address(text: &str) -> Result<Url, String> {
     if !is_web(text) {
         return Err("must start with https://".into());
     }
@@ -136,7 +136,7 @@ mod tests {
             ("http://localhost:80/x", "http://localhost"),
             ("http://127.0.0.1:8080/x/", "http://127.0.0.1:8080"),
         ] {
-            let url = destination(text).unwrap();
+            let url = address(text).unwrap();
             assert_eq!(url.origin().ascii_serialization(), origin, "{text}");
         }
     }
@@ -155,7 +155,7 @@ mod tests {
             "secret",
             "",
         ] {
-            let error = destination(text).unwrap_err();
+            let error = address(text).unwrap_err();
             assert!(!error.contains("secret"), "{error}");
         }
     }

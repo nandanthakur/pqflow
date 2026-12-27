@@ -9,6 +9,7 @@ What a model can read, and where files can live.
   - [Databases](#databases)
   - [Compressed CSV and JSON](#compressed-csv-and-json)
 - [Google Sheets](#google-sheets)
+- [Web APIs](#web-apis)
 - [Object storage](#object-storage)
 
 ## Which sources a command opens
@@ -29,7 +30,7 @@ they need in the same way.
 | `catalog` | it describes every source; one it can't open gets a `reason` instead of columns |
 
 `query "SHOW TABLES"` lists the sources and the built models, so it opens all of them but the
-Google Sheets. A [`freshness`](testing.md#data-tests) check looks at the files of its source without
+Google Sheets and web APIs. A [`freshness`](testing.md#data-tests) check looks at the files of its source without
 opening it.
 
 ## Sources and formats
@@ -597,6 +598,89 @@ SELECT CAST("Lease Expiration" AS DATE) AS expires FROM budget
 - Limits: one tab per source, no A1 ranges or named ranges, no formulas (the API gives each
   cell's value), no merged cell handling. To write to a sheet, [publish](outputs.md#publishing-to-a-google-sheet) a model to it. In a column that mixes decimals with whole numbers
   (`DOUBLE`), whole numbers above 2^53 lose precision.
+
+## Web APIs
+A source can be the rows that a web API answers with, as JSON. This works in every build:
+
+```toml
+[sources.customers]
+type = "http_api"
+url = "https://api.example.com/v1/customers?status=active"
+token = "${EXAMPLE_TOKEN}"
+rows = "/data"
+paging = { type = "cursor", from = "/meta/next", parameter = "after" }
+
+[sources.customers.columns]
+id = "bigint"
+email = "text"
+created = "timestamp"
+country = { type = "text", from = "/address/country" }
+```
+
+| Key | What it is |
+|-----|------------|
+| `url` | the address, with its query. `https://` only, except for this machine |
+| `token` | sent as `Authorization: Bearer …` |
+| `user`, `password` | the login of services that use HTTP Basic |
+| `headers` | a table of other headers, for any other login: `{ X-Api-Key = "${KEY}" }` |
+| `method`, `body` | `"post"` sends `body`, a table, as JSON, for services that search with a `POST` |
+| `rows` | where the list of rows is in the answer. Without it the answer itself is the list |
+| `paging` | how to ask for the next page. Without it there is one request |
+| `max_pages` | how many pages to read before giving up (1000) |
+| `columns` | the columns and their types |
+
+`${NAME}` works in `url`, `token`, `user`, `password`, `headers` and `body`. `rows`, and `from` and `more` below, are
+[JSON pointers](https://www.rfc-editor.org/rfc/rfc6901): `/meta/next` is the field `next` of the field `meta`, and
+`/tags/0` the first of a list.
+
+**The next page.** Look up in the documentation of the service how it pages:
+
+| `type` | The next request has | It ends when |
+|--------|----------------------|--------------|
+| `link` | the address of the `Link` header with `rel="next"` | there is none |
+| `next_url` | the address at `from` in the answer | it is missing, null or empty |
+| `cursor` | the value at `from` in the answer, as `parameter` | it is missing, null or empty |
+| `last_row` | the value at `from` in the last row, as `parameter` | `more` is `false`, or a page is empty |
+| `offset` | the number of rows so far, as `parameter` | `more` is `false`, or a page is empty |
+| `page` | the number of the page, as `parameter`, from `start` (1) | `more` is `false`, or a page is empty |
+
+```toml
+paging = { type = "last_row", from = "/id", parameter = "starting_after", more = "/has_more" }
+```
+
+`parameter` goes into the query of a `GET` and into the body of a `POST`; `in = "query"` puts it into the query of a
+`POST` too. `more` is where the answer says whether there are more rows. Without it pqflow asks until a page is empty,
+as a page with fewer rows than usual may not be the last. Set the size of a page in `url` or `body`, as large as the
+service allows.
+
+**The columns.** The types are `text`, `bigint`, `double`, `decimal(p, s)`, `decimal` for `decimal(38, 20)`,
+`boolean`, `timestamp`, `date` and `text[]`. `from` reads a value inside another. The columns are in the order of
+their names.
+
+- A field that a row doesn't have is NULL. A value that doesn't fit its column fails the model and names the column.
+- A `text` column holds any value: a number with all its digits, and an object or a list as JSON.
+- Numbers are also read from text (`"19.90"`). Money belongs in a `decimal`.
+- A `timestamp` or a `date` is a text such as `"2026-01-05T10:00:00Z"`, in UTC if it doesn't say. For the seconds since
+  1970 declare a `bigint`, and use `to_timestamp_seconds(created)` in the model.
+- Without `columns` the types come from all the rows, as those of a [JSON file](#sources-and-formats) do from its
+  first ones. They can then change with the data, and an answer without rows fails. Declare the columns of a source
+  that runs every day.
+
+**Never fewer rows without an error.** The source fails when the answer has no list at `rows`, a cursor is neither a
+text nor a number, the server sends the same page again, or there are more than `max_pages` pages.
+
+**What it does and doesn't do.**
+- It is fetched at most once per command, and only by a command that [reads it](#which-sources-a-command-opens). Every
+  run reads all of it. A model that reads it is **never skipped** as up to date.
+- The pages go to a private temporary folder as they arrive, which is removed at the end, so all the rows needn't fit
+  in memory.
+- An answer of 429 or 5xx is tried three more times, after the time that `Retry-After` asks for, up to 60 seconds. Any
+  other error fails at once.
+- The login is sent to the server in `url` only. Redirects aren't followed, and the address of a next page must be on
+  the same server. Messages and the catalog have the server's name, never the rest of the address or a login.
+- `run --watch` doesn't watch it, `freshness` is refused, and `test --unit` sends nothing.
+- It can't sign in with OAuth to get a token first, send GraphQL queries that page inside `variables`, or read XML. To
+  send rows to an API, [publish](outputs.md#publishing-over-http) a model.
 
 ## Object storage
 Sources and `output_dir` can be object storage URLs instead of local paths:

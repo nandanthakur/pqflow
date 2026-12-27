@@ -8,7 +8,7 @@ and pqflow works out the order, runs the models and writes the results as Parque
 also publish them to a database, a file, a Google Sheet or a web service. It runs as a
 single binary: no database server, warehouse, JVM or Python needed.
 
-![How pqflow works: it reads files, Google Sheets and databases, from local disk, the web, Amazon S3, Google Cloud or Azure; plans, builds, swaps in and tests the models you write in SQL, on Apache DataFusion; and writes Parquet tables, with optional copies in databases, files, Google Sheets and web services](docs/workflow.svg)
+![How pqflow works: it reads files, Google Sheets, web APIs and databases, from local disk, the web, Amazon S3, Google Cloud or Azure; plans, builds, swaps in and tests the models you write in SQL, on Apache DataFusion; and writes Parquet tables, with optional copies in databases, files, Google Sheets and web services](docs/workflow.svg)
 
 - **Only what changed is rebuilt**, and [incremental models](docs/models.md) rewrite only the rows or
   partitions that need it.
@@ -27,10 +27,10 @@ single binary: no database server, warehouse, JVM or Python needed.
 |---|---|---|
 | **Files** | Parquet, CSV, JSON, Arrow, Excel | Parquet, CSV, JSON, Arrow |
 | **Databases** | Postgres, MySQL, SQLite, DuckDB, ClickHouse, SQL Server, Oracle, MongoDB, Cassandra, and any with Arrow Flight SQL or an ODBC driver | Postgres, MySQL, SQLite, DuckDB, ClickHouse, SQL Server, Oracle, MongoDB |
-| **Spreadsheets and web** | Google Sheets, files over `https://` | Google Sheets, a web service over HTTP |
+| **Spreadsheets and web** | Google Sheets, web APIs with JSON, files over `https://` | Google Sheets, a web service over HTTP |
 | **Storage** | local disk, Amazon S3, Google Cloud Storage, Azure | the same |
 
-Files and storage work in every build. Google Sheets and each database are Cargo features, off by default, to
+Files, storage and web APIs work in every build. Google Sheets and each database are Cargo features, off by default, to
 keep the build small: `cargo build --features postgres,google-sheets`. The
 [container image](docs/deploying.md) has the most common ones. See [sources](docs/sources.md) and
 [publishing](docs/outputs.md#publishing-to-postgres).
@@ -121,7 +121,7 @@ below are the reference.
 |-------|--------------|
 | [Commands](docs/commands.md) | every command and flag |
 | [Configuration](docs/configuration.md) | `pqflow.toml`, every model setting, environment variables |
-| [Sources and storage](docs/sources.md) | Parquet, CSV, JSON, Arrow, Excel, `https://`, Google Sheets and database sources; S3, Google Cloud and Azure storage |
+| [Sources and storage](docs/sources.md) | Parquet, CSV, JSON, Arrow, Excel, `https://`, Google Sheets, web API and database sources; S3, Google Cloud and Azure storage |
 | [Models](docs/models.md) | partitioned output, incremental models, `lookback`, tiered refresh, views, variables |
 | [Running models](docs/running.md) | selecting models, skipping unchanged ones, parallel runs, memory limits, Ballista clusters, watch mode, run results |
 | [Outputs](docs/outputs.md) | safe writes, snapshots and rollback, compaction, sorting, Parquet options, publishing to databases, files and Google Sheets, and over HTTP |

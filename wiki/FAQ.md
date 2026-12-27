@@ -12,7 +12,7 @@ Its SQL, settings and inputs are the same as in the last run, going by file time
 
 ### Why is my model never skipped?
 
-It reads something pqflow can't check from outside (a database, a Google Sheet, an `https://` file), it uses `refresh`, or it is a view.
+It reads something pqflow can't check from outside (a database, a Google Sheet, a web API, an `https://` file), it uses `refresh`, or it is a view.
 
 ### My incremental model has the same row twice. Why?
 

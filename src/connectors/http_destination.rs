@@ -7,9 +7,10 @@
 //! another and back must not have the last one taken for a repeat of the first.
 //!
 //! Every part of the URL but its origin can be a secret, as in the address of a webhook. So
-//! messages have the origin only, and never the error of `reqwest`, which has the URL.
+//! messages have the origin only. The headers, the client and the tries are in `http`.
 
 use crate::connectors::encoded_file::{self, in_order, Encoding};
+use crate::connectors::http::{self, PrivateFolder, ANSWER_TIMEOUT};
 use crate::project::connector::{BoxFuture, Destination, DestinationType, Rows, Settings, Written};
 use crate::storage::web;
 use crate::util::column_types::portable_types;
@@ -18,28 +19,17 @@ use datafusion::arrow::array::RecordBatch;
 use datafusion::arrow::json::writer::{JsonArray, WriterBuilder};
 use datafusion::prelude::DataFrame;
 use futures::TryStreamExt;
-use reqwest::header::{
-    HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HOST,
-    RETRY_AFTER, TRANSFER_ENCODING,
-};
-use reqwest::{redirect, Body, Client, Method, Response, StatusCode, Url};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_LENGTH, CONTENT_TYPE};
+use reqwest::{Body, Client, Method, RequestBuilder, StatusCode, Url};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const IDEMPOTENCY_KEY: HeaderName = HeaderName::from_static("idempotency-key");
 const DEFAULT_BATCH_ROWS: usize = 1000;
-/// Tries after the first one when the server answers 429 or 503.
-const RETRIES: u32 = 3;
-const FIRST_RETRY_DELAY: Duration = Duration::from_secs(1);
-/// A server that asks for a longer wait gets its rows from the next run.
-const LONGEST_RETRY_DELAY: Duration = Duration::from_secs(60);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long an answer may take, on top of the time that sending takes at `SLOWEST` bytes a second.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(300);
+/// Bytes a second. Sending may take this long on top of the time for the answer.
 const SLOWEST: u64 = 100_000;
 /// An answer up to this size is read, so that the next request can use the same connection.
 const SMALL_ANSWER: u64 = 64 * 1024;
@@ -77,7 +67,7 @@ impl DestinationType for Http {
         let own = ["url", "method", "batch_rows", "token", "headers"];
         settings.only(&[&own, &encoded_file::KEYS[..]].concat())?;
         let text = settings.text("url")?;
-        let url = web::destination(text).map_err(|e| anyhow!("url {e}"))?;
+        let url = web::address(text).map_err(|e| anyhow!("url {e}"))?;
         let sending = match settings.optional_text("method")? {
             None | Some("put") => {
                 if settings.value("batch_rows").is_some() {
@@ -103,57 +93,12 @@ impl DestinationType for Http {
         let is_file = matches!(sending, Sending::Put(_)) && web::validate(url.as_str()).is_ok();
         Ok(Arc::new(Endpoint {
             origin: url.origin().ascii_serialization(),
-            headers: headers(settings)?,
+            headers: http::headers(settings, &[IDEMPOTENCY_KEY])?,
             file: is_file.then(|| url.to_string()),
             url,
             sending,
         }))
     }
-}
-
-/// The headers of `token` and `headers`. Errors have their names, never their values.
-fn headers(settings: &Settings) -> Result<HeaderMap> {
-    let mut headers = HeaderMap::new();
-    if let Some(token) = settings.optional_text("token")? {
-        headers.insert(AUTHORIZATION, secret(&format!("Bearer {token}"), "token")?);
-    }
-    let written = match settings.value("headers") {
-        None => return Ok(headers),
-        Some(toml::Value::Table(written)) => written,
-        Some(other) => bail!(
-            "headers must be a table of names and texts, got {}",
-            other.type_str()
-        ),
-    };
-    for (name, value) in written {
-        let toml::Value::String(value) = value else {
-            bail!(
-                "header \"{name}\" must be a string, got {}",
-                value.type_str()
-            );
-        };
-        let header = HeaderName::from_bytes(name.as_bytes());
-        let header = header.map_err(|_| anyhow!("\"{name}\" can't be the name of a header"))?;
-        if [CONTENT_LENGTH, TRANSFER_ENCODING, HOST, IDEMPOTENCY_KEY].contains(&header) {
-            bail!("header \"{name}\" is set by pqflow");
-        }
-        if headers.contains_key(&header) {
-            match header == AUTHORIZATION {
-                true => bail!("header \"{name}\" is what token sets; use one of them"),
-                false => bail!("header \"{name}\" is there twice"),
-            }
-        }
-        headers.insert(header, secret(value, &format!("header \"{name}\""))?);
-    }
-    Ok(headers)
-}
-
-fn secret(text: &str, what: &str) -> Result<HeaderValue> {
-    let value = HeaderValue::from_str(text);
-    let mut value =
-        value.map_err(|_| anyhow!("{what} has a character that a header can't have"))?;
-    value.set_sensitive(true);
-    Ok(value)
 }
 
 fn hash(value: impl Hash) -> u64 {
@@ -203,7 +148,7 @@ impl Destination for Endpoint {
 async fn put(requests: &Requests<'_>, encoding: &Encoding, rows: DataFrame) -> Result<u64> {
     let (df, _) = encoding.prepare(rows)?;
     let folder = PrivateFolder::new()?;
-    let path = folder.0.join("rows");
+    let path = folder.path().join("rows");
     let url = path.to_str().context("the temporary folder is not UTF-8")?;
     let written = encoding.write(df, url).await?;
     let content = Content::File(&path);
@@ -307,12 +252,6 @@ impl Content<'_> {
 
 impl<'a> Requests<'a> {
     fn new(endpoint: &'a Endpoint, version: Option<&str>) -> Result<Self> {
-        // No redirects: the token must go to the address in the settings and nowhere else.
-        let client = Client::builder()
-            .redirect(redirect::Policy::none())
-            .connect_timeout(CONNECT_TIMEOUT)
-            .build()
-            .map_err(|_| anyhow!("could not set up an HTTPS client"))?;
         // A view has no output, so each of its publishes is another one.
         let version = match version {
             Some(version) => version.to_string(),
@@ -320,7 +259,7 @@ impl<'a> Requests<'a> {
         };
         Ok(Self {
             endpoint,
-            client,
+            client: http::client()?,
             version: hash((version, endpoint.url.as_str())),
         })
     }
@@ -343,46 +282,24 @@ impl<'a> Requests<'a> {
         self.send(&request).await
     }
 
-    /// Only 2xx is a success. 429 and 503 ask to come later, so the request is sent again; any
-    /// other answer would be the same a second later, and is left to the next run.
+    /// Only 2xx is a success. 429 and 503 ask to come later, so the request is sent again.
     async fn send(&self, request: &Request<'_>) -> Result<()> {
-        let mut delay = FIRST_RETRY_DELAY;
-        let mut retried = 0;
-        loop {
-            let response = self.try_once(request).await?;
-            let status = response.status();
-            if status.is_success() {
-                if response.content_length().is_some_and(|n| n <= SMALL_ANSWER) {
-                    // The rows have arrived, whatever becomes of the rest of the answer.
-                    let _ = response.bytes().await;
-                }
-                return Ok(());
-            }
-            let busy = [
+        let is_busy = |status| {
+            [
                 StatusCode::TOO_MANY_REQUESTS,
                 StatusCode::SERVICE_UNAVAILABLE,
-            ];
-            if !busy.contains(&status) {
-                bail!("{}", refusal(status));
-            }
-            if retried == RETRIES {
-                bail!("the server answered HTTP {status}, also after {RETRIES} more tries");
-            }
-            let wait = retry_after(&response).unwrap_or(delay);
-            if wait > LONGEST_RETRY_DELAY {
-                bail!(
-                    "the server answered HTTP {status} and asks to wait {} seconds; a later run \
-                     tries again",
-                    wait.as_secs()
-                );
-            }
-            tokio::time::sleep(wait).await;
-            delay *= 2;
-            retried += 1;
+            ]
+            .contains(&status)
+        };
+        let response = http::send(is_busy, "token or headers", || self.made(request)).await?;
+        if response.content_length().is_some_and(|n| n <= SMALL_ANSWER) {
+            // The rows have arrived, whatever becomes of the rest of the answer.
+            let _ = response.bytes().await;
         }
+        Ok(())
     }
 
-    async fn try_once(&self, request: &Request<'_>) -> Result<Response> {
+    async fn made(&self, request: &Request<'_>) -> Result<RequestBuilder> {
         let (body, length) = request.content.body().await?;
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static(request.media_type));
@@ -391,64 +308,12 @@ impl<'a> Requests<'a> {
         for (name, value) in &self.endpoint.headers {
             headers.insert(name, value.clone());
         }
-        self.client
+        Ok(self
+            .client
             .request(request.method.clone(), self.endpoint.url.clone())
             .headers(headers)
             .timeout(ANSWER_TIMEOUT + Duration::from_secs(length / SLOWEST))
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| {
-                anyhow!(match () {
-                    () if e.is_connect() => "could not connect to the server",
-                    () if e.is_timeout() => "the server took too long to answer",
-                    () => "the connection to the server broke before it answered",
-                })
-            })
-    }
-}
-
-/// The seconds of a `Retry-After`. It can be a date as well, which few servers send.
-fn retry_after(response: &Response) -> Option<Duration> {
-    let text = response.headers().get(RETRY_AFTER)?.to_str().ok()?;
-    text.trim().parse().ok().map(Duration::from_secs)
-}
-
-fn refusal(status: StatusCode) -> String {
-    let hint = match status.as_u16() {
-        300..=399 => ", a redirect, which pqflow doesn't follow; set url to where it leads",
-        401 | 403 => "; check token or headers",
-        _ => "",
-    };
-    format!("the server answered HTTP {status}{hint}")
-}
-
-/// How many folders this process made: two can be made in one tick of the clock.
-static FOLDERS: AtomicU64 = AtomicU64::new(0);
-
-/// A new folder that only this user can read, removed on drop.
-struct PrivateFolder(PathBuf);
-
-impl PrivateFolder {
-    fn new() -> Result<Self> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let count = FOLDERS.fetch_add(1, Ordering::Relaxed);
-        let name = format!("pqflow-http-{}-{now}-{count}", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        // Fails when the folder is there, so nobody else can have made it.
-        let created = builder.create(&path);
-        created.with_context(|| format!("creating the temporary folder {}", path.display()))?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for PrivateFolder {
-    fn drop(&mut self) {
-        // Drop can't fail, and the publish is done or has its own error.
-        let _ = std::fs::remove_dir_all(&self.0);
+            .body(body))
     }
 }
 

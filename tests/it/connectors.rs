@@ -308,7 +308,7 @@ fn a_mistake_in_the_settings_names_its_place() {
         (
             "type = \"nope\"",
             "",
-            "\"cassandra\", \"google_sheet\" and \"count\"",
+            "\"google_sheet\", \"http_api\" and \"count\"",
         ),
         (
             &count,

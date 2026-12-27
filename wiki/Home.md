@@ -25,7 +25,7 @@ This wiki explains: a tutorial, the ideas, and how the inside works. The referen
 |-----------|--------------|
 | [Commands](https://github.com/nandanthakur/pqflow/blob/main/docs/commands.md) | every command and flag |
 | [Configuration](https://github.com/nandanthakur/pqflow/blob/main/docs/configuration.md) | `pqflow.toml`, model settings, environment variables |
-| [Sources and storage](https://github.com/nandanthakur/pqflow/blob/main/docs/sources.md) | file formats, Google Sheets, databases, S3, Google Cloud and Azure |
+| [Sources and storage](https://github.com/nandanthakur/pqflow/blob/main/docs/sources.md) | file formats, Google Sheets, web APIs, databases, S3, Google Cloud and Azure |
 | [Models](https://github.com/nandanthakur/pqflow/blob/main/docs/models.md) | partitions, incremental models, views, variables |
 | [Running models](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md) | selection, skipping, memory limits, clusters, watch mode |
 | [Outputs](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md) | safe writes, snapshots, compaction, Parquet options, publishing to databases, files and Google Sheets, and over HTTP |

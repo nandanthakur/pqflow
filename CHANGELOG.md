@@ -9,6 +9,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Added
+- A web API that answers with JSON can be a source: `type = "http_api"`, with a login, six ways to ask for the next page, and
+  columns with types ([Web APIs](docs/sources.md#web-apis))
+
 ### Changed
 - A model starts as soon as the models it reads are done, so a slow model only holds up what reads it. Tests of
   `run --test` and publishes run next to the builds. With a `memory_limit` a model shares it with all that can run at
