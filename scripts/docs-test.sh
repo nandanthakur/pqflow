@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Check the links between the documents and the structure of the code in seconds: rustc builds these
 # test files, which use the standard library alone, without pqflow or DataFusion. Then test the hook that
-# keeps agents to dev/run, what CI runs for a change, and the check that a change comes with its
+# keeps agents to dev/run, what CI runs for a change and what it repeats, and the check that a change comes with its
 # documentation, and lint the scripts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,7 +28,7 @@ jobs tests/it/gcs.rs "tests, gcs"
 jobs src/connectors/databases/postgres.rs "tests, features, postgres"
 jobs Dockerfile "features"
 jobs src/outputs/state.rs "tests, s3 gcs azure upgrade, cluster"
-jobs Cargo.lock "tests, features, s3 gcs azure odbc adbc upgrade, postgres mysql clickhouse mssql mongodb cassandra oracle, cluster"
+jobs Cargo.lock "tests, features, s3 gcs azure odbc adbc upgrade, postgres mysql cassandra clickhouse oracle mssql mongodb, cluster"
 
 # The key of CI's cache changes with what compiling depends on, and with nothing else: a needless new one
 # compiles every package again, and a missing one keeps a cache that lacks some.
@@ -69,6 +69,8 @@ cache packages 's/^\( *FEATURES: \).*/\1sqlite/' dev/compose.yml
 cache packages 's/^ARG FEATURES=.*/ARG FEATURES="sqlite"/' Dockerfile
 cache packages '/^name = "datafusion"$/,/^version/s/^version = .*/version = "99.0.0"/' Cargo.lock
 cache packages 's/^sqlite = \[/&"duckdb", /' Cargo.toml
+
+scripts/ci-test.sh
 
 # The next release can be made: its version has notes, and only a tag of that version gets them.
 scripts/release-notes.sh > /dev/null

@@ -18,6 +18,13 @@
 ARG RUST_VERSION=1.100.1
 ARG DEBIAN_RELEASE=bookworm
 
+# The two files without pqflow's own version, so that a release doesn't compile its dependencies again.
+FROM debian:${DEBIAN_RELEASE}-slim AS dependencies
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+RUN sed -i '/^name = "pqflow"$/{n;s/^version = .*/version = "0.0.0"/}' Cargo.toml Cargo.lock \
+    && [ "$(cat Cargo.toml Cargo.lock | grep -A1 '^name = "pqflow"$' | grep -c '^version = "0.0.0"$')" = 2 ]
+
 FROM rust:${RUST_VERSION}-${DEBIAN_RELEASE} AS build
 ARG FEATURES="google-sheets,postgres,mysql,sqlite,clickhouse,mssql,mongodb"
 ARG BUILD_PACKAGES=""
@@ -27,14 +34,15 @@ RUN if [ -n "${BUILD_PACKAGES}" ]; then \
 WORKDIR /src
 
 # Dependencies first, against stub sources, so DataFusion (most of the build time)
-# stays in a cached layer until Cargo.toml or Cargo.lock changes.
-COPY Cargo.toml Cargo.lock ./
+# stays in a cached layer until Cargo.toml or Cargo.lock changes, apart from the version.
+COPY --from=dependencies /src ./
 RUN mkdir src \
     && echo 'fn main() {}' > src/main.rs \
     && touch src/lib.rs \
     && cargo build --release --locked --features "${FEATURES}" \
     && rm -rf src
 
+COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 # The stubs' build artefacts are newer than the real sources; touch them so
 # cargo rebuilds the crate itself.

@@ -1,0 +1,92 @@
+name: weekly-numbers
+
+# How long runs take, against the last release, and which lines the tests run. Once a week, and only a report:
+# nothing waits for it, and it has no limits. The page of each run has the numbers of the last weeks, which it
+# reads from what the runs before it kept.
+
+on:
+  schedule:
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  PQFLOW_DEV_REGISTRY: ghcr.io/${{ github.repository_owner }}/pqflow-ci
+  PQFLOW_DEV_JOBS: 4
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: speed, run: bench }
+          - { name: coverage, run: coverage }
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # The packages that `tests` compiled. A release build has none: it would take the place of the others.
+      - id: key
+        run: echo "key=tests-$(dev/run cache-key)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.name == 'coverage'
+        with:
+          path: ~/pqflow-dev
+          key: ${{ steps.key.outputs.key }}
+      - name: Make the two volumes of dev/run
+        run: |
+          for name in target cargo; do
+            mkdir -p ~/pqflow-dev/$name
+            docker volume create --opt type=none --opt o=bind --opt device="$HOME/pqflow-dev/$name" \
+              "pqflow-dev-$name"
+          done
+          sudo chown -R 1000:1000 ~/pqflow-dev
+      - run: dev/run ${{ matrix.run }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # Also when a test failed: the lines were counted.
+        if: ${{ !cancelled() }}
+        with:
+          name: numbers-${{ matrix.name }}
+          path: target/numbers/${{ matrix.name }}.json
+          retention-days: 90
+
+  report:
+    needs: measure
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Show the last weeks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir weeks
+          gh run list --repo "$GITHUB_REPOSITORY" --workflow weekly-numbers.yml --branch "$GITHUB_REF_NAME" --limit 8 \
+            --json databaseId,createdAt --jq '.[] | "\(.databaseId) \(.createdAt[:16])"' | while read -r id date; do
+            # A run may have failed, or be too old to have kept anything.
+            gh run download "$id" --repo "$GITHUB_REPOSITORY" --pattern 'numbers-*' --dir found < /dev/null || continue
+            mkdir "weeks/$date"
+            mv found/*/*.json "weeks/$date/"
+            rm -r found
+          done
+          scripts/weekly-numbers.py history weeks | tee -a "$GITHUB_STEP_SUMMARY"

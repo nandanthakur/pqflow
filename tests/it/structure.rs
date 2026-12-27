@@ -382,20 +382,38 @@ fn tools_have_one_version_everywhere() {
     assert_eq!(version("Cargo.toml", "rust-version = "), minor);
 }
 
-/// A program is released with the compiler that the tests ran with.
+/// A check that `main` requires has to report on every pull request, or that one can never be merged: its
+/// workflow starts for all of them, and its job runs whatever became of the others.
 #[test]
-fn the_macos_program_is_built_with_the_tested_rust() {
-    let workflow = read(".github/workflows/image.yml");
-    assert!(
-        workflow.contains("s/^ARG RUST_VERSION=//p' dev/Dockerfile"),
-        "image.yml doesn't read RUST_VERSION of dev/Dockerfile"
-    );
-    let named: Vec<&str> = workflow
-        .lines()
-        .filter(|line| line.contains("rustup ") || line.contains("cargo "))
-        .filter(|line| !line.contains("$rust"))
-        .collect();
-    assert!(named.is_empty(), "not with that version: {named:?}");
+fn required_checks_always_report() {
+    for (file, check) in [
+        ("tests.yml", "checks"),
+        ("docs-checks.yml", "links"),
+        ("image.yml", "image"),
+        ("codeql-rust.yml", "codeql-rust"),
+    ] {
+        let workflow = read(&format!(".github/workflows/{file}"));
+        let (_, trigger) = workflow
+            .split_once("\n  pull_request:\n")
+            .unwrap_or_else(|| panic!("{file} doesn't start for pull requests"));
+        let filter = trigger
+            .lines()
+            .take_while(|line| line.starts_with("    "))
+            .find(|line| line.trim_start().starts_with("paths"));
+        assert_eq!(filter, None, "{file} leaves out pull requests");
+        let (_, job) = workflow
+            .split_once(&format!("\n  {check}:\n"))
+            .unwrap_or_else(|| panic!("{file} has no job {check}"));
+        let job: Vec<&str> = job
+            .lines()
+            .take_while(|line| line.is_empty() || line.starts_with("    "))
+            .collect();
+        let waits = job.iter().any(|line| line.starts_with("    needs:"));
+        assert!(
+            !waits || job.contains(&"    if: always()"),
+            "{check} of {file} is skipped when another job fails"
+        );
+    }
 }
 
 #[test]

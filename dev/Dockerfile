@@ -83,6 +83,8 @@ RUN case "$(dpkg --print-architecture)" in arm64) file=linux-arm64 ;; *) file=li
         "https://download.oracle.com/otn_software/linux/instantclient/instantclient-basiclite-${file}.zip" \
     && unzip -q /tmp/client.zip -d /opt/oracle && rm /tmp/client.zip \
     && ls -d /opt/oracle/instantclient_* > /etc/ld.so.conf.d/oracle.conf && ldconfig
+# For `dev/run coverage`. Here and not in `toolchain`, as nothing is compiled with it.
+RUN rustup component add llvm-tools
 # lld. Replacing GNU ld, instead of a flag for rustc, covers what C++ links as well.
 COPY --chmod=755 ld.sh /usr/bin/ld
 COPY --from=ballista /ballista-scheduler /ballista-executor /usr/local/bin/

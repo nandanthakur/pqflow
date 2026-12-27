@@ -20,7 +20,7 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels the run it replaces. On main every merge is tested to the end,
+# A new push to a pull request cancels the run it replaces. On main every merge has a run to the end,
 # so that a release can wait for its own commit.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
@@ -35,20 +35,51 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       jobs: ${{ steps.jobs.outputs.jobs }}
+      tested: ${{ steps.jobs.outputs.tested }}
     steps:
+      # All of the history on main, for scripts/tested-before.sh.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
+      # Whether main has the two caches of the job `test`, which only main can save.
+      - id: key
+        if: github.event_name == 'push'
+        run: echo "key=$(dev/run cache-key)" >> "$GITHUB_OUTPUT"
+      - id: tests-cache
+        if: github.event_name == 'push'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/pqflow-dev
+          key: tests-${{ steps.key.outputs.key }}
+          lookup-only: true
+      - id: features-cache
+        if: github.event_name == 'push'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/pqflow-dev
+          key: features-${{ steps.key.outputs.key }}
+          lookup-only: true
       # HEAD is the pull request merged into HEAD^1, or on main the last merge. Without a commit to
-      # compare with, the answer is everything.
+      # compare with, the answer is everything. When a pull request has tested the same files, main only
+      # runs what fills a cache that it lacks.
       - id: jobs
         env:
           BASE: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'HEAD^1' || '' }}
+          GH_TOKEN: ${{ github.token }}
+          LACKS: ${{ steps.tests-cache.outputs.cache-hit != 'true' && 'tests' || '' }} ${{ steps.features-cache.outputs.cache-hit != 'true' && 'features' || '' }}
         run: |
           [[ -z "$BASE" ]] || dev/run changed --list "$BASE"
           jobs="$(dev/run jobs ${BASE:+"$BASE"})"
+          if [[ "$GITHUB_EVENT_NAME" == push ]] && run="$(scripts/tested-before.sh)"; then
+            echo "::notice::These files passed in $run"
+            jobs="$(dev/run jobs | jq -c --arg lacks "$LACKS" 'map(select(.name | IN($lacks | splits(" +"))))')"
+          fi
+          echo "tested=$(git rev-parse 'HEAD^{tree}')-$(git rev-parse 'HEAD^1')" >> "$GITHUB_OUTPUT"
           echo "jobs=$jobs" | tee -a "$GITHUB_OUTPUT"
 
   # Builds the images that the registry doesn't have, which is only after a change to a Dockerfile of dev/.
@@ -156,3 +187,11 @@ jobs:
         run: |
           echo "plan, images, test: $RESULTS"
           [[ "$RESULTS" == success* && "$RESULTS" != *failure* && "$RESULTS" != *cancelled* ]]
+          echo "$RESULTS" > results
+      # Its name says what has passed, for scripts/tested-before.sh.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'pull_request'
+        with:
+          name: tested-${{ needs.plan.outputs.tested }}
+          path: results
+          overwrite: true

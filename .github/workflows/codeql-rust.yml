@@ -5,16 +5,18 @@ name: codeql-rust
 # The repository's own CodeQL setup is off: it scans on every change, the documents included, and
 # GitHub refuses the results of a workflow while it is on.
 
+# `codeql-rust` reports on every pull request, also when there is nothing to scan, because a pull request can't
+# be merged without it. The scan itself passes whatever it finds, so a step after it asks for the findings.
+
 on:
   pull_request:
-    paths: &paths
+  push:
+    branches: [main]
+    paths:
       - "**.rs"
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/codeql-rust.yml
-  push:
-    branches: [main]
-    paths: *paths
   # New queries find problems in code that hasn't changed.
   schedule:
     - cron: "0 5 * * 1"
@@ -28,7 +30,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  codeql-rust:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      scan: ${{ steps.plan.outputs.scan }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      # The same files as above.
+      - id: plan
+        run: |
+          scan=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
+            grep -qE '\.rs$|^Cargo\.(toml|lock)$|^\.github/workflows/codeql-rust\.yml$' <<< "$files" || scan=false
+          fi
+          echo "scan=$scan" | tee -a "$GITHUB_OUTPUT"
+
+  scan:
+    needs: plan
+    if: needs.plan.outputs.scan == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -54,9 +77,35 @@ jobs:
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:rust
+      # What GitHub's own check `CodeQL` fails for: an error, or a security problem that is high or critical.
+      - name: Fail for what it found
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: refs/pull/${{ github.event.pull_request.number }}/merge
+        run: |
+          found="$(gh api --paginate "repos/$GITHUB_REPOSITORY/code-scanning/alerts?ref=$REF&state=open&tool_name=CodeQL&per_page=100" \
+            --jq '.[] | select(.rule.severity == "error" or (.rule.security_severity_level | IN("high", "critical")))
+              | "\(.most_recent_instance.location.path):\(.most_recent_instance.location.start_line): \(.rule.description) \(.html_url)"')"
+          [[ -z "$found" ]] || { echo "$found"; exit 1; }
       # Only main saves, because a pull request can't read another's.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         with:
           path: ~/codeql-target
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  # A pull request can't be merged before this passes (a rule for `main`).
+  codeql-rust:
+    needs: [plan, scan]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail if a job did, or didn't run when it had to
+        env:
+          SCAN: ${{ needs.plan.outputs.scan }}
+          RESULTS: ${{ needs.plan.result }} ${{ needs.scan.result }}
+        run: |
+          echo "plan, scan: $RESULTS (scan: $SCAN)"
+          [[ "$RESULTS" == "success success" || ( "$SCAN" == false && "$RESULTS" == "success skipped" ) ]]

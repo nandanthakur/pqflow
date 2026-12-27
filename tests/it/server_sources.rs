@@ -9,13 +9,12 @@
     feature = "oracle"
 ))]
 
-use crate::common::TempProject;
+use crate::common::{ClosedPort, TempProject};
 use datafusion::arrow::array::Date32Array;
 use datafusion::arrow::compute::kernels::cast_utils::Parser;
 use datafusion::arrow::datatypes::Date32Type;
 use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::prelude::*;
-use std::net::TcpListener;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -956,12 +955,8 @@ fn a_wrong_password_is_not_shown() {
 
 #[test]
 fn an_unreachable_server_fails_without_the_password() {
-    // Bound and dropped, so nothing listens there.
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let closed = ClosedPort::new();
+    let port = closed.address().port();
     for kind in KINDS {
         let p = project(kind, "orders", "SELECT id FROM t");
         let connection = format!("{kind}://someone:hunter2-pw@127.0.0.1:{port}/shop");

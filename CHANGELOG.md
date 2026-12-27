@@ -9,6 +9,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Breaking
+- A release no longer has the program for macOS, which 0.3.0 had. Use the image, or build it from the source
+  ([Without a container](docs/deploying.md#without-a-container))
+
 ### Added
 - A web API that answers with JSON can be a source: `type = "http_api"`, with a login, six ways to ask for the next page, and
   columns with types ([Web APIs](docs/sources.md#web-apis)). For GitHub, HubSpot, Jira, Notion and Stripe `service` sets
@@ -29,6 +33,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   same way, so a project with many remote sources starts sooner. A run measures each source once, however many models
   read it. In Rust, `Source::open` may be called for several sources at once
   ([Your own sources and destinations](docs/connectors.md))
+- The released program is almost a third smaller, about 170 MB instead of 240, because it has no symbols. A
+  crash still names the file and the line, but a full backtrace no longer names the functions
+  ([Deploying](docs/deploying.md#without-a-container))
 
 ### Fixed
 - `SELECT count(*)` on a SQLite source works. It failed with an internal error of DataFusion

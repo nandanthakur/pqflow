@@ -34,12 +34,17 @@ LICENSE                                      docs
 NOTICE                                       docs
 Dockerfile                                   docs features
 dev/*.map                                    docs
+dev/count-lines.sh                           docs
 
 # The suites and what they start with.
 docker-compose.yml                           storage databases cluster
 scripts/docs-*.sh                            docs
 scripts/bench.sh                             docs
-scripts/release-notes.sh                     docs
+scripts/ci-test.sh                           docs
+scripts/tested-before.sh                     docs
+scripts/release-*.sh                         docs
+scripts/program-test.sh                      docs
+scripts/weekly-numbers.py                    docs
 scripts/s3-test.sh                           s3
 scripts/gcs-test.sh                          gcs
 scripts/azure-test.sh                        azure
@@ -50,6 +55,7 @@ scripts/cluster-test.sh                      cluster
 scripts/db-test.sh                           databases
 scripts/upgrade-test.sh                      upgrade
 scripts/interface-test.sh                    check
+tests/fixtures/program/*                     docs
 tests/fixtures/upgrade/*                     upgrade
 tests/fixtures/postgres*                     postgres adbc
 tests/fixtures/mysql*                        mysql

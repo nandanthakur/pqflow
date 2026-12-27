@@ -1,9 +1,8 @@
 //! `publish = { type = "http" }`: sending a model's output to a web server, which is in the test.
 
-use crate::common::TempProject;
+use crate::common::{ClosedPort, TempProject};
 use crate::http_server::{Request, Server};
 use serde_json::json;
-use std::net::TcpListener;
 use std::process::{Command, Output};
 
 fn cli(p: &TempProject, args: &[&str]) -> Output {
@@ -381,9 +380,8 @@ fn rows_that_fail_part_way_put_nothing() {
 #[test]
 fn nothing_that_can_be_a_secret_is_shown() {
     let server = Server::start();
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
-    let nobody = format!("http://{}", closed.local_addr().unwrap());
-    drop(closed);
+    let closed = ClosedPort::new();
+    let nobody = format!("http://{}", closed.address());
     for (origin, method) in [
         (server.origin(), "put"),
         (server.origin(), "post"),

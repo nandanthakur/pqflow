@@ -21,8 +21,8 @@ Ballista, and then DataFusion with every connector. Later runs compile only what
    `dev/run test --test it lookback::` runs one module.
 4. **Check** with `dev/run changed`, described [below](#only-what-changed-is-tested).
 5. **Documentation**, in the same pull request, described [below](#documentation-changes-with-the-code).
-6. **Pull request** to `main`, with the template filled in. CI runs the same commands; `checks` and `links` have to
-   pass.
+6. **Pull request** to `main`, with the template filled in. CI runs the same commands; `checks`, `links`, `image` and
+   `codeql-rust` have to pass.
    If it is based on another pull request's branch, point it at `main` before that one is merged.
 
 ## Building and testing in Docker
@@ -40,9 +40,11 @@ Ballista, and then DataFusion with every connector. Later runs compile only what
   `docker-compose.yml` publishes. That way the scripts below work in it unchanged.
 - `ld.sh` — the linker, which links one program at a time to stay within the memory.
 
-**Nothing keeps running.** Each suite starts the one server it needs, and removes it with its data before
-the next suite starts. The build container goes when the command ends, also when that fails or is
-killed. What a restart of the machine leaves behind, the next command removes. The servers of
+**Nothing keeps running.** Each suite starts the one server it needs, and removes it with its data at its end.
+While a suite is tested, the server of the next one starts, so at most two run at once. Two that are too large for
+that together, Cassandra and Oracle, never do, and nothing starts next to `cluster`, whose tests depend on time.
+The build container goes when the command ends, also when that fails or is killed. What a restart of the
+machine leaves behind, the next command removes. The servers of
 `docker-compose.yml` have profiles, so a plain `docker compose up` starts none.
 
 **There are two builds**: without features, and with all of them. Each set of features compiles its own
@@ -100,6 +102,8 @@ overwrites it, though its history keeps every version.
 
 They can't tell whether a page is right, so read it.
 
+`scripts/ci-test.sh` tests the scripts that decide what CI does, with a stand-in for GitHub.
+
 ## Tests
 
 Tests live in `tests/it/`, one program with a module per feature, because every test program
@@ -107,7 +111,8 @@ links all of DataFusion. `dev/run test --test it lookback::` runs one module. A 
 something process-wide, such as an environment variable, needs a file of its own in `tests/`.
 
 Each test builds a throwaway project from small generated Parquet files, so there are no binary
-fixtures. Those that need a server are `#[ignore]`d, and `scripts/` has a script for each kind.
+fixtures. One that needs an address where nothing answers takes a `ClosedPort` of `tests/common/`, as a port that was
+given back can answer again. Those that need a server are `#[ignore]`d, and `scripts/` has a script for each kind.
 `dev/run` calls them, and so does CI. They run without Docker around the compiler too, where the
 servers of `docker-compose.yml` answer:
 
@@ -183,24 +188,48 @@ A tool that only a test or a script uses goes into the stage `dev`, which isn't 
 GitHub keeps 10 GB for the repository, so don't add a cache for one job; what is large and rarely changes goes to
 the registry.
 
-On `main`, every merge is tested to the end, and once a week everything is, because the servers' images
-change without a commit here. The other workflows:
+On `main`, `plan` first asks `scripts/tested-before.sh` whether the pull request has already tested exactly the files of
+the merge. Then only what fills a missing cache runs, and `plan` links to the run that passed. When the files differ, or
+GitHub can't answer, the merge is tested to the end. Once a week everything is, because the servers' images change
+without a commit here. The other workflows:
 
 | Workflow | What it does |
 |---|---|
-| `docs-checks` | the check `links`, also required: `scripts/docs-test.sh` and `scripts/docs-needed.sh`, in seconds |
-| `image` | builds the released image, and the program for macOS, and runs the sample project in each; `main` and tags push the image, and a tag makes the [release](#releasing) |
+| `docs-checks` | the check `links`: `scripts/docs-test.sh` and `scripts/docs-needed.sh`, in seconds |
+| `image` | builds the released image and [tests it](#the-released-program); `main` and tags push the image, and a tag makes the [release](#releasing) |
 | `codeql-rust`, `codeql-actions` | look for security problems in the code and the workflows |
+| `weekly-numbers` | [speed](#speed) and [coverage](#coverage), as a report on the page of its run |
 | `dependency-checks` | known vulnerabilities, see [Dependencies](#dependencies) |
 | `wiki` | publishes `wiki/` |
+
+**A pull request can't be merged** before `checks`, `links`, `image` and `codeql-rust` have passed. Each reports on every
+pull request, also when it has nothing to do, and `tests/it/structure.rs` checks that. `image` builds only
+when `dev/run release-key` has a new answer, which is after a change to a dependency, a feature, the compiler or the
+`Dockerfile`, or when the workflow itself or what it tests with changed. pqflow's version and its code are no reason, as
+`main` builds those. There, a newer commit replaces a build that hasn't started. `codeql-rust` scans when Rust code or a
+dependency changed, and fails for an error or for a security problem that is high or critical.
+
+### The released program
+
+The suites test a debug build with every feature. The released program is optimized, has fewer features and no symbols, so
+`dev/run program` builds its image and tests that: it reads a table of Postgres and of MySQL and publishes it, and goes on
+with a project of the last release without building anything again. CI does the same with `scripts/program-test.sh` for both
+Linux images before it publishes one. Nothing is built or tested for macOS.
 
 ## Speed
 
 `scripts/bench.sh` prints how long a few fixed runs take, in a release build: about a minute once it
 is built. Run it before and after a change to how outputs are read or written, on the same machine
 with nothing else running, and compare the medians; if their ranges overlap, the change may be
-noise. CI doesn't run it, because its machines are too uneven. What a run asks of remote storage can
+noise. `dev/run bench` does that for the last release and your code, in turns, and says which differences may be noise.
+CI runs it once a week and only reports, because its machines are too uneven for a limit. What a run asks of remote storage can
 be counted exactly, so `tests/it/remote_requests.rs` checks that in `cargo test`.
+
+## Coverage
+
+`dev/run coverage` runs every test and suite, and prints how many lines of `src/` ran and the files with the fewest. It counts
+pqflow's own lines alone, so it compiles no package again. A line that ran isn't one that is checked: this shows where to
+look, and is no goal. `weekly-numbers` compares it with the week before.
 
 ## Dependencies
 
@@ -211,8 +240,7 @@ Dependabot opens a pull request when a crate in `Cargo.lock` gets a security fix
 
 A new version of Rust is a pull request too. `RUST_VERSION` in `dev/Dockerfile` decides it, down to the patch
 release. The `Dockerfile` of the released image has the same number, and `rust-version` in `Cargo.toml` the first
-two parts of it; `tests/it/structure.rs` compares them. The program for macOS is built with what `dev/Dockerfile`
-says. `cargo-semver-checks` there may need a newer release as well.
+two parts of it; `tests/it/structure.rs` compares them. `cargo-semver-checks` there may need a newer release as well.
 
 The workflows name each action by its commit, with the version behind it, because a tag can be moved to
 other code. Write a new one the same way. Dependabot moves them on once a week
@@ -230,9 +258,11 @@ breaks it fails `cargo test`.
 2. `dev/run upgrade` passes. The changelog says what is rebuilt once, which `REBUILT_ONCE` in
    `tests/it/upgrade.rs` lists, and what going back takes.
 3. Once `main` is green, push an annotated tag: `git tag -a v0.3.0 -m "pqflow v0.3.0"`. `image.yml` does the
-   rest: it builds and tests the image and the programs, pushes the image, and makes the release with the text of
-   the version in the changelog. A tag that isn't the version in `Cargo.toml` fails before anything is built. When
-   a job fails for a reason outside the code, run it again.
+   rest. `main` has built and tested the image and the programs of this commit and keeps them for 14 days, so the tag
+   publishes those, and makes the release with the text of the version in the changelog. It waits for a run on `main` that
+   hasn't finished. When there is none that passed, it builds and tests everything itself, which takes as long as
+   on `main`. A tag that isn't the version in `Cargo.toml` fails before all that. When a job fails for a reason outside the
+   code, run it again.
 4. A pull request sets the image of `last-release` in `dev/compose.yml` to the new version, and empties
    `REBUILT_ONCE`.
 

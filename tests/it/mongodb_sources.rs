@@ -2,10 +2,9 @@
 //! `dev/run mongodb` starts it and runs them. The collections are in `tests/fixtures/mongodb.js`.
 #![cfg(feature = "mongodb")]
 
-use crate::common::TempProject;
+use crate::common::{ClosedPort, TempProject};
 use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::prelude::*;
-use std::net::TcpListener;
 use std::process::{Command, Output};
 
 fn connection() -> String {
@@ -381,10 +380,8 @@ fn tls_is_on_unless_the_connection_turns_it_off() {
 
 #[test]
 fn an_unreachable_server_or_a_bad_option_fails_without_the_password() {
-    // Bound and dropped, so nothing listens there.
-    let unused = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = unused.local_addr().unwrap().port();
-    drop(unused);
+    let closed = ClosedPort::new();
+    let port = closed.address().port();
     let p = project("orders", "SELECT id FROM t");
     for (rest, wants) in [
         (

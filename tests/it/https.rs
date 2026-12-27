@@ -1,7 +1,7 @@
 use crate::common::{
     arrow_file,
     workbook::{xlsx, Cell},
-    TempProject,
+    ClosedPort, TempProject,
 };
 use datafusion::prelude::SessionContext;
 use pqflow::internals::checks::{self, FreshnessStatus};
@@ -491,12 +491,8 @@ fn output_dir_cannot_be_a_web_address() {
 
 #[test]
 fn unit_tests_never_contact_a_web_source() {
-    // Bind a port and drop the listener, so nothing is listening there.
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let closed = ClosedPort::new();
+    let port = closed.address().port();
     let project = project(&format!(
         "orders = \"http://127.0.0.1:{port}/orders.parquet\""
     ));
