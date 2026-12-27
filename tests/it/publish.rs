@@ -313,6 +313,8 @@ mod server {
     use datafusion_table_providers::sql::db_connection_pool::dbconnection::postgresconn::PostgresConnection;
     use datafusion_table_providers::sql::db_connection_pool::postgrespool::PostgresConnectionPool;
     use datafusion_table_providers::util::secrets::to_secret_map;
+    use pqflow::connector::{testing, Opening, Settings};
+    use pqflow::internals::built_in;
     use pqflow::internals::database::{postgres, Connection};
     use std::collections::HashMap;
     use std::time::Duration;
@@ -355,6 +357,44 @@ mod server {
             self.rows(&format!("SELECT r::text FROM bi.{table} r ORDER BY 1"))
                 .await
         }
+    }
+
+    /// Those that `connector::testing` has for a connector of anybody.
+    #[tokio::test]
+    #[ignore = "needs Postgres: scripts/db-test.sh"]
+    async fn passes_the_checks_for_connectors() {
+        let db = Db::connect().await;
+        db.exec("DROP TABLE IF EXISTS bi.checked").await;
+        let connectors = built_in();
+        let settings = format!("connection = {:?}\ntable = \"bi.checked\"", url());
+        let settings = Settings::from_toml("a test", &settings).unwrap();
+        let to = connectors.destinations().find(|to| to.name() == "postgres");
+        let to = to.unwrap().parse(&settings).unwrap();
+        let from = connectors
+            .sources()
+            .find(|from| from.name() == "postgres")
+            .unwrap()
+            .parse(&settings)
+            .unwrap();
+        let here = std::path::Path::new(".");
+        let read = || async {
+            let table = from.open(Opening::new("checked", here)).await?;
+            let rows = SessionContext::new().read_table(table)?.collect().await?;
+            Ok(rows)
+        };
+        testing::destination(&*to, here, read).await.unwrap();
+
+        db.exec(
+            "DROP TABLE bi.checked; CREATE TABLE bi.checked AS SELECT * FROM (VALUES \
+             (1, 'it''s'::text, 1.5::float8, true, DATE '2026-01-05', TIMESTAMP '2026-01-05 10:00:00.5', 1.25::numeric(10, 2)), \
+             (2, NULL, NULL, NULL, NULL, NULL, NULL), \
+             (3, 'Å %_', -2.25, false, DATE '1999-12-31', TIMESTAMP '1999-12-31 23:59:59', -7), \
+             (4, 'a', 0, true, DATE '2026-01-05', TIMESTAMP '2026-01-05 00:00:00', 0)) \
+             AS t(id, name, f, b, d, ts, price)",
+        )
+        .await;
+        let rows = testing::source(&*from, here).await.unwrap();
+        assert_eq!(rows.iter().map(|b| b.num_rows()).sum::<usize>(), 4);
     }
 
     /// A project whose model publishes to `bi.<table>`, which does not exist yet.

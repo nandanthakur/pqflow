@@ -102,6 +102,26 @@ pub mod connector {
         BoxFuture, Destination, DestinationType, Opening, Place, Rows, Settings, Source,
         SourceType, Written,
     };
+
+    /// What a correct source or destination does, as checks to call in a test of yours.
+    /// pqflow's own connectors pass them too. A later version may check more.
+    ///
+    /// ```no_run
+    /// # use pqflow::connector::{testing, Destination, Source};
+    /// # use std::path::Path;
+    /// # async fn example(
+    /// #     mine: &dyn Source,
+    /// #     to: &dyn Destination,
+    /// #     read_back: impl AsyncFn() -> anyhow::Result<Vec<pqflow::datafusion::arrow::array::RecordBatch>>,
+    /// # ) -> anyhow::Result<()> {
+    /// let rows = testing::source(mine, Path::new(".")).await?;
+    /// testing::destination(to, Path::new("."), || read_back()).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub mod testing {
+        pub use crate::interface::connector_testing::{destination, source};
+    }
 }
 
 /// What happens during a command, and the lines `pqflow` prints for it and writes for

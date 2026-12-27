@@ -93,7 +93,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `catalog.rs`, `lineage.rs`, `inspect.rs` + `inspect/` (`facts`, `suggest`)
 
 `interface/` — the library interface (`docs/library.md`):
-- `project.rs` — `Project`, a method per command, and `Loader`; `options.rs`; `report.rs` — what commands return, and `Failed`
+- `project.rs` — `Project`, a method per command, and `Loader`; `options.rs`; `report.rs` — what commands return, and `Failed`; `connector_testing.rs` — the checks that authors of connectors call, `connector::testing`
 
 Above the layers: `main.rs` — the clap CLI; `lib.rs` — the layers and the public names.
 

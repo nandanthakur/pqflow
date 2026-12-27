@@ -149,6 +149,18 @@ rows.changed = Some(new_rows);
 destination.write(rows).await?;
 ```
 
+`connector::testing` has checks for the mistakes that are easy to make and hard to notice:
+
+- `testing::source(source, folder)` reads the table in many ways, with filters on every column, limits and some of the
+  columns, and compares each answer with the same query over all the rows in memory. A filter that a server
+  applies in another way than DataFusion is found here. It returns the rows, to compare with what should be there.
+- `testing::destination(destination, folder, read_back)` replaces rows, updates the changed ones, sends rows twice and
+  fails halfway, and reads the table back after each with your `read_back`. A destination whose server decides what
+  readers see, such as `http`, can't pass it.
+
+pqflow's databases pass both. A later version may check more, so a new version of pqflow can find a mistake that
+was there before.
+
 `Rows::new` has all the rows of an output that is published for the first time; set `changed`, `unique_key` and `version`
 for the other cases. `${NAME}` is only replaced when a project is loaded. The tests of the example,
 [`tests/it/connector_example.rs`](../tests/it/connector_example.rs), do all of this and then run a project.
