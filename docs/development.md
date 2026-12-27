@@ -21,8 +21,8 @@ Ballista, and then DataFusion with every connector. Later runs compile only what
    `dev/run test --test it lookback::` runs one module.
 4. **Check** with `dev/run changed`, described [below](#only-what-changed-is-tested).
 5. **Documentation**, in the same pull request, described [below](#documentation-changes-with-the-code).
-6. **Pull request** to `main`, with the template filled in. CI runs the same commands; `checks` and `links` have to
-   pass.
+6. **Pull request** to `main`, with the template filled in. CI runs the same commands; `checks`, `links`, `image` and
+   `codeql-rust` have to pass.
    If it is based on another pull request's branch, point it at `main` before that one is merged.
 
 ## Building and testing in Docker
@@ -195,11 +195,18 @@ without a commit here. The other workflows:
 
 | Workflow | What it does |
 |---|---|
-| `docs-checks` | the check `links`, also required: `scripts/docs-test.sh` and `scripts/docs-needed.sh`, in seconds |
+| `docs-checks` | the check `links`: `scripts/docs-test.sh` and `scripts/docs-needed.sh`, in seconds |
 | `image` | builds the released image, and the program for macOS, and [tests them](#the-released-program); `main` and tags push the image, and a tag makes the [release](#releasing) |
 | `codeql-rust`, `codeql-actions` | look for security problems in the code and the workflows |
 | `dependency-checks` | known vulnerabilities, see [Dependencies](#dependencies) |
 | `wiki` | publishes `wiki/` |
+
+**A pull request can't be merged** before `checks`, `links`, `image` and `codeql-rust` have passed. Each reports on every
+pull request, also when it has nothing to do, and `tests/it/structure.rs` checks that. `image` builds only
+when `dev/run release-key` has a new answer, which is after a change to a dependency, a feature, the compiler or the
+`Dockerfile`, or when the workflow itself or what it tests with changed. pqflow's version and its code are no reason, as
+`main` builds those. There, a newer commit replaces a build that hasn't started. `codeql-rust` scans when Rust code or a
+dependency changed, and fails for an error or for a security problem that is high or critical.
 
 ### The released program
 
