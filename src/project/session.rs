@@ -86,29 +86,44 @@ fn runtime_builder(limit: Option<&MemoryLimit>) -> RuntimeEnvBuilder {
 
 /// The context a model builds in: the shared one without a limit, else a copy
 /// with as many partitions as its pool allows: its own pool, or the run's,
-/// which up to `sharing` models use at once. The copy shares the catalog and
-/// the object store registry, so it sees every table registered so far.
+/// which up to `sharing` queries use at once.
 pub(crate) fn model_context(
     ctx: &SessionContext,
     model: &Model,
     run_limit: Option<&MemoryLimit>,
     sharing: usize,
 ) -> Result<SessionContext> {
-    let (limit, sharing) = match (&model.memory_limit, run_limit) {
-        (Some(limit), _) => (limit, 1),
-        (None, Some(limit)) => (limit, sharing),
-        (None, None) => return Ok(ctx.clone()),
+    let Some(limit) = &model.memory_limit else {
+        return Ok(sharing_context(ctx, run_limit, sharing));
     };
-    let mut builder = SessionStateBuilder::new_from_existing(ctx.state());
-    if model.memory_limit.is_some() {
-        let runtime = runtime_builder(Some(limit))
-            .with_object_store_registry(ctx.runtime_env().object_store_registry.clone())
-            .build_arc()?;
-        builder = builder.with_runtime_env(runtime);
+    let runtime = runtime_builder(Some(limit))
+        .with_object_store_registry(ctx.runtime_env().object_store_registry.clone())
+        .build_arc()?;
+    let state = SessionStateBuilder::new_from_existing(ctx.state()).with_runtime_env(runtime);
+    Ok(fitted(state, limit, 1))
+}
+
+/// The context of a query that shares the run's pool with others, `sharing` in all.
+pub(crate) fn sharing_context(
+    ctx: &SessionContext,
+    run_limit: Option<&MemoryLimit>,
+    sharing: usize,
+) -> SessionContext {
+    match run_limit {
+        Some(limit) => {
+            let state = SessionStateBuilder::new_from_existing(ctx.state());
+            fitted(state, limit, sharing)
+        }
+        None => ctx.clone(),
     }
-    let mut state = builder.build();
+}
+
+/// A copy of a context. It shares the catalog and the object store registry, so it sees
+/// every table registered so far.
+fn fitted(state: SessionStateBuilder, limit: &MemoryLimit, sharing: usize) -> SessionContext {
+    let mut state = state.build();
     fit_to_limit(state.config_mut(), limit, sharing);
-    Ok(SessionContext::new_with_state(state))
+    SessionContext::new_with_state(state)
 }
 
 /// What the memory pool refused, if that is why `e` failed.

@@ -5,15 +5,15 @@ flowchart TD
   load[Load the project<br/>config, DAG, settings] --> guard[Check that no output overlaps a source]
   guard --> lock[Lock a local output_dir]
   lock --> open[Open the sources the selected models read<br/>and the run state]
-  open --> stage
-  subgraph stage [For each stage]
+  open --> ready
+  subgraph loop [For each model, up to --jobs at a time]
     direction TB
-    prep[Skip what is up to date] --> build[Build the rest in parallel:<br/>stage the rows, then put them in place]
+    ready[The models it reads are done:<br/>skip it if it is up to date] --> build[Build it:<br/>stage the rows, then put them in place]
     build --> save[Save the run state]
-    save --> test[With --test: run the tests<br/>that are due]
-    test --> publish[Publish<br/>what no test holds back,<br/>and save again]
+    save --> test[With --test: run the tests<br/>that waited for it]
+    test --> publish[Publish it, if no test holds it back]
   end
-  stage --> done[Summary]
+  publish --> done[Summary]
 ```
 
 ## Before anything is written
@@ -28,6 +28,10 @@ Then, in this order, `run`:
 4. with `--test`, reads the SQL tests, and stops if one can't be parsed;
 5. opens the sources those models read, and only those, up to eight at the same time;
 6. checks that the unselected models they read have been built.
+
+## Which model runs when
+
+A model starts as soon as every model it reads is built or skipped, so a slow one holds up only what reads it. Up to `--jobs` things happen at a time: builds, one test and one publish. Of several that are ready, those with the fewest models before them start first; with `-j 1` the run goes through the graph stage by stage.
 
 ## Deciding what to skip
 
@@ -69,7 +73,7 @@ A run that dies before the save leaves the old rows. One that dies after it leav
 
 ## Testing on the way
 
-`pqflow run --test` puts the column checks and SQL tests of the selected models inside the loop. A test runs after the stage that builds the last model it reads. When it fails:
+`pqflow run --test` puts the column checks and SQL tests of the selected models inside the loop. A test runs as soon as the last model it reads is built, next to the builds of models that don't read what it tests. A model waits for the tests of what it reads, except for a test that also reads something built later. When a test fails:
 
 - the models it reads aren't published, so the tables, files and sheets they are copied to keep the old rows;
 - the models that read those aren't built, and keep their previous output;
@@ -93,12 +97,12 @@ The failing model's own Parquet output has already been replaced by then, so who
 | A model's SQL fails | its previous output. Models already running finish, and nothing new starts |
 | The process is killed while writing | staged files, removed the next time that model runs |
 | A model fails its tests with `--test` | its new output, but the old rows where it is published and in the models that read it |
-| Some models of a stage succeeded | their outputs, recorded in the state, so the next run skips them |
+| The process is killed while others are built | the outputs that were done, recorded in the state, so the next run skips them |
 | A `lookback` or `refresh` run fails between partitions of a local output | some partitions new, some old; the next run compares again and finishes |
 | Publishing fails | the Parquet output is in place, and a Postgres table keeps its old rows; the next run only repeats the copy. [Publishing](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md#publishing-to-postgres) says what each other destination keeps |
 | Azure gives up on a copy it had accepted | a directory output keeps its rows; a single file stays empty until the next run builds it again |
 | Two runs overlap on a remote `output_dir` | the one that saves second fails with `two runs overlapped`. There is no lock there, so don't let the scheduler overlap them |
 
-The state is saved after each stage, and before testing and publishing, so a test or a publish that is cut short never costs a build.
+A local state is saved after each model, and before its tests and its publish, so a test or a publish that is cut short never costs a build. With a remote `output_dir` each save is a request, so results are saved together: when the next models start, when a stage of the graph is done, and at the end. A run that is killed in between builds those models again.
 
-**Reference:** [Running models](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md) and [Output safety](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md#output-safety). In the code: [`runner/stages.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/stages.rs), [`runner/testing.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/testing.rs) and [`remote_output.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/outputs/remote_output.rs).
+**Reference:** [Running models](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md) and [Output safety](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md#output-safety). In the code: [`runner/run_loop.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/run_loop.rs), [`runner/testing.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/engine/runner/testing.rs) and [`remote_output.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/outputs/remote_output.rs).

@@ -1,8 +1,8 @@
 //! Running models: the options, what is checked before anything is written, and the
-//! record of each model's outcome. `stages` is the stage loop; building, writing and
-//! publishing are in the other submodules.
+//! record of each model's outcome. `run_loop` is the loop over the models; preparing,
+//! building, writing and publishing are in the other submodules.
 //!
-//! `run_stages` has the order of the checks: each fails before any output is touched.
+//! `run_checked` has the order of the checks: each fails before any output is touched.
 //!
 //! `query` and `render_dag` are re-exported for `tests/`; code in `src/` imports them
 //! from their own modules.
@@ -10,8 +10,10 @@
 mod build;
 mod merge;
 mod partitions;
+mod prepare;
 mod publishing;
-mod stages;
+mod run_loop;
+mod schedule;
 mod testing;
 mod write;
 
@@ -20,7 +22,7 @@ pub use crate::project::dag::render_dag;
 
 use crate::engine::cluster;
 use crate::engine::publish;
-use crate::engine::runner::stages::Run;
+use crate::engine::runner::run_loop::Run;
 use crate::engine::runner::testing::Gate;
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::{ModelResult, ModelStats, ModelStatus, TestResult};
@@ -69,9 +71,8 @@ pub struct RunOptions<'a> {
     pub test: bool,
     /// What is told of the run while it goes on.
     pub events: Events,
-    /// Fail a write to a remote directory output at this point, for tests that
-    /// look at the store as a crash there would leave it. Not reachable from
-    /// the config, the command line or the environment.
+    /// Fail at this point, for tests that look at the outputs as a crash there would
+    /// leave them. Not reachable from the config, the command line or the environment.
     #[doc(hidden)]
     pub stop: Option<Stop>,
 }
@@ -162,7 +163,7 @@ pub async fn run_recorded(
             .filter(|m| options.selects(&m.name))
             .map(|m| ModelResult::not_run(&m.name)),
     );
-    run_stages(work, options, records, tests).await
+    run_checked(work, options, records, tests).await
 }
 
 fn record_failure(
@@ -208,7 +209,7 @@ fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
-async fn run_stages(
+async fn run_checked(
     work: &Work<'_>,
     options: &RunOptions<'_>,
     records: &mut [ModelResult],
@@ -234,13 +235,7 @@ async fn run_stages(
         true => Some(Gate::new(work, options, tests)?),
         false => None,
     };
-    let mut run = Run::start(work, options, records, gate).await?;
-    for (number, models) in work.dag().stages().into_iter().enumerate() {
-        if let Err(e) = run.stage(number, models).await {
-            return Err(run.stopped(e));
-        }
-    }
-    run.finish()
+    Run::open(work, options, records, gate).await?.run().await
 }
 
 /// Fail before running anything if a selected model reads a model that will

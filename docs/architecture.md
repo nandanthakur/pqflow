@@ -9,12 +9,13 @@ comment at its top (`dev/run exec cargo doc --no-deps --document-private-items`)
    models, their order, their settings, and every check that needs no data.
 2. `engine/runner.rs` takes the lock of the output folder, opens the sources that the selected models
    read, and reads the state of the last run.
-3. `engine/runner/stages.rs` goes through the models in stages. Models of a stage don't read each
-   other and are built at the same time. A model whose SQL, settings and inputs are unchanged is skipped.
+3. `engine/runner/run_loop.rs` starts each model as soon as the models it reads are done, up to
+   `--jobs` at a time. A model whose SQL, settings and inputs are unchanged is skipped.
 4. `outputs/` writes a model's rows to a staging file and then puts it in place, so a reader sees the
    old rows or the new ones and never a part.
-5. The state is saved after each stage. A run that is killed loses at most the stage it was in.
-6. Tests (`run --test`) and publishing come after that save, so neither can cost a build.
+5. The state is saved after each result; a remote one when the next models start and when a stage
+   is done, as each save is a request. A run that is killed loses at most what came after that.
+6. Tests (`run --test`) and publishing of a model come after its result, next to the builds of others.
 
 ## Where new code goes
 
@@ -75,14 +76,14 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 
 `outputs/` — the Parquet outputs:
 - `output.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `parquet_write.rs` — the only writer of outputs; `write_checks.rs` — column checks before a write
-- `local_output.rs` — adding to and replacing directory outputs on a local disk; `remote_output.rs` — directory outputs in remote storage; `snapshot.rs` — keeping snapshots, rollback; `compact.rs`
+- `local_output.rs` — adding to and replacing directory outputs on a local disk; `remote_output.rs` — directory outputs in remote storage, and `Commits`, the run state while a run changes it; `snapshot.rs` — keeping snapshots, rollback; `compact.rs`
 - `state.rs` + `state/` — the run state and what makes a model up to date: `fingerprint` (its definition, as a hash), `inputs` (what it read, measured), `file` (loading and saving the state)
 - `output_types.rs`, `partition_types.rs` — the types files are written and read with; `partition_case.rs` — partitions a disk that ignores case takes for one
 - `row_cache.rs` — rows computed once, read several times; `executed_plans.rs` — the plans `--analyze` prints
 
 `engine/` — what the commands do:
 - `load.rs` — `Loading`, what a project is loaded from, and `load`: config, DAG, settings and every check, as a `Loaded`
-- `runner.rs` + `runner/` — `stages` (the loop, in crash-safe order), `build`, `write` (picks how), `merge` (`unique_key`), `partitions` (`lookback`, `refresh`), `publishing`, `testing` (`run --test`)
+- `runner.rs` + `runner/` — `run_loop` (what starts when, and what makes a crash safe), `schedule` (which models are ready), `prepare` (skips a model or gets it ready), `build`, `write` (picks how), `merge` (`unique_key`), `partitions` (`lookback`, `refresh`), `publishing`, `testing` (`run --test`)
 - `cluster.rs` + `cluster/remote.rs` — SELECTs on Ballista (feature `cluster`); `publish.rs` — copies an output to its destination
 - `test_run.rs` — what `test` runs, in order; `watch.rs` — `run --watch`; `results.rs` — the `--results` file
 - `query.rs` (and `Reader`, the context other commands read in), `as_of.rs` (`query --as-of`), `metrics.rs`, `compile.rs` (plans; Substrait with feature `substrait`), `gen.rs` — sample data

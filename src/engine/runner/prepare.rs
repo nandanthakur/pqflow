@@ -1,0 +1,301 @@
+//! What happens to a model before it is built: it is skipped, or its inputs are measured
+//! and what its SQL reads is registered.
+
+use crate::engine::cluster::{self, Job};
+use crate::engine::query::explain_model;
+use crate::engine::runner::build::{build_view, Build};
+use crate::engine::runner::partitions::RefreshRun;
+use crate::engine::runner::publishing::{is_published, published_watermark, ToPublish};
+use crate::engine::runner::run_loop::Run;
+use crate::engine::runner::testing::Gate;
+use crate::engine::runner::write::ReplaceRun;
+use crate::engine::runner::{record_built, record_failure};
+use crate::events::event::Event;
+use crate::events::outcomes::ModelStatus;
+use crate::outputs::executed_plans::Plans;
+use crate::outputs::output::{register_view, Output};
+use crate::outputs::snapshot;
+use crate::outputs::state::Inputs;
+use crate::project::dag::{reads, Model};
+use crate::project::settings::Materialization;
+use crate::util::errors::{kind_of, ErrorKind};
+use anyhow::{anyhow, Result};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What is left to do for models that became ready together, once they are registered or
+/// skipped.
+#[derive(Default)]
+pub(super) struct Batch<'a> {
+    pub(super) build: Vec<Build>,
+    /// Each model of `build`, by name.
+    pub(super) starting: BTreeMap<String, Starting<'a>>,
+    /// The views, and the skipped models whose table is behind.
+    pub(super) publish: Vec<ToPublish<'a>>,
+}
+
+/// A model from when it is prepared until its build ends.
+pub(super) struct Starting<'a> {
+    pub(super) model: &'a Model,
+    /// Measured before the build, so a source changed while the model runs is seen as
+    /// changed next time.
+    pub(super) inputs: Inputs,
+    pub(super) publish: ToPublish<'a>,
+}
+
+impl<'a> Run<'a> {
+    /// Register the views and what they read, and collect what is to be built. After an error
+    /// none of `models` is.
+    pub(super) async fn prepare(&mut self, models: &[&'a Model]) -> Result<Batch<'a>> {
+        let mut batch = Batch::default();
+        let may_build = models.iter().copied().filter(|m| self.may_build(m));
+        let may_build: Vec<&Model> = may_build.collect();
+        (self.measured).add(&self.ctx, self.work, may_build).await;
+        for &model in models {
+            let selected = self.options.selects(&model.name);
+            if selected && self.is_held(model) {
+                continue;
+            }
+            let prepared = match (selected, model.has_output()) {
+                (true, true) => self.prepare_output(model, &mut batch).await,
+                (true, false) => self.prepare_view(model, &mut batch).await,
+                (false, _) => self.register_unselected(model).await,
+            };
+            if let Err(e) = prepared {
+                if selected {
+                    record_failure(self.records, &self.options.events, &model.name, &e, None);
+                }
+                return Err(e);
+            }
+        }
+        Ok(batch)
+    }
+
+    /// Whether `model` is one that is built, or skipped, for what it reads.
+    fn may_build(&self, model: &Model) -> bool {
+        let stage = self.schedule.stage(model);
+        let is_held = |gate: &Gate| gate.keeps_from_building(&model.name, stage).is_some();
+        self.options.selects(&model.name)
+            && model.has_output()
+            && !self.gate.as_ref().is_some_and(is_held)
+    }
+
+    /// Whether a failed test keeps `model` from being built. Reports it if it does.
+    fn is_held(&mut self, model: &Model) -> bool {
+        let Some(gate) = &mut self.gate else {
+            return false;
+        };
+        let stage = self.schedule.stage(model);
+        let why = gate.keeps_from_building(&model.name, stage);
+        let Some(why) = why.map(str::to_string) else {
+            return false;
+        };
+        gate.not_built(&model.name);
+        self.options.events.send(Event::NotBuilt {
+            model: model.name.clone(),
+            why: why.clone(),
+        });
+        if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
+            r.error = Some(why);
+            r.error_kind = Some(ErrorKind::TestsFailed);
+        }
+        true
+    }
+
+    async fn register_unselected(&mut self, model: &'a Model) -> Result<()> {
+        if model.has_output() {
+            self.unread.insert(&model.name);
+            return Ok(());
+        }
+        self.register_read(model).await?;
+        if let Err(e) = register_view(&self.ctx, model).await {
+            self.broken_views.insert(model.name.clone(), e);
+        }
+        Ok(())
+    }
+
+    /// Register the `unread` outputs that `model` reads, through views too. What
+    /// plans the model's SQL needs them.
+    async fn register_read(&mut self, model: &Model) -> Result<()> {
+        for table in reads(self.work.dag(), model).tables.into_values() {
+            self.register(table).await?;
+        }
+        Ok(())
+    }
+
+    /// Register the output of `model` if it is one of `unread`.
+    pub(super) async fn register(&mut self, model: &Model) -> Result<()> {
+        if self.unread.remove(model.name.as_str()) {
+            let sorted = self.commits.state().built_as_defined(model);
+            self.output(model)?.register(&self.ctx, sorted).await?;
+        }
+        Ok(())
+    }
+
+    /// The model's output as the run so far has left it.
+    pub(super) fn output<'m>(&self, model: &'m Model) -> Result<Output<'m>> {
+        Output::saved(self.work, &self.commits.state(), model)
+    }
+
+    async fn prepare_view(&mut self, model: &'a Model, batch: &mut Batch<'a>) -> Result<()> {
+        self.check_views_read(model)?;
+        self.register_read(model).await?;
+        self.explain(model).await?;
+        let stats = build_view(&self.ctx, &self.root, model).await?;
+        self.options.events.send(Event::Built(stats.clone()));
+        record_built(self.records, &stats);
+        self.stats.push(stats);
+        batch.publish.push(ToPublish {
+            model,
+            out: None,
+            since: None,
+        });
+        Ok(())
+    }
+
+    /// Skip a table or incremental model that is up to date, or add it to `batch`.
+    async fn prepare_output(&mut self, model: &'a Model, batch: &mut Batch<'a>) -> Result<()> {
+        self.check_views_read(model)?;
+        let output = self.output(model)?;
+        let inputs = (self.measured).inputs(&self.ctx, self.work, model).await?;
+        // An incremental model starts again when a variable it uses has a new value.
+        let restart = self.note_changed_values(model) && is_incremental(model);
+        if !restart && self.is_up_to_date(&inputs, &output).await? {
+            self.skip(model);
+            // State from before the SQL was kept learns it here.
+            self.commits.state().record_sql(model);
+            if model.publish.is_some() && !is_published(&self.ctx, &output, &self.commits).await {
+                // A publish takes an output that is not registered for an empty one.
+                self.register(model).await?;
+                self.register_read(model).await?;
+                batch.publish.push(ToPublish {
+                    model,
+                    out: Some(output.location),
+                    since: None,
+                });
+            }
+            return Ok(());
+        }
+        self.register_read(model).await?;
+        self.explain(model).await?;
+        let job = self.cluster_job(model).await?;
+        let since = match self.options.full_refresh || restart {
+            true => None,
+            false => published_watermark(&self.ctx, &output, &self.commits).await?,
+        };
+        let publish = ToPublish {
+            model,
+            out: Some(output.location.clone()),
+            since,
+        };
+        let starting = Starting {
+            model,
+            inputs,
+            publish,
+        };
+        batch.starting.insert(model.name.clone(), starting);
+        batch.build.push(Build {
+            model: model.clone(),
+            out: output.location,
+            refresh: RefreshRun {
+                now: self.now,
+                include_frozen: self.options.include_frozen,
+                full_refresh: self.options.full_refresh,
+                last: self.commits.state().refreshed(model),
+                plans: Plans::new(self.options.analyze),
+                restart,
+            },
+            replace: ReplaceRun {
+                root: self.root.clone(),
+                run_id: self.run_id.clone(),
+                keep: snapshot::keep(self.work.config(), model),
+                commits: self.commits.clone(),
+                stop: self.options.stop,
+            },
+            job,
+        });
+        Ok(())
+    }
+
+    fn check_views_read(&self, model: &Model) -> Result<()> {
+        for dep in &model.deps {
+            if let Some(e) = self.broken_views.get(dep) {
+                let error = anyhow!("model '{}' reads view '{dep}': {e:#}", model.name);
+                return Err(kind_of(e).unwrap_or(ErrorKind::Other).error(error));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a variable the model uses, or one that a model it reads uses,
+    /// has another value than in the last build.
+    fn note_changed_values(&mut self, model: &Model) -> bool {
+        let changed =
+            self.commits.state().vars_changed(model) || self.reads_any(model, &self.values_changed);
+        if changed {
+            self.values_changed.insert(model.name.clone());
+        }
+        changed
+    }
+
+    fn reads_any(&self, model: &Model, names: &BTreeSet<String>) -> bool {
+        let read = reads(self.work.dag(), model).tables;
+        read.keys().any(|t| names.contains(*t))
+    }
+
+    async fn is_up_to_date(&mut self, inputs: &Inputs, output: &Output<'_>) -> Result<bool> {
+        let model = output.model;
+        // `--full-refresh` asks for incremental models to restart.
+        let restart = self.options.full_refresh && is_incremental(model);
+        Ok(self.options.skip_up_to_date
+            && !restart
+            && !self.reads_any(model, &self.rebuilt)
+            && self.commits.state().is_up_to_date(model, inputs)
+            && output.is_built(&self.ctx).await?)
+    }
+
+    fn skip(&mut self, model: &'a Model) {
+        self.options.events.send(Event::UpToDate {
+            model: model.name.clone(),
+        });
+        self.unread.insert(&model.name);
+        self.skipped += 1;
+        if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
+            r.status = ModelStatus::Skipped;
+        }
+    }
+
+    async fn explain(&mut self, model: &Model) -> Result<()> {
+        if self.options.explain {
+            let plan = explain_model(&self.ctx, model).await?;
+            self.options.events.send(Event::Planned {
+                model: model.name.clone(),
+                plan,
+            });
+        }
+        Ok(())
+    }
+
+    /// The model's query on the cluster, if it runs there.
+    async fn cluster_job(&mut self, model: &Model) -> Result<Option<Job>> {
+        let (ctx, work) = (&self.ctx, self.work);
+        let Some(place) = cluster::place(ctx, work, model).await? else {
+            return Ok(None);
+        };
+        if self.options.explain {
+            self.options.events.send(Event::Placed {
+                model: model.name.clone(),
+                on_cluster: place.on_cluster,
+                why: place.why.to_string(),
+            });
+        }
+        if !place.on_cluster {
+            return Ok(None);
+        }
+        let state = self.commits.state().clone();
+        Job::new(ctx, work, &state, model).await.map(Some)
+    }
+}
+
+fn is_incremental(model: &Model) -> bool {
+    matches!(model.materialization, Materialization::Incremental { .. })
+}

@@ -24,8 +24,7 @@ use object_store::path::Path as ObjectPath;
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt};
 use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::Arc;
-use tokio::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const PREFIX: &str = "pqflow-";
 const SUFFIX: &str = ".parquet";
@@ -54,12 +53,22 @@ pub fn is_pqflow_object(path: &str) -> bool {
     run_of(path).is_some()
 }
 
-/// A point in a remote directory write at which a test makes the run fail, to
-/// look at the store as a crash there would leave it. It is a field of
-/// `RunOptions` for tests only; nothing in the config, the command line or
-/// the environment sets it.
+/// A point at which a test makes the run fail, to look at the outputs and the state
+/// as a crash there would leave them. It is a field of `RunOptions` for tests only;
+/// nothing in the config, the command line or the environment sets it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
+    /// The first models to build are known, and their inputs measured.
+    BeforeBuild,
+    /// The saved state no longer has those models, if it is a remote one.
+    AfterForget,
+    /// A model is built; the state doesn't say so yet.
+    AfterBuild,
+    /// The state says that a model is built; its tests and its publish are still to come.
+    AfterSave,
+    /// A model is published; the state doesn't say so yet.
+    AfterPublish,
+    // The ones below are in a write to a remote directory.
     /// The new objects are uploaded; the state does not name them yet.
     AfterUpload,
     /// The state names the new objects; no old object is deleted yet.
@@ -91,56 +100,85 @@ pub(crate) fn stop_at(stop: Option<Stop>, at: Stop) -> Result<()> {
     }
 }
 
-/// The run state and its file, shared by the models of a stage that save it
-/// while they write. Each save writes the whole state, one at a time.
+/// The one copy of the run state, and its file. The run changes it, and so do the models
+/// that save it while they write. Each save writes the whole state as it is by then, one
+/// at a time.
 #[derive(Clone)]
-pub(crate) struct Commits(Arc<Mutex<Committed>>);
+pub(crate) struct Commits(Arc<Shared>);
 
-struct Committed {
+struct Shared {
+    state: Mutex<State>,
+    /// Held for as long as a save takes.
+    file: tokio::sync::Mutex<Saved>,
+}
+
+struct Saved {
     file: StateFile,
-    /// The state as of the start of the stage, with the lists the stage's
-    /// models have saved since.
-    state: State,
+    /// What the file holds; `None` when it has to be written whatever it holds.
+    state: Option<State>,
+}
+
+impl Saved {
+    async fn save(&mut self, ctx: &SessionContext, state: State) -> Result<()> {
+        self.file.save(ctx, &state).await?;
+        self.state = Some(state);
+        Ok(())
+    }
 }
 
 impl Commits {
+    /// `state` as it was read from `file`.
     pub(crate) fn new(file: StateFile, state: State) -> Self {
-        Self(Arc::new(Mutex::new(Committed { file, state })))
+        let saved = Some(state.clone());
+        Self::with(file, state, saved)
     }
 
-    /// Start a stage from the run's `state`.
-    pub(crate) async fn begin_stage(&self, state: &State) {
-        self.0.lock().await.state = state.clone();
+    /// `state` in place of what `file` holds.
+    pub(crate) fn replacing(file: StateFile, state: State) -> Self {
+        Self::with(file, state, None)
     }
 
-    /// Take the lists the stage saved into the run's `state`.
-    pub(crate) async fn end_stage(&self, state: &mut State) {
-        state.adopt_output_lists(&self.0.lock().await.state);
+    fn with(file: StateFile, state: State, saved: Option<State>) -> Self {
+        Self(Arc::new(Shared {
+            state: Mutex::new(state),
+            file: tokio::sync::Mutex::new(Saved { file, state: saved }),
+        }))
     }
 
-    pub(crate) async fn save(&self, ctx: &SessionContext, state: &State) -> Result<()> {
-        self.0.lock().await.file.save(ctx, state).await
+    /// The state, to read or to change. Let go of it before the next `await`.
+    pub(crate) fn state(&self) -> MutexGuard<'_, State> {
+        self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) async fn save(&self, ctx: &SessionContext) -> Result<()> {
+        let mut saved = self.0.file.lock().await;
+        let state = self.state().clone();
+        saved.save(ctx, state).await
+    }
+
+    /// `save`, unless the file holds this state already.
+    pub(crate) async fn save_if_changed(&self, ctx: &SessionContext) -> Result<()> {
+        let mut saved = self.0.file.lock().await;
+        let state = self.state().clone();
+        match saved.state.as_ref() == Some(&state) {
+            true => Ok(()),
+            false => saved.save(ctx, state).await,
+        }
     }
 
     /// The recorded objects of `name`'s output, if it has a list.
-    pub(crate) async fn list(&self, name: &str) -> Option<Vec<String>> {
-        self.0
-            .lock()
-            .await
-            .state
-            .output_list(name)
-            .map(<[_]>::to_vec)
+    pub(crate) fn list(&self, name: &str) -> Option<Vec<String>> {
+        self.state().output_list(name).map(<[_]>::to_vec)
     }
 
     /// Record `list` for `name` and save the state. A save that fails leaves
     /// the list as it was.
     async fn set(&self, ctx: &SessionContext, name: &str, list: Vec<String>) -> Result<()> {
-        let mut guard = self.0.lock().await;
-        let committed = &mut *guard;
-        let mut state = committed.state.clone();
-        state.set_output_list(name, list);
-        committed.file.save(ctx, &state).await?;
-        committed.state = state;
+        let mut saved = self.0.file.lock().await;
+        let mut state = self.state().clone();
+        state.set_output_list(name, list.clone());
+        saved.save(ctx, state).await?;
+        self.state().set_output_list(name, list);
         Ok(())
     }
 }
@@ -177,7 +215,7 @@ impl<'a> Write<'a> {
         stop: Option<Stop>,
     ) -> Result<Self> {
         let there = objects(ctx, out).await?;
-        let list = match commits.list(&model.name).await {
+        let list = match commits.list(&model.name) {
             Some(list) => {
                 let (listed, others): (Vec<_>, Vec<_>) =
                     there.into_iter().partition(|(path, _)| list.contains(path));

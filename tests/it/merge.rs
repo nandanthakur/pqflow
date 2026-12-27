@@ -822,3 +822,36 @@ async fn a_changed_variable_rebuilds_the_whole_output_from_the_select() {
         ["2|a|two", "3|a|three", "4|a|four"]
     );
 }
+
+/// A run that fails keeps the rows of the old value, and the next one must still know it.
+#[tokio::test]
+async fn a_changed_variable_rebuilds_also_after_a_failed_run() {
+    let select = merge_model("").replace("FROM src", "FROM src WHERE id >= $min_id");
+    let source = [t("1", "a", 1, "one"), t("2", "a", 2, "two")];
+    let project = project(&select, &source).await;
+    project.write(
+        "pqflow.toml",
+        "output_dir = \"out\"\n[sources]\nsrc = \"data/src.parquet\"\n[vars]\nmin_id = 1\n",
+    );
+    let run_vars = |vars: &'static str| {
+        let project = &project;
+        async move {
+            let vars = vec![vars.to_string()];
+            let loaded = Loading::of(project.path()).with_vars(vars).load()?;
+            let options = RunOptions {
+                skip_up_to_date: true,
+                ..RunOptions::default()
+            };
+            runner::run_with(&Work::on(&loaded), &options).await
+        }
+    };
+    run_vars("min_id=1").await.unwrap();
+    project.write(
+        "models/m.sql",
+        &select.replace("SELECT ", "SELECT no_such_column, "),
+    );
+    run_vars("min_id=2").await.unwrap_err();
+    project.write("models/m.sql", &select);
+    run_vars("min_id=2").await.unwrap();
+    assert_eq!(rows(&project, false).await, ["2|a|two"]);
+}

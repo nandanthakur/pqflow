@@ -42,9 +42,9 @@ pub async fn compact(
         Location::Local(_) => None,
         Location::Remote { .. } => {
             let (file, state) = StateFile::open(&ctx, &root, true).await?;
-            let commits = Commits::new(file, state.clone());
+            let commits = Commits::new(file, state);
             // A run that overlaps this one fails here, before anything changes.
-            commits.save(&ctx, &state).await?;
+            commits.save(&ctx).await?;
             Some(commits)
         }
     };

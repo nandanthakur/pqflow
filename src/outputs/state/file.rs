@@ -280,10 +280,13 @@ impl State {
     pub(super) fn parse(text: &str) -> Result<Self> {
         let table: toml::Table = text.parse()?;
         match table.get("version").and_then(toml::Value::as_integer) {
-            Some(OLDEST_VERSION..=VERSION) => Ok(Self {
-                version: VERSION,
-                ..table.try_into()?
-            }),
+            Some(OLDEST_VERSION..=VERSION) => {
+                let state = Self {
+                    version: VERSION,
+                    ..table.try_into()?
+                };
+                Ok(state.with_vars_of_entries())
+            }
             Some(other) => bail!(
                 "it has version {other}, but this pqflow reads versions {OLDEST_VERSION} to {VERSION}"
             ),

@@ -48,8 +48,8 @@ impl<'a> Output<'a> {
     }
 
     /// The output as the models of this run have left it so far.
-    pub(crate) async fn recorded(model: &'a Model, location: &Location, commits: &Commits) -> Self {
-        Self::new(model, location.clone(), commits.list(&model.name).await)
+    pub(crate) fn recorded(model: &'a Model, location: &Location, commits: &Commits) -> Self {
+        Self::new(model, location.clone(), commits.list(&model.name))
     }
 
     /// The cluster reads the objects itself.

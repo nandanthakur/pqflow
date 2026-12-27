@@ -73,7 +73,7 @@ impl<'a> OutputWrite<'a> {
             model, location, ..
         } = &self.output;
         match self.commits {
-            Some(commits) => Output::recorded(model, location, commits).await,
+            Some(commits) => Output::recorded(model, location, commits),
             None => Output::new(model, location.clone(), None),
         }
     }
