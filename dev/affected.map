@@ -42,6 +42,7 @@ scripts/bench.sh                             docs
 scripts/ci-test.sh                           docs
 scripts/tested-before.sh                     docs
 scripts/release-*.sh                         docs
+scripts/program-test.sh                      docs
 scripts/s3-test.sh                           s3
 scripts/gcs-test.sh                          gcs
 scripts/azure-test.sh                        azure
@@ -52,6 +53,7 @@ scripts/cluster-test.sh                      cluster
 scripts/db-test.sh                           databases
 scripts/upgrade-test.sh                      upgrade
 scripts/interface-test.sh                    check
+tests/fixtures/program/*                     docs
 tests/fixtures/upgrade/*                     upgrade
 tests/fixtures/postgres*                     postgres adbc
 tests/fixtures/mysql*                        mysql

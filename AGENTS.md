@@ -34,6 +34,7 @@ dev/run test                                # every test that needs no server, w
 dev/run test --test it lookback::           # one module, with every feature
 dev/run gcs                                 # one suite with its server; or several: dev/run s3 postgres
 dev/run features                            # lints with each connector's feature alone, as CI does
+dev/run program                             # the released program, in a release build: slow
 dev/run all                                 # everything: storage, databases, odbc, adbc, cluster, upgrade too
 dev/run exec cargo run -- run               # any other command
 ```

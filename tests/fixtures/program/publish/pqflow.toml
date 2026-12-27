@@ -1,0 +1,12 @@
+# scripts/program-test.sh: the released program reads a table of each server and publishes it again.
+output_dir = "out"
+
+[sources]
+postgres_orders = { type = "postgres", connection = "${POSTGRES}", table = "orders" }
+mysql_orders = { type = "mysql", connection = "${MYSQL}", table = "orders" }
+
+[models.from_postgres]
+publish = { type = "postgres", connection = "${POSTGRES_BI}", table = "bi.orders" }
+
+[models.from_mysql]
+publish = { type = "mysql", connection = "${MYSQL_BI}", table = "bi.orders" }

@@ -22,6 +22,7 @@
 #                             with `-` for the files in the input
 #   dev/run cache-key         what the compiled packages depend on, as the key of CI's cache
 #   dev/run release-key       the same for a release: when it is new, CI builds one on a pull request
+#   dev/run program [IMAGE]   build the released image, or take one, and test the program in it
 #   dev/run images            build the images without running anything
 #   dev/run disk              what this setup takes on disk
 #   dev/run clean             remove all of it; the next run builds it again
@@ -329,6 +330,13 @@ expand() {
   done
 }
 
+# The image as CI makes it, unless one is named. It compiles DataFusion in a release build.
+program() { # [image]
+  local image="${1:-pqflow-dev-program:latest}"
+  [[ $# -gt 0 ]] || docker build --tag "$image" .
+  scripts/program-test.sh "$image"
+}
+
 FAILED=""
 step() { # name command...
   say "$1"
@@ -571,6 +579,7 @@ case "$command" in
   jobs) print_jobs "$@" ;;
   cache-key) cache_key ;;
   release-key) release_key ;;
+  program) program "$@" ;;
   # The small ones first: a registry that refuses them does so before the long build.
   images) gcs_image; minio_image; dev_image ;;
   disk)

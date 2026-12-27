@@ -50,6 +50,9 @@ browser downloaded, because these aren't signed with an Apple certificate: allow
 `xattr -d com.apple.quarantine pqflow`. On any other machine, or with other features, build it from the source:
 `cargo install --git https://github.com/nandanthakur/pqflow --tag <version> --features <features>`.
 
+The released program has no symbols: when it crashes, it names the file and the line, but a full backtrace names no
+functions. For those, build it with `CARGO_PROFILE_RELEASE_STRIP=false`.
+
 ### How the image is published
 
 `.github/workflows/image.yml` builds the image for amd64 and arm64 and tests each with the sample pipeline, with

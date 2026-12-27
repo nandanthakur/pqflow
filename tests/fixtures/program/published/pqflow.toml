@@ -1,0 +1,6 @@
+# scripts/program-test.sh: what the project `publish` left in the servers.
+output_dir = "out"
+
+[sources]
+postgres = { type = "postgres", connection = "${POSTGRES_BI}", table = "bi.orders" }
+mysql = { type = "mysql", connection = "${MYSQL_BI}", table = "bi.orders" }

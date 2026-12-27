@@ -51,6 +51,8 @@ on:
       - data_tests/**
       - .github/workflows/image.yml
       - scripts/release-*.sh
+      - scripts/program-test.sh
+      - tests/fixtures/program/**
 
 permissions:
   contents: read
@@ -143,6 +145,9 @@ jobs:
           docker run --rm --entrypoint sh "$LOCAL_TAG" -c \
             'pqflow gen-data && pqflow run && pqflow test'
 
+      - name: Test the program with databases and a project of the last release
+        run: scripts/program-test.sh "$LOCAL_TAG"
+
       - name: Find the name in GHCR
         id: ghcr
         run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pqflow" >> "$GITHUB_OUTPUT"
@@ -186,7 +191,8 @@ jobs:
           overwrite: true
 
   # The only place where pqflow is compiled for macOS. On pull requests too, so that a new package that
-  # doesn't compile there is noticed before the release.
+  # doesn't compile there is noticed before the release. These machines have no Docker, so
+  # scripts/program-test.sh tests the programs for Linux only.
   macos:
     needs: plan
     if: needs.plan.outputs.build == 'true'
@@ -220,9 +226,10 @@ jobs:
           export OPENSSL_DIR OPENSSL_STATIC=1
           cargo "+$rust" build --release --locked --features "$features"
 
-      - name: It needs nothing that macOS doesn't have
+      - name: It has no symbols, and needs nothing that macOS doesn't have
         run: |
           otool -L target/release/pqflow
+          if nm -U target/release/pqflow 2> /dev/null | grep ' [tT] .*pqflow'; then exit 1; fi
           ! otool -L target/release/pqflow | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)'
 
       - name: Run the sample pipeline

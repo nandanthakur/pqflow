@@ -196,10 +196,18 @@ without a commit here. The other workflows:
 | Workflow | What it does |
 |---|---|
 | `docs-checks` | the check `links`, also required: `scripts/docs-test.sh` and `scripts/docs-needed.sh`, in seconds |
-| `image` | builds the released image, and the program for macOS, and runs the sample project in each; `main` and tags push the image, and a tag makes the [release](#releasing) |
+| `image` | builds the released image, and the program for macOS, and [tests them](#the-released-program); `main` and tags push the image, and a tag makes the [release](#releasing) |
 | `codeql-rust`, `codeql-actions` | look for security problems in the code and the workflows |
 | `dependency-checks` | known vulnerabilities, see [Dependencies](#dependencies) |
 | `wiki` | publishes `wiki/` |
+
+### The released program
+
+The suites test a debug build with every feature. The released program is optimized, has fewer features and no symbols, so
+`dev/run program` builds its image and tests that: it reads a table of Postgres and of MySQL and publishes it, and goes on
+with a project of the last release without building anything again. CI does the same with `scripts/program-test.sh` for both
+Linux images before it publishes one. Its machines for macOS have no Docker, so the program for macOS only runs the sample
+project.
 
 ## Speed
 

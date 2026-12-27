@@ -128,6 +128,7 @@ builds no "a server" 's/^  minio:$/  other:/' dev/compose.yml
 builds yes "a dependency" '/^name = "datafusion"$/,/^version/s/^version = .*/version = "99.0.0"/' Cargo.lock
 builds yes "a feature" 's/^ARG FEATURES=.*/ARG FEATURES="sqlite"/' Dockerfile
 builds yes "the compiler" 's/^ARG RUST_VERSION=.*/ARG RUST_VERSION=1.0.0/' dev/Dockerfile
+builds yes "the profile" 's/^strip = .*/strip = false/' Cargo.toml
 builds yes "a step of the Dockerfile" 's/^CMD .*/CMD ["test"]/' Dockerfile
 "$scripts/release-needed.sh" 0123456789012345678901234567890123456789 > /dev/null 2>&1 \
   || fail "release-needed.sh says no for a commit it can't read"
