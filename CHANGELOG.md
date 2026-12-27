@@ -25,6 +25,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   ([A project without files](docs/library.md#a-project-without-files))
 - Each release has the program for Linux (amd64 and arm64) and for macOS on Apple silicon, and the image runs on
   arm64 machines too ([Without a container](docs/deploying.md#without-a-container))
+- A web API that answers with JSON can be a source: `type = "http_api"`, with a login, six ways to ask for the next page, and
+  columns with types ([Web APIs](docs/sources.md#web-apis))
 
 ### Changed
 - A command opens and measures up to eight sources at the same time, and reads the files of a folder's columns the

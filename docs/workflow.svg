@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1010 874" width="1010" height="874" role="img" aria-labelledby="title desc">
   <title id="title">How pqflow works</title>
-  <desc id="desc">pqflow reads files (Parquet, CSV, JSON, Arrow, Excel), Google Sheets and databases (Postgres, MySQL, SQLite, DuckDB, ClickHouse, SQL Server, Oracle, MongoDB, Cassandra, Flight SQL and ODBC). Files can be on a local disk, a web server, Amazon S3, Google Cloud Storage or Azure. You write one SQL SELECT per model, settings in pqflow.toml and tests in SQL. pqflow plans the order from the SQL and skips unchanged models, builds independent models at the same time and swaps each result in at once; run --test then tests them, and publishes no model that fails. It runs on Apache DataFusion, or on an Apache DataFusion Ballista cluster for large models. Every model becomes a Parquet table on a local disk, S3, Google Cloud or Azure, and can also be published to Postgres, MySQL, SQLite, DuckDB, ClickHouse, SQL Server, Oracle, MongoDB, Google Sheets, a file or a web service. It is one program that runs in Docker, on Kubernetes, AWS, Google Cloud and Azure.</desc>
+  <desc id="desc">pqflow reads files (Parquet, CSV, JSON, Arrow, Excel), Google Sheets, web APIs and databases (Postgres, MySQL, SQLite, DuckDB, ClickHouse, SQL Server, Oracle, MongoDB, Cassandra, Flight SQL and ODBC). Files can be on a local disk, a web server, Amazon S3, Google Cloud Storage or Azure. You write one SQL SELECT per model, settings in pqflow.toml and tests in SQL. pqflow plans the order from the SQL and skips unchanged models, builds independent models at the same time and swaps each result in at once; run --test then tests them, and publishes no model that fails. It runs on Apache DataFusion, or on an Apache DataFusion Ballista cluster for large models. Every model becomes a Parquet table on a local disk, S3, Google Cloud or Azure, and can also be published to Postgres, MySQL, SQLite, DuckDB, ClickHouse, SQL Server, Oracle, MongoDB, Google Sheets, a file or a web service. It is one program that runs in Docker, on Kubernetes, AWS, Google Cloud and Azure.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#59636e"/>
@@ -35,13 +35,14 @@
 
   <text x="30" y="82" class="step">1 · READ FROM</text>
   <rect x="30" y="94" width="256" height="190" rx="12" class="in"/>
-  <text x="46" y="120" class="head">Files and sheets</text>
+  <text x="46" y="120" class="head">Files, sheets and web APIs</text>
     <g id="read-parquet"><use href="#logo-parquet" x="61.0" y="138.0" width="36.0" height="36.0"/><text x="79.0" y="192" class="label">Parquet</text></g>
     <g id="read-csv"><rect x="132.5" y="143" width="50" height="26" rx="6" class="badge"/><text x="157.5" y="160.5" class="badge-text">CSV</text><text x="157.5" y="192" class="label">CSV</text></g>
     <g id="read-json"><use href="#logo-json" x="218.0" y="138.0" width="36.0" height="36.0"/><text x="236.0" y="192" class="label">JSON</text></g>
-    <g id="read-arrow"><use href="#logo-arrow" x="59.0" y="211.3" width="40.0" height="33.3"/><text x="79.0" y="264" class="label">Arrow</text></g>
-    <g id="read-excel"><use href="#logo-excel" x="140.0" y="210.0" width="35.0" height="36.0"/><text x="157.5" y="264" class="label">Excel</text></g>
-    <g id="read-google_sheet"><use href="#logo-sheets" x="222.9" y="210.0" width="26.2" height="36.0"/><text x="236.0" y="264" class="label">Google Sheets</text></g>
+    <g id="read-arrow"><use href="#logo-arrow" x="45.0" y="211.3" width="40.0" height="33.3"/><text x="65.0" y="264" class="label">Arrow</text></g>
+    <g id="read-excel"><use href="#logo-excel" x="100.5" y="210.0" width="35.0" height="36.0"/><text x="118.0" y="264" class="label">Excel</text></g>
+    <g id="read-google_sheet"><use href="#logo-sheets" x="167.9" y="210.0" width="26.2" height="36.0"/><text x="181.0" y="264" class="label">Google Sheets</text></g>
+    <g id="read-http_api"><rect x="223.0" y="215" width="50" height="26" rx="6" class="badge"/><text x="248.0" y="232.5" class="badge-text">API</text><text x="248.0" y="264" class="label">Web API</text></g>
   <rect x="302" y="94" width="436" height="190" rx="12" class="in"/>
   <text x="318" y="120" class="head">Databases</text>
     <g id="read-postgres"><use href="#logo-postgres" x="327.0" y="138.0" width="36.0" height="36.0"/><text x="345.0" y="192" class="label">Postgres</text></g>

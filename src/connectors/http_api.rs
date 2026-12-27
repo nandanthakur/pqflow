@@ -79,7 +79,7 @@ impl SourceType for HttpApi {
     fn parse(&self, settings: &Settings) -> Result<Arc<dyn Source>> {
         if settings.value("freshness").is_some() {
             bail!(
-                "freshness does not apply to an http_api source: a web API has no file age to check"
+                "freshness does not apply to a http_api source: a web API has no file age to check"
             );
         }
         settings.only(&KEYS)?;
@@ -197,7 +197,7 @@ mod tests {
     use super::*;
 
     fn error(text: &str) -> String {
-        let settings = Settings::new("an http_api source".to_string(), text.parse().unwrap());
+        let settings = Settings::new("a http_api source".to_string(), text.parse().unwrap());
         match HttpApi.parse(&settings) {
             Ok(_) => panic!("no error for {text}"),
             Err(e) => format!("{e:#}"),
@@ -229,11 +229,11 @@ mod tests {
             ),
             (
                 "freshness = \"1h\"",
-                "freshness does not apply to an http_api source",
+                "freshness does not apply to a http_api source",
             ),
             (
                 "path = \"x\"",
-                "\"path\" does not apply to an http_api source",
+                "\"path\" does not apply to a http_api source",
             ),
             ("paging = \"link\"", "paging must be a table"),
             (

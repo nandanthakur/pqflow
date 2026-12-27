@@ -35,7 +35,7 @@ A model is up to date when its fingerprint matches the run state, its source fil
 
 Files are compared by **modification time and size**, plus the ETag in object storage. Contents aren't read. That makes the check quick, and it is why a file changed without a new time or size goes unnoticed. `--full` is the way around it. The state keeps one hash per source or model read, not the list of files, so a source of thousands of files doesn't make it large.
 
-Some models can't be judged from outside, so they are never skipped: those that read a database, a Google Sheet or an `https://` file, and `refresh` models, whose partitions come due with time.
+Some models can't be judged from outside, so they are never skipped: those that read a database, a Google Sheet, a web API or an `https://` file, and `refresh` models, whose partitions come due with time.
 
 Inputs are measured **before** a model is built. A file that changes while the model runs therefore looks changed next time, and the model is built again. Each is measured once in a run, before the first model that reads it, so a source that ten models read is listed once.
 

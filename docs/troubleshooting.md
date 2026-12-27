@@ -27,6 +27,14 @@ pqflow.toml is never read for credentials.
 URL scheme isn't `s3`, `gs`, `az`, `https` or (for `localhost`) `http`. `abfss://` isn't
 supported.
 
+**`the server sent the same page again, so it doesn't understand what asks for the next one`.** A
+[web API](sources.md#web-apis) ignored the `parameter` of `paging`, or it has another name. Look it up in the
+documentation of the service. For a service that signals the end in the answer, set `more` too.
+
+**`the answer has no rows at /data`** (or `the answer is an object, not a list of rows`). `rows` doesn't lead to
+the list of rows in what the web API answers. Some services answer a wrong login or a wrong filter like this, with
+a 200, so look at an answer with `curl` first.
+
 **`freshness` fails with `server gave no date at https://...`.** The server's response has no
 `Last-Modified` header, so pqflow can't tell how old the file is. Remove `freshness` from
 that source, or have the server send the header.

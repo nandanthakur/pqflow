@@ -39,6 +39,8 @@ events    = { path = "data/events.parquet", freshness = "24h" }
 refunds   = { path = "data/refunds.csv", delimiter = ";", has_header = true }
 # one tab of a Google Sheet (see "Google Sheets"; needs the google-sheets feature)
 budget    = { type = "google_sheet", url = "https://docs.google.com/spreadsheets/d/<id>/edit#gid=0" }
+# what a web API answers (see "Web APIs")
+tickets   = { type = "http_api", url = "https://api.example.com/tickets", token = "${API_TOKEN}" }
 # one database table (see "Databases"; each type needs its Cargo feature)
 sales     = { type = "postgres", connection = "${SALES_DB_URL}", table = "public.sales" }
 
@@ -58,7 +60,7 @@ model = "stg_orders"
 A source is a path string or a table with `path` and the optional keys `freshness`, `format`,
 `compression` (CSV and JSON), `has_header` (CSV and Excel), `delimiter` (CSV) and `sheet` (Excel);
 no other key is allowed ([formats](sources.md#sources-and-formats)). A table with `type = "google_sheet"` is
-a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url` and `sheet`; one with `type =
+a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url` and `sheet`; one with `type = "http_api"` is a [web API](sources.md#web-apis); one with `type =
 "postgres"`, `"mysql"`, `"sqlite"`, `"duckdb"`, `"clickhouse"`, `"mssql"`, `"oracle"`, `"flight_sql"`, `"odbc"`, `"mongodb"` or `"cassandra"` is a [database table](sources.md#databases) and takes only `type`,
 `connection` and `table`, with `columns` for [MongoDB](sources.md#mongodb). `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
 `1 day` for one). A bad value fails every command that loads the project.
