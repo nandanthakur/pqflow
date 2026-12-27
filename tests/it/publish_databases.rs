@@ -566,15 +566,24 @@ async fn creates_the_table_then_replaces_its_rows(kind: &'static str) {
 async fn passes_the_checks_for_connectors(kind: &'static str) {
     let db = Db::start(kind, "checked", "", "SELECT id, n FROM t").await;
     let connectors = built_in();
-    let settings = format!("connection = {:?}\ntable = {:?}", db.connection, db.table);
-    let settings = Settings::from_toml("a test", &settings).unwrap();
+    let text = format!("connection = {:?}\ntable = {:?}", db.connection, db.table);
+    let settings = Settings::from_toml("a test", &text).unwrap();
     let to = connectors.destinations().find(|to| to.name() == kind);
     let to = to.unwrap().parse(&settings).unwrap();
     let from = connectors.sources().find(|from| from.name() == kind);
-    let from = from.unwrap().parse(&settings).unwrap();
+    let from = from.unwrap();
+    // An empty collection has nothing to tell its columns from.
+    let columns = match kind {
+        "mongodb" => {
+            "\ncolumns = { id = \"bigint\", n = \"bigint\", name = \"text\", \"Odd name\" = \"text\" }"
+        }
+        _ => "",
+    };
+    let with_columns = Settings::from_toml("a test", &format!("{text}{columns}")).unwrap();
+    let written = from.parse(&with_columns).unwrap();
 
     let read = || async {
-        let table = from.open(Opening::new("checked", db.p.path())).await?;
+        let table = written.open(Opening::new("checked", db.p.path())).await?;
         let rows = SessionContext::new().read_table(table)?.collect().await?;
         Ok(rows)
     };
@@ -588,6 +597,7 @@ async fn passes_the_checks_for_connectors(kind: &'static str) {
         AS t(id, name, f, b, d, ts)";
     let db = Db::start(kind, "checked", "", sql).await;
     db.run(&[]);
+    let from = from.parse(&settings).unwrap();
     let rows = testing::source(&*from, db.p.path()).await.unwrap();
     assert_eq!(rows.iter().map(|b| b.num_rows()).sum::<usize>(), 4);
 }
