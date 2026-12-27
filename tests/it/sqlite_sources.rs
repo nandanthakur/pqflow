@@ -113,6 +113,15 @@ async fn where_filter_returns_matching_rows() {
 }
 
 #[tokio::test]
+async fn rows_are_counted_without_reading_a_column() {
+    let p = project("SELECT count(*) AS n FROM shop");
+    sqlite(&p, ORDERS);
+    let o = run(&p);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(out_rows(&p, "SELECT n FROM m").await, [["3"]]);
+}
+
+#[tokio::test]
 async fn nulls_survive_into_the_output() {
     let p = project("SELECT id, note FROM shop");
     sqlite(&p, ORDERS);
