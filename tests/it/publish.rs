@@ -361,7 +361,7 @@ mod server {
 
     /// Those that `connector::testing` has for a connector of anybody.
     #[tokio::test]
-    #[ignore = "needs Postgres: scripts/db-test.sh"]
+    #[ignore = "needs Postgres: dev/run postgres"]
     async fn passes_the_checks_for_connectors() {
         let db = Db::connect().await;
         db.exec("DROP TABLE IF EXISTS bi.checked").await;
