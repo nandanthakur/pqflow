@@ -1,13 +1,16 @@
 //! The command line, on the public interface of the library alone: each command loads the
 //! project, calls the method for it and prints. Only this file prints.
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use pqflow::event::{Line, Lines};
+use pqflow::event::{self, Line, Lines};
 use pqflow::results::{self, Results};
 use pqflow::{catalog, inspect, sample};
 use pqflow::{Failed, Loader, Project, RunOptions, Selector, TestOptions, WatchOptions};
+use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Instant, SystemTime};
 
 #[derive(Parser)]
@@ -69,6 +72,10 @@ enum Cmd {
         /// Write a JSON account of every model's outcome to FILE (local path)
         #[arg(long, value_name = "FILE", value_parser = local_path)]
         results: Option<PathBuf>,
+        /// Write a line of JSON to FILE (local path) for each thing that happens, as it
+        /// happens; `-` is standard output, and what is printed then goes to standard error
+        #[arg(long, value_name = "FILE", value_parser = events_path)]
+        events: Option<PathBuf>,
         /// Set a model variable `$key`, repeatable; typed by its `[vars]` default
         #[arg(long = "vars", value_name = "KEY=VALUE")]
         vars: Vec<String>,
@@ -114,7 +121,13 @@ enum Cmd {
     },
     /// Rewrite directory outputs (partitioned or incremental) into fewer files;
     /// all of them, or just MODEL
-    Compact { model: Option<String> },
+    Compact {
+        model: Option<String>,
+        /// Write a line of JSON to FILE (local path) for each thing that happens, as it
+        /// happens; `-` is standard output, and what is printed then goes to standard error
+        #[arg(long, value_name = "FILE", value_parser = events_path)]
+        events: Option<PathBuf>,
+    },
     /// Run the unit tests in [unit_tests.<name>], then the column checks in [tests.<table>]
     /// and the SQL tests in data_tests/ against built models and sources
     Test {
@@ -132,7 +145,21 @@ enum Cmd {
         /// Write a JSON account of every test's outcome to FILE (local path)
         #[arg(long, value_name = "FILE", value_parser = local_path)]
         results: Option<PathBuf>,
+        /// Write a line of JSON to FILE (local path) for each thing that happens, as it
+        /// happens; `-` is standard output, and what is printed then goes to standard error
+        #[arg(long, value_name = "FILE", value_parser = events_path)]
+        events: Option<PathBuf>,
     },
+}
+
+/// As a file name it is the standard output.
+const STANDARD_OUTPUT: &str = "-";
+
+fn events_path(value: &str) -> Result<PathBuf, String> {
+    match value {
+        STANDARD_OUTPUT => Ok(PathBuf::from(value)),
+        file => local_path(file),
+    }
 }
 
 fn local_path(value: &str) -> Result<PathBuf, String> {
@@ -161,16 +188,79 @@ fn finish(
     }
 }
 
-/// The project at `path`, whose events are printed as they come.
-fn printed(path: &Path, vars: Vec<String>) -> Loader {
-    let lines = Lines::default();
-    Project::loader(path)
-        .vars(vars)
-        .on_event(move |event| match lines.line(&event) {
-            Some(Line::Out(text)) => println!("{text}"),
-            Some(Line::Err(text)) => eprintln!("{text}"),
+/// What `--events` writes: a line for each event, as it happens.
+struct EventLog {
+    out: Box<dyn Write + Send>,
+    path: PathBuf,
+    /// A line could not be written, so no more are.
+    failed: bool,
+}
+
+/// Models that are built at the same time send their events from several threads.
+type SharedLog = Option<Arc<Mutex<EventLog>>>;
+
+impl EventLog {
+    /// Replaces the file. `-` is standard output.
+    fn open(path: Option<&Path>) -> Result<SharedLog> {
+        let Some(path) = path else { return Ok(None) };
+        let out: Box<dyn Write + Send> = match path == Path::new(STANDARD_OUTPUT) {
+            true => Box::new(std::io::stdout()),
+            false => {
+                let file = File::create(path);
+                Box::new(file.with_context(|| format!("creating {}", path.display()))?)
+            }
+        };
+        let path = path.to_path_buf();
+        let failed = false;
+        Ok(Some(Arc::new(Mutex::new(Self { out, path, failed }))))
+    }
+
+    /// One write for the whole line, so that a reader sees no half of it.
+    fn write(&mut self, line: String) {
+        if self.failed {
+            return;
+        }
+        let written = self.out.write_all((line + "\n").as_bytes());
+        if let Err(e) = written.and_then(|()| self.out.flush()) {
+            self.failed = true;
+            let path = self.path.display();
+            eprintln!("warning: no more events are written to {path}: {e}");
+        }
+    }
+}
+
+fn locked(log: &Mutex<EventLog>) -> MutexGuard<'_, EventLog> {
+    log.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Write how the command ended as the last line of `--events`.
+fn ended(log: &SharedLog, result: Result<()>) -> Result<()> {
+    if let Some(log) = log {
+        let error = result.as_ref().err();
+        let error = error.map(|e| (format!("{e:#}"), pqflow::kind(e)));
+        let error = error.as_ref().map(|(text, kind)| (text.as_str(), *kind));
+        locked(log).write(event::finished(error, SystemTime::now()));
+    }
+    result
+}
+
+/// The project at `path`, whose events are printed as they come, and written to `log`.
+fn printed(path: &Path, vars: Vec<String>, log: &SharedLog) -> Loader {
+    let (lines, log) = (Lines::default(), log.clone());
+    Project::loader(path).vars(vars).on_event(move |event| {
+        let mut log = log.as_deref().map(locked);
+        let is_out_taken = log
+            .as_ref()
+            .is_some_and(|log| log.path == Path::new(STANDARD_OUTPUT));
+        match lines.line(&event) {
+            Some(Line::Out(text)) if !is_out_taken => println!("{text}"),
+            Some(Line::Out(text) | Line::Err(text)) => eprintln!("{text}"),
             None => {}
-        })
+        }
+        if let Some(log) = &mut log {
+            log.write(event::to_json(&event, SystemTime::now()));
+        }
+    })
 }
 
 /// What a command reports whether or not it failed, and its error.
@@ -185,7 +275,7 @@ fn parts<R>(result: Result<R, Failed<R>>) -> (Result<()>, R) {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     let path = cli.project.as_path();
-    let load = || printed(path, Vec::new()).load();
+    let load = || printed(path, Vec::new(), &None).load();
     match cli.cmd {
         Cmd::GenData { orders, customers } => {
             for file in sample::generate(path, orders, customers).await? {
@@ -204,35 +294,40 @@ async fn main() -> Result<()> {
             jobs,
             watch,
             results,
+            events,
             vars,
         } => {
-            let loader = printed(path, vars);
-            let jobs = jobs.map_or(0, usize::from);
-            if watch {
-                let mut options = WatchOptions::default();
-                options.jobs = jobs;
+            let log = EventLog::open(events.as_deref())?;
+            let result = async {
+                let loader = printed(path, vars, &log);
+                let jobs = jobs.map_or(0, usize::from);
+                if watch {
+                    let mut options = WatchOptions::default();
+                    options.jobs = jobs;
+                    options.test = test;
+                    match loader.watch(&options).await? {}
+                }
+                let started = (SystemTime::now(), Instant::now());
+                let project = loader.load()?;
+                let mut options = RunOptions::default();
+                options.select = select;
+                options.full = full;
+                options.full_refresh = full_refresh;
+                options.include_frozen = include_frozen;
                 options.test = test;
-                match loader.watch(&options).await? {}
-            }
-            let started = (SystemTime::now(), Instant::now());
-            let project = loader.load()?;
-            let mut options = RunOptions::default();
-            options.select = select;
-            options.full = full;
-            options.full_refresh = full_refresh;
-            options.include_frozen = include_frozen;
-            options.test = test;
-            options.jobs = jobs;
-            options.explain = explain;
-            options.analyze = analyze;
-            let (result, report) = parts(project.run(&options).await);
-            finish(results.as_deref(), result, |error| {
-                let elapsed = started.1.elapsed();
-                Results::run(started.0, elapsed, error, report.models, report.tests)
-            })
+                options.jobs = jobs;
+                options.explain = explain;
+                options.analyze = analyze;
+                let (result, report) = parts(project.run(&options).await);
+                finish(results.as_deref(), result, |error| {
+                    let elapsed = started.1.elapsed();
+                    Results::run(started.0, elapsed, error, report.models, report.tests)
+                })
+            };
+            ended(&log, result.await)
         }
         Cmd::Query { sql, as_of, vars } => {
-            let project = printed(path, vars).load()?;
+            let project = printed(path, vars, &None).load()?;
             let rows = match as_of {
                 Some(run_id) => project.query_as_of(&run_id, &sql).await?,
                 None => project.query(&sql).await?,
@@ -267,32 +362,43 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Compile { substrait, vars } => {
-            let report = printed(path, vars).load()?.compile(substrait).await?;
+            let project = printed(path, vars, &None).load()?;
+            let report = project.compile(substrait).await?;
             print!("{}", report.text);
             if report.failed > 0 {
                 bail!("{} of {} models failed", report.failed, report.total);
             }
             Ok(())
         }
-        Cmd::Compact { model } => {
-            load()?.compact(model.as_deref()).await?;
-            Ok(())
+        Cmd::Compact { model, events } => {
+            let log = EventLog::open(events.as_deref())?;
+            let result = async {
+                let project = printed(path, Vec::new(), &log).load()?;
+                project.compact(model.as_deref()).await?;
+                Ok(())
+            };
+            ended(&log, result.await)
         }
         Cmd::Test {
             unit,
             select,
             vars,
             results,
+            events,
         } => {
-            let started = (SystemTime::now(), Instant::now());
-            let project = printed(path, vars).load()?;
-            let mut options = TestOptions::default();
-            options.select = select;
-            options.unit = unit;
-            let (result, report) = parts(project.test(&options).await);
-            finish(results.as_deref(), result, |error| {
-                Results::test(started.0, started.1.elapsed(), error, report.tests)
-            })
+            let log = EventLog::open(events.as_deref())?;
+            let result = async {
+                let started = (SystemTime::now(), Instant::now());
+                let project = printed(path, vars, &log).load()?;
+                let mut options = TestOptions::default();
+                options.select = select;
+                options.unit = unit;
+                let (result, report) = parts(project.test(&options).await);
+                finish(results.as_deref(), result, |error| {
+                    Results::test(started.0, started.1.elapsed(), error, report.tests)
+                })
+            };
+            ended(&log, result.await)
         }
     }
 }

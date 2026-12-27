@@ -73,7 +73,7 @@ A change to behaviour, structure or components includes its documentation. `dev/
 
 - **Layers** (`tests/it/layers.rs`): a module of `src/` imports its own layer and earlier ones, never a later one. To fix a violation, move the shared item to an earlier layer; don't add an exception.
 - **Structure** (`tests/it/structure.rs`): a project is passed as one `Loaded` or `Work`, only `engine/load.rs` imports the connectors, and files stay short. The message says where the code belongs. Don't raise a limit or add an exception.
-- **Output** (`clippy.toml`, `lib.rs`): only `main.rs` prints. Return a result, or send an `Event` and give it a line in `events/report.rs`.
+- **Output** (`clippy.toml`, `lib.rs`): only `main.rs` prints. Return a result, or send an `Event` and give it a line in `events/report.rs` and in `events/json.rs`.
 - **Documentation** (`tests/it/docs.rs`, `doc_links.rs`, `structure.rs`): every command, flag, setting, type and module is documented, documents name files that exist, and links lead somewhere, also in the wiki.
 
 ## Conventions

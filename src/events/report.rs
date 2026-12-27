@@ -124,6 +124,8 @@ impl Lines {
                 };
                 format!("{model} runs {side}: {why}")
             }
+            // `Built` and the command's error say it.
+            Event::Building { .. } | Event::ModelFailed { .. } => return None,
             Event::UpToDate { model } => skipped_line(model, width),
             Event::NotBuilt { model, why } => format!("- {model:<width$}  not built: {why}"),
             Event::Built(stats) => stats.line(width),

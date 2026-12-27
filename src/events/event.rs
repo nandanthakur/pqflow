@@ -5,6 +5,7 @@
 //! move files don't each need another argument.
 
 use crate::events::outcomes::{Compaction, ModelStats, TestCounts, TestResult};
+use crate::util::errors::ErrorKind;
 use datafusion::prelude::SessionContext;
 use std::fmt;
 use std::sync::Arc;
@@ -33,10 +34,19 @@ pub enum Event {
     UpToDate { model: String },
     /// A model was held back by a test that failed.
     NotBuilt { model: String, why: String },
+    /// A model's build starts. It ends with `Built` or `ModelFailed`.
+    Building { model: String },
     /// A model's build is tried once more, and why; the text names the model.
     Retrying { model: String, why: String },
     /// A model's output is in place.
     Built(ModelStats),
+    /// A model could not be built, or was built and could not be published. The run stops
+    /// after the models that are being built, except when it was only the publishing.
+    ModelFailed {
+        model: String,
+        error: String,
+        kind: ErrorKind,
+    },
     /// One executed plan of a built model, with its metrics (`analyze`).
     Analyzed {
         model: String,

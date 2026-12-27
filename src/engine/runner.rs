@@ -22,7 +22,7 @@ use crate::engine::cluster;
 use crate::engine::publish;
 use crate::engine::runner::stages::Run;
 use crate::engine::runner::testing::Gate;
-use crate::events::event::Events;
+use crate::events::event::{Event, Events};
 use crate::events::outcomes::{ModelResult, ModelStats, ModelStatus, TestResult};
 use crate::inputs::sources::source_locations;
 use crate::inputs::work::Work;
@@ -167,16 +167,26 @@ pub async fn run_recorded(
 
 fn record_failure(
     records: &mut [ModelResult],
+    events: &Events,
     name: &str,
     error: &anyhow::Error,
     elapsed: Option<Duration>,
 ) {
+    let (text, kind) = (
+        format!("{error:#}"),
+        kind_of(error).unwrap_or(ErrorKind::Other),
+    );
+    events.send(Event::ModelFailed {
+        model: name.to_string(),
+        error: text.clone(),
+        kind,
+    });
     if let Some(r) = records.iter_mut().find(|r| r.name == name) {
         *r = ModelResult {
             status: ModelStatus::Failed,
             elapsed_ms: elapsed.map(millis),
-            error: Some(format!("{error:#}")),
-            error_kind: Some(kind_of(error).unwrap_or(ErrorKind::Other)),
+            error: Some(text),
+            error_kind: Some(kind),
             ..ModelResult::not_run(name)
         };
     }

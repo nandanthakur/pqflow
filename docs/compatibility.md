@@ -26,6 +26,7 @@ not `latest`, which is the newest commit of `main`.
 | **State file** | A new version reads the state of the one before, so a model that hasn't changed isn't built again. Where one has to be built once more, the changelog says which |
 | **Snapshots** | `rollback` and `query --as-of` work on the snapshots of the version before |
 | **[Results file](running.md#results-file)** | A field keeps its name, type and meaning while `version` is the same. New fields and new values of `status` can come at any time |
+| **[Events](running.md#follow-a-run-from-a-program)** | As the results file, for the lines of `--events` and their `v`. New events and new fields can come at any time |
 | **[Catalog](metrics-and-catalog.md)** | As the results file, but without a `version` |
 | **[Rust interface](library.md)** | What `pqflow` exports, apart from `internals`, breaks only where the middle number is raised. Structs and enums can grow at any time, so start from `default()` and end a `match` with `_` |
 

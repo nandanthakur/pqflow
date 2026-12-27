@@ -101,7 +101,11 @@ let project = Project::loader("path/to/project")
 ```
 
 A command waits for the handler, so a slow one should pass the event on, for example to a channel.
-To print what `pqflow` prints, give each event to a `pqflow::event::Lines`.
+To print what `pqflow` prints, give each event to a `pqflow::event::Lines`. `pqflow::event::to_json` makes the
+line that `pqflow --events` writes ([its form](running.md#follow-a-run-from-a-program)), and `finished` the last one.
+
+`Building` comes when the build of a model starts, and `Built` or `ModelFailed` when it ends. A model that was built but
+couldn't be published sends both.
 
 ## Other commands
 | Method of `Project` | Command |

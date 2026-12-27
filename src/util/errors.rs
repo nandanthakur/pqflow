@@ -5,13 +5,12 @@
 //! missing feature is still one when it is found while opening a source.
 
 use datafusion::error::DataFusionError;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use std::error::Error as StdError;
 use std::fmt;
 
 /// Why a command failed, as far as pqflow knows. `pqflow::kind` finds it in an error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ErrorKind {
     /// `pqflow.toml`, a file of the project or a variable is wrong.
@@ -59,7 +58,28 @@ impl StdError for OfKind {
     }
 }
 
+impl Serialize for ErrorKind {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 impl ErrorKind {
+    /// Its name in the results file and in the events.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidProject => "invalid_project",
+            Self::Sql => "sql",
+            Self::SourceUnavailable => "source_unavailable",
+            Self::Storage => "storage",
+            Self::LockHeld => "lock_held",
+            Self::TestsFailed => "tests_failed",
+            Self::MissingFeature => "missing_feature",
+            Self::Publish => "publish",
+            Self::Other => "other",
+        }
+    }
+
     /// `error` with this kind, unless it has one.
     pub(crate) fn error(self, error: impl Into<anyhow::Error>) -> anyhow::Error {
         let error = error.into();

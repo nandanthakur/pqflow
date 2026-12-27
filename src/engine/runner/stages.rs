@@ -221,7 +221,7 @@ impl<'a> Run<'a> {
             };
             if let Err(e) = prepared {
                 if selected {
-                    record_failure(self.records, &model.name, &e, None);
+                    record_failure(self.records, &self.options.events, &model.name, &e, None);
                 }
                 return Err(e);
             }
