@@ -176,11 +176,23 @@ remove_dead() {
 # Before the servers start, so that the compiler has the memory to itself.
 build_tests() { inside sh -c 'cargo test --locked --features "$FEATURES" --no-run'; }
 
+# Get a server's image before it starts. A registry that is busy for a moment fails no suite; one
+# that stays so is reported when the server starts.
+pulled() { # service
+  local wait
+  for wait in 5 20 60; do
+    ! compose --progress quiet pull --policy missing --include-deps --ignore-buildable "$1" || return 0
+    say "could not download the image of $1; trying again in $wait s"
+    sleep "$wait"
+  done
+}
+
 # Start a server, run a command and remove the server. The job, which makes the bucket, starts the
 # server itself and has to end well before the command starts. A suite can also need only a job.
 with_server() { # server-or-"" job-or-"" command...
   local server="$1" job="$2" status=0
   shift 2
+  pulled "${job:-$server}"
   if [[ -n "$job" ]]; then
     compose --progress quiet up -d "$job" \
       && [[ "$(docker wait "$(compose ps -aq "$job")")" == 0 ]]
