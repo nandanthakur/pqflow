@@ -263,7 +263,7 @@ mod tests {
             ),
             (
                 "columns = { a = { from = \"/b\" } }",
-                "column \"a\" needs a type",
+                "column \"a\": needs a type",
             ),
         ] {
             let error = error(&format!("url = \"https://h/hunter2?key=hunter2\"\n{rest}"));
