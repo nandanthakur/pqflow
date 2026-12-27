@@ -230,7 +230,7 @@ async fn a_test_runs_beside_a_build_and_before_what_reads_its_model() {
 
 #[tokio::test]
 async fn a_failed_test_keeps_its_readers_from_being_built_beside_a_build() {
-    let run = Run::new("[tests.quick]\nid = [{ accepted_values = [5] }]\n");
+    let run = Run::new("[tests.quick]\nid = [{ accepted_values = [\"5\"] }]\n");
     let (_, error) = run
         .run("not built after_quick", tested(2))
         .await

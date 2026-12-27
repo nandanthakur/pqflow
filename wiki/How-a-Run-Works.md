@@ -31,7 +31,7 @@ Then, in this order, `run`:
 
 ## Which model runs when
 
-A model starts as soon as every model it reads is built or skipped, so a slow one holds up only what reads it. Up to `--jobs` things happen at a time: builds, one test and one publish. Several models that are ready start in the order `pqflow dag` lists them, those that are furthest from the end first; `-j 1` runs the whole project in that order.
+A model starts as soon as every model it reads is built or skipped, so a slow one holds up only what reads it. Up to `--jobs` things happen at a time: builds, one test and one publish. Of several that are ready, those with the fewest models before them start first; with `-j 1` the run goes through the graph stage by stage.
 
 ## Deciding what to skip
 

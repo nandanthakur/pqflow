@@ -92,9 +92,9 @@ Good to know:
 
 ## Parallel runs
 A model starts as soon as the models it reads are done, and up to `--jobs` run at the same
-time (`-j`, default one per CPU). A test and a publish count as one each. Their lines can print in any order. If a model fails, the models
-already running finish, nothing new starts, and you get the first error. Use `-j 1` to
-run one model at a time. To cap their memory, see [Memory limits](#memory-limits).
+time (`-j`, default one per CPU). A test and a publish count as one each. Their lines can
+print in any order. If a model fails, the models already running finish, nothing new starts,
+and you get the first error. Use `-j 1` to run one model at a time. To cap their memory, see [Memory limits](#memory-limits).
 
 ## Memory limits
 `memory_limit = "2GB"` at the top of `pqflow.toml` caps the memory `pqflow run` gives
