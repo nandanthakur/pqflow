@@ -2,7 +2,7 @@
 
 use crate::common::{write_events, TempProject};
 use pqflow::event::{Event, ModelStatus, TestStatus};
-use pqflow::{kind, ErrorKind, LockHeld, Project, RunOptions, TestOptions};
+use pqflow::{kind, ErrorKind, Loader, LockHeld, Project, RunOptions, TestOptions, WatchOptions};
 use std::sync::{Arc, Mutex};
 
 /// `ids` reads the source, `total` reads `ids`.
@@ -298,4 +298,83 @@ async fn a_missing_feature_has_its_own_kind() {
     p.write("pqflow.toml", &format!("[sources]\nevents = {source}\n"));
     let options = RunOptions::default();
     assert_eq!(kind_of_run(&p, &options).await, ErrorKind::MissingFeature);
+}
+
+const CONFIG: &str = "[sources]\nevents = \"data/events.parquet\"\n\n\
+                      [vars]\nleast = 1\n\n[tests.ids]\nid = [\"unique\"]\n";
+const IDS: &str = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n\
+                   SELECT id, ts FROM events WHERE id >= $least";
+const TOTAL: &str = "SELECT count(*) AS n FROM ids";
+const NO_TENS: &str = "SELECT id FROM ids WHERE id = 10";
+
+/// `CONFIG` and its models as text; only the sources are in the folder.
+fn given(p: &TempProject) -> Loader {
+    Project::loader(p.path())
+        .config(CONFIG)
+        .model("total", TOTAL)
+        .model("ids", IDS)
+        .data_test("no_tens", NO_TENS)
+}
+
+#[tokio::test]
+async fn a_project_from_text_is_the_same_as_one_in_files() {
+    let p = TempProject::new();
+    write_events(&p, &[(1, 1, "DE"), (2, 2, "FR")]).await;
+    let mut options = RunOptions::default();
+    options.test = true;
+    let from_text = given(&p).load().unwrap();
+    let report = from_text.run(&options).await.unwrap();
+    let statuses: Vec<_> = report.models.iter().map(|m| m.status).collect();
+    assert_eq!(statuses, [ModelStatus::Built, ModelStatus::Built]);
+    assert_eq!(report.tests.unwrap().len(), 2);
+    let state = || std::fs::read_to_string(p.path().join("target/pqflow/.pqflow-state.toml"));
+    let of_text = state().unwrap();
+
+    // The same text in files: the state of the first has nothing to build again.
+    p.write("pqflow.toml", CONFIG);
+    p.write("models/ids.sql", IDS);
+    p.write("models/total.sql", TOTAL);
+    std::fs::create_dir(p.path().join("data_tests")).unwrap();
+    p.write("data_tests/no_tens.sql", NO_TENS);
+    let from_files = Project::load(p.path()).unwrap();
+    assert_eq!(from_files.render_dag(), from_text.render_dag());
+    let report = from_files.run(&options).await.unwrap();
+    let skipped = |m: &pqflow::event::ModelResult| m.status == ModelStatus::Skipped;
+    assert!(report.models.iter().all(skipped), "{report:?}");
+    assert_eq!(state().unwrap(), of_text);
+    let catalog = |project: Project| async move {
+        pqflow::catalog::to_json(&project.catalog().await.unwrap()).unwrap()
+    };
+    assert_eq!(catalog(from_files).await, catalog(from_text).await);
+}
+
+#[tokio::test]
+async fn a_project_from_text_reads_no_file_of_a_project() {
+    let p = project().await;
+    p.write("pqflow.toml", "output_dir = [");
+    p.write("models/broken.sql", "SELEC");
+    let project = given(&p).load().unwrap();
+    assert_eq!(project.models().collect::<Vec<_>>(), ["ids", "total"]);
+
+    let error = |loader: Loader| format!("{:#}", loader.load().unwrap_err());
+    let loader = || Project::loader(p.path());
+    let message = error(loader().model("a", "SELECT 1 AS one"));
+    assert!(message.contains("no config"), "{message}");
+    let message = error(loader().config("output_dir = ["));
+    assert!(message.starts_with("parsing the given config"), "{message}");
+    let message = error(given(&p).model("late", "SELEC 1"));
+    assert!(message.contains("model 'late'"), "{message}");
+    let message = error(given(&p).model("ids", "SELECT 1 AS id"));
+    assert!(message.contains("model 'ids' was given twice"), "{message}");
+    for name in ["", "../up", "a/b"] {
+        let message = error(given(&p).model(name, "SELECT 1 AS id"));
+        assert!(message.contains("can't be named"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn a_project_from_text_can_not_be_watched() {
+    let p = project().await;
+    let error = given(&p).watch(&WatchOptions::default()).await.unwrap_err();
+    assert!(error.to_string().contains("given as text"), "{error}");
 }

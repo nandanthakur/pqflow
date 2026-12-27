@@ -16,16 +16,32 @@ use crate::interface::report::{reported, Failed, RunReport, TestReport};
 use crate::outputs::{compact, snapshot};
 use crate::project::connector::{DestinationType, SourceType};
 use crate::project::dag::{render_dag, Dag};
+use crate::project::files::ProjectFiles;
 use crate::project::loaded::Loaded;
 use crate::project::vars;
 use crate::util::errors::{ErrorKind, ResultExt};
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use datafusion::prelude::DataFrame;
 use std::convert::Infallible;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// How a project is loaded: `Project::loader(path).vars(["country=DE"]).load()?`.
+///
+/// A program that makes its models needs no files for them. As soon as one of `config`, `model`
+/// and `data_test` is called, nothing is read from the folder but the sources; relative paths
+/// still start there, and the outputs go there.
+///
+/// ```no_run
+/// # fn example() -> anyhow::Result<()> {
+/// let project = pqflow::Project::loader("/data/warehouse")
+///     .config("[sources]\norders = \"orders.parquet\"")
+///     .model("daily", "SELECT day, count(*) AS orders FROM orders GROUP BY day")
+///     .data_test("no_empty_day", "SELECT * FROM daily WHERE orders = 0")
+///     .load()?;
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone)]
 pub struct Loader(Loading);
 
@@ -33,6 +49,24 @@ impl Loader {
     /// Set model variables, each as `key=value`, over the defaults in `[vars]`.
     pub fn vars<V: Into<String>>(self, vars: impl IntoIterator<Item = V>) -> Self {
         Self(self.0.with_vars(vars))
+    }
+
+    /// Take `toml` as the text of `pqflow.toml`.
+    pub fn config(mut self, toml: impl Into<String>) -> Self {
+        self.0.files = self.0.files.with_config(toml.into());
+        self
+    }
+
+    /// Add a model, with the text that `models/<name>.sql` would have, `-- pqflow:` lines too.
+    pub fn model(mut self, name: impl Into<String>, sql: impl Into<String>) -> Self {
+        self.0.files = self.0.files.with_model(name.into(), sql.into());
+        self
+    }
+
+    /// Add a SQL test, with the text that `data_tests/<name>.sql` would have.
+    pub fn data_test(mut self, name: impl Into<String>, sql: impl Into<String>) -> Self {
+        self.0.files = self.0.files.with_data_test(name.into(), sql.into());
+        self
     }
 
     /// Call `handler` with every event of the loading and of what the project then does. The
@@ -57,7 +91,7 @@ impl Loader {
         self
     }
 
-    /// Read `pqflow.toml` and the models, and check all that can be checked without data.
+    /// Read the config and the models, and check all that can be checked without data.
     pub fn load(self) -> Result<Project> {
         let loaded = self.0.load()?;
         Ok(Project {
@@ -68,8 +102,12 @@ impl Loader {
 
     /// Run every model, then rerun what changes, loading the project again each time. It
     /// ends only with a variable that can't be set, or when the caller drops the future: a
-    /// failed run is an event (`Event::RunFailed`).
+    /// failed run is an event (`Event::RunFailed`). A project given as text has no files to watch.
     pub async fn watch(&self, options: &WatchOptions) -> Result<Infallible> {
+        if self.0.files.is_given() {
+            let why = "only a project in files can be watched, and this one was given as text";
+            return Err(ErrorKind::InvalidProject.error(anyhow!(why)));
+        }
         let quiet = Loading {
             events: Events::default(),
             ..self.0.clone()
@@ -80,7 +118,7 @@ impl Loader {
             set.of_kind(ErrorKind::InvalidProject)?;
         }
         if let Ok(loaded) = quiet.load() {
-            let sql_tests = tests_of_run(&quiet.project, options.test)?;
+            let sql_tests = tests_of_run(&quiet.files, options.test)?;
             self.warn_unused_vars(loaded.dag(), &sql_tests, None);
         }
         watch::watch(&self.0, options.jobs, options.test).await
@@ -99,9 +137,9 @@ impl Loader {
 }
 
 /// The SQL tests a run needs: none unless it tests.
-fn tests_of_run(path: &Path, test: bool) -> Result<Vec<SqlTest>> {
+fn tests_of_run(files: &ProjectFiles, test: bool) -> Result<Vec<SqlTest>> {
     match test {
-        true => data_tests::load(path).of_kind(ErrorKind::InvalidProject),
+        true => data_tests::load(files).of_kind(ErrorKind::InvalidProject),
         false => Ok(Vec::new()),
     }
 }
@@ -140,7 +178,7 @@ impl Project {
         models: &mut Vec<ModelResult>,
         tests: &mut Vec<TestResult>,
     ) -> Result<()> {
-        let sql_tests = tests_of_run(self.path(), options.test)?;
+        let sql_tests = tests_of_run(self.loaded.files(), options.test)?;
         self.loader
             .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
         let selected = options.select.as_ref();
@@ -172,7 +210,7 @@ impl Project {
     }
 
     async fn run_tests(&self, options: &TestOptions, tests: &mut Vec<TestResult>) -> Result<()> {
-        let sql_tests = tests_of_run(self.path(), !options.unit)?;
+        let sql_tests = tests_of_run(self.loaded.files(), !options.unit)?;
         self.loader
             .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
         let selected = options.select.as_ref();
@@ -238,7 +276,7 @@ impl Project {
     }
 
     pub fn path(&self) -> &Path {
-        &self.loader.0.project
+        self.loaded.root()
     }
 
     fn events(&self) -> &Events {
@@ -263,7 +301,7 @@ impl fmt::Debug for Loader {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut loader = f.debug_struct("Loader");
         loader
-            .field("path", &self.0.project)
+            .field("path", &self.0.files.root())
             .finish_non_exhaustive()
     }
 }

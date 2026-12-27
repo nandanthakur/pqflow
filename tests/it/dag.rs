@@ -1,5 +1,6 @@
 use crate::common::TempProject;
 use pqflow::internals::dag::{table_refs, Dag};
+use pqflow::internals::ProjectFiles;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn sources(names: &[&str]) -> BTreeSet<String> {
@@ -129,7 +130,7 @@ fn loads_only_sql_files_from_models_dir() {
     project.write("models/a.sql", "SELECT 1 AS x");
     project.write("models/notes.md", "SELECT * FROM nowhere");
 
-    let dag = Dag::load(project.path(), &sources(&[])).unwrap();
+    let dag = Dag::load(&ProjectFiles::of(project.path()), &sources(&[])).unwrap();
     assert_eq!(order(&dag), ["a", "b"]);
 }
 
@@ -150,7 +151,7 @@ fn a_model_in_a_subfolder_is_an_error_at_any_depth() {
         "models/staging/web/stg_orders.sql",
     ] {
         let project = with_file(path);
-        let err = Dag::load(project.path(), &sources(&[])).unwrap_err();
+        let err = Dag::load(&ProjectFiles::of(project.path()), &sources(&[])).unwrap_err();
         assert_eq!(
             err.to_string(),
             format!("{path} is not read: move it into models/ (pqflow doesn't read subfolders)")
@@ -161,7 +162,7 @@ fn a_model_in_a_subfolder_is_an_error_at_any_depth() {
 #[test]
 fn a_subfolder_of_models_without_sql_files_is_allowed() {
     let project = with_file("models/docs/notes.md");
-    let dag = Dag::load(project.path(), &sources(&[])).unwrap();
+    let dag = Dag::load(&ProjectFiles::of(project.path()), &sources(&[])).unwrap();
     assert_eq!(order(&dag), ["a"]);
 }
 

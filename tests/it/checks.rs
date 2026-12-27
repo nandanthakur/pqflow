@@ -1,7 +1,7 @@
 use crate::common::TempProject;
 use pqflow::internals::checks::{self, Case, Outcome};
 use pqflow::internals::config::{Check, Config, Severity};
-use pqflow::internals::{dag::Dag, gen, runner, Loaded, Loading, Work};
+use pqflow::internals::{dag::Dag, gen, runner, Loaded, Loading, ProjectFiles, Work};
 
 fn case(table: &str, column: &str, check: Check) -> Case {
     Case {
@@ -19,8 +19,13 @@ const DIRTY: &str =
 /// leave to the run.
 fn unchecked(project: &TempProject) -> Loaded {
     let cfg = Loading::of(project.path()).config().unwrap();
-    let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
-    Loaded::new(project.path(), cfg, dag, Default::default())
+    let dag = Dag::load(&ProjectFiles::of(project.path()), &cfg.source_names()).unwrap();
+    Loaded::new(
+        ProjectFiles::of(project.path()),
+        cfg,
+        dag,
+        Default::default(),
+    )
 }
 
 /// A project with no sources and one model built from inline VALUES.

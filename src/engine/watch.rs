@@ -152,7 +152,7 @@ pub async fn step_with(
     jobs: usize,
     test: bool,
 ) -> (Snapshot, Option<Result<Vec<ModelStats>>>) {
-    let project = loading.project.as_path();
+    let project = loading.files.root();
     let loaded = loading.load();
     let after = snapshot(project, loaded.as_ref().ok());
     if changed_paths(before, &after).is_empty() {

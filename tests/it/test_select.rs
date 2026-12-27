@@ -5,6 +5,7 @@ use crate::common::{write_events, TempProject};
 use object_store::ObjectStoreExt;
 use pqflow::internals::location::{use_store, Scheme};
 use pqflow::internals::query::Reader;
+use pqflow::internals::ProjectFiles;
 use pqflow::internals::{checks, data_tests, load_project, test_select, unit_tests, Work};
 use serde_json::Value;
 use std::process::Command;
@@ -219,7 +220,7 @@ async fn checks_on_a_table_that_does_not_exist_are_still_an_error() {
 /// Whether running every kind of test of the models that `selector` picks passes.
 async fn all_pass(p: &TempProject, selector: &str) -> bool {
     let loaded = load_project(p.path()).unwrap();
-    let sql_tests = data_tests::load(p.path()).unwrap();
+    let sql_tests = data_tests::load(&ProjectFiles::of(p.path())).unwrap();
     let selected = loaded.dag().select(&selector.parse().unwrap()).unwrap();
     let (loaded, sql_tests) = test_select::narrow(&loaded, sql_tests, &selected);
     let units = unit_tests::run(&loaded).await.unwrap();

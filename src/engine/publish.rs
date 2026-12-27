@@ -6,13 +6,13 @@
 //! which table, so a rollback, a crash or a new target shows as not published. The
 //! update by key is used only when the table holds the output a merge started from.
 
-use crate::engine::data_tests;
 use crate::events::event::Event;
 use crate::inputs::sources::source_locations;
 use crate::outputs::state::Published;
 use crate::project::config::Publish;
 use crate::project::connector::{Destination, Rows};
 use crate::project::dag::Model;
+use crate::project::files::DATA_TESTS;
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
 use crate::project::settings::Materialization;
@@ -132,7 +132,7 @@ fn check_files(loaded: &Loaded, models: &[(&Model, &Publish)]) -> Result<()> {
         .map(|(name, location)| (format!("source '{name}'"), location))
         .collect();
     needed.push(("output_dir".to_string(), output_root(loaded)?));
-    for name in ["models", data_tests::DIR, "pqflow.toml"] {
+    for name in ["models", DATA_TESTS, "pqflow.toml"] {
         needed.push((name.to_string(), Location::Local(loaded.root().join(name))));
     }
     for (i, (model, table, file)) in files.iter().enumerate() {
