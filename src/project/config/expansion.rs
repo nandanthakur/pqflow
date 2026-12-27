@@ -60,6 +60,8 @@ fn expand_texts(
             }
             Ok(())
         }
+        // A text that is written empty is meant to be.
+        toml::Value::String(text) if text.is_empty() => Ok(()),
         text => expand_secret(text, label, lookup),
     }
 }
