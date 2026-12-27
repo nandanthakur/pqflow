@@ -11,6 +11,8 @@ ARG RUST_VERSION=1.100
 ARG DEBIAN_RELEASE=bookworm
 # Built from dev/ballista.Dockerfile; `dev/run` names it.
 ARG BALLISTA_IMAGE=scratch
+# Set by Docker: the processor of the image.
+ARG TARGETARCH
 
 FROM rust:${RUST_VERSION}-${DEBIAN_RELEASE} AS toolchain
 RUN rustup component add clippy rustfmt
@@ -33,6 +35,19 @@ ENTRYPOINT ["minio"]
 
 FROM ${BALLISTA_IMAGE} AS ballista
 
+# For scripts/interface-test.sh. It reads what the Rust versions up to its own release write, so raise it
+# together with RUST_VERSION. The checksums are those that its release names.
+FROM scratch AS semver-checks-amd64
+ADD --checksum=sha256:4fc67b86b97db25d0bb8b0b0b90210cdf59289c19af5b2ab75e1f6b6c2afc771 \
+    https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.52.0/cargo-semver-checks-x86_64-unknown-linux-musl.tar.gz /semver.tar.gz
+FROM scratch AS semver-checks-arm64
+ADD --checksum=sha256:f340ac692d9f58cfafd4e272546fd08f48b87c2080ec575a695bfc7c494c4471 \
+    https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.52.0/cargo-semver-checks-aarch64-unknown-linux-musl.tar.gz /semver.tar.gz
+FROM semver-checks-${TARGETARCH} AS semver-checks-archive
+FROM debian:${DEBIAN_RELEASE}-slim AS semver-checks
+COPY --from=semver-checks-archive /semver.tar.gz /
+RUN tar -xzf /semver.tar.gz -C / cargo-semver-checks
+
 FROM toolchain AS dev
 # The steps of docs/deploying.md; the download accepts Oracle's licence.
 RUN case "$(dpkg --print-architecture)" in arm64) file=linux-arm64 ;; *) file=linuxx64 ;; esac \
@@ -44,6 +59,7 @@ RUN case "$(dpkg --print-architecture)" in arm64) file=linux-arm64 ;; *) file=li
 RUN apt-get update && apt-get install -y --no-install-recommends lld shellcheck
 COPY --chmod=755 ld.sh /usr/bin/ld
 COPY --from=ballista /ballista-scheduler /ballista-executor /usr/local/bin/
+COPY --from=semver-checks /cargo-semver-checks /usr/local/bin/
 
 # Not root: some tests check what a user without rights gets.
 RUN useradd --uid 1000 --create-home dev \
