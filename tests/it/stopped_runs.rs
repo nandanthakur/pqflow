@@ -22,8 +22,9 @@ const STOPS: [Stop; 5] = [
     Stop::AfterPublish,
 ];
 
+/// `NEW` has only later rows on top, as an incremental model needs them.
 const OLD: [Row; 2] = [(1, 1, "SE"), (2, 2, "DK")];
-const NEW: [Row; 4] = [(1, 1, "SE"), (2, 2, "DK"), (3, 2, "DK"), (4, 3, "NO")];
+const NEW: [Row; 4] = [(1, 1, "SE"), (2, 2, "DK"), (3, 3, "DK"), (4, 4, "NO")];
 
 /// One model of each way to write, two levels deep, with a view between them.
 const MODELS: [(&str, &str); 6] = [

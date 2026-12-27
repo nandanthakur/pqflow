@@ -115,7 +115,9 @@ async fn the_files_of_a_folder_are_read_together() {
     assert_eq!(store.take_requests_at_once(), 8);
     // The columns are still in the order of the files.
     let events = &catalog["sources"][0];
-    let columns = events["columns"].as_array().expect(&events.to_string());
+    let columns = events["columns"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{events}"));
     let names: Vec<&str> = columns
         .iter()
         .map(|c| c["name"].as_str().unwrap())
