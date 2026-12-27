@@ -38,6 +38,7 @@ dev/*.map                                    docs
 docker-compose.yml                           storage databases cluster
 scripts/docs-*.sh                            docs
 scripts/bench.sh                             docs
+scripts/release-notes.sh                     docs
 scripts/s3-test.sh                           s3
 scripts/gcs-test.sh                          gcs
 scripts/azure-test.sh                        azure

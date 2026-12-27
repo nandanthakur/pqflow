@@ -30,6 +30,10 @@ jobs Dockerfile "features"
 jobs src/outputs/state.rs "tests, s3 gcs azure upgrade, cluster"
 jobs Cargo.lock "tests, features, s3 gcs azure odbc upgrade, postgres mysql clickhouse mssql mongodb cassandra oracle, cluster"
 
+# The next release can be made: its version has notes, and only a tag of that version gets them.
+scripts/release-notes.sh > /dev/null
+! scripts/release-notes.sh v0.0.0 2> /dev/null || { echo "release-notes.sh accepts another version's tag" >&2; exit 1; }
+
 needed() { # body file...
   local body="$1"
   shift

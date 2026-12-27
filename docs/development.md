@@ -177,7 +177,7 @@ change without a commit here. The other workflows:
 | Workflow | What it does |
 |---|---|
 | `docs-checks` | the check `links`, also required: `scripts/docs-test.sh` and `scripts/docs-needed.sh`, in seconds |
-| `image` | builds the released image and runs the sample project in it; `main` and tags push it |
+| `image` | builds the released image, and the program for macOS, and runs the sample project in each; `main` and tags push the image, and a tag makes the [release](#releasing) |
 | `codeql-rust`, `codeql-actions` | look for security problems in the code and the workflows |
 | `dependency-checks` | known vulnerabilities, see [Dependencies](#dependencies) |
 | `wiki` | publishes `wiki/` |
@@ -212,11 +212,11 @@ breaks it fails `cargo test`.
    Leave the image of `last-release` in `dev/compose.yml`: the new one doesn't exist yet.
 2. `dev/run upgrade` passes. The changelog says what is rebuilt once, which `REBUILT_ONCE` in
    `tests/it/upgrade.rs` lists, and what going back takes.
-3. Once `main` is green, push an annotated tag: `git tag -a v0.2.0 -m "pqflow v0.2.0"`. `image.yml` tests and
-   pushes the image of that name.
-4. When the image is there, `gh release create v0.2.0 --verify-tag --title "pqflow v0.2.0" --notes-file <notes>`,
-   with the text of the version in the changelog.
-5. A pull request sets the image of `last-release` in `dev/compose.yml` to the new version, and empties
+3. Once `main` is green, push an annotated tag: `git tag -a v0.2.0 -m "pqflow v0.2.0"`. `image.yml` does the
+   rest: it builds and tests the image and the programs, pushes the image, and makes the release with the text of
+   the version in the changelog. A tag that isn't the version in `Cargo.toml` fails before anything is built. When
+   a job fails for a reason outside the code, run it again.
+4. A pull request sets the image of `last-release` in `dev/compose.yml` to the new version, and empties
    `REBUILT_ONCE`.
 
 ## The code

@@ -1,4 +1,4 @@
-Build a small project from an empty folder: two models, tests, a metric. You need a [Rust toolchain](https://rustup.rs).
+Build a small project from an empty folder: two models, tests, a metric. You need a [Rust toolchain](https://rustup.rs), or the program of a release.
 
 ## 1. Install pqflow
 
@@ -8,7 +8,7 @@ cd pqflow
 cargo install --path .
 ```
 
-The first build takes a few minutes, because DataFusion is large.
+The first build takes a few minutes, because DataFusion is large. From 0.3.0 on, each [release](https://github.com/nandanthakur/pqflow/releases) also has the finished program for Linux and macOS, which needs no Rust: see [Without a container](https://github.com/nandanthakur/pqflow/blob/main/docs/deploying.md#without-a-container).
 
 ## 2. Make a project
 

@@ -1,7 +1,8 @@
 name: image
 
-# Builds the pqflow image and runs the sample pipeline inside it. On main and
-# on v* tags it then pushes the same image, with the same tags, to:
+# Builds the pqflow image for amd64 and arm64, each on a machine of its own kind, and runs the sample
+# pipeline inside it. It does the same with a program for macOS. On main and on v* tags it then pushes
+# the image that it tested, one name for both kinds of machine, with the same tags, to:
 #   GHCR  always: ghcr.io/<owner>/pqflow, logged in with the workflow's GITHUB_TOKEN
 # and to each of these registries once all of its repository variables are set
 # (Settings > Secrets and variables > Actions > Variables):
@@ -26,6 +27,10 @@ name: image
 # Pull requests build and test only: they log in to GHCR to read the cache, and never push. Only
 # those that change what the image is made of, apart from src/, build it at all: a release build takes
 # minutes, and main tests every image before it pushes it.
+#
+# A v* tag also makes the release: the notes from CHANGELOG.md, and the programs that were tested here, those
+# for Linux taken out of the image. scripts/release-notes.sh refuses a tag that isn't the version in Cargo.toml
+# before anything is built.
 
 on:
   pull_request:
@@ -38,6 +43,7 @@ on:
       - models/**
       - data_tests/**
       - .github/workflows/image.yml
+      - scripts/release-notes.sh
   # Tags ignore `paths`.
   push:
     branches: [main]
@@ -52,13 +58,10 @@ on:
       - models/**
       - data_tests/**
       - .github/workflows/image.yml
+      - scripts/release-notes.sh
 
-# GitHub doesn't accept expressions in `permissions`, so these apply to pull
-# requests too; every step that uses them is guarded by the push event.
 permissions:
   contents: read
-  packages: write
-  id-token: write
 
 # A new push to a pull request cancels the run it replaces. Runs on main all finish, so that every
 # merge that changes the image has one.
@@ -71,9 +74,33 @@ env:
   CACHE: ghcr.io/${{ github.repository_owner }}/pqflow-ci:release-cache
 
 jobs:
-  image:
+  version:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The version has notes, and a tag is that version
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: scripts/release-notes.sh ${TAG:+"$TAG"}
+
+  image:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    # GitHub doesn't accept expressions here, so this applies to pull requests too; the step that pushes
+    # is guarded by the push event.
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      amd64: ${{ steps.digest.outputs.amd64 }}
+      arm64: ${{ steps.digest.outputs.arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -92,27 +119,137 @@ jobs:
           tags: ${{ env.LOCAL_TAG }}
           # In the registry, because each of these is 700 MB, and GitHub's own cache holds 10 GB for all
           # workflows together. Only main saves.
-          cache-from: type=registry,ref=${{ env.CACHE }}
-          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=registry,ref={0},mode=max', env.CACHE) || '' }}
+          cache-from: type=registry,ref=${{ env.CACHE }}-${{ matrix.arch }}
+          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=registry,ref={0}-{1},mode=max', env.CACHE, matrix.arch) || '' }}
 
       - name: Run the sample pipeline in the image
         run: |
           docker run --rm --entrypoint sh "$LOCAL_TAG" -c \
             'pqflow gen-data && pqflow run && pqflow test'
 
-      - name: Choose the tags
-        id: tags
+      - name: Find the name in GHCR
+        id: ghcr
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pqflow" >> "$GITHUB_OUTPUT"
+
+      # Every layer is in the builder already, so this only pushes. Without a tag: the job `publish` makes
+      # one name of the two images once both have passed.
+      - name: Push the tested image
+        id: push
         if: github.event_name == 'push'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          provenance: false
+          outputs: type=image,name=${{ steps.ghcr.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: Hand the image on
+        id: digest
+        if: github.event_name == 'push'
+        env:
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: echo "$ARCH=$DIGEST" >> "$GITHUB_OUTPUT"
+
+      - name: Take the program out of the image
+        env:
+          NAME: pqflow-${{ github.ref_type == 'tag' && github.ref_name || 'main' }}-linux-${{ matrix.arch }}
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            echo "list=$GITHUB_SHA $GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-          else
-            echo "list=$GITHUB_SHA latest" >> "$GITHUB_OUTPUT"
-          fi
+          mkdir "$NAME"
+          container="$(docker create "$LOCAL_TAG")"
+          docker cp "$container:/usr/local/bin/pqflow" "$NAME/pqflow"
+          docker rm "$container"
+          cp LICENSE NOTICE README.md "$NAME"
+          tar -czf "$NAME.tar.gz" "$NAME"
+          # It also runs without the image, on the machine of this job.
+          "$NAME/pqflow" --version
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type == 'tag'
+        with:
+          name: linux-${{ matrix.arch }}
+          path: pqflow-*.tar.gz
+          if-no-files-found: error
+
+  # The only place where pqflow is compiled for macOS. On pull requests too, so that a new package that
+  # doesn't compile there is noticed before the release.
+  macos:
+    needs: version
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build
+        run: |
+          rustup toolchain install stable --profile minimal
+          features="$(sed -n 's/^ARG FEATURES="\(.*\)"$/\1/p' Dockerfile)"
+          [ -n "$features" ] || { echo "Dockerfile has no list of features" >&2; exit 1; }
+          # OpenSSL goes into the program, as macOS has none of its own.
+          OPENSSL_DIR="$(brew --prefix openssl@3)"
+          export OPENSSL_DIR OPENSSL_STATIC=1
+          cargo +stable build --release --locked --features "$features"
+
+      - name: It needs nothing that macOS doesn't have
+        run: |
+          otool -L target/release/pqflow
+          ! otool -L target/release/pqflow | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)'
+
+      - name: Run the sample pipeline
+        run: |
+          target/release/pqflow gen-data
+          target/release/pqflow run
+          target/release/pqflow test
+
+      - name: Pack the program
+        env:
+          NAME: pqflow-${{ github.ref_type == 'tag' && github.ref_name || 'main' }}-macos-arm64
+        run: |
+          mkdir "$NAME"
+          cp target/release/pqflow LICENSE NOTICE README.md "$NAME"
+          tar -czf "$NAME.tar.gz" "$NAME"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type == 'tag'
+        with:
+          name: macos-arm64
+          path: pqflow-*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: image
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      TAGS: ${{ github.sha }} ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The other registries get a copy of what this makes, so all of them have the same image.
+      - name: Push to GHCR
+        env:
+          AMD64: ${{ needs.image.outputs.amd64 }}
+          ARM64: ${{ needs.image.outputs.arm64 }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pqflow"
+          tags=()
+          for tag in $TAGS; do tags+=(--tag "$image:$tag"); done
+          docker buildx imagetools create "${tags[@]}" "$image@${AMD64:?}" "$image@${ARM64:?}"
+          docker buildx imagetools inspect "$image:$GITHUB_SHA"
+          echo "SOURCE=$image:$GITHUB_SHA" >> "$GITHUB_ENV"
 
       - name: Decide which optional registries to push to
         id: push
-        if: github.event_name == 'push'
         env:
           AWS_REGION: ${{ vars.AWS_REGION }}
           AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
@@ -143,17 +280,6 @@ jobs:
           decide acr "Azure Container Registry" AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID ACR_NAME
           decide gar "Google Artifact Registry" GCP_WORKLOAD_IDENTITY_PROVIDER GCP_SERVICE_ACCOUNT GAR_REPOSITORY
 
-      - name: Push to GHCR
-        if: github.event_name == 'push'
-        env:
-          TAGS: ${{ steps.tags.outputs.list }}
-        run: |
-          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pqflow"
-          for tag in $TAGS; do
-            docker tag "$LOCAL_TAG" "$image:$tag"
-            docker push "$image:$tag"
-          done
-
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         if: steps.push.outputs.ecr == 'true'
         with:
@@ -168,12 +294,10 @@ jobs:
         if: steps.push.outputs.ecr == 'true'
         env:
           IMAGE: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}
-          TAGS: ${{ steps.tags.outputs.list }}
         run: |
-          for tag in $TAGS; do
-            docker tag "$LOCAL_TAG" "$IMAGE:$tag"
-            docker push "$IMAGE:$tag"
-          done
+          tags=()
+          for tag in $TAGS; do tags+=(--tag "$IMAGE:$tag"); done
+          docker buildx imagetools create "${tags[@]}" "$SOURCE"
 
       - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         if: steps.push.outputs.acr == 'true'
@@ -186,14 +310,12 @@ jobs:
         if: steps.push.outputs.acr == 'true'
         env:
           ACR_NAME: ${{ vars.ACR_NAME }}
-          TAGS: ${{ steps.tags.outputs.list }}
         run: |
           az acr login --name "$ACR_NAME"
           image="$ACR_NAME.azurecr.io/pqflow"
-          for tag in $TAGS; do
-            docker tag "$LOCAL_TAG" "$image:$tag"
-            docker push "$image:$tag"
-          done
+          tags=()
+          for tag in $TAGS; do tags+=(--tag "$image:$tag"); done
+          docker buildx imagetools create "${tags[@]}" "$SOURCE"
 
       - id: gar-auth
         if: steps.push.outputs.gar == 'true'
@@ -221,9 +343,32 @@ jobs:
         if: steps.push.outputs.gar == 'true'
         env:
           IMAGE: ${{ vars.GAR_REPOSITORY }}/pqflow
-          TAGS: ${{ steps.tags.outputs.list }}
         run: |
-          for tag in $TAGS; do
-            docker tag "$LOCAL_TAG" "$IMAGE:$tag"
-            docker push "$IMAGE:$tag"
-          done
+          tags=()
+          for tag in $TAGS; do tags+=(--tag "$IMAGE:$tag"); done
+          docker buildx imagetools create "${tags[@]}" "$SOURCE"
+
+  release:
+    needs: [publish, macos]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: programs
+          merge-multiple: true
+
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          scripts/release-notes.sh "$TAG" > notes.md
+          cd programs
+          sha256sum pqflow-*.tar.gz | tee SHA256SUMS
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "pqflow $TAG" \
+            --notes-file ../notes.md pqflow-*.tar.gz SHA256SUMS
