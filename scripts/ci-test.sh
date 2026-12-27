@@ -132,3 +132,28 @@ builds yes "the profile" 's/^strip = .*/strip = false/' Cargo.toml
 builds yes "a step of the Dockerfile" 's/^CMD .*/CMD ["test"]/' Dockerfile
 "$scripts/release-needed.sh" 0123456789012345678901234567890123456789 > /dev/null 2>&1 \
   || fail "release-needed.sh says no for a commit it can't read"
+
+# The weekly numbers.
+line() { printf '| %-58s | %6s ms | %6s to %6s ms |\n' "$@"; }
+{ echo "commit x"; line "Whole build" 100 90 110; line "  then nothing to do" 10 9 11; line "Many files" 50 49 52
+  line "Whole build" 102 95 120; line "  then nothing to do" 10 9 11; line "Many files" 51 49 53; } > "$out/last"
+{ line "Whole build" 104 90 115; line "  then nothing to do" 20 19 22; line "Many files" 25 24 26
+  line "Whole build" 104 90 115; line "  then nothing to do" 20 19 22; line "Many files" 25 24 26; } > "$out/now"
+numbers() { "$scripts/weekly-numbers.py" "$@"; }
+weeks="$out/weeks"
+mkdir -p "$weeks/2026-12-21"
+numbers speed v0.3.0 "$out/last" "$out/now" > "$weeks/2026-12-21/speed.json" 2> "$out/table"
+has() { grep -qF -- "$1" "$2" || fail "weekly-numbers.py doesn't say '$1' in: $(cat "$2")"; }
+has "| Whole build | 101 ms | 104 ms | +3% (may be noise) |" "$out/table"
+has "| Whole build, then nothing to do | 10 ms | 20 ms | +100% |" "$out/table"
+has "| Many files | 50.5 ms | 25 ms | -50% |" "$out/table"
+numbers history "$weeks" > "$out/history"
+has "Not measured this time." "$out/history"
+has "| 2026-12-21 | - | +100% Whole build, then nothing to do (v0.3.0) |" "$out/history"
+echo '{"total": 90.0, "lines": 100, "files": {"src/a.rs": 80.0, "src/b.rs": 95.0}}' > "$weeks/2026-12-21/coverage.json"
+mkdir "$weeks/2026-12-28"
+echo '{"total": 91.5, "lines": 110, "files": {"src/a.rs": 70.0, "src/b.rs": 95.2}}' > "$weeks/2026-12-28/coverage.json"
+numbers history "$weeks" > "$out/history"
+has '| `src/a.rs` | 80.0% | 70.0% |' "$out/history"
+! grep -qF '| `src/b.rs` | 95.0% | 95.2% |' "$out/history" || fail "weekly-numbers.py reports a change of 0.2 points"
+has "| 2026-12-28 | 91.5% | - |" "$out/history"

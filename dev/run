@@ -23,6 +23,8 @@
 #   dev/run cache-key         what the compiled packages depend on, as the key of CI's cache
 #   dev/run release-key       the same for a release: when it is new, CI builds one on a pull request
 #   dev/run program [IMAGE]   build the released image, or take one, and test the program in it
+#   dev/run bench [ROUNDS]    how long runs take with the last release and with this code, in turns
+#   dev/run coverage          which lines the tests and all suites run
 #   dev/run images            build the images without running anything
 #   dev/run disk              what this setup takes on disk
 #   dev/run clean             remove all of it; the next run builds it again
@@ -72,7 +74,8 @@ each() {
 # `up` always names what it starts. This lets the other commands see the servers as well.
 export COMPOSE_PROFILES="${SUITES// /,}"
 compose() { docker compose -p "$PROJECT" -f docker-compose.yml -f dev/compose.yml "$@"; }
-inside() { compose exec -T dev "$@"; }
+INSIDE_ENV=()
+inside() { compose exec -T ${INSIDE_ENV[@]+"${INSIDE_ENV[@]}"} dev "$@"; }
 
 free_gb() { awk 'NR == 2 { print int($4 / 1048576) }'; }
 
@@ -268,11 +271,17 @@ check() {
 }
 
 # The last release is the one whose image the suite `upgrade` uses. A clone may lack its tag, as CI's does.
-interface() {
+last_release() {
   local last
   last="$(sed -n 's|^ *image: ghcr.io/.*/pqflow:\(v.*\)$|\1|p' dev/compose.yml)"
   git rev-parse --quiet --verify "$last^{commit}" > /dev/null \
     || git fetch --quiet origin "refs/tags/$last:refs/tags/$last" || return
+  echo "$last"
+}
+
+interface() {
+  local last
+  last="$(last_release)" || return
   git archive "$last" Cargo.toml Cargo.lock src | inside scripts/interface-test.sh "$last"
 }
 
@@ -335,6 +344,41 @@ program() { # [image]
   local image="${1:-pqflow-dev-program:latest}"
   [[ $# -gt 0 ]] || docker build --tag "$image" .
   scripts/program-test.sh "$image"
+}
+
+# In turns, so that a machine that slows down does so for both.
+bench() { # [rounds]
+  local last round rounds="${1:-3}"
+  last="$(last_release)"
+  inside mkdir -p /tmp/last /tmp/numbers
+  git archive "$last" | inside tar -x -C /tmp/last
+  inside sh -c 'cd /tmp/last && cargo test --release --locked --test it --no-run'
+  inside cargo test --release --locked --test it --no-run
+  for ((round = 1; round <= rounds; round++)); do
+    say "round $round of $rounds"
+    inside sh -c '(cd /tmp/last && scripts/bench.sh) 2>&1 | tee -a /tmp/numbers/last'
+    inside sh -c 'scripts/bench.sh 2>&1 | tee -a /tmp/numbers/now'
+  done
+  mkdir -p target/numbers
+  inside scripts/weekly-numbers.py speed "$last" /tmp/numbers/last /tmp/numbers/now > target/numbers/speed.json
+}
+
+# rustc counts the lines of pqflow alone, so the packages are those of the other commands. Programs that the
+# tests start count as well; `%8m` has them add to eight files instead of leaving one each.
+coverage() {
+  INSIDE_ENV=(-e "RUSTC_WORKSPACE_WRAPPER=$PQFLOW_DEV_DIR/dev/count-lines.sh"
+    -e LLVM_PROFILE_FILE=/tmp/coverage/%8m.profraw)
+  inside mkdir -p /tmp/coverage
+  step tests all_features --no-fail-fast
+  # shellcheck disable=SC2086  # a list of names
+  run_suites $SUITES
+  mkdir -p target/numbers
+  step report coverage_report > target/numbers/coverage.json
+  finish
+}
+coverage_report() {
+  inside sh -c 'cargo test --locked --features "$FEATURES" --no-run --message-format json \
+    | scripts/weekly-numbers.py coverage /tmp/coverage'
 }
 
 FAILED=""
@@ -580,6 +624,8 @@ case "$command" in
   cache-key) cache_key ;;
   release-key) release_key ;;
   program) program "$@" ;;
+  bench) begin; bench "$@" ;;
+  coverage) begin; coverage ;;
   # The small ones first: a registry that refuses them does so before the long build.
   images) gcs_image; minio_image; dev_image ;;
   disk)

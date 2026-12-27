@@ -198,6 +198,7 @@ without a commit here. The other workflows:
 | `docs-checks` | the check `links`: `scripts/docs-test.sh` and `scripts/docs-needed.sh`, in seconds |
 | `image` | builds the released image, and the program for macOS, and [tests them](#the-released-program); `main` and tags push the image, and a tag makes the [release](#releasing) |
 | `codeql-rust`, `codeql-actions` | look for security problems in the code and the workflows |
+| `weekly-numbers` | [speed](#speed) and [coverage](#coverage), as a report on the page of its run |
 | `dependency-checks` | known vulnerabilities, see [Dependencies](#dependencies) |
 | `wiki` | publishes `wiki/` |
 
@@ -221,8 +222,15 @@ project.
 `scripts/bench.sh` prints how long a few fixed runs take, in a release build: about a minute once it
 is built. Run it before and after a change to how outputs are read or written, on the same machine
 with nothing else running, and compare the medians; if their ranges overlap, the change may be
-noise. CI doesn't run it, because its machines are too uneven. What a run asks of remote storage can
+noise. `dev/run bench` does that for the last release and your code, in turns, and says which differences may be noise.
+CI runs it once a week and only reports, because its machines are too uneven for a limit. What a run asks of remote storage can
 be counted exactly, so `tests/it/remote_requests.rs` checks that in `cargo test`.
+
+## Coverage
+
+`dev/run coverage` runs every test and suite, and prints how many lines of `src/` ran and the files with the fewest. It counts
+pqflow's own lines alone, so it compiles no package again. A line that ran isn't one that is checked: this shows where to
+look, and is no goal. `weekly-numbers` compares it with the week before.
 
 ## Dependencies
 
