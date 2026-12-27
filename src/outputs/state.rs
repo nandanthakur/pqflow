@@ -183,11 +183,6 @@ impl State {
         self.outputs.insert(name.to_string(), list);
     }
 
-    /// Take over the object lists of `from`, which a stage's models saved.
-    pub(crate) fn adopt_output_lists(&mut self, from: &Self) {
-        self.outputs.clone_from(&from.outputs);
-    }
-
     /// This state without its entries, so every model is built, but with what
     /// says how the outputs are now.
     fn without_entries(self) -> Self {

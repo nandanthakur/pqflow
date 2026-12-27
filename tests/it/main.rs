@@ -99,6 +99,7 @@ mod sort_by;
 mod source_columns;
 mod source_config;
 mod sqlite_sources;
+mod stopped_runs;
 mod structure;
 mod substrait;
 mod test_select;

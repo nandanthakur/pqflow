@@ -69,9 +69,8 @@ pub struct RunOptions<'a> {
     pub test: bool,
     /// What is told of the run while it goes on.
     pub events: Events,
-    /// Fail a write to a remote directory output at this point, for tests that
-    /// look at the store as a crash there would leave it. Not reachable from
-    /// the config, the command line or the environment.
+    /// Fail at this point, for tests that look at the outputs as a crash there would
+    /// leave them. Not reachable from the config, the command line or the environment.
     #[doc(hidden)]
     pub stop: Option<Stop>,
 }
@@ -235,8 +234,8 @@ async fn run_stages(
         false => None,
     };
     let mut run = Run::start(work, options, records, gate).await?;
-    for (number, models) in work.dag().stages().into_iter().enumerate() {
-        if let Err(e) = run.stage(number, models).await {
+    for models in work.dag().stages() {
+        if let Err(e) = run.stage(models).await {
             return Err(run.stopped(e));
         }
     }

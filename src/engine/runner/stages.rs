@@ -16,9 +16,9 @@ use crate::inputs::sources::{self, output_context, reads_of};
 use crate::inputs::work::Work;
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::{register_view, Output};
-use crate::outputs::remote_output::Commits;
+use crate::outputs::remote_output::{stop_at, Commits, Stop};
 use crate::outputs::snapshot;
-use crate::outputs::state::{Inputs, Measured, State, StateFile};
+use crate::outputs::state::{Inputs, Measured, StateFile};
 use crate::project::dag::{reads, Model};
 use crate::project::output_paths::output_root;
 use crate::project::settings::Materialization;
@@ -40,11 +40,8 @@ pub(super) struct Run<'a> {
     started: Instant,
     /// Unix seconds, read once per run.
     now: i64,
-    state: State,
-    /// What the state file holds, once known; a reset has to write it at least once.
-    saved: Option<State>,
-    /// The models of a stage that write a remote directory output save the
-    /// state themselves, through this.
+    /// The run state. The models that write a remote directory output save it themselves,
+    /// through this.
     commits: Commits,
     /// The inputs of the models so far, as they were before their builds.
     measured: Measured,
@@ -111,16 +108,19 @@ impl<'a> Run<'a> {
         let root = output_root(work)?;
         // A reset starts empty, but a remote state's version is still read, so the
         // first save replaces that object only if no other run changed it.
-        let (state_file, mut state) = StateFile::open(&ctx, &root, !options.reset_state).await?;
+        let (state_file, state) = StateFile::open(&ctx, &root, !options.reset_state).await?;
         check_upstream_built(&ctx, work, &state, options).await?;
         if let Some(dir) = root.local_path() {
             std::fs::create_dir_all(dir)
                 .with_context(|| format!("creating {}", dir.display()))
                 .of_kind(ErrorKind::Storage)?;
         }
-        let commits = Commits::new(state_file, state.clone());
-        let saved = (!options.reset_state).then(|| state.clone());
-        state.retain_models(work.dag());
+        // A reset has to write the state at least once.
+        let commits = match options.reset_state {
+            true => Commits::replacing(state_file, state),
+            false => Commits::new(state_file, state),
+        };
+        commits.state().retain_models(work.dag());
         Ok(Self {
             work,
             options,
@@ -130,8 +130,6 @@ impl<'a> Run<'a> {
             run_id,
             started,
             now,
-            state,
-            saved,
             commits,
             measured: Measured::default(),
             stats: Vec::new(),
@@ -147,19 +145,31 @@ impl<'a> Run<'a> {
     }
 
     /// Run the models of one stage, which don't read each other.
-    pub(super) async fn stage(&mut self, number: usize, models: Vec<&'a Model>) -> Result<()> {
-        let mut stage = self.prepare(models).await?;
+    pub(super) async fn stage(&mut self, models: Vec<&'a Model>) -> Result<()> {
+        let mut stage = self.prepare(&models).await?;
+        let (has_builds, stop) = (!stage.build.is_empty(), self.options.stop);
+        let stop_at = |at| {
+            if has_builds {
+                stop_at(stop, at)
+            } else {
+                Ok(())
+            }
+        };
+        stop_at(Stop::BeforeBuild)?;
         self.forget_before_build(&stage).await?;
+        stop_at(Stop::AfterForget)?;
         let failure = self.build(&mut stage).await;
-        let mut saved = self.save_if_changed().await;
+        stop_at(Stop::AfterBuild)?;
+        let mut saved = self.commits.save_if_changed(&self.ctx).await;
+        stop_at(Stop::AfterSave)?;
         // After the save, so a test or a publish that is cut short never costs a build.
         if saved.is_ok() {
             let publishes = stage.publish.into_iter();
             self.waiting
                 .extend(publishes.filter(|p| p.model.publish.is_some()));
-            self.test(number).await;
-            self.publish(number).await;
-            saved = self.save_if_changed().await;
+            self.test(models).await;
+            self.publish().await?;
+            saved = self.commits.save_if_changed(&self.ctx).await;
         }
         match (failure, saved) {
             (Some(e), Ok(())) => Err(e),
@@ -210,12 +220,12 @@ impl<'a> Run<'a> {
     }
 
     /// Register the views and what they read, and collect what this stage builds.
-    async fn prepare(&mut self, models: Vec<&'a Model>) -> Result<Stage<'a>> {
+    async fn prepare(&mut self, models: &[&'a Model]) -> Result<Stage<'a>> {
         let mut stage = Stage::default();
         let may_build = models.iter().copied().filter(|m| self.may_build(m));
         let may_build: Vec<&Model> = may_build.collect();
         (self.measured).add(&self.ctx, self.work, may_build).await;
-        for model in models {
+        for &model in models {
             let selected = self.options.selects(&model.name);
             if selected && self.is_held(model) {
                 continue;
@@ -287,7 +297,7 @@ impl<'a> Run<'a> {
     /// Register the output of `model` if it is one of `unread`.
     async fn register(&mut self, model: &Model) -> Result<()> {
         if self.unread.remove(model.name.as_str()) {
-            let sorted = self.state.built_as_defined(model);
+            let sorted = self.commits.state().built_as_defined(model);
             self.output(model)?.register(&self.ctx, sorted).await?;
         }
         Ok(())
@@ -295,7 +305,7 @@ impl<'a> Run<'a> {
 
     /// The model's output as the stages so far have left it.
     fn output<'m>(&self, model: &'m Model) -> Result<Output<'m>> {
-        Output::saved(self.work, &self.state, model)
+        Output::saved(self.work, &self.commits.state(), model)
     }
 
     async fn prepare_view(&mut self, model: &'a Model, stage: &mut Stage<'a>) -> Result<()> {
@@ -324,8 +334,8 @@ impl<'a> Run<'a> {
         if !restart && self.is_up_to_date(&inputs, &output).await? {
             self.skip(model);
             // State from before the SQL was kept learns it here.
-            self.state.record_sql(model);
-            if model.publish.is_some() && !is_published(&self.ctx, &output, &self.state).await {
+            self.commits.state().record_sql(model);
+            if model.publish.is_some() && !is_published(&self.ctx, &output, &self.commits).await {
                 // A publish takes an output that is not registered for an empty one.
                 self.register(model).await?;
                 self.register_read(model).await?;
@@ -342,7 +352,7 @@ impl<'a> Run<'a> {
         let job = self.cluster_job(model).await?;
         let since = match self.options.full_refresh || restart {
             true => None,
-            false => published_watermark(&self.ctx, &output, &self.state).await?,
+            false => published_watermark(&self.ctx, &output, &self.commits).await?,
         };
         stage.inputs.insert(model.name.clone(), inputs);
         stage.publish.push(ToPublish {
@@ -357,7 +367,7 @@ impl<'a> Run<'a> {
                 now: self.now,
                 include_frozen: self.options.include_frozen,
                 full_refresh: self.options.full_refresh,
-                last: self.state.refreshed(model),
+                last: self.commits.state().refreshed(model),
                 plans: Plans::new(self.options.analyze),
                 restart,
             },
@@ -386,7 +396,8 @@ impl<'a> Run<'a> {
     /// Whether a variable the model uses, or one that a model it reads uses,
     /// has another value than in the last build.
     fn note_changed_values(&mut self, model: &Model) -> bool {
-        let changed = self.state.vars_changed(model) || self.reads_any(model, &self.values_changed);
+        let changed =
+            self.commits.state().vars_changed(model) || self.reads_any(model, &self.values_changed);
         if changed {
             self.values_changed.insert(model.name.clone());
         }
@@ -405,7 +416,7 @@ impl<'a> Run<'a> {
         Ok(self.options.skip_up_to_date
             && !restart
             && !self.reads_any(model, &self.rebuilt)
-            && self.state.is_up_to_date(model, inputs)
+            && self.commits.state().is_up_to_date(model, inputs)
             && output.is_built(&self.ctx).await?)
     }
 
@@ -447,7 +458,8 @@ impl<'a> Run<'a> {
         if !place.on_cluster {
             return Ok(None);
         }
-        Job::new(ctx, work, &self.state, model).await.map(Some)
+        let state = self.commits.state().clone();
+        Job::new(ctx, work, &state, model).await.map(Some)
     }
 
     /// Nothing renames a remote output into place atomically, so a run that
@@ -457,18 +469,17 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         for name in stage.inputs.keys() {
-            self.state.forget(name);
+            self.commits.state().forget(name);
         }
         // Saved even when nothing changed: a run that overlaps this one
         // fails here, before building, rather than after.
-        self.save().await
+        self.commits.save(&self.ctx).await
     }
 
     /// Build the stage's models and note in the state which ones finished.
     /// Returns the first failure. Drops the models that did not build from
     /// what the stage publishes.
     async fn build(&mut self, stage: &mut Stage<'_>) -> Option<anyhow::Error> {
-        self.commits.begin_stage(&self.state).await;
         let (built, failure) = build_stage(
             &self.ctx,
             &self.commits,
@@ -478,18 +489,20 @@ impl<'a> Run<'a> {
             self.records,
         )
         .await;
-        self.commits.end_stage(&mut self.state).await;
         for model in built {
             let name = &model.stats.name;
             if let (Some(defined), Some(inputs)) =
                 (self.work.dag().get(name), stage.inputs.remove(name))
             {
-                self.state.record(defined, inputs, model.refreshed);
-                if model.keeps_rows && self.state.sql_changed(defined) {
+                let mut state = self.commits.state();
+                state.record(defined, inputs, model.refreshed);
+                let has_old_rows = model.keeps_rows && state.sql_changed(defined);
+                // Recorded here, so a change is warned about once.
+                state.record_sql(defined);
+                drop(state);
+                if has_old_rows {
                     warn_of_old_rows(&self.options.events, self.records, defined);
                 }
-                // Recorded here, so a change is warned about once.
-                self.state.record_sql(defined);
                 if self.values_changed.contains(name) {
                     self.mark_readers(name);
                 }
@@ -502,7 +515,7 @@ impl<'a> Run<'a> {
         }
         // A model that did not finish loses its entry, so it is rebuilt next time.
         for name in stage.inputs.keys() {
-            self.state.forget(name);
+            self.commits.state().forget(name);
             if let Some(gate) = &mut self.gate {
                 gate.not_built(name);
             }
@@ -515,18 +528,18 @@ impl<'a> Run<'a> {
 
     /// Have the state remember that the models reading `name` need its new values too,
     /// for when they are not built in this run.
-    fn mark_readers(&mut self, name: &str) {
+    fn mark_readers(&self, name: &str) {
         for model in self.work.dag().models() {
             if reads(self.work.dag(), model).tables.contains_key(name) {
-                self.state.mark_vars_changed(&model.name);
+                self.commits.state().mark_vars_changed(&model.name);
             }
         }
     }
 
-    /// Run the tests that waited for stage `number`, one at a time: they share the
-    /// memory limit of the run.
-    async fn test(&mut self, number: usize) {
-        let due = self.gate.as_mut().map(|g| g.due(number));
+    /// Run the tests that waited for `models`, one at a time: they share the memory
+    /// limit of the run.
+    async fn test(&mut self, models: Vec<&'a Model>) {
+        let due = self.gate.as_mut().map(|g| g.due(models));
         for planned in due.into_iter().flatten() {
             let outcome = match self.run_test(&planned).await {
                 Ok(outcome) => outcome,
@@ -568,24 +581,29 @@ impl<'a> Run<'a> {
         Ok(Outcome::Rows(rows.await?))
     }
 
-    /// Publish the models that no test after stage `number` can hold back.
-    async fn publish(&mut self, number: usize) {
+    /// Publish the models that no test which is still to run can hold back.
+    async fn publish(&mut self) -> Result<()> {
         let gate = self.gate.as_ref();
         let (ready, waiting) = std::mem::take(&mut self.waiting)
             .into_iter()
-            .partition(|p| gate.is_none_or(|g| g.is_settled(&p.model.name, number)));
+            .partition(|p| gate.is_none_or(|g| g.is_settled(&p.model.name)));
         self.waiting = waiting;
         let models = self.without_held(ready);
+        let some = !models.is_empty();
         let failures = publish_stage(
             self.work.root(),
             &self.ctx,
             models,
-            &mut self.state,
+            &self.commits,
             self.records,
             &self.options.events,
         )
         .await;
         self.unpublished.extend(failures);
+        match some {
+            true => stop_at(self.options.stop, Stop::AfterPublish),
+            false => Ok(()),
+        }
     }
 
     fn without_held(&mut self, models: Vec<ToPublish<'a>>) -> Vec<ToPublish<'a>> {
@@ -616,19 +634,6 @@ impl<'a> Run<'a> {
                 None => warning,
             });
         }
-    }
-
-    async fn save(&mut self) -> Result<()> {
-        self.commits.save(&self.ctx, &self.state).await?;
-        self.saved = Some(self.state.clone());
-        Ok(())
-    }
-
-    async fn save_if_changed(&mut self) -> Result<()> {
-        if self.saved.as_ref() == Some(&self.state) {
-            return Ok(());
-        }
-        self.save().await
     }
 }
 
