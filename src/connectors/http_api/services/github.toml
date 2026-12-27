@@ -1,0 +1,9 @@
+# https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api
+# https://docs.github.com/en/rest/about-the-rest-api/api-versions
+url = "https://api.github.com"
+paging = { type = "link" }
+query = { per_page = "100" }
+
+[headers]
+Accept = "application/vnd.github+json"
+X-GitHub-Api-Version = "2026-03-10"

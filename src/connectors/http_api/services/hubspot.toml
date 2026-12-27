@@ -1,0 +1,6 @@
+# https://developers.hubspot.com/docs/api-reference/crm-contacts-v3/guide
+# https://developers.hubspot.com/docs/apps/legacy-apps/private-apps/overview
+url = "https://api.hubapi.com"
+rows = "/results"
+paging = { type = "cursor", from = "/paging/next/after", parameter = "after" }
+query = { limit = "100" }

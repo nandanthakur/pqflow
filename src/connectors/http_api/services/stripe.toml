@@ -1,0 +1,6 @@
+# https://docs.stripe.com/api/pagination
+# https://docs.stripe.com/api/authentication
+url = "https://api.stripe.com"
+rows = "/data"
+paging = { type = "last_row", from = "/id", parameter = "starting_after", more = "/has_more" }
+query = { limit = "100" }

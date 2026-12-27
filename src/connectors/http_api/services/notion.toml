@@ -1,0 +1,9 @@
+# https://developers.notion.com/reference/intro#pagination
+# https://developers.notion.com/reference/versioning
+url = "https://api.notion.com"
+rows = "/results"
+paging = { type = "cursor", from = "/next_cursor", parameter = "start_cursor" }
+query = { page_size = "100" }
+
+[headers]
+Notion-Version = "2026-12-01"

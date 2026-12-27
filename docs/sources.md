@@ -10,6 +10,7 @@ What a model can read, and where files can live.
   - [Compressed CSV and JSON](#compressed-csv-and-json)
 - [Google Sheets](#google-sheets)
 - [Web APIs](#web-apis)
+  - [Known services](#known-services)
 - [Object storage](#object-storage)
 
 ## Which sources a command opens
@@ -620,6 +621,7 @@ country = { type = "text", from = "/address/country" }
 | Key | What it is |
 |-----|------------|
 | `url` | the address, with its query. `https://` only, except for this machine |
+| `service`, `path` | a [known service](#known-services), in place of most of the others |
 | `token` | sent as `Authorization: Bearer …` |
 | `user`, `password` | the login of services that use HTTP Basic |
 | `headers` | a table of other headers, for any other login: `{ X-Api-Key = "${KEY}" }` |
@@ -629,7 +631,7 @@ country = { type = "text", from = "/address/country" }
 | `max_pages` | how many pages to read before giving up (1000) |
 | `columns` | the columns and their types |
 
-`${NAME}` works in `url`, `token`, `user`, `password`, `headers` and `body`. `rows`, and `from` and `more` below, are
+`${NAME}` works in `url`, `path`, `token`, `user`, `password`, `headers` and `body`. `rows`, and `from` and `more` below, are
 [JSON pointers](https://www.rfc-editor.org/rfc/rfc6901): `/meta/next` is the field `next` of the field `meta`, and
 `/tags/0` the first of a list.
 
@@ -681,6 +683,31 @@ text nor a number, the server sends the same page again, or there are more than 
 - `run --watch` doesn't watch it, `freshness` is refused, and `test --unit` sends nothing.
 - It can't sign in with OAuth to get a token first, send GraphQL queries that page inside `variables`, or read XML. To
   send rows to an API, [publish](outputs.md#publishing-over-http) a model.
+
+### Known services
+`service` fills in what is the same for every address of a service: where it is, the headers it needs, where the rows
+are and how it pages. `path` says what to read, with its query:
+
+```toml
+[sources.charges]
+type = "http_api"
+service = "stripe"
+path = "/v1/charges?created[gte]=1767225600"
+token = "${STRIPE_KEY}"
+columns = { id = "text", amount = "bigint", currency = "text", created = "bigint" }
+```
+
+| `service` | `path`, for example | Login | More |
+|-----------|---------------------|-------|------|
+| `github` | `/repos/apache/datafusion/issues?state=all` | `token` | Where the answer is an object with the list in it, as for the runs of a workflow, set `rows`: `"/workflow_runs"` |
+| `hubspot` | `/crm/v3/objects/contacts?properties=email` | `token`, of a private app | For a `/search` use `method = "post"` and a `body` |
+| `jira` | `/rest/api/3/search/jql?jql=project=OPS&fields=summary,status` | `user`, your email, and `password`, an API token | `url` is your site: `"https://acme.atlassian.net"`. It is for the search of issues; other lists need `rows` and `paging` of their own |
+| `notion` | `/v1/data_sources/<id>/query` | `token`, of an integration | Needs `method = "post"`; lists such as `/v1/users` don't |
+| `stripe` | `/v1/charges` | `token`, a key; a restricted one that can only read is enough | It is for the lists of `/v1` |
+
+A page has 100 rows, unless `path` says otherwise. Any setting of your own wins over that of the service, a header one
+by one, and `rows = ""` says that the answer itself is the list. `url` can also be a proxy in front of the service.
+They are tested with the answers that each service documents, not against the services themselves.
 
 ## Object storage
 Sources and `output_dir` can be object storage URLs instead of local paths:
