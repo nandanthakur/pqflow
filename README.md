@@ -26,7 +26,7 @@ single binary: no database server, warehouse, JVM or Python needed.
 | | Reads | Writes |
 |---|---|---|
 | **Files** | Parquet, CSV, JSON, Arrow, Excel | Parquet, CSV, JSON, Arrow |
-| **Databases** | Postgres, MySQL, SQLite, DuckDB, ClickHouse, SQL Server, Oracle, MongoDB, Cassandra, and any with Arrow Flight SQL or an ODBC driver | Postgres, MySQL, SQLite, DuckDB, ClickHouse, SQL Server, Oracle, MongoDB |
+| **Databases** | Postgres, MySQL, SQLite, DuckDB, ClickHouse, SQL Server, Oracle, MongoDB, Cassandra, and any with Arrow Flight SQL or an ADBC or ODBC driver | Postgres, MySQL, SQLite, DuckDB, ClickHouse, SQL Server, Oracle, MongoDB |
 | **Spreadsheets and web** | Google Sheets, web APIs with JSON, files over `https://` | Google Sheets, a web service over HTTP |
 | **Storage** | local disk, Amazon S3, Google Cloud Storage, Azure | the same |
 

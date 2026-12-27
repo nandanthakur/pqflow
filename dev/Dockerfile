@@ -48,6 +48,26 @@ FROM debian:${DEBIAN_RELEASE}-slim AS semver-checks
 COPY --from=semver-checks-archive /semver.tar.gz /
 RUN tar -xzf /semver.tar.gz -C / cargo-semver-checks
 
+# The drivers that scripts/adbc-test.sh reads with: DuckDB's own library, and Apache Arrow's for PostgreSQL, which
+# is a Python package that holds one. The checksums are GitHub's and PyPI's.
+FROM scratch AS adbc-drivers-amd64
+ADD --checksum=sha256:e25502612fed533a243b61f23a2a574daad030e7e88906222a5f0ab30d06769e \
+    https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-shared-libs-linux-amd64.tar.gz /duckdb.tar.gz
+ADD --checksum=sha256:a86819ba7c79b1d067c4a5344358b4d346bab58e888d7879ed2b25d97cc59ba1 \
+    https://files.pythonhosted.org/packages/37/6b/dd22c016305e84b8b9959784e77bbd20c454bd82463dc8de5a839abde206/adbc_driver_postgresql-1.13.0-py3-none-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl /postgresql.zip
+FROM scratch AS adbc-drivers-arm64
+ADD --checksum=sha256:811e8b4d0226f5e531f583aadc798070ffb33b350e3823be563a2ebeb2c68593 \
+    https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-shared-libs-linux-arm64.tar.gz /duckdb.tar.gz
+ADD --checksum=sha256:f2f3c51076fc27ba768bad2dc4cc3888655ac719473aa7d933b2813860491014 \
+    https://files.pythonhosted.org/packages/a8/07/3c6c59a60fb423df8e5912f6442c1c2a0a966d5a0b8dc82de0807b8256d2/adbc_driver_postgresql-1.13.0-py3-none-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl /postgresql.zip
+FROM adbc-drivers-${TARGETARCH} AS adbc-drivers-archives
+FROM toolchain AS adbc-drivers
+COPY --from=adbc-drivers-archives / /tmp/drivers/
+# The file that gives DuckDB's its name is the one that `dbc install` writes; PostgreSQL's is used by its path.
+RUN mkdir /drivers && tar -xzf /tmp/drivers/duckdb.tar.gz -C /drivers libduckdb.so \
+    && unzip -qj /tmp/drivers/postgresql.zip '*.so' -d /drivers \
+    && printf 'manifest_version = 1\n[Driver]\nentrypoint = "duckdb_adbc_init"\nshared = "/opt/adbc/libduckdb.so"\n' > /drivers/duckdb.toml
+
 FROM toolchain AS dev
 # The steps of docs/deploying.md; the download accepts Oracle's licence.
 RUN case "$(dpkg --print-architecture)" in arm64) file=linux-arm64 ;; *) file=linuxx64 ;; esac \
@@ -60,6 +80,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends lld shellcheck
 COPY --chmod=755 ld.sh /usr/bin/ld
 COPY --from=ballista /ballista-scheduler /ballista-executor /usr/local/bin/
 COPY --from=semver-checks /cargo-semver-checks /usr/local/bin/
+COPY --from=adbc-drivers /drivers/*.so /opt/adbc/
+COPY --from=adbc-drivers /drivers/duckdb.toml /etc/adbc/drivers/
 
 # Not root: some tests check what a user without rights gets.
 RUN useradd --uid 1000 --create-home dev \

@@ -29,7 +29,7 @@ datafusion-substrait = { version = "56.0.0", optional = true }
 calamine = { version = "0.40", features = ["dates"] }
 # Optional: Google Sheets, as sources and to publish to (cargo build --features google-sheets).
 yup-oauth2 = { version = "12", default-features = false, features = ["service-account", "hyper-rustls", "aws-lc-rs"], optional = true }
-# Optional: database sources; the first eight can also be published to (cargo build --features postgres,mysql,sqlite,duckdb,mssql,oracle,clickhouse,mongodb,flight_sql,odbc,cassandra).
+# Optional: database sources; the first eight can also be published to (cargo build --features postgres,mysql,sqlite,duckdb,mssql,oracle,clickhouse,mongodb,flight_sql,odbc,adbc,cassandra).
 datafusion-table-providers = { version = "0.16", default-features = false, optional = true }
 # The version datafusion-table-providers uses, for its `AccessMode`: it opens files read-write by default.
 duckdb = { version = "1.20001", default-features = false, optional = true }
@@ -42,6 +42,9 @@ base64 = { version = "0.22", optional = true }
 prost = { version = "0.14", optional = true }
 # ODBC sources; needs unixODBC to build and run. datafusion-table-providers' reader drops errors that come after the first rows.
 arrow-odbc = { version = "26", optional = true }
+# ADBC sources: Arrow's own interface to a driver that the user installs, and what finds and loads the driver.
+adbc_core = { version = "0.25", optional = true }
+adbc_driver_manager = { version = "0.25", optional = true }
 # Oracle sources; needs Oracle Instant Client to run. datafusion-table-providers' reader cuts decimals to their column's digits.
 oracle = { version = "0.6", default-features = false, optional = true }
 # MongoDB sources; datafusion-table-providers' reader turns values that don't fit their column into NULL.
@@ -68,6 +71,7 @@ mysql = ["database-server", "datafusion-table-providers/mysql"]
 mssql = ["database-server", "datafusion-table-providers/mssql"]
 flight_sql = ["database-table", "dep:arrow-flight", "dep:tonic", "dep:base64", "dep:prost"]
 odbc = ["database-table", "dep:arrow-odbc"]
+adbc = ["database-table", "dep:adbc_core", "dep:adbc_driver_manager"]
 oracle = ["database-table", "dep:oracle"]
 mongodb = ["database-scan", "dep:mongodb", "dep:bson"]
 cassandra = ["database-scan", "datafusion-table-providers/cassandra", "dep:scylla", "dep:rustls", "dep:rustls-native-certs"]

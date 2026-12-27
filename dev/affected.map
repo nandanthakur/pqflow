@@ -11,7 +11,7 @@
 #   google_sheets, cached_rows
 #                those programs of tests/
 #   s3 gcs azure (together: storage), postgres mysql clickhouse mssql mongodb cassandra oracle
-#   (together: databases), odbc, cluster, upgrade
+#   (together: databases), odbc, adbc, cluster, upgrade
 #                a suite, with its server
 #
 # tests/it/structure.rs checks that every pattern matches a file and every name exists.
@@ -45,12 +45,13 @@ scripts/gcs-test.sh                          gcs
 scripts/azure-test.sh                        azure
 scripts/create-azurite-container.sh          azure
 scripts/odbc-test.sh                         odbc
+scripts/adbc-test.sh                         adbc
 scripts/cluster-test.sh                      cluster
 scripts/db-test.sh                           databases
 scripts/upgrade-test.sh                      upgrade
 scripts/interface-test.sh                    check
 tests/fixtures/upgrade/*                     upgrade
-tests/fixtures/postgres*                     postgres
+tests/fixtures/postgres*                     postgres adbc
 tests/fixtures/mysql*                        mysql
 tests/fixtures/clickhouse*                   clickhouse
 tests/fixtures/mssql*                        mssql
@@ -69,6 +70,7 @@ tests/it/s3.rs                               s3
 tests/it/gcs.rs                              gcs
 tests/it/azure.rs                            azure
 tests/it/odbc_sources.rs                     odbc
+tests/it/adbc_sources.rs                     adbc
 tests/it/cluster.rs                          cluster
 tests/it/upgrade.rs                          upgrade
 tests/it/cassandra_sources.rs                cassandra cassandra_sources::
@@ -81,7 +83,7 @@ tests/it/*.rs                                @::
 # Opening sources.
 src/inputs/excel.rs                          excel:: https:: needed_sources:: source_config:: publish_file:: publish_http::
 src/inputs/arrow_source.rs                   remote_arrow:: formats:: https:: compressed_sources:: publish_file:: storage
-src/util/filters.rs                          tests databases odbc features
+src/util/filters.rs                          tests databases odbc adbc features
 src/util/json_columns.rs                     formats:: source_columns:: https:: compressed_sources:: http_api:: storage
 src/inputs/json_source.rs                    formats:: source_columns:: https:: compressed_sources:: storage
 src/inputs/source*.rs                        tests storage cluster
@@ -98,9 +100,10 @@ src/connectors/databases/sqlite*             upgrade sqlite_sources:: db_source_
 src/connectors/databases/duckdb*             duckdb_sources:: db_source_load:: source_config:: publish_databases:: features
 src/connectors/databases/flight_sql*         flight_sources:: db_source_load:: source_config:: features
 src/connectors/databases/odbc*               odbc db_source_load:: source_config:: features
+src/connectors/databases/adbc*               adbc db_source_load:: source_config:: features
 src/connectors/databases/shared/join_keys.rs postgres mysql db_source_load:: features
 src/connectors/databases/shared/swap.rs      clickhouse mongodb publish_databases:: features
-src/connectors/database*                     tests databases odbc upgrade features
+src/connectors/database*                     tests databases odbc adbc upgrade features
 src/connectors/google_sheet*                 google_sheets sheet_config:: source_config:: publish_sheet:: connectors:: needed_outputs:: features
 src/connectors/http.rs                       publish_http:: http_api:: connectors::
 src/connectors/http_api*                     http_api:: http_api_services:: source_config:: connectors::

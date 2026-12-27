@@ -13,6 +13,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - A web API that answers with JSON can be a source: `type = "http_api"`, with a login, six ways to ask for the next page, and
   columns with types ([Web APIs](docs/sources.md#web-apis)). For GitHub, HubSpot, Jira, Notion and Stripe `service` sets
   most of it ([Known services](docs/sources.md#known-services))
+- Any database with an ADBC driver can be a source: `type = "adbc"`, for Snowflake, BigQuery, Redshift, Databricks and
+  others. You install the driver, and the Cargo feature `adbc` is off by default ([ADBC](docs/sources.md#adbc))
 - Rust: a connector can be tested without a project, with `Settings::from_toml`, `Opening::new` and `Rows::new`, and
   `examples/connector.rs` is one to start from. `connector::testing` checks what a correct one does ([Testing a connector](docs/connectors.md#testing-a-connector))
 - Rust: `connector::sql` has the quoting, the filters and the hiding of a login that pqflow's own databases use
