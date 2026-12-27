@@ -38,10 +38,11 @@ needed() { # body file...
 refused() { ! needed "$@" || { echo "docs-needed.sh accepts: $*" >&2; exit 1; }; }
 reason="Docs: not needed, because only a comment changed."
 refused "" src/main.rs
-refused "" src/main.rs docs/sources.md
+refused "" src/main.rs docs/sources.md CHANGELOG.md
+refused "" src/main.rs docs/commands.md
 refused "Docs: not needed, because" src/main.rs
 refused "<!-- $reason -->" src/main.rs
-needed "" src/main.rs docs/commands.md
+needed "" src/main.rs docs/commands.md CHANGELOG.md
 needed "" README.md tests/it/run.rs
 # A long text after the reason: nothing may depend on reading all of it.
 needed "$reason"$'\n'"$(printf '%0100000d' 0)" src/main.rs

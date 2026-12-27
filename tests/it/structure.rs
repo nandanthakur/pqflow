@@ -360,6 +360,7 @@ fn version(file: &str, key: &str) -> String {
 fn tools_have_one_version_everywhere() {
     let ballista = version("dev/ballista.Dockerfile", "ARG BALLISTA_VERSION=");
     let minio = version("dev/Dockerfile", "ARG MINIO_RELEASE=");
+    let rust = version("dev/Dockerfile", "ARG RUST_VERSION=");
     for (wanted, file, key) in [
         (
             &ballista,
@@ -372,6 +373,7 @@ fn tools_have_one_version_everywhere() {
             "datafusion-ballista-executor:",
         ),
         (&minio, "docker-compose.yml", "minio/minio:"),
+        (&rust, "Cargo.toml", "rust-version = "),
     ] {
         assert_eq!(
             &version(file, key),

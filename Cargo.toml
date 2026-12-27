@@ -2,6 +2,8 @@
 name = "pqflow"
 version = "0.2.0"
 edition = "2021"
+# The oldest that is tested: RUST_VERSION of dev/Dockerfile.
+rust-version = "1.100"
 license = "Apache-2.0"
 description = "A dbt-style runner: files, Google Sheets and databases -> SQL models -> tested Parquet tables, powered by DataFusion"
 

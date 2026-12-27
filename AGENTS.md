@@ -1,6 +1,6 @@
 # Agent Guidelines for pqflow
 
-pqflow is a dbt-style transformation runner in Rust on Apache DataFusion: Parquet sources → SQL models (`models/*.sql`) → one Parquet output per model. Other projects run it and build on it, so its behaviour is a promise: the command line, `pqflow.toml`, the output files, the state file and the public Rust interface don't change by accident.
+pqflow is a dbt-style transformation runner in Rust on Apache DataFusion: Parquet sources → SQL models (`models/*.sql`) → one Parquet output per model. Other projects run it and build on it, so its behaviour is a promise: the command line, `pqflow.toml`, the output files, the state file and the public Rust interface don't change by accident. [What stays the same](docs/compatibility.md) says what is promised and how something goes away.
 
 | Directory | Purpose |
 |---|---|
@@ -54,7 +54,7 @@ dev/run exec cargo run -- run               # any other command
 
 ## Documentation
 
-A change to behaviour, structure or components includes its documentation. `dev/docs.map` names the pages for each file; `dev/run changed` prints those that a change left untouched, and the check `links` fails for them.
+A change to behaviour, structure or components includes its documentation. `dev/docs.map` names the pages for each file, and a change to `src/` that a user can notice has a line in `CHANGELOG.md`; `dev/run changed` prints what a change left untouched, and the check `links` fails for it.
 
 | You changed | Update |
 |---|---|
