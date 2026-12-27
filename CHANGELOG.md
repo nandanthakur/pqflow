@@ -9,22 +9,7 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
-### Breaking
-- Rust: `ModelResult` and `Results` have a new field and can no longer be written out with all their fields, so
-  the next new field breaks nothing. Take a `ModelResult` from a report, and make `Results` with `Results::run` or
-  `Results::test`
-
 ### Added
-- An error has a kind, so that a program can decide whether to try again, tell the author or tell the owner of the
-  data: `Failed::kind`, `pqflow::kind` and `ErrorKind` in Rust ([Errors](docs/library.md#errors)), and `error_kind` in
-  the [results file](docs/running.md#results-file)
-- `run`, `test` and `compact` take `--events <file>` and write a line of JSON for each thing that happens, while it
-  happens ([Follow a run from a program](docs/running.md#follow-a-run-from-a-program)). In Rust there are two new
-  events, `Event::Building` and `Event::ModelFailed`, and `event::to_json`
-- Rust: a project can be loaded from text instead of files, with `config`, `model` and `data_test` of the `Loader`
-  ([A project without files](docs/library.md#a-project-without-files))
-- Each release has the program for Linux (amd64 and arm64) and for macOS on Apple silicon, and the image runs on
-  arm64 machines too ([Without a container](docs/deploying.md#without-a-container))
 - A web API that answers with JSON can be a source: `type = "http_api"`, with a login, six ways to ask for the next page, and
   columns with types ([Web APIs](docs/sources.md#web-apis)). For GitHub, HubSpot, Jira, Notion and Stripe `service` sets
   most of it ([Known services](docs/sources.md#known-services))
@@ -49,6 +34,29 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - An incremental model is rebuilt whole when a variable it uses has a new value, also after a run in which it failed, and
   also when it reads a database, a Google Sheet or an `https://` file. It kept the rows of the old value and added those
   of the new one ([Variables](docs/models.md#variables))
+
+## 0.3.0
+
+Models are not built again after the upgrade, and going back to 0.2.0 takes nothing.
+
+### Breaking
+- Rust: `ModelResult` and `Results` have a new field and can no longer be written out with all their fields, so
+  the next new field breaks nothing. Take a `ModelResult` from a report, and make `Results` with `Results::run` or
+  `Results::test`
+
+### Added
+- An error has a kind, so that a program can decide whether to try again, tell the author or tell the owner of the
+  data: `Failed::kind`, `pqflow::kind` and `ErrorKind` in Rust ([Errors](docs/library.md#errors)), and `error_kind` in
+  the [results file](docs/running.md#results-file)
+- `run`, `test` and `compact` take `--events <file>` and write a line of JSON for each thing that happens, while it
+  happens ([Follow a run from a program](docs/running.md#follow-a-run-from-a-program)). In Rust there are two new
+  events, `Event::Building` and `Event::ModelFailed`, and `event::to_json`
+- Rust: a project can be loaded from text instead of files, with `config`, `model` and `data_test` of the `Loader`
+  ([A project without files](docs/library.md#a-project-without-files))
+- Each release has the program for Linux (amd64 and arm64) and for macOS on Apple silicon, and the image runs on
+  arm64 machines too ([Without a container](docs/deploying.md#without-a-container))
+
+### Fixed
 - The columns of a JSON source have the same order in every build. With the feature `substrait` they
   were in the order of the file, so `SELECT *` gave another table than without it
   ([Sources](docs/sources.md))
