@@ -62,4 +62,4 @@ FROM orders
 
 ## When dbt is the better choice
 
-Stay with dbt when the data already lives in a warehouse, or when you rely on macros, packages or its integrations. pqflow fits when the data is files, sheets or tables from several databases, and one machine can do the work.
+Stay with dbt when the data already lives in a warehouse, or when you rely on macros, packages or its integrations. pqflow fits when the data is files, sheets, web APIs or tables from several databases, and one machine can do the work.

@@ -89,7 +89,8 @@ a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url` and `she
 | `publish` | `{ type = "postgres", connection, table }` ([publishing to Postgres](outputs.md#publishing-to-postgres)), the same for `"mysql"`, `"sqlite"`, `"duckdb"`, `"mssql"`, `"oracle"`, `"clickhouse"` and `"mongodb"` ([to other databases](outputs.md#publishing-to-other-databases)), `{ type = "file", path, format, compression, has_header, delimiter }` ([to a file](outputs.md#publishing-to-a-file)), `{ type = "google_sheet", url, sheet }` ([to a Google Sheet](outputs.md#publishing-to-a-google-sheet)), or `{ type = "http", url, method, token, headers, batch_rows }` with the format keys of a file ([over HTTP](outputs.md#publishing-over-http)); not in a model header | none |
 
 ## Environment variables
-`output_dir`, each source `path` (short or table form), `url` and `connection`, the top-level
+`output_dir`, each source `path` (short or table form), `url` and `connection`, the `token`, `user`, `password`, `headers`
+and `body` of a [web API](sources.md#web-apis), the `driver` and `options` of an [ADBC](sources.md#adbc) source, the top-level
 `memory_limit` and each `[models.<name>]` `memory_limit` and `publish` `connection`, `path`, `url`, `token` or text of `headers`, and the `[cluster]` `scheduler` expand environment variables, so one `pqflow.toml` can serve
 every environment:
 

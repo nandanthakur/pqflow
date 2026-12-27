@@ -276,7 +276,7 @@ fails without it. A tool's logo is a `<symbol>` at the end of the file, because 
 picture links to. Take the tool's own logo, unchanged, and name where it comes from in `NOTICE`.
 
 `tests/it/layers.rs` checks that the modules of `src/` import only downwards, and `tests/it/structure.rs`
-that known problems don't grow. `scripts/docs-test.sh` runs both without building DataFusion, and lints
+that [what was put in order](architecture.md#what-the-code-is-held-to) stays so. `scripts/docs-test.sh` runs both without building DataFusion, and lints
 `dev/run` and the scripts with `shellcheck`.
 
 Only `src/main.rs` prints. Clippy refuses it in the library, where a command returns its result and
