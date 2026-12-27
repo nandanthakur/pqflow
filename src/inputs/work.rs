@@ -7,15 +7,16 @@ use anyhow::{anyhow, Result};
 use datafusion::catalog::TableProvider;
 use std::collections::BTreeMap;
 use std::ops::Deref;
-use std::sync::Arc;
-use tokio::sync::Mutex;
+use std::sync::{Arc, Mutex, PoisonError};
+use tokio::sync::OnceCell;
 
 pub struct Work<'a> {
     loaded: &'a Loaded,
     /// The tables of the sources that read all their rows when they are opened, by source name:
-    /// a command opens each of them once. A failure is kept as its message, so a second ask gets
-    /// the same answer without another request.
-    opened: Mutex<BTreeMap<String, OpenedTable>>,
+    /// a command opens each of them once. Each has a cell of its own, so one that is slow to
+    /// answer holds up only those who ask for the same. A failure is kept as its message, so a
+    /// second ask gets the same answer without another request.
+    opened: Mutex<BTreeMap<String, Arc<OnceCell<OpenedTable>>>>,
 }
 
 type OpenedTable = Result<Arc<dyn TableProvider>, String>;
@@ -40,12 +41,13 @@ impl<'a> Work<'a> {
         if !source.reads_on_open() {
             return source.open(opening).await;
         }
-        let mut opened = self.opened.lock().await;
-        if !opened.contains_key(name) {
-            let result = source.open(opening).await.map_err(|e| format!("{e:#}"));
-            opened.insert(name.to_string(), result);
-        }
-        opened[name].clone().map_err(|message| anyhow!(message))
+        let cell = {
+            let mut opened = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(opened.entry(name.to_string()).or_default())
+        };
+        let open = || async { source.open(opening).await.map_err(|e| format!("{e:#}")) };
+        let table = cell.get_or_init(open).await;
+        table.clone().map_err(|message| anyhow!(message))
     }
 }
 

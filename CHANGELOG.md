@@ -9,6 +9,12 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Changed
+- A command opens and measures up to eight sources at the same time, and reads the files of a folder's columns the
+  same way, so a project with many remote sources starts sooner. A run measures each source once, however many models
+  read it. In Rust, `Source::open` may be called for several sources at once
+  ([Your own sources and destinations](docs/connectors.md))
+
 ## 0.3.0
 
 Models are not built again after the upgrade, and going back to 0.2.0 takes nothing.

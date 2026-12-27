@@ -9,11 +9,13 @@ use crate::project::loaded::Loaded;
 use crate::project::output_paths::model_output;
 use crate::storage::location::Location;
 use crate::util::files::{record, Snapshot};
+use crate::util::requests::in_order;
 use anyhow::{Context, Result};
 use datafusion::prelude::SessionContext;
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -97,68 +99,129 @@ pub struct Inputs {
     pub(super) remote: bool,
 }
 
-/// Measure what `model` reads right now. An input in remote storage is
-/// stamped from its object listing; one that cannot be listed leaves the
-/// result never up to date, so the model is built and the build reports what
-/// is wrong with the source.
-pub async fn measure(ctx: &SessionContext, loaded: &Loaded, model: &Model) -> Result<Inputs> {
-    let Reads { sources, tables } = reads(loaded.dag(), model);
-    let mut inputs = Inputs::default();
-    for name in sources {
-        let source = loaded
-            .config()
-            .sources
-            .get(name)
-            .with_context(|| format!("model '{}' reads unknown source '{name}'", model.name))?;
-        let file = match source {
-            Source::File(file) => file,
-            // Most have no files to stamp, and are never opened just to measure them. Changes
-            // inside a database can't be seen from its file's stamp.
-            Source::Connector(_) => {
-                inputs.remote = true;
-                continue;
-            }
-        };
-        let text = &file.path;
-        let location =
-            Location::parse(loaded.root(), text).with_context(|| format!("source '{name}'"))?;
-        // A web address can't be listed and its server may change the file
-        // without a trace, so a model reading one is never up to date.
-        if location.is_web() {
-            inputs.remote = true;
-            continue;
+/// What a run has measured. Everything is measured once: a source when the first model that
+/// reads it is about to be built, so that a file changed after that is seen as changed next
+/// time, and the output of a model when the first of its readers is, as nothing in the run
+/// writes to it after that. `None` is an input that could not be measured.
+#[derive(Default)]
+pub struct Measured {
+    sources: BTreeMap<String, Option<SourceInput>>,
+    models: BTreeMap<String, Option<FilesHash>>,
+}
+
+impl Measured {
+    /// Measure what `models` read and is not known yet, several at the same time. One that the
+    /// config is wrong about is left to `inputs`, which can say whose it is.
+    pub async fn add(
+        &mut self,
+        ctx: &SessionContext,
+        loaded: &Loaded,
+        models: impl IntoIterator<Item = &Model>,
+    ) {
+        let (mut sources, mut tables) = (BTreeSet::new(), BTreeMap::new());
+        for model in models {
+            let read = reads(loaded.dag(), model);
+            sources.extend(read.sources);
+            tables.extend(read.tables);
         }
-        let Some(compression) = configured_compression(ctx, file, &location).await else {
-            inputs.remote = true;
-            continue;
-        };
-        match stamps_of(ctx, &location).await {
-            Some(files) => {
-                let input = SourceInput {
-                    path: text.clone(),
-                    format: file.format,
-                    compression: Some(compression).filter(|c| *c != Compression::None),
-                    sheet: file.sheet.clone(),
-                    has_header: (!file.has_header).then_some(false),
-                    delimiter: Some(file.delimiter).filter(|d| *d != b','),
-                    files: FilesHash::of(&files),
-                };
-                inputs.sources.insert(name.to_string(), input);
-            }
-            None => inputs.remote = true,
-        }
+        sources.retain(|name| !self.sources.contains_key(*name));
+        tables.retain(|name, _| !self.models.contains_key(*name));
+        let sources = sources.into_iter().map(|name| async move {
+            let input = source_input(ctx, loaded, name).await;
+            Some((name.to_string(), input.ok()?))
+        });
+        let sources: Vec<_> = in_order(sources.collect()).collect().await;
+        self.sources.extend(sources.into_iter().flatten());
+        let tables = tables.into_iter().map(|(name, table)| async move {
+            let files = output_files(ctx, loaded, table).await;
+            Some((name.to_string(), files.ok()?))
+        });
+        let tables: Vec<_> = in_order(tables.collect()).collect().await;
+        self.models.extend(tables.into_iter().flatten());
     }
-    for (name, table) in tables {
-        match stamps_of(ctx, &model_output(loaded, table)?).await {
-            Some(files) => {
-                inputs
-                    .models
-                    .insert(name.to_string(), FilesHash::of(&files));
+
+    /// What `model` reads. An input in remote storage is stamped from its object listing; one
+    /// that cannot be listed leaves the result never up to date, so the model is built and the
+    /// build reports what is wrong with the source.
+    pub async fn inputs(
+        &mut self,
+        ctx: &SessionContext,
+        loaded: &Loaded,
+        model: &Model,
+    ) -> Result<Inputs> {
+        self.add(ctx, loaded, [model]).await;
+        let Reads { sources, tables } = reads(loaded.dag(), model);
+        let mut inputs = Inputs::default();
+        for name in sources {
+            let input = match self.sources.get(name) {
+                Some(input) => input.clone(),
+                None => source_input(ctx, loaded, name).await?,
+            };
+            match input {
+                Some(input) => {
+                    inputs.sources.insert(name.to_string(), input);
+                }
+                None => inputs.remote = true,
             }
-            None => inputs.remote = true,
         }
+        for (name, table) in tables {
+            let files = match self.models.get(name) {
+                Some(files) => files.clone(),
+                None => output_files(ctx, loaded, table).await?,
+            };
+            match files {
+                Some(files) => {
+                    inputs.models.insert(name.to_string(), files);
+                }
+                None => inputs.remote = true,
+            }
+        }
+        Ok(inputs)
     }
-    Ok(inputs)
+}
+
+async fn output_files(
+    ctx: &SessionContext,
+    loaded: &Loaded,
+    table: &Model,
+) -> Result<Option<FilesHash>> {
+    let files = stamps_of(ctx, &model_output(loaded, table)?).await;
+    Ok(files.as_ref().map(FilesHash::of))
+}
+
+/// The source `name` right now; `None` when whether it changed can't be told.
+async fn source_input(
+    ctx: &SessionContext,
+    loaded: &Loaded,
+    name: &str,
+) -> Result<Option<SourceInput>> {
+    let source = loaded.config().sources.get(name);
+    let file = match source.with_context(|| format!("unknown source '{name}'"))? {
+        Source::File(file) => file,
+        // Most have no files to stamp, and are never opened just to measure them. Changes
+        // inside a database can't be seen from its file's stamp.
+        Source::Connector(_) => return Ok(None),
+    };
+    let location =
+        Location::parse(loaded.root(), &file.path).with_context(|| format!("source '{name}'"))?;
+    // A web address can't be listed and its server may change the file
+    // without a trace, so a model reading one is never up to date.
+    if location.is_web() {
+        return Ok(None);
+    }
+    let Some(compression) = configured_compression(ctx, file, &location).await else {
+        return Ok(None);
+    };
+    let files = stamps_of(ctx, &location).await;
+    Ok(files.map(|files| SourceInput {
+        path: file.path.clone(),
+        format: file.format,
+        compression: Some(compression).filter(|c| *c != Compression::None),
+        sheet: file.sheet.clone(),
+        has_header: (!file.has_header).then_some(false),
+        delimiter: Some(file.delimiter).filter(|d| *d != b','),
+        files: FilesHash::of(&files),
+    }))
 }
 
 /// What the source is configured to read with. A name's guess needs to know

@@ -7,6 +7,7 @@ pub mod errors;
 pub mod expand;
 pub(crate) mod file_copy;
 pub(crate) mod files;
+pub(crate) mod requests;
 pub(crate) mod sql;
 pub(crate) mod time;
 pub(crate) mod units;

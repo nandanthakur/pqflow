@@ -2,7 +2,7 @@
 //! definition and inputs have not changed:
 //!
 //! - `fingerprint`: the definition, as a hash;
-//! - `inputs`: what the model read, measured;
+//! - `inputs`: what the model read, measured once in a run;
 //! - `file`: loading and saving all of it.
 
 mod file;
@@ -14,7 +14,7 @@ use file::VERSION;
 pub use file::{read_saved, StateFile, STATE_FILE};
 use fingerprint::{canonical_vars, fingerprint, sql_hash};
 pub(crate) use inputs::output_id;
-pub use inputs::{measure, Inputs};
+pub use inputs::{Inputs, Measured};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
