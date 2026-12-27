@@ -249,12 +249,7 @@ pub(crate) async fn swap_layout(
 /// Plan a view's SQL and register it by name; it is read, not stored, so every
 /// query sees the current rows of its inputs.
 pub(crate) async fn register_view(ctx: &SessionContext, model: &Model) -> Result<()> {
-    let df = vars::bind(
-        ctx.sql(&model.sql)
-            .await
-            .with_context(|| format!("planning model '{}'", model.name))?,
-        model,
-    )?;
+    let df = vars::plan_model(ctx, model).await?;
     ctx.register_table(model.name.as_str(), df.into_view())
         .with_context(|| format!("registering view '{}'", model.name))?;
     Ok(())

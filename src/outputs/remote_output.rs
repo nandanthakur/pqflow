@@ -15,6 +15,7 @@ use crate::project::dag::Model;
 use crate::project::output_paths::output_url;
 use crate::storage::location::Location;
 use crate::storage::object_copy;
+use crate::util::errors::{ErrorKind, ResultExt};
 use anyhow::{bail, Context, Result};
 use datafusion::datasource::file_format::options::ReadOptions;
 use datafusion::datasource::listing::{ListingTable, ListingTableConfig, ListingTableUrl};
@@ -260,7 +261,8 @@ impl<'a> Write<'a> {
         let (store, _) = self.out.store(self.ctx)?;
         object_copy::copy_all(&store, &copies, &Events::of(self.ctx))
             .await
-            .with_context(|| format!("uploading the output of model '{}'", self.model.name))?;
+            .with_context(|| format!("uploading the output of model '{}'", self.model.name))
+            .of_kind(ErrorKind::Storage)?;
         stop_at(self.stop, Stop::AfterUpload)?;
         kept.sort();
         self.commits.set(self.ctx, &self.model.name, kept).await?;
@@ -301,7 +303,9 @@ async fn delete(ctx: &SessionContext, directory: &Location, path: &str) -> Resul
     let (store, key) = object(ctx, directory, path)?;
     match store.delete(&key).await {
         Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
-        Err(e) => Err(e).with_context(|| format!("deleting {key} in {directory}")),
+        Err(e) => Err(e)
+            .with_context(|| format!("deleting {key} in {directory}"))
+            .of_kind(ErrorKind::Storage),
     }
 }
 

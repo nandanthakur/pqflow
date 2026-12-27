@@ -17,6 +17,9 @@ use crate::project::dag::{reads, Dag, Model};
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::model_output;
 use crate::storage::location::{Location, Scheme};
+use crate::util::errors::causes;
+#[cfg(not(feature = "cluster"))]
+use crate::util::errors::ErrorKind;
 use crate::util::units::human_bytes;
 use anyhow::{bail, Context, Result};
 #[cfg(not(feature = "cluster"))]
@@ -58,7 +61,7 @@ const MISSING_FEATURE: &str = "pqflow.toml has [cluster], but this pqflow was bu
 pub(crate) fn check_supported(cfg: &Config) -> Result<()> {
     #[cfg(not(feature = "cluster"))]
     if cfg.cluster.is_some() {
-        bail!(MISSING_FEATURE);
+        return Err(ErrorKind::MissingFeature.error(anyhow::anyhow!(MISSING_FEATURE)));
     }
     let _ = cfg;
     Ok(())
@@ -195,7 +198,7 @@ impl std::error::Error for QueryFailed {}
 /// finish it, so running the model again may help. An unreachable scheduler
 /// and any local failure are not one.
 pub(crate) fn query_failure(e: &anyhow::Error) -> Option<&QueryFailed> {
-    e.chain().find_map(|cause| {
+    causes(e).into_iter().find_map(|cause| {
         let cause = cause.downcast_ref::<DataFusionError>()?;
         match cause.find_root() {
             DataFusionError::External(e) => e.downcast_ref(),

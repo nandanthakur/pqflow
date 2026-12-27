@@ -13,16 +13,17 @@ pub use crate::project::config::vars::{from_config, resolve, Value, Values};
 pub use crate::util::sql::placeholders;
 
 use crate::project::dag::{Dag, Model};
-use anyhow::{bail, Context, Result};
+use crate::util::errors::{ErrorKind, ResultExt};
+use anyhow::{anyhow, Context, Result};
 use datafusion::common::ParamValues;
-use datafusion::prelude::DataFrame;
+use datafusion::prelude::{DataFrame, SessionContext};
 use datafusion::scalar::ScalarValue;
 use std::collections::{BTreeSet, HashMap};
 
 fn missing(model: &str, key: &str) -> anyhow::Error {
-    anyhow::anyhow!(
+    ErrorKind::InvalidProject.error(anyhow!(
         "model '{model}' uses variable ${key}, which has no default and no --vars value"
-    )
+    ))
 }
 
 /// Fail if `model`, or a view it reads (transitively), uses a variable with no value.
@@ -67,26 +68,37 @@ pub fn bind(df: DataFrame, model: &Model) -> Result<DataFrame> {
 /// placeholder, is an error.
 pub fn query_params(sql: &str, values: &Values) -> Result<ParamValues> {
     let mut params = HashMap::new();
-    for key in placeholders(sql).context("in the query")? {
+    let keys = placeholders(sql).context("in the query");
+    for key in keys.of_kind(ErrorKind::Sql)? {
         let Some(value) = values.get(&key) else {
-            bail!("the query uses variable ${key}, which has no default and no --vars value");
+            let error =
+                anyhow!("the query uses variable ${key}, which has no default and no --vars value");
+            return Err(ErrorKind::InvalidProject.error(error));
         };
         params.insert(key, value.scalar());
     }
     Ok(ParamValues::from(params))
 }
 
+/// Plan a model's SELECT with its variables bound.
+pub(crate) async fn plan_model(ctx: &SessionContext, model: &Model) -> Result<DataFrame> {
+    let df = ctx
+        .sql(&model.sql)
+        .await
+        .with_context(|| format!("planning model '{}'", model.name))
+        .of_kind(ErrorKind::Sql)?;
+    bind(df, model)
+}
+
 /// Run an ad-hoc query's variables through `query_params` and bind them.
-pub async fn plan_query(
-    ctx: &datafusion::prelude::SessionContext,
-    sql: &str,
-    values: &Values,
-) -> Result<DataFrame> {
+pub async fn plan_query(ctx: &SessionContext, sql: &str, values: &Values) -> Result<DataFrame> {
     let params = query_params(sql, values)?;
     ctx.sql(sql)
-        .await?
+        .await
+        .of_kind(ErrorKind::Sql)?
         .with_param_values(params)
         .context("binding the variables of the query")
+        .of_kind(ErrorKind::Sql)
 }
 
 /// The `--vars` keys no model uses (nor `query`, when given).

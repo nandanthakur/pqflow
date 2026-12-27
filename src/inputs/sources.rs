@@ -17,6 +17,7 @@ use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
 use crate::project::session::session_with;
 use crate::storage::location::{list_meta, register_object_stores, Location, Scheme};
+use crate::util::errors::{ErrorKind, ResultExt};
 use anyhow::{bail, Context, Result};
 use datafusion::datasource::file_format::options::ArrowReadOptions;
 use datafusion::datasource::listing::ListingTableUrl;
@@ -103,7 +104,8 @@ pub(crate) async fn open(
 ) -> Result<()> {
     for (name, source) in needed(work.config(), work.dag(), tables) {
         if !ctx.table_exist(name)? {
-            register(ctx, work, name, source).await?;
+            let registered = register(ctx, work, name, source).await;
+            registered.of_kind(ErrorKind::SourceUnavailable)?;
         }
     }
     Ok(())

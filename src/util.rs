@@ -3,6 +3,7 @@
 
 pub(crate) mod column_types;
 pub(crate) mod connection_text;
+pub mod errors;
 pub mod expand;
 pub(crate) mod file_copy;
 pub(crate) mod files;

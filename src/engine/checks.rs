@@ -12,6 +12,7 @@ use crate::project::config::{Check, Config, Freshness, Severity};
 use crate::project::dag::{Dag, Model};
 use crate::project::loaded::Loaded;
 use crate::storage::location::Location;
+use crate::util::errors::{ErrorKind, ResultExt};
 use crate::util::sql::{quote_ident, quote_literal};
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::SessionContext;
@@ -190,7 +191,8 @@ pub(crate) async fn ensure_readable(ctx: &SessionContext, dag: &Dag, model: &Mod
         let df = ctx
             .sql(&model.sql)
             .await
-            .map_err(|e| anyhow::anyhow!("model '{}' does not plan: {e}", model.name))?;
+            .map_err(|e| anyhow::anyhow!("model '{}' does not plan: {e}", model.name))
+            .of_kind(ErrorKind::Sql)?;
         crate::project::vars::bind(df, model)?;
     } else if !ctx.table_exist(model.name.as_str())? {
         bail!(

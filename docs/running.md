@@ -232,14 +232,15 @@ failed.
 | `elapsed_ms` | integer | Milliseconds from then to the end of the command |
 | `success` | boolean | Whether the command exited 0 |
 | `error` | string or null | The error text when it failed |
+| `error_kind` | string or null | What kind of failure it is, for a program: `invalid_project`, `sql`, `source_unavailable`, `storage`, `lock_held`, `tests_failed`, `missing_feature`, `publish` or `other`. [Errors](library.md#errors) says what each means and whether trying again can help |
 | `models` | array | `run` only: one entry per selected model, in run order |
 | `tests` | array | `test`: unit tests, then freshness checks, column checks and SQL tests. `run --test`: column checks and SQL tests, in the order they ran |
 
-A `models` entry has `name`, `status`, `rows`, `bytes`, `elapsed_ms`, `error` and `warning`. `status` is
+A `models` entry has `name`, `status`, `rows`, `bytes`, `elapsed_ms`, `error`, `error_kind` and `warning`. `status` is
 `built`, `skipped` (up to date), `failed`, `tests_failed` or `not_run` (never started, because an earlier
 model failed or the run stopped first). `rows` (the rows the output holds after the run, so an incremental append counts old rows
 too) and `bytes` are set for a built table only (a view is `built` with both null),
-`elapsed_ms` for a built model and for a failed one that was being built, `error` for a
+`elapsed_ms` for a built model and for a failed one that was being built, `error` and its `error_kind` for a
 failed one, `warning` for a model whose [old rows were written by other
 SQL](models.md#incremental-models). A model that built but couldn't be [published](outputs.md#publishing-to-postgres) is `failed`
 with all of them set, or without `rows` and `bytes` if it was up to date. `run --test` makes a model

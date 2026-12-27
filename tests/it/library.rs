@@ -2,7 +2,7 @@
 
 use crate::common::{write_events, TempProject};
 use pqflow::event::{Event, ModelStatus, TestStatus};
-use pqflow::{LockHeld, Project, RunOptions, TestOptions};
+use pqflow::{kind, ErrorKind, LockHeld, Project, RunOptions, TestOptions};
 use std::sync::{Arc, Mutex};
 
 /// `ids` reads the source, `total` reads `ids`.
@@ -100,6 +100,8 @@ async fn a_caller_can_tell_that_another_command_has_the_lock() {
     file.lock().unwrap();
     let failed = project.run(&RunOptions::default()).await.unwrap_err();
     assert!(failed.error.downcast_ref::<LockHeld>().is_some());
+    assert_eq!(failed.kind(), ErrorKind::LockHeld);
+    assert_eq!(kind(&anyhow::Error::from(failed)), ErrorKind::LockHeld);
     drop(file);
     project.run(&RunOptions::default()).await.unwrap();
 }
@@ -179,4 +181,118 @@ fn debug_output_shows_no_values() {
     let project = loader.clone().load().unwrap();
     let shown = format!("{loader:?} {project:?}");
     assert!(!shown.contains("secret"), "{shown}");
+}
+
+/// The kind of the error that a plain run of the project ends with, which `?` keeps.
+async fn kind_of_run(p: &TempProject, options: &RunOptions) -> ErrorKind {
+    let project = Project::load(p.path()).unwrap();
+    let failed = project.run(options).await.unwrap_err();
+    let of_failed = failed.kind();
+    let error = anyhow::Error::from(failed).context("a caller's own context");
+    assert_eq!(kind(&error), of_failed, "{error:#}");
+    of_failed
+}
+
+#[tokio::test]
+async fn a_project_that_is_wrong_has_its_own_kind() {
+    let p = project().await;
+    p.write("models/total.sql", "SELECT $day AS day FROM ids");
+    let options = RunOptions::default();
+    assert_eq!(kind_of_run(&p, &options).await, ErrorKind::InvalidProject);
+
+    p.write("pqflow.toml", "output = \"typo\"\n");
+    let error = Project::load(p.path()).unwrap_err();
+    assert_eq!(kind(&error), ErrorKind::InvalidProject);
+}
+
+#[tokio::test]
+async fn sql_that_does_not_plan_has_its_own_kind() {
+    let p = project().await;
+    let project = Project::load(p.path()).unwrap();
+    project.run(&RunOptions::default()).await.unwrap();
+    for sql in ["SELEC 1", "SELECT nope FROM ids", "SELECT * FROM nowhere"] {
+        let error = project.query(sql).await.unwrap_err();
+        assert_eq!(kind(&error), ErrorKind::Sql, "{error:#}");
+    }
+
+    // DataFusion looks at the types of the second one only when the model is written.
+    for sql in ["SELECT nope FROM ids", "SELECT id + true AS n FROM ids"] {
+        p.write("models/total.sql", sql);
+        let project = Project::load(p.path()).unwrap();
+        let failed = project.run(&RunOptions::default()).await.unwrap_err();
+        assert_eq!(failed.kind(), ErrorKind::Sql, "{sql}: {:#}", failed.error);
+        let total = &failed.report.models[1];
+        assert_eq!(total.error_kind, Some(ErrorKind::Sql));
+        assert_eq!(failed.report.models[0].error_kind, None);
+    }
+
+    p.write(
+        "models/total.sql",
+        "SELECT CAST('a' || id AS INT) AS n FROM ids",
+    );
+    assert_eq!(
+        kind_of_run(&p, &RunOptions::default()).await,
+        ErrorKind::Other
+    );
+}
+
+#[tokio::test]
+async fn a_source_that_is_not_there_has_its_own_kind() {
+    let p = project().await;
+    std::fs::remove_file(p.path().join("data/events.parquet")).unwrap();
+    let options = RunOptions::default();
+    assert_eq!(
+        kind_of_run(&p, &options).await,
+        ErrorKind::SourceUnavailable
+    );
+}
+
+#[tokio::test]
+async fn an_output_directory_that_can_not_be_written_has_its_own_kind() {
+    let p = project().await;
+    p.write("target", "a file where the folder would be");
+    let options = RunOptions::default();
+    assert_eq!(kind_of_run(&p, &options).await, ErrorKind::Storage);
+}
+
+#[tokio::test]
+async fn failed_tests_and_publishes_have_their_own_kinds() {
+    let p = project().await;
+    let publish = "[models.ids]\npublish = { type = \"file\", path = \"blocked/ids.csv\" }\n";
+    let toml = format!("[sources]\nevents = \"data/events.parquet\"\n{publish}");
+    p.write("pqflow.toml", &toml);
+    p.write("blocked", "a file where the folder would be");
+    let mut options = RunOptions::default();
+    let project = Project::load(p.path()).unwrap();
+    let failed = project.run(&options).await.unwrap_err();
+    assert_eq!(failed.kind(), ErrorKind::Publish, "{:#}", failed.error);
+    let ids = &failed.report.models[0];
+    assert_eq!(ids.error_kind, Some(ErrorKind::Publish));
+
+    // One that nothing holds back fails to publish too; the failed test counts more.
+    std::fs::create_dir(p.path().join("data_tests")).unwrap();
+    p.write("data_tests/no_rows.sql", "SELECT * FROM total");
+    options.test = true;
+    let project = Project::load(p.path()).unwrap();
+    let failed = project.run(&options).await.unwrap_err();
+    assert_eq!(failed.kind(), ErrorKind::TestsFailed, "{:#}", failed.error);
+    let kinds: Vec<_> = failed.report.models.iter().map(|m| m.error_kind).collect();
+    let expected = [ErrorKind::Publish, ErrorKind::TestsFailed].map(Some);
+    assert_eq!(kinds, expected);
+
+    let failed = project.test(&TestOptions::default()).await.unwrap_err();
+    assert_eq!(failed.kind(), ErrorKind::TestsFailed);
+    let error = anyhow::Error::from(failed);
+    assert_eq!(kind(&error), ErrorKind::TestsFailed);
+}
+
+#[cfg(not(feature = "postgres"))]
+#[tokio::test]
+async fn a_missing_feature_has_its_own_kind() {
+    let p = project().await;
+    let source =
+        "{ type = \"postgres\", connection = \"postgres://reader@localhost/db\", table = \"t\" }";
+    p.write("pqflow.toml", &format!("[sources]\nevents = {source}\n"));
+    let options = RunOptions::default();
+    assert_eq!(kind_of_run(&p, &options).await, ErrorKind::MissingFeature);
 }

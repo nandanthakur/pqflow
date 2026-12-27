@@ -18,6 +18,7 @@ use crate::project::connector::{DestinationType, SourceType};
 use crate::project::dag::{render_dag, Dag};
 use crate::project::loaded::Loaded;
 use crate::project::vars;
+use crate::util::errors::{ErrorKind, ResultExt};
 use anyhow::Result;
 use datafusion::prelude::DataFrame;
 use std::convert::Infallible;
@@ -75,7 +76,8 @@ impl Loader {
         };
         // A pqflow.toml that doesn't load may be repaired while this watches; variables can't.
         if let Ok(cfg) = quiet.config() {
-            vars::resolve(&vars::from_config(&cfg.vars)?, &quiet.vars)?;
+            let set = vars::from_config(&cfg.vars).and_then(|v| vars::resolve(&v, &quiet.vars));
+            set.of_kind(ErrorKind::InvalidProject)?;
         }
         if let Ok(loaded) = quiet.load() {
             let sql_tests = tests_of_run(&quiet.project, options.test)?;
@@ -99,7 +101,7 @@ impl Loader {
 /// The SQL tests a run needs: none unless it tests.
 fn tests_of_run(path: &Path, test: bool) -> Result<Vec<SqlTest>> {
     match test {
-        true => data_tests::load(path),
+        true => data_tests::load(path).of_kind(ErrorKind::InvalidProject),
         false => Ok(Vec::new()),
     }
 }

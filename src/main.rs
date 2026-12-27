@@ -149,7 +149,8 @@ fn finish(
 ) -> Result<()> {
     let Some(path) = path else { return result };
     let error = result.as_ref().err().map(|e| format!("{e:#}"));
-    let written = results::write(path, &results(error));
+    let kind = result.as_ref().err().map(pqflow::kind);
+    let written = results::write(path, &results(error).with_error_kind(kind));
     match (result, written) {
         (Err(e), Err(w)) => Err(e.context(format!(
             "and could not write results file {}: {w:#}",

@@ -18,15 +18,11 @@ use std::collections::BTreeSet;
 
 /// The indented physical plan of a model's SELECT.
 pub(crate) async fn explain_model(ctx: &SessionContext, model: &Model) -> Result<String> {
-    let plan = vars::bind(
-        ctx.sql(&model.sql)
-            .await
-            .with_context(|| format!("planning model '{}'", model.name))?,
-        model,
-    )?
-    .create_physical_plan()
-    .await
-    .with_context(|| format!("building the physical plan of model '{}'", model.name))?;
+    let plan = vars::plan_model(ctx, model)
+        .await?
+        .create_physical_plan()
+        .await
+        .with_context(|| format!("building the physical plan of model '{}'", model.name))?;
     let text = displayable(plan.as_ref()).indent(true).to_string();
     Ok(text)
 }
@@ -34,12 +30,7 @@ pub(crate) async fn explain_model(ctx: &SessionContext, model: &Model) -> Result
 /// The model's optimised logical plan, indented. The model is registered as a
 /// view afterwards so later models read it by name.
 pub(crate) async fn plan_as_view(ctx: &SessionContext, model: &Model) -> Result<String> {
-    let df = vars::bind(
-        ctx.sql(&model.sql)
-            .await
-            .with_context(|| format!("planning model '{}'", model.name))?,
-        model,
-    )?;
+    let df = vars::plan_model(ctx, model).await?;
     let plan = df
         .clone()
         .into_optimized_plan()

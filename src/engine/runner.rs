@@ -35,6 +35,7 @@ use crate::project::loaded::Loaded;
 use crate::project::output_paths::{output_root, pending_append, replaced_output, staging_output};
 use crate::project::vars;
 use crate::storage::lock;
+use crate::util::errors::{kind_of, ErrorKind, ResultExt};
 use anyhow::{bail, Result};
 use datafusion::prelude::*;
 use std::collections::BTreeSet;
@@ -175,6 +176,7 @@ fn record_failure(
             status: ModelStatus::Failed,
             elapsed_ms: elapsed.map(millis),
             error: Some(format!("{error:#}")),
+            error_kind: Some(kind_of(error).unwrap_or(ErrorKind::Other)),
             ..ModelResult::not_run(name)
         };
     }
@@ -203,7 +205,7 @@ async fn run_stages(
     tests: &mut Vec<TestResult>,
 ) -> Result<Vec<ModelStats>> {
     cluster::check_supported(work.config())?;
-    check_outputs_apart_from_sources(work)?;
+    check_outputs_apart_from_sources(work).of_kind(ErrorKind::InvalidProject)?;
     let root = output_root(work)?;
     let _lock = lock::acquire(&root, &options.events).await?;
     let selected = || {
@@ -215,7 +217,8 @@ async fn run_stages(
     for model in selected() {
         vars::check(work.dag(), model)?;
     }
-    snapshot::check_run_local(work.config(), &root, selected())?;
+    snapshot::check_run_local(work.config(), &root, selected())
+        .of_kind(ErrorKind::InvalidProject)?;
     publish::check(selected())?;
     let gate = match options.test {
         true => Some(Gate::new(work, options, tests)?),

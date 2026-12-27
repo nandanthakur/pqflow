@@ -2,6 +2,7 @@
 
 use crate::connectors::databases::Database;
 use crate::project::connector::{BoxFuture, Opening, Place, Settings, Source, SourceType};
+use crate::util::errors::ErrorKind;
 use crate::util::sql::is_table_name;
 use anyhow::{anyhow, bail, Error, Result};
 use datafusion::arrow::datatypes::DataType;
@@ -93,13 +94,13 @@ impl<D: Database> Source for DatabaseSource<D> {
     fn open<'a>(&'a self, opening: Opening<'a>) -> BoxFuture<'a, Result<Arc<dyn TableProvider>>> {
         Box::pin(async move {
             let open = D::OPEN.ok_or_else(|| {
-                DataFusionError::Plan(format!(
+                ErrorKind::MissingFeature.error(DataFusionError::Plan(format!(
                     "source '{}' is a {name} source, but this build has no {} support; \
                      rebuild with `cargo build --features {name}`",
                     opening.name,
                     D::TITLE,
                     name = D::NAME
-                ))
+                )))
             })?;
             Ok(open(self, opening).await?)
         })

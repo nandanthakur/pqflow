@@ -7,12 +7,14 @@
 //! that doesn't load writes no file.
 
 pub use crate::events::outcomes::{ModelResult, ModelStatus, TestResult, TestStatus};
+use crate::util::errors::ErrorKind;
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct Results {
     pub version: u32,
     pub command: &'static str,
@@ -20,6 +22,7 @@ pub struct Results {
     pub elapsed_ms: u64,
     pub success: bool,
     pub error: Option<String>,
+    pub error_kind: Option<ErrorKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<ModelResult>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40,6 +43,7 @@ impl Results {
             elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
             success: error.is_none(),
             error,
+            error_kind: None,
             models: None,
             tests: None,
         }
@@ -57,6 +61,11 @@ impl Results {
             tests,
             ..Self::new("run", started_at, elapsed, error)
         }
+    }
+
+    /// The same with the kind of its error.
+    pub fn with_error_kind(self, error_kind: Option<ErrorKind>) -> Self {
+        Self { error_kind, ..self }
     }
 
     pub fn test(

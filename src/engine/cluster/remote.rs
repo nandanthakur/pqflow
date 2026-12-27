@@ -8,6 +8,7 @@ use crate::project::dag::{reads, Model};
 use crate::project::loaded::Loaded;
 use crate::project::vars;
 use crate::util::column_types::portable_type;
+use crate::util::errors::{ErrorKind, ResultExt};
 use anyhow::{Context, Result};
 use ballista::prelude::{SessionConfigExt, SessionContextExt};
 use datafusion::arrow::array::{RecordBatch, RecordBatchOptions};
@@ -124,7 +125,9 @@ impl Job {
         }
         let planned = cluster.sql(&self.model.sql).await;
         let df = vars::bind(
-            planned.with_context(|| format!("planning model '{name}'"))?,
+            planned
+                .with_context(|| format!("planning model '{name}'"))
+                .of_kind(ErrorKind::Sql)?,
             &self.model,
         )?;
         let (state, plan) = df.into_parts();

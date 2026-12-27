@@ -9,6 +9,16 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Breaking
+- Rust: `ModelResult` and `Results` have a new field and can no longer be written out with all their fields, so
+  the next new field breaks nothing. Take a `ModelResult` from a report, and make `Results` with `Results::run` or
+  `Results::test`
+
+### Added
+- An error has a kind, so that a program can decide whether to try again, tell the author or tell the owner of the
+  data: `Failed::kind`, `pqflow::kind` and `ErrorKind` in Rust ([Errors](docs/library.md#errors)), and `error_kind` in
+  the [results file](docs/running.md#results-file)
+
 ### Fixed
 - The columns of a JSON source have the same order in every build. With the feature `substrait` they
   were in the order of the file, so `SELECT *` gave another table than without it

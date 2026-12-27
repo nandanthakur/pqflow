@@ -4,6 +4,8 @@
 use super::{GoogleSheet, SheetSource};
 use crate::project::connector::{BoxFuture, Destination, DestinationType, Rows, Settings, Written};
 #[cfg(not(feature = "google-sheets"))]
+use crate::util::errors::ErrorKind;
+#[cfg(not(feature = "google-sheets"))]
 use anyhow::anyhow;
 use anyhow::{bail, Context, Error, Result};
 use std::sync::Arc;
@@ -44,10 +46,10 @@ impl DestinationType for GoogleSheet {
 
 #[cfg(not(feature = "google-sheets"))]
 fn unsupported() -> Error {
-    anyhow!(
+    ErrorKind::MissingFeature.error(anyhow!(
         "this build has no Google Sheets support; rebuild with `cargo build --features \
          google-sheets`"
-    )
+    ))
 }
 
 /// The `target` of the tab with this title. Google takes titles that differ only in case for one.

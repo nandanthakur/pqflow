@@ -10,7 +10,8 @@ use crate::events::event::{Event, Events};
 use crate::events::outcomes::{TestCounts, TestResult, TestStatus};
 use crate::inputs::work::Work;
 use crate::project::loaded::Loaded;
-use anyhow::{bail, Result};
+use crate::util::errors::ErrorKind;
+use anyhow::{anyhow, Result};
 use std::collections::BTreeSet;
 use std::time::SystemTime;
 
@@ -76,7 +77,8 @@ async fn run_all(
     tally.events.send(Event::TestsFinished(counts));
     if counts.failed > 0 {
         let (failed, ran) = (counts.failed, counts.ran());
-        bail!("{failed} of {ran} tests failed{}", counts.warnings());
+        let error = anyhow!("{failed} of {ran} tests failed{}", counts.warnings());
+        return Err(ErrorKind::TestsFailed.error(error));
     }
     Ok(())
 }
