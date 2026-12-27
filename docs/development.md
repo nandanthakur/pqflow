@@ -100,6 +100,8 @@ overwrites it, though its history keeps every version.
 
 They can't tell whether a page is right, so read it.
 
+`scripts/ci-test.sh` tests the scripts that decide what CI does, with a stand-in for GitHub.
+
 ## Tests
 
 Tests live in `tests/it/`, one program with a module per feature, because every test program
@@ -183,8 +185,10 @@ A tool that only a test or a script uses goes into the stage `dev`, which isn't 
 GitHub keeps 10 GB for the repository, so don't add a cache for one job; what is large and rarely changes goes to
 the registry.
 
-On `main`, every merge is tested to the end, and once a week everything is, because the servers' images
-change without a commit here. The other workflows:
+On `main`, `plan` first asks `scripts/tested-before.sh` whether the pull request has already tested exactly the files of
+the merge. Then only what fills a missing cache runs, and `plan` links to the run that passed. When the files differ, or
+GitHub can't answer, the merge is tested to the end. Once a week everything is, because the servers' images change
+without a commit here. The other workflows:
 
 | Workflow | What it does |
 |---|---|

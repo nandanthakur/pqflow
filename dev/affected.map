@@ -40,6 +40,8 @@ docker-compose.yml                           storage databases cluster
 scripts/docs-*.sh                            docs
 scripts/bench.sh                             docs
 scripts/release-notes.sh                     docs
+scripts/ci-test.sh                           docs
+scripts/tested-before.sh                     docs
 scripts/s3-test.sh                           s3
 scripts/gcs-test.sh                          gcs
 scripts/azure-test.sh                        azure
