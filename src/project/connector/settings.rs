@@ -20,6 +20,16 @@ impl Settings {
         Self { what, table }
     }
 
+    /// For the tests of a connector: the settings in `text`, as `pqflow.toml` has them in the
+    /// table of one source or `publish`. `what` names their owner in errors, as `a feed source`
+    /// does. A `${NAME}` stays as it is.
+    pub fn from_toml(what: &str, text: &str) -> Result<Self> {
+        // The error of the parser shows the line, which may have a password.
+        let table = text.parse();
+        let table = table.map_err(|_| anyhow!("the settings of {what} are not valid TOML"))?;
+        Ok(Self::new(what.to_string(), table))
+    }
+
     /// The keys that are set, without `type`.
     pub fn keys(&self) -> impl Iterator<Item = &str> {
         self.table.keys().map(String::as_str)

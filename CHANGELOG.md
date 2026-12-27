@@ -12,6 +12,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ### Added
 - A web API that answers with JSON can be a source: `type = "http_api"`, with a login, six ways to ask for the next page, and
   columns with types ([Web APIs](docs/sources.md#web-apis))
+- Rust: a connector can be tested without a project, with `Settings::from_toml`, `Opening::new` and `Rows::new`, and
+  `examples/connector.rs` is one to start from ([Testing a connector](docs/connectors.md#testing-a-connector))
 
 ### Changed
 - A model starts as soon as the models it reads are done, so a slow model only holds up what reads it. Tests of

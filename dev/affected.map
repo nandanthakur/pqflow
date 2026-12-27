@@ -22,6 +22,7 @@ docs/commands.md                             docs docs::
 docs/sources.md                              docs docs::
 docs/outputs.md                              docs docs::
 docs/workflow.svg                            docs docs::
+examples/connector.rs                        docs connector_example::
 examples/*                                   docs examples::
 *.md                                         docs
 docs/*                                       docs

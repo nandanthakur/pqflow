@@ -86,7 +86,9 @@ pub struct Opening<'a> {
 }
 
 impl<'a> Opening<'a> {
-    pub(crate) fn new(name: &'a str, project: &'a Path) -> Self {
+    /// For the tests of a source: the name it has in a project, and a folder that relative paths
+    /// start from.
+    pub fn new(name: &'a str, project: &'a Path) -> Self {
         Self { name, project }
     }
 }
@@ -168,21 +170,16 @@ pub struct Rows<'a> {
 }
 
 impl<'a> Rows<'a> {
-    pub(crate) fn new(
-        project: &'a Path,
-        model: &'a str,
-        unique_key: &'a [String],
-        version: Option<&'a str>,
-        all: DataFrame,
-        changed: Option<DataFrame>,
-    ) -> Self {
+    /// For the tests of a destination: all the rows of an output that is published for the first
+    /// time. Set the other fields for any other case.
+    pub fn new(project: &'a Path, model: &'a str, all: DataFrame) -> Self {
         Self {
             project,
             model,
-            unique_key,
-            version,
+            unique_key: &[],
+            version: None,
             all,
-            changed,
+            changed: None,
         }
     }
 }

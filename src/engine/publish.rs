@@ -190,14 +190,10 @@ pub(crate) async fn publish(
         ),
         _ => None,
     };
-    let rows = Rows::new(
-        project,
-        &model.name,
-        &model.unique_key,
-        version,
-        all,
-        changed,
-    );
+    let mut rows = Rows::new(project, &model.name, all);
+    rows.unique_key = &model.unique_key;
+    rows.version = version;
+    rows.changed = changed;
     let written = publish.destination.write(rows).await.with_context(failed)?;
     Ok(Event::Published {
         model: model.name.clone(),
