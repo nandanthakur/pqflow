@@ -64,6 +64,7 @@ mod many_partitions;
 mod memory_limit;
 mod merge;
 mod metrics;
+mod mixed_sources;
 mod model_settings;
 mod mongodb_sources;
 mod needed_outputs;

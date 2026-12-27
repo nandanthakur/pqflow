@@ -40,8 +40,9 @@ Ballista, and then DataFusion with every connector. Later runs compile only what
   `docker-compose.yml` publishes. That way the scripts below work in it unchanged.
 - `ld.sh` — the linker, which links one program at a time to stay within the memory.
 
-**Nothing keeps running.** Each suite starts the one server it needs, and removes it with its data at its end.
-While a suite is tested, the server of the next one starts, so at most two run at once. Two that are too large for
+**Nothing keeps running.** Each suite starts the server it needs, and removes it with its data at its end.
+While a suite is tested, the server of the next one starts, so at most two run at once. `mixed`, a model over
+Postgres and MySQL, starts two itself and runs next to no other. Two that are too large for
 that together, Cassandra and Oracle, never do, and nothing starts next to `cluster`, whose tests depend on time.
 The build container goes when the command ends, also when that fails or is killed. What a restart of the
 machine leaves behind, the next command removes. The servers of
@@ -120,6 +121,7 @@ servers of `docker-compose.yml` answer:
 |---|---|---|
 | `s3-test.sh`, `gcs-test.sh`, `azure-test.sh` | object storage | MinIO, fake-gcs-server, Azurite |
 | `db-test.sh [name...]` | databases, all but Oracle unless you name some | their servers; for `oracle` also Oracle Instant Client |
+| `db-test.sh postgres mysql -- mixed_sources::` | one model over two servers, which is `dev/run mixed` | both servers |
 | `odbc-test.sh` | ODBC through the SQLite driver | unixODBC and `libsqliteodbc` |
 | `adbc-test.sh` | ADBC through DuckDB's and PostgreSQL's driver | both drivers and the server `postgres` |
 | `cluster-test.sh` | Ballista schedulers and workers that it starts itself | MinIO, and `cargo install --locked ballista-scheduler@56.0.0 ballista-executor@56.0.0` |
