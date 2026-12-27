@@ -310,6 +310,7 @@ fn a_failed_publish_keeps_the_output_and_hides_the_login() {
 #[cfg(feature = "postgres")]
 mod server {
     use super::*;
+    use datafusion::prelude::SessionContext;
     use datafusion_table_providers::sql::db_connection_pool::dbconnection::postgresconn::PostgresConnection;
     use datafusion_table_providers::sql::db_connection_pool::postgrespool::PostgresConnectionPool;
     use datafusion_table_providers::util::secrets::to_secret_map;

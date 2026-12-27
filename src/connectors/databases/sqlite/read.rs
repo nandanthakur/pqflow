@@ -3,10 +3,11 @@
 use datafusion::arrow::datatypes::DataType;
 use datafusion::error::DataFusionError;
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
-use datafusion::physical_plan::stream::RecordBatchReceiverStream;
+use datafusion::physical_plan::stream::{RecordBatchReceiverStream, RecordBatchStreamAdapter};
 use datafusion::physical_plan::streaming::{PartitionStream, StreamingTableExec};
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::prelude::Expr;
+use futures::StreamExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -178,19 +179,29 @@ impl datafusion::catalog::TableProvider for Unfiltered {
         // A limit below a filter would cut rows the filter has not seen yet.
         let limit = if filters.is_empty() { limit } else { None };
         Box::pin(async move {
+            // `count(*)` asks for no column, for which the library sends one that nobody
+            // expects; so it reads the first, and the rows go on without it.
+            let without_columns = projection.is_some_and(<[usize]>::is_empty);
+            let projection = match without_columns {
+                true => Some(&[0][..]),
+                false => projection,
+            };
             let plan = self.0.scan(state, projection, &[], limit).await?;
+            let schema = match without_columns {
+                true => Arc::new(plan.schema().project(&[])?),
+                false => plan.schema(),
+            };
             // DataFusion's physical filter pushdown would still hand a filter to the
             // library's scan node, so the rows go through a node that takes none.
             let partitions = (0..plan.properties().output_partitioning().partition_count())
                 .map(|index| {
                     Arc::new(SqliteScan {
-                        schema: plan.schema(),
+                        schema: Arc::clone(&schema),
                         plan: Arc::clone(&plan),
                         index,
                     }) as Arc<dyn PartitionStream>
                 })
                 .collect();
-            let schema = plan.schema();
             Ok(Arc::new(StreamingTableExec::try_new(
                 schema,
                 partitions,
@@ -205,6 +216,7 @@ impl datafusion::catalog::TableProvider for Unfiltered {
 
 #[derive(Debug)]
 struct SqliteScan {
+    /// That of `plan`, or one without columns.
     schema: datafusion::arrow::datatypes::SchemaRef,
     plan: Arc<dyn ExecutionPlan>,
     index: usize,
@@ -217,6 +229,13 @@ impl PartitionStream for SqliteScan {
 
     fn execute(&self, ctx: Arc<TaskContext>) -> SendableRecordBatchStream {
         match self.plan.execute(self.index, ctx) {
+            Ok(stream) if self.schema.fields().is_empty() => {
+                let rows = stream.map(|batch| Ok(batch?.project(&[])?));
+                Box::pin(RecordBatchStreamAdapter::new(
+                    Arc::clone(&self.schema),
+                    rows,
+                ))
+            }
             Ok(stream) => stream,
             Err(error) => {
                 let mut builder = RecordBatchReceiverStream::builder(Arc::clone(&self.schema), 1);
