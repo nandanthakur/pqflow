@@ -17,7 +17,9 @@ Every command and flag. The [README](../README.md) has the short list.
 | `pqflow run --explain` | Prints each model's physical plan before running it |
 | `pqflow run --analyze` | Prints each built model's executed plan with per-operator metrics after it writes |
 | `pqflow run --results <file>` | Also writes a JSON account of every model's outcome to a local file ([results file](running.md#results-file)) |
+| `pqflow run --events <file>` | Also writes a line of JSON for each thing that happens, as it happens; `-` is standard output. ([follow a run](running.md#follow-a-run-from-a-program)) |
 | `pqflow inspect <model> [--json]` | Shows how a built output is laid out and which settings its numbers point to ([inspect](outputs.md#inspect-an-output)) |
+| `pqflow compact --events <file>`, `pqflow test --events <file>` | The same for these two |
 | `pqflow compact [model]` | Rewrites directory outputs into fewer files ([compaction](outputs.md#compaction)) |
 | `pqflow test [--unit] [--vars key=value]` | Runs the unit tests, source freshness limits and column checks from `pqflow.toml`, then the SQL tests in `data_tests/`; `--unit` runs only the unit tests ([data tests](testing.md#data-tests), [unit tests](testing.md#unit-tests)) |
 | `pqflow test -s <selector>` | Runs only the tests of part of the graph ([selectors](testing.md#test-part-of-the-graph)) |

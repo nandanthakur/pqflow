@@ -28,7 +28,7 @@ comment at its top (`dev/run exec cargo doc --no-deps --document-private-items`)
 | another type of source or destination | a file in `connectors/` and its line in `connectors/built_in.rs` |
 | a file format | `project/config/sources/file_format.rs`, `inputs/sources.rs` to read it, `connectors/encoded_file.rs` to publish it |
 | a kind of remote storage | `storage/location.rs` |
-| a line that `pqflow` prints | an `Event` in `events/event.rs` and its text in `events/report.rs` |
+| a line that `pqflow` prints | an `Event` in `events/event.rs`, its text in `events/report.rs` and its JSON in `events/json.rs` |
 | something two layers need | the lower of the two, or one below both |
 
 A program can add its own types of source and destination without changing pqflow:
@@ -44,10 +44,10 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 `lib.rs` has the public names, which `main.rs` uses alone, and `internals`, which only `tests/` may use.
 
 `util/` — knows nothing of configs, models or files:
-- `sql.rs` — quoting and placeholders; `connection_text.rs` — passwords written in a connection; `expand.rs` — `${NAME}` in config values; `column_types.rs` — types as compared and as written; `units.rs` — counts, sizes and times as printed; `errors.rs` — the kind of an error (`ErrorKind`), which every layer can attach; `file_copy.rs` — writing a DataFrame to files with DataFusion's `COPY`; `files.rs` — times and sizes of local files, and the `.sql` files of a folder
+- `sql.rs` — quoting and placeholders; `connection_text.rs` — passwords written in a connection; `expand.rs` — `${NAME}` in config values; `column_types.rs` — types as compared and as written; `units.rs` — counts, sizes and times as printed; `errors.rs` — the kind of an error (`ErrorKind`), which every layer can attach; `time.rs` — times as text; `file_copy.rs` — writing a DataFrame to files with DataFusion's `COPY`; `files.rs` — times and sizes of local files, and the `.sql` files of a folder
 
 `events/` — what a command reports while it works:
-- `event.rs` — `Event`, and `Events`, where it is sent; `outcomes.rs` — results of models and tests; `report.rs` — the line `pqflow` prints for each event
+- `event.rs` — `Event`, and `Events`, where it is sent; `outcomes.rs` — results of models and tests; `report.rs` — the line `pqflow` prints for each event; `json.rs` — the line `--events` writes
 
 `storage/` — paths and what is at them:
 - `location.rs` — local and remote paths; `web.rs` (`https://`); `lock.rs` — one writer per local `output_dir`; `parquet_footer.rs` — reading a footer; `file_schemas.rs` — the files of a folder, each with its schema

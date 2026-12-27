@@ -2,5 +2,6 @@
 //! prints. Any layer above `util` may report an event.
 
 pub mod event;
+pub mod json;
 pub mod outcomes;
 pub mod report;

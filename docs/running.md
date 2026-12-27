@@ -256,3 +256,53 @@ test's detail, a failed freshness check's detail (`missing at <path>`) or why a 
 couldn't run. When a source that a column check reads is missing, the column checks
 can't run, so the file ends after the freshness entries and `error` says why. A warn-severity
 check that finds rows is recorded as `failed`; it doesn't make the command fail.
+
+## Follow a run from a program
+`pqflow run`, `test` and `compact` take `--events <file>`: a line of JSON for each thing that happens,
+written as it happens. A program can show which model is being built, and the lines stay when the
+process is killed.
+
+```json
+{"v":1,"time":"2026-01-05T06:00:01.250Z","event":"run_started","run_id":"20260105T060001250113","models":["stg_orders"]}
+{"v":1,"time":"2026-01-05T06:00:01.251Z","event":"building","model":"stg_orders"}
+{"v":1,"time":"2026-01-05T06:00:02.100Z","event":"built","model":"stg_orders","view":false,"location":"target/pqflow/stg_orders.parquet","rows":94948,"rows_written":94948,"bytes":847155,"on_cluster":false,"elapsed_ms":849}
+{"v":1,"time":"2026-01-05T06:00:02.120Z","event":"run_finished","built":1,"skipped":0,"elapsed_ms":870,"tests":null}
+{"v":1,"time":"2026-01-05T06:00:02.121Z","event":"finished","success":true,"error":null,"error_kind":null}
+```
+
+- The command replaces the file when it starts. The path must be local and its directory must exist.
+- With `--events -` the lines go to standard output, and what `pqflow` prints for people goes to standard error.
+- The last line is `finished`, also of a project that doesn't load. A file without it is from a command that
+  was killed or is still running. With `--watch` there is none, but a `run_started` for each run.
+- A line that can't be written is one warning, and doesn't stop the run.
+
+Every line has `v`, `time` (UTC) and `event`. These come from every run:
+
+| `event` | Its other fields |
+|---|---|
+| `run_started` | `run_id`, and `models`, the selected ones in run order |
+| `building` | `model`. It is followed by `built` or `model_failed` |
+| `built` | `model`, `view`, `location`, `rows` (in the output), `rows_written` (by this run), `bytes`, `on_cluster`, `elapsed_ms`; the numbers of rows and bytes are null for a view |
+| `skipped` | `model`, which is up to date |
+| `model_failed` | `model`, `error` and `error_kind`. A model that was `built` before it couldn't be [published](outputs.md#publishing-to-postgres) |
+| `published` | `model`, `table`, `rows`, `replaced` (the whole table, not only changed rows), `elapsed_ms` |
+| `run_finished` | `built` and `skipped`, the numbers of models, `elapsed_ms`, and `tests`: `passed`, `warned`, `failed`, `not_run`, or null. A run that stops early has no such line |
+| `finished` | `success`, `error` and `error_kind`, as in the [results file](#results-file) |
+
+These come from some:
+
+| `event` | Its other fields |
+|---|---|
+| `warning`, `waiting` | `text`; `waiting` names a step that takes long |
+| `retrying` | `model`, `why`: its build is tried once more |
+| `tested` | `kind`, `name`, `status`, `failing_rows`, `error`, as in the results file |
+| `not_built`, `not_published` | `model`, and `why`: a [failed test](testing.md#test-during-the-run) holds it back |
+| `tests_finished` | `passed`, `warned`, `failed`, `not_run`: the end of `pqflow test` |
+| `no_tests` | `why` |
+| `snapshot_kept` | `model`, `path` below the output directory |
+| `planned`, `placed`, `analyzed` | `model`, and what `--explain` and `--analyze` print: `plan`; `on_cluster` and `why`; `label` and `plan` |
+| `compacted`, `not_compacted` | `model`, with `files_before`, `files_after` and `rows`, or `why` |
+| `run_failed`, `watching` | `--watch` only: `error`, after which it goes on; it waits for the next change |
+
+A new version can add an event, or a field to one, so skip what you don't know. Anything else gets another `v`.
+No line has rows of your data or a password.

@@ -8,10 +8,11 @@
 
 pub use crate::events::outcomes::{ModelResult, ModelStatus, TestResult, TestStatus};
 use crate::util::errors::ErrorKind;
+use crate::util::time::rfc3339;
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Serialize)]
 #[non_exhaustive]
@@ -97,15 +98,6 @@ pub fn check_path(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `YYYY-MM-DDTHH:MM:SSZ` in UTC.
-pub fn rfc3339(time: SystemTime) -> String {
-    let secs = time
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX / 2));
-    let (year, month, day, hour, minute, second) = crate::outputs::snapshot::utc_parts(secs);
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
-}
-
 /// Write `results` to `path` through `<file name>.tmp` beside it, then rename
 /// it into place. A missing parent directory is an error.
 pub fn write(path: &Path, results: &Results) -> Result<()> {
@@ -127,6 +119,7 @@ pub fn write(path: &Path, results: &Results) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::UNIX_EPOCH;
 
     fn at(secs: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(secs)
@@ -172,17 +165,6 @@ mod tests {
         ] {
             assert!(check_path(good).is_ok(), "{good:?}");
         }
-    }
-
-    #[test]
-    fn rfc3339_of_the_epoch() {
-        assert_eq!(rfc3339(at(0)), "1970-01-01T00:00:00Z");
-    }
-
-    #[test]
-    fn rfc3339_of_a_leap_day() {
-        // `date -u -r 1709210096` prints Thu Feb 29 12:34:56 UTC 2024.
-        assert_eq!(rfc3339(at(1_709_210_096)), "2024-02-29T12:34:56Z");
     }
 
     #[test]

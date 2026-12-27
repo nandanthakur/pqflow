@@ -104,6 +104,9 @@ pub(super) async fn build_stage(
             let ctx = ctx.clone();
             let run_limit = run_limit.cloned();
             let name = build.model.name.clone();
+            options.events.send(Event::Building {
+                model: name.clone(),
+            });
             let handle = running.spawn(async move {
                 let run_limit = run_limit.as_ref();
                 let built = match model_context(&ctx, &build.model, run_limit, sharing) {
@@ -155,7 +158,8 @@ pub(super) async fn build_stage(
         };
         if let Err(e) = finished {
             if let Some((name, since)) = origin {
-                record_failure(records, &name, &e, Some(since.elapsed()));
+                let took = Some(since.elapsed());
+                record_failure(records, &options.events, &name, &e, took);
             }
             failure.get_or_insert(e);
         }

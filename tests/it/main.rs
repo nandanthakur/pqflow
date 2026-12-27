@@ -34,6 +34,7 @@ mod doc_links;
 mod docs;
 mod duckdb_sources;
 mod empty_outputs;
+mod events;
 mod examples;
 mod excel;
 mod expand;

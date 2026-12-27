@@ -1,7 +1,7 @@
 //! Publishing what a stage built or skipped, when its table is behind.
 
 use crate::engine::publish;
-use crate::events::event::Events;
+use crate::events::event::{Event, Events};
 use crate::events::outcomes::{ModelResult, ModelStatus};
 use crate::outputs::output::Output;
 use crate::outputs::state::{self, State};
@@ -94,11 +94,17 @@ pub(super) async fn publish_stage(
             }
             Err(e) => {
                 let error = format!("{e:#}");
+                let kind = kind_of(&e).unwrap_or(ErrorKind::Publish);
+                events.send(Event::ModelFailed {
+                    model: name.clone(),
+                    error: error.clone(),
+                    kind,
+                });
                 if let Some(r) = records.iter_mut().find(|r| r.name == *name) {
                     // Rows and size stay: the model was built.
                     r.status = ModelStatus::Failed;
                     r.error = Some(error.clone());
-                    r.error_kind = kind_of(&e);
+                    r.error_kind = Some(kind);
                 }
                 failures.push(error);
             }

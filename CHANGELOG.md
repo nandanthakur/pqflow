@@ -18,6 +18,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - An error has a kind, so that a program can decide whether to try again, tell the author or tell the owner of the
   data: `Failed::kind`, `pqflow::kind` and `ErrorKind` in Rust ([Errors](docs/library.md#errors)), and `error_kind` in
   the [results file](docs/running.md#results-file)
+- `run`, `test` and `compact` take `--events <file>` and write a line of JSON for each thing that happens, while it
+  happens ([Follow a run from a program](docs/running.md#follow-a-run-from-a-program)). In Rust there are two new
+  events, `Event::Building` and `Event::ModelFailed`, and `event::to_json`
 
 ### Fixed
 - The columns of a JSON source have the same order in every build. With the feature `substrait` they

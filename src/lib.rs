@@ -104,9 +104,11 @@ pub mod connector {
     };
 }
 
-/// What happens during a command, and the lines `pqflow` prints for it.
+/// What happens during a command, and the lines `pqflow` prints for it and writes for
+/// `--events`.
 pub mod event {
     pub use crate::events::event::Event;
+    pub use crate::events::json::{finished, to_json};
     pub use crate::events::outcomes::{
         Compaction, ModelResult, ModelStats, ModelStatus, TestCounts, TestResult, TestStatus,
     };
