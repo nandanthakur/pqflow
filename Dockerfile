@@ -14,7 +14,8 @@
 #     --build-arg BUILD_PACKAGES="protobuf-compiler libprotobuf-dev" -t pqflow .   # also compile --substrait
 #   docker build --build-arg FEATURES= -t pqflow .                          # none
 
-ARG RUST_VERSION=1
+# The version that the tests run with: tests/it/structure.rs compares it with dev/Dockerfile.
+ARG RUST_VERSION=1.100.1
 ARG DEBIAN_RELEASE=bookworm
 
 FROM rust:${RUST_VERSION}-${DEBIAN_RELEASE} AS build

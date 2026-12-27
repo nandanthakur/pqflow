@@ -181,13 +181,16 @@ jobs:
 
       - name: Build
         run: |
-          rustup toolchain install stable --profile minimal
+          # The version that everything is tested with.
+          rust="$(sed -n 's/^ARG RUST_VERSION=//p' dev/Dockerfile)"
+          [ -n "$rust" ] || { echo "dev/Dockerfile has no version of Rust" >&2; exit 1; }
+          rustup toolchain install "$rust" --profile minimal
           features="$(sed -n 's/^ARG FEATURES="\(.*\)"$/\1/p' Dockerfile)"
           [ -n "$features" ] || { echo "Dockerfile has no list of features" >&2; exit 1; }
           # OpenSSL goes into the program, as macOS has none of its own.
           OPENSSL_DIR="$(brew --prefix openssl@3)"
           export OPENSSL_DIR OPENSSL_STATIC=1
-          cargo +stable build --release --locked --features "$features"
+          cargo "+$rust" build --release --locked --features "$features"
 
       - name: It needs nothing that macOS doesn't have
         run: |

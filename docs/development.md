@@ -31,6 +31,7 @@ Ballista, and then DataFusion with every connector. Later runs compile only what
 
 - `Dockerfile` — the tools: Rust, the database clients and a linter for shell scripts. MinIO is built from
   its release, as it has no public images any more.
+  Its `RUST_VERSION` is what pqflow is tested and released with, see [Dependencies](#dependencies).
 - `ballista.Dockerfile` — Ballista's scheduler and executor, built from source because its images are for
   amd64 only. It is an image of its own, so a change to the other tools doesn't compile it again.
 - `compose.yml` — the build container, next to the servers of `docker-compose.yml`. It publishes no
@@ -197,6 +198,11 @@ be counted exactly, so `tests/it/remote_requests.rs` checks that in `cargo test`
 and weekly, with `cargo deny check advisories`. If it finds one, update the package. If you can't, or
 it doesn't affect pqflow, add it to `deny.toml` with the reason and when the exception can go.
 Dependabot opens a pull request when a crate in `Cargo.lock` gets a security fix.
+
+A new version of Rust is a pull request too. `RUST_VERSION` in `dev/Dockerfile` decides it, down to the patch
+release. The `Dockerfile` of the released image has the same number, and `rust-version` in `Cargo.toml` the first
+two parts of it; `tests/it/structure.rs` compares them. The program for macOS is built with what `dev/Dockerfile`
+says. `cargo-semver-checks` there may need a newer release as well.
 
 The workflows name each action by its commit, with the version behind it, because a tag can be moved to
 other code. Write a new one the same way. Dependabot moves them on once a week
