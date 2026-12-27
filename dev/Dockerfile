@@ -16,12 +16,13 @@ ARG BALLISTA_IMAGE=scratch
 # Set by Docker: the processor of the image.
 ARG TARGETARCH
 
+# What compiling needs, and nothing else: CI compiles every package again when this stage changes
+# (`dev/run cache-key`). What only a test or a script uses goes into `dev`.
 FROM rust:${RUST_VERSION}-${DEBIAN_RELEASE} AS toolchain
 RUN rustup component add clippy rustfmt
-# protobuf: the `substrait` and `cluster` features. unixODBC and the SQLite driver: `odbc`.
-# socat: dev/container.sh. libaio1: Oracle's client.
+# protobuf: the `substrait` and `cluster` features. unixODBC: `odbc`.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        cmake libaio1 libprotobuf-dev libsqliteodbc protobuf-compiler socat sqlite3 unixodbc-dev unzip \
+        cmake libprotobuf-dev protobuf-compiler unixodbc-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # MinIO no longer publishes images, so this is the release that docker-compose.yml names.
@@ -63,7 +64,8 @@ ADD --checksum=sha256:811e8b4d0226f5e531f583aadc798070ffb33b350e3823be563a2ebeb2
 ADD --checksum=sha256:f2f3c51076fc27ba768bad2dc4cc3888655ac719473aa7d933b2813860491014 \
     https://files.pythonhosted.org/packages/a8/07/3c6c59a60fb423df8e5912f6442c1c2a0a966d5a0b8dc82de0807b8256d2/adbc_driver_postgresql-1.13.0-py3-none-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl /postgresql.zip
 FROM adbc-drivers-${TARGETARCH} AS adbc-drivers-archives
-FROM toolchain AS adbc-drivers
+FROM debian:${DEBIAN_RELEASE}-slim AS adbc-drivers
+RUN apt-get update && apt-get install -y --no-install-recommends unzip
 COPY --from=adbc-drivers-archives / /tmp/drivers/
 # The file that gives DuckDB's its name is the one that `dbc install` writes; PostgreSQL's is used by its path.
 RUN mkdir /drivers && tar -xzf /tmp/drivers/duckdb.tar.gz -C /drivers libduckdb.so \
@@ -71,14 +73,17 @@ RUN mkdir /drivers && tar -xzf /tmp/drivers/duckdb.tar.gz -C /drivers libduckdb.
     && printf 'manifest_version = 1\n[Driver]\nentrypoint = "duckdb_adbc_init"\nshared = "/opt/adbc/libduckdb.so"\n' > /drivers/duckdb.toml
 
 FROM toolchain AS dev
+# libaio1: Oracle's client. libsqliteodbc: the driver that scripts/odbc-test.sh reads with. shellcheck:
+# scripts/docs-test.sh. socat: dev/container.sh.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libaio1 libsqliteodbc lld shellcheck socat sqlite3 unzip
 # The steps of docs/deploying.md; the download accepts Oracle's licence.
 RUN case "$(dpkg --print-architecture)" in arm64) file=linux-arm64 ;; *) file=linuxx64 ;; esac \
     && curl -fsSLo /tmp/client.zip \
         "https://download.oracle.com/otn_software/linux/instantclient/instantclient-basiclite-${file}.zip" \
     && unzip -q /tmp/client.zip -d /opt/oracle && rm /tmp/client.zip \
     && ls -d /opt/oracle/instantclient_* > /etc/ld.so.conf.d/oracle.conf && ldconfig
-# shellcheck: scripts/docs-test.sh. Replacing GNU ld, instead of a flag for rustc, covers what C++ links as well.
-RUN apt-get update && apt-get install -y --no-install-recommends lld shellcheck
+# lld. Replacing GNU ld, instead of a flag for rustc, covers what C++ links as well.
 COPY --chmod=755 ld.sh /usr/bin/ld
 COPY --from=ballista /ballista-scheduler /ballista-executor /usr/local/bin/
 COPY --from=semver-checks /cargo-semver-checks /usr/local/bin/

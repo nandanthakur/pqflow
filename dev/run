@@ -20,6 +20,7 @@
 #   dev/run shell             a shell in it
 #   dev/run jobs [REF]        what CI runs for the changes since REF, or for everything, as JSON;
 #                             with `-` for the files in the input
+#   dev/run cache-key         what the compiled packages depend on, as the key of CI's cache
 #   dev/run images            build the images without running anything
 #   dev/run disk              what this setup takes on disk
 #   dev/run clean             remove all of it; the next run builds it again
@@ -375,6 +376,38 @@ print_jobs() { # [base]
   printf '[%s]\n' "${jobs[*]:-}"
 }
 
+# The lines of the sections of Cargo.toml that match a pattern, or of the others.
+cargo_sections() { # yes|no pattern
+  awk -v wanted="$1" -v pattern="$2" '
+    /^\[/ { found = ($0 ~ pattern) ? "yes" : "no" }
+    NF && !/^#/ && found == wanted' Cargo.toml
+}
+
+# With other tools, nothing that is compiled can be used again.
+tools_of_build() {
+  grep -oE '(CARGO|RUST|DEBIAN)[A-Z_]*=[^ ]+' dev/Dockerfile
+  awk '/^FROM / { found = / AS toolchain$/ } found && !/^ *#/' dev/Dockerfile
+  cargo_sections yes '^[[]profile'
+}
+
+# With other packages, most of it can. Cargo.lock doesn't say which features of a package are on, so
+# Cargo.toml counts as well. The version of pqflow itself, on the line after its name, doesn't.
+packages_of_build() {
+  sed -e '/^name = "pqflow"$/{' -e 'n;d;' -e '}' Cargo.lock
+  cargo_sections no '^[[](package[]]|profile)'
+  grep -E '^ *FEATURES: ' dev/compose.yml
+  grep '^ARG FEATURES=' Dockerfile
+}
+
+# `<tools>-<packages>`, so that a cache with the same first part is a good start. scripts/docs-test.sh tests
+# what changes which.
+cache_key() {
+  local tools packages
+  tools="$(tools_of_build | git hash-object --stdin)"
+  packages="$(packages_of_build | git hash-object --stdin)"
+  printf '%s-%s\n' "${tools:0:16}" "${packages:0:16}"
+}
+
 run_changed() {
   local list="" servers=yes base=origin/main
   while [[ $# -gt 0 ]]; do
@@ -458,6 +491,7 @@ case "$command" in
   exec) begin; inside "$@" ;;
   shell) begin; compose exec dev bash ;;
   jobs) print_jobs "$@" ;;
+  cache-key) cache_key ;;
   # The small ones first: a registry that refuses them does so before the long build.
   images) gcs_image; minio_image; dev_image ;;
   disk)

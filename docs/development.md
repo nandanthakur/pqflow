@@ -169,9 +169,19 @@ workflow `tests` has these jobs:
 connector's feature alone and with those of the released image. It finds code that compiles only next to
 another connector, and takes several minutes.
 
-The jobs share a cache of the compiled packages, which only `main` writes. After a change to `Cargo.lock`
-the first run on `main` takes longer and saves a new one. GitHub keeps 10 GB for the repository, so don't add
-a cache for one job; what is large and rarely changes goes to the registry.
+The jobs share a cache of the compiled packages, which only `main` writes. `dev/run cache-key` prints its key, in
+two parts:
+
+- **the tools**: the versions of Rust and Debian, the stage `toolchain` and the settings for Cargo in
+  `dev/Dockerfile`, and the profiles in `Cargo.toml`. After a change to them, everything is compiled again.
+- **the packages**: `Cargo.lock` and `Cargo.toml` without pqflow's version, and the lists of features. After a change
+  to them, a pull request starts from the last cache of `main` and compiles what is new. The first run on `main`
+  compiles everything and saves a new cache.
+
+A tool that only a test or a script uses goes into the stage `dev`, which isn't part of the key.
+
+GitHub keeps 10 GB for the repository, so don't add a cache for one job; what is large and rarely changes goes to
+the registry.
 
 On `main`, every merge is tested to the end, and once a week everything is, because the servers' images
 change without a commit here. The other workflows:
