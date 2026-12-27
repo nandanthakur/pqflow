@@ -234,9 +234,11 @@ breaks it fails `cargo test`.
 2. `dev/run upgrade` passes. The changelog says what is rebuilt once, which `REBUILT_ONCE` in
    `tests/it/upgrade.rs` lists, and what going back takes.
 3. Once `main` is green, push an annotated tag: `git tag -a v0.3.0 -m "pqflow v0.3.0"`. `image.yml` does the
-   rest: it builds and tests the image and the programs, pushes the image, and makes the release with the text of
-   the version in the changelog. A tag that isn't the version in `Cargo.toml` fails before anything is built. When
-   a job fails for a reason outside the code, run it again.
+   rest. `main` has built and tested the image and the programs of this commit and keeps them for 14 days, so the tag
+   publishes those, and makes the release with the text of the version in the changelog. It waits for a run on `main` that
+   hasn't finished. When there is none that passed, it builds and tests everything itself, which takes as long as
+   on `main`. A tag that isn't the version in `Cargo.toml` fails before all that. When a job fails for a reason outside the
+   code, run it again.
 4. A pull request sets the image of `last-release` in `dev/compose.yml` to the new version, and empties
    `REBUILT_ONCE`.
 

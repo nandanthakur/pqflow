@@ -21,6 +21,7 @@
 #   dev/run jobs [REF]        what CI runs for the changes since REF, or for everything, as JSON;
 #                             with `-` for the files in the input
 #   dev/run cache-key         what the compiled packages depend on, as the key of CI's cache
+#   dev/run release-key       the same for a release: when it is new, CI builds one on a pull request
 #   dev/run images            build the images without running anything
 #   dev/run disk              what this setup takes on disk
 #   dev/run clean             remove all of it; the next run builds it again
@@ -383,11 +384,13 @@ cargo_sections() { # yes|no pattern
     NF && !/^#/ && found == wanted' Cargo.toml
 }
 
+hash_of_input() { git hash-object --stdin | cut -c 1-16; }
+
 # With other tools, nothing that is compiled can be used again.
 tools_of_build() {
   grep -oE '(CARGO|RUST|DEBIAN)[A-Z_]*=[^ ]+' dev/Dockerfile
   awk '/^FROM / { found = / AS toolchain$/ } found && !/^ *#/' dev/Dockerfile
-  cargo_sections yes '^[[]profile'
+  cargo_sections yes '^[[]profile[.](dev|test)'
 }
 
 # With other packages, most of it can. Cargo.lock doesn't say which features of a package are on, so
@@ -395,7 +398,6 @@ tools_of_build() {
 packages_of_build() {
   sed -e '/^name = "pqflow"$/{' -e 'n;d;' -e '}' Cargo.lock
   cargo_sections no '^[[](package[]]|profile)'
-  grep -E '^ *FEATURES: ' dev/compose.yml
   grep '^ARG FEATURES=' Dockerfile
 }
 
@@ -403,9 +405,20 @@ packages_of_build() {
 # what changes which.
 cache_key() {
   local tools packages
-  tools="$(tools_of_build | git hash-object --stdin)"
-  packages="$(packages_of_build | git hash-object --stdin)"
-  printf '%s-%s\n' "${tools:0:16}" "${packages:0:16}"
+  tools="$(tools_of_build | hash_of_input)"
+  packages="$({ packages_of_build; grep -E '^ *FEATURES: ' dev/compose.yml; } | hash_of_input)"
+  printf '%s-%s\n' "$tools" "$packages"
+}
+
+# What the released programs are made of, apart from pqflow's own code.
+release_key() {
+  {
+    packages_of_build
+    cargo_sections yes '^[[]profile[.]release'
+    grep '^ARG RUST_VERSION=' dev/Dockerfile
+    grep -vE '^ *(#|$)' Dockerfile
+    cat .dockerignore
+  } | hash_of_input
 }
 
 run_changed() {
@@ -492,6 +505,7 @@ case "$command" in
   shell) begin; compose exec dev bash ;;
   jobs) print_jobs "$@" ;;
   cache-key) cache_key ;;
+  release-key) release_key ;;
   # The small ones first: a registry that refuses them does so before the long build.
   images) gcs_image; minio_image; dev_image ;;
   disk)

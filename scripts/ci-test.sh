@@ -73,3 +73,61 @@ git switch -q -c third HEAD^ && commit four
 git switch -q main && git merge -q --no-ff -m "Merge third" third
 answers head_sha "$run" artifacts "tested-$(tree HEAD)-$start"
 refused "a merge with other files than its branch"
+
+# A release of a commit.
+commit="$(git rev-parse HEAD)"
+export RELEASE_WAIT=0 RELEASE_LOOKS=3
+release() { "$scripts/release-run.sh" "$commit" 2> "$out/why"; }
+usable() { [[ "$(release)" == 9 ]] || fail "release-run.sh refuses $1: $(cat "$out/why")"; }
+unusable() { ! release > /dev/null || fail "release-run.sh accepts $1"; }
+programs="program-linux-amd64"$'\n'"program-linux-arm64"$'\n'"program-macos-arm64"
+answers head_sha "9 $commit completed success" artifacts "$programs"
+usable "a run that passed"
+answers head_sha "9 $start completed success" artifacts "$programs"
+unusable "a run of another commit"
+answers head_sha "9 $commit completed failure" artifacts "$programs"
+unusable "a run that failed"
+answers head_sha "9 $commit completed cancelled" artifacts "$programs"
+unusable "a run that a newer commit replaced"
+answers head_sha "9 $commit completed success" artifacts "program-linux-amd64"
+unusable "a run whose programs are gone"
+answers head_sha "" artifacts "$programs"
+unusable "a commit without a run"
+answers
+unusable "an error of GitHub's"
+answers head_sha "9 $commit in_progress null" artifacts "$programs"
+unusable "a run that never ends"
+grep -q "too long" "$out/why" || fail "release-run.sh doesn't wait for a run"
+
+# Whether a pull request needs a release build. In a copy of what release-key reads.
+cd "$scripts/.."
+git init -q -b main "$out/project"
+mkdir -p "$out/project/dev" "$out/project/scripts" "$out/project/src"
+cp dev/run dev/Dockerfile dev/ballista.Dockerfile dev/ld.sh dev/compose.yml "$out/project/dev"
+cp Cargo.toml Cargo.lock Dockerfile .dockerignore docker-compose.yml "$out/project"
+cd "$out/project"
+git config user.name test
+git config user.email test@example.com
+git config commit.gpgsign false
+git add . && git commit -q -m start
+base="$(git rev-parse HEAD)"
+builds() { # yes|no why sed-expression file
+  local found=no
+  git reset -q "$base" && git checkout -q -- . && rm -f src/new.rs
+  [[ -f "$4" ]] || touch "$4"
+  sed "$3" "$4" > "$out/changed" && cat "$out/changed" > "$4"
+  git add . && git commit -q --allow-empty -m change
+  "$scripts/release-needed.sh" "$base" > /dev/null 2>&1 && found=yes
+  [[ "$found" == "$1" ]] || fail "release-needed.sh says $found for $2"
+}
+builds no "nothing" "" Cargo.toml
+builds no "a version" '/^name = "pqflow"$/,/^version/s/^version = .*/version = "99.0.0"/' Cargo.lock
+builds no "code" "" src/new.rs
+builds no "a comment" 's/^# syntax.*/&#/' Dockerfile
+builds no "a server" 's/^  minio:$/  other:/' dev/compose.yml
+builds yes "a dependency" '/^name = "datafusion"$/,/^version/s/^version = .*/version = "99.0.0"/' Cargo.lock
+builds yes "a feature" 's/^ARG FEATURES=.*/ARG FEATURES="sqlite"/' Dockerfile
+builds yes "the compiler" 's/^ARG RUST_VERSION=.*/ARG RUST_VERSION=1.0.0/' dev/Dockerfile
+builds yes "a step of the Dockerfile" 's/^CMD .*/CMD ["test"]/' Dockerfile
+"$scripts/release-needed.sh" 0123456789012345678901234567890123456789 > /dev/null 2>&1 \
+  || fail "release-needed.sh says no for a commit it can't read"

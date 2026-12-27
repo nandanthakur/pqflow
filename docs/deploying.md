@@ -52,9 +52,10 @@ browser downloaded, because these aren't signed with an Apple certificate: allow
 
 ### How the image is published
 
-`.github/workflows/image.yml` builds the image for amd64 and arm64 and runs the sample pipeline inside each: on
-pushes to `main` that change what the image is made of, and on pull requests that change the
-`Dockerfile`, the dependencies or the sample project. Pull requests never push. On `main` and on `v*` tags it pushes
+`.github/workflows/image.yml` builds the image for amd64 and arm64 and tests each with the sample pipeline, with
+Postgres and MySQL, and on a project of the last release: on pushes to `main` that change what the image is made of, and on
+pull requests that change the `Dockerfile`, the compiler or a dependency. Pull requests never push. A `v*` tag publishes
+what `main` built from the same commit, and builds only when there is nothing. On `main` and on `v*` tags it pushes
 what it tested, under one name for both kinds of machine, to GitHub Container Registry, and to each of Amazon ECR, Azure
 Container Registry and Google Artifact Registry whose repository variables are all set
 (Settings > Secrets and variables > Actions > Variables). A registry with a variable missing
