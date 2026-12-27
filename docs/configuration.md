@@ -61,8 +61,8 @@ A source is a path string or a table with `path` and the optional keys `freshnes
 `compression` (CSV and JSON), `has_header` (CSV and Excel), `delimiter` (CSV) and `sheet` (Excel);
 no other key is allowed ([formats](sources.md#sources-and-formats)). A table with `type = "google_sheet"` is
 a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url` and `sheet`; one with `type = "http_api"` is a [web API](sources.md#web-apis); one with `type =
-"postgres"`, `"mysql"`, `"sqlite"`, `"duckdb"`, `"clickhouse"`, `"mssql"`, `"oracle"`, `"flight_sql"`, `"odbc"`, `"mongodb"` or `"cassandra"` is a [database table](sources.md#databases) and takes only `type`,
-`connection` and `table`, with `columns` for [MongoDB](sources.md#mongodb). `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
+"postgres"`, `"mysql"`, `"sqlite"`, `"duckdb"`, `"clickhouse"`, `"mssql"`, `"oracle"`, `"flight_sql"`, `"odbc"`, `"adbc"`, `"mongodb"` or `"cassandra"` is a [database table](sources.md#databases) and takes only `type`,
+`connection` and `table`, with `columns` for [MongoDB](sources.md#mongodb), and `driver` and `options` for [ADBC](sources.md#adbc). `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
 `1 day` for one). A bad value fails every command that loads the project.
 
 | Model setting | Values | Default |

@@ -360,6 +360,9 @@ a model that copies most of its input gains nothing.
   one. Give pqflow its own login that may only `SELECT` the tables or views it reads. TLS with
   certificate checking is the default; add `sslrootcert` for a private authority rather than
   turning the check off ([databases](sources.md#databases)).
+- **An ADBC or ODBC driver is code that you trust.** It runs inside pqflow, with its rights and its environment
+  variables. Install it from its publisher, at a fixed version, and give the user that runs pqflow no right to change it
+  ([ADBC](sources.md#adbc)).
 - **The login that publishes is a different one.** It needs `CREATE` and `USAGE` on one schema and
   nothing else: no superuser, and no rights on tables pqflow didn't create.
 - **Least privilege:** read-only on the source prefixes, read-write only on the `output_dir`

@@ -10,6 +10,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod adbc_sources;
 mod analyze;
 mod azure;
 mod azure_copies;

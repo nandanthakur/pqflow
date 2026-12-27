@@ -146,6 +146,7 @@ sales = { type = "mssql", connection = "${SALES_DB_URL}", table = "dbo.sales" }
 accounts = { type = "oracle", connection = "${ORACLE_URL}", table = "finance.accounts" }
 trips = { type = "flight_sql", connection = "${FLIGHT_SQL_URL}", table = "public.trips" }
 ledger = { type = "odbc", connection = "${LEDGER_ODBC}", table = "finance.ledger" }
+leads = { type = "adbc", driver = "snowflake", connection = "${SNOWFLAKE_URI}", table = "sales.leads" }
 carts = { type = "mongodb", connection = "${MONGODB_URL}", table = "carts" }
 events = { type = "cassandra", connection = "${CASSANDRA_URL}", table = "shop.events" }
 ```
@@ -161,6 +162,7 @@ events = { type = "cassandra", connection = "${CASSANDRA_URL}", table = "shop.ev
 | [`oracle`](#oracle) | Oracle Database, with Oracle's client installed | no |
 | [`flight_sql`](#flight-sql) | any server that speaks Arrow Flight SQL | no |
 | [`odbc`](#odbc) | anything with an ODBC driver | no |
+| [`adbc`](#adbc) | anything with an ADBC driver: Snowflake, BigQuery, Redshift, Databricks and more | no |
 | [`mongodb`](#mongodb) | a collection or view of a MongoDB server | yes |
 | [`cassandra`](#cassandra) | a table of Cassandra or ScyllaDB | no |
 
@@ -410,6 +412,56 @@ less and knows the database's types.
   model uses are selected, but every row of the table is read.
 - pqflow only sends `SELECT`s, but a driver may do more: SQLite's creates a missing database file
   unless the string has `NoCreat=1`.
+
+#### ADBC
+[ADBC](https://arrow.apache.org/adbc/) is Arrow's own interface to databases. Its drivers cover more than 25 of
+them, such as Snowflake, BigQuery, Redshift, Databricks and Trino, and give a column the type that it has. For a
+database with a type of its own here, use that: it reads less.
+
+```toml
+[sources]
+leads = { type = "adbc", driver = "snowflake", connection = "${SNOWFLAKE_URI}", table = "sales.leads" }
+
+[sources.visits]
+type = "adbc"
+driver = "bigquery"
+table = "web.visits"
+
+[sources.visits.options]
+"adbc.bigquery.sql.project_id" = "shop-prod"
+"adbc.bigquery.sql.auth_type" = "adbc.bigquery.sql.auth_type.json_credential_file"
+"adbc.bigquery.sql.auth_credentials" = "${BIGQUERY_KEY_FILE}"
+```
+
+| Key | |
+|---|---|
+| `driver` | the name of an installed driver, or the absolute path of its library |
+| `connection` | what the driver calls its `uri` |
+| `options` | any other options of the driver, each a string. Put a key with dots in quotes. A source needs `connection`, `options` or both |
+| `table` | `table` or `schema.table`; the catalog or database is set in `connection` or `options` |
+
+- **The driver is yours to install**, for example with `dbc install snowflake` ([dbc](https://docs.columnar.tech/dbc/)),
+  and its page says which options it takes. pqflow looks for the name in `ADBC_DRIVER_PATH`, and in the folders
+  that ADBC has for them, such as `~/.config/adbc/drivers` and `/etc/adbc/drivers` on Linux. [Deploying](deploying.md#an-image-with-an-adbc-driver) has an image with one.
+- **A driver is native code that runs inside pqflow**, with its rights. pqflow loads only the one that `pqflow.toml`
+  names.
+- `driver`, `connection` and the texts in `options` may hold `${NAME}`. An error of the driver that contains any part
+  of `connection` or `options`, such as the host, isn't shown; its kind is, such as `IO`.
+- Connection profiles (`profile://` and the option `profile`) are refused, because they take settings from a file that
+  the project doesn't name.
+- `table` and the column names are sent in quotes, so they are matched as the database matches quoted names: `ORDERS`
+  in Snowflake, `orders` in Postgres. The quote is `"`, and a backtick for a driver with `bigquery`, `databricks`,
+  `spark`, `mysql` or `mariadb` in its name.
+- **Types** are those the driver gives. PostgreSQL's gives a `NUMERIC` as text, for example: cast it in the model.
+  Cast an `INTERVAL` to `VARCHAR`, because pqflow can't write one to Parquet.
+- **Filters** and `LIMIT` run in pqflow, because databases differ in both: only the columns a model uses are selected,
+  but every row of the table is read.
+- A relative path in `options` starts from the folder that pqflow runs in, not from the project: pqflow can't tell
+  which options are paths.
+- SQLite's driver is refused: it guesses a column's type from the first rows, which can change values. Use the type
+  [`sqlite`](#sqlite).
+- pqflow only sends `SELECT`s. It is tested with the drivers for PostgreSQL and DuckDB; the others follow the same
+  interface but weren't tried.
 
 #### MongoDB
 ```toml

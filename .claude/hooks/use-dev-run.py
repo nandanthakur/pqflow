@@ -16,7 +16,7 @@ COMPILES = {
     "bench", "b", "build", "c", "check", "clippy", "d", "doc", "fix", "install", "llvm-cov",
     "miri", "nextest", "r", "run", "rustc", "rustdoc", "t", "test",
 }
-SUITES = re.compile(r"(^|/)scripts/(bench|(azure|cluster|db|gcs|odbc|s3|upgrade)-test)\.sh$")
+SUITES = re.compile(r"(^|/)scripts/(bench|(adbc|azure|cluster|db|gcs|odbc|s3|upgrade)-test)\.sh$")
 SHELLS = {"bash", "sh", "zsh"}
 # What a command can stand behind and still run here.
 PREFIXES = {"caffeinate", "command", "env", "exec", "nice", "nohup", "time", "timeout", "xargs"}

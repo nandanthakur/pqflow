@@ -13,7 +13,7 @@ services:
     environment:
       # Every optional feature. All the suites use this one build: another set of features would
       # compile DataFusion again. tests/it/structure.rs compares it with Cargo.toml.
-      FEATURES: substrait,cluster,google-sheets,sqlite,duckdb,clickhouse,postgres,mysql,mssql,flight_sql,odbc,oracle,mongodb,cassandra
+      FEATURES: substrait,cluster,google-sheets,sqlite,duckdb,clickhouse,postgres,mysql,mssql,flight_sql,odbc,adbc,oracle,mongodb,cassandra
       CARGO_BUILD_JOBS: ${PQFLOW_DEV_JOBS:-6}
     # Docker names `::1` localhost and then turns IPv6 off, so a client that tries both addresses
     # would report the second error instead of the server's.

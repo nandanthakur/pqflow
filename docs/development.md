@@ -115,6 +115,7 @@ servers of `docker-compose.yml` answer:
 | `s3-test.sh`, `gcs-test.sh`, `azure-test.sh` | object storage | MinIO, fake-gcs-server, Azurite |
 | `db-test.sh [name...]` | databases, all but Oracle unless you name some | their servers; for `oracle` also Oracle Instant Client |
 | `odbc-test.sh` | ODBC through the SQLite driver | unixODBC and `libsqliteodbc` |
+| `adbc-test.sh` | ADBC through DuckDB's and PostgreSQL's driver | both drivers and the server `postgres` |
 | `cluster-test.sh` | Ballista schedulers and workers that it starts itself | MinIO, and `cargo install --locked ballista-scheduler@56.0.0 ballista-executor@56.0.0` |
 | `upgrade-test.sh` | this code on a project that the last release built | that project, which `last-release` in `dev/compose.yml` makes, and `sqlite3` |
 

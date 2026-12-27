@@ -11,8 +11,8 @@
 #   dev/run test ARGS         `cargo test ARGS` with every feature: dev/run test --test it lookback::
 #   dev/run SUITE...          tests that need a server or a driver, for example: dev/run gcs postgres
 #                             storage: s3 gcs azure   databases: postgres mysql clickhouse mssql
-#                             mongodb cassandra oracle   others: odbc cluster (Ballista) upgrade (a
-#                             project that the last release built)
+#                             mongodb cassandra oracle   others: odbc adbc cluster (Ballista)
+#                             upgrade (a project that the last release built)
 #   dev/run features          lints with each feature alone, and with those of the released image
 #   dev/run all               everything; ends with what failed
 #
@@ -42,7 +42,7 @@ readonly NEEDED_GB=15
 readonly MARGIN_GB=4
 readonly STORAGE="s3 gcs azure"
 readonly DATABASES="postgres mysql clickhouse mssql mongodb cassandra oracle"
-readonly SUITES="$STORAGE $DATABASES odbc cluster upgrade"
+readonly SUITES="$STORAGE $DATABASES odbc adbc cluster upgrade"
 
 checkout="$(pwd -P | cksum | cut -d' ' -f1)"
 ballista="$(cksum < dev/ballista.Dockerfile | cut -d' ' -f1)"
@@ -250,6 +250,7 @@ run_tests() {
 suite() {
   case "$1" in
     odbc) inside scripts/odbc-test.sh ;;
+    adbc) with_server postgres "" scripts/adbc-test.sh ;;
     s3) with_minio scripts/s3-test.sh ;;
     cluster) with_minio scripts/cluster-test.sh ;;
     upgrade) with_server "" last-release scripts/upgrade-test.sh ;;
@@ -363,7 +364,7 @@ print_jobs() { # [base]
   if grep -qvxE 'docs|features' <<< "$names"; then
     jobs+=("{\"name\":\"tests\",\"run\":\"$rest\"}")
   fi
-  for group in features "$STORAGE odbc upgrade" "$DATABASES" cluster; do
+  for group in features "$STORAGE odbc adbc upgrade" "$DATABASES" cluster; do
     found=""
     for name in $group; do
       ! grep -qxF "$name" <<< "$names" || found="$found $name"

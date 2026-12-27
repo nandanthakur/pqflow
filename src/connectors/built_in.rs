@@ -27,9 +27,9 @@ mod tests {
         let connectors = built_in();
         let databases: Vec<_> = connectors
             .sources()
-            .filter(|kind| kind.variables() == ["connection"])
+            .filter(|kind| kind.variables().contains(&"connection"))
             .collect();
-        assert_eq!(databases.len(), 11);
+        assert_eq!(databases.len(), 12);
         for (i, kind) in databases.iter().enumerate() {
             let name = kind.name();
             assert!(manifest["features"].get(name).is_some(), "{name}");
