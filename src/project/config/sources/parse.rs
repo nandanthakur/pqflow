@@ -1,7 +1,7 @@
 //! Reads a `[sources]` entry: a file here, and a connector with the type that it names.
 
 use super::file_format::{FileFormat, FileOf};
-use super::{Connector, FileSource, Freshness, Opened, Source, Sources};
+use super::{Connector, FileSource, Freshness, Source, Sources};
 use crate::project::connector::{quoted_list, Connectors, Settings, SourceType};
 use std::collections::BTreeMap;
 
@@ -146,8 +146,5 @@ pub(in crate::project::config) fn sources(
         .into_iter()
         .map(|(name, value)| parse_source(&name, value, types).map(|source| (name, source)))
         .collect::<Result<_, _>>()?;
-    Ok(Sources {
-        all,
-        opened: Opened::default(),
-    })
+    Ok(Sources { all })
 }

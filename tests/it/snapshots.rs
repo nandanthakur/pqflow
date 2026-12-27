@@ -5,7 +5,7 @@ use pqflow::internals::as_of;
 use pqflow::internals::event::Events;
 use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::snapshot;
-use pqflow::internals::{load_project, state};
+use pqflow::internals::{load_project, state, Work};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,8 +49,8 @@ async fn run(project: &TempProject) -> anyhow::Result<Vec<String>> {
 }
 
 async fn run_with(project: &TempProject, options: RunOptions<'_>) -> anyhow::Result<Vec<String>> {
-    let (cfg, dag) = load_project(project.path())?;
-    let stats = runner::run_with(project.path(), &cfg, &dag, &options).await?;
+    let loaded = load_project(project.path())?;
+    let stats = runner::run_with(&Work::on(&loaded), &options).await?;
     Ok(stats.into_iter().map(|s| s.name).collect())
 }
 
@@ -105,29 +105,29 @@ async fn first_column(ctx: &SessionContext, sql: &str) -> Vec<i64> {
 
 /// The ids `model` has now, as `pqflow query` sees them.
 async fn current_ids(project: &TempProject, model: &str) -> Vec<i64> {
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let ctx = runner::context_with_models(project.path(), &cfg, &dag)
+    let loaded = load_project(project.path()).unwrap();
+    let ctx = runner::context_with_models(&Work::on(&loaded))
         .await
         .unwrap();
     first_column(&ctx, &format!("SELECT id FROM {model} ORDER BY id")).await
 }
 
 async fn ids_as_of(project: &TempProject, model: &str, run_id: &str) -> Vec<i64> {
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let ctx = as_of::context_as_of(project.path(), &cfg, &dag, run_id)
+    let loaded = load_project(project.path()).unwrap();
+    let ctx = as_of::context_as_of(&Work::on(&loaded), run_id)
         .await
         .unwrap();
     first_column(&ctx, &format!("SELECT id FROM {model} ORDER BY id")).await
 }
 
 async fn rollback(project: &TempProject, model: &str) -> anyhow::Result<String> {
-    let (cfg, dag) = load_project(project.path())?;
-    snapshot::rollback(project.path(), &cfg, &dag, model, &Events::default()).await
+    let loaded = load_project(project.path())?;
+    snapshot::rollback(&loaded, model, &Events::default()).await
 }
 
 async fn as_of_error(project: &TempProject, run_id: &str) -> String {
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let err = as_of::context_as_of(project.path(), &cfg, &dag, run_id)
+    let loaded = load_project(project.path()).unwrap();
+    let err = as_of::context_as_of(&Work::on(&loaded), run_id)
         .await
         .err()
         .expect("--as-of should fail");
@@ -689,8 +689,8 @@ async fn a_source_inside_the_snapshots_is_refused_before_anything_is_written() {
             ),
         );
         let before = tree(p.path());
-        let (cfg, dag) = load_project(p.path()).unwrap();
-        let err = runner::run_with(p.path(), &cfg, &dag, &RunOptions::default())
+        let loaded = load_project(p.path()).unwrap();
+        let err = runner::run_with(&Work::on(&loaded), &RunOptions::default())
             .await
             .expect_err("the run should be refused");
         let err = format!("{err:#}");
@@ -715,8 +715,8 @@ async fn snapshots_on_remote_output_dirs_fail_before_anything_is_written() {
             ),
         );
         let before = tree(p.path());
-        let (cfg, dag) = load_project(p.path()).unwrap();
-        let err = runner::run_with(p.path(), &cfg, &dag, &RunOptions::default())
+        let loaded = load_project(p.path()).unwrap();
+        let err = runner::run_with(&Work::on(&loaded), &RunOptions::default())
             .await
             .expect_err("a run keeping snapshots on remote storage should fail");
         let err = format!("{err:#}");

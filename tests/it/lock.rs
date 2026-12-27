@@ -4,7 +4,7 @@ use pqflow::internals::location::Location;
 use pqflow::internals::lock::{self, LockHeld, LOCK_FILE};
 use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::watch::{self, Snapshot};
-use pqflow::internals::{compact, load_project, snapshot, Loading};
+use pqflow::internals::{compact, load_project, snapshot, Loading, Work};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
@@ -39,8 +39,8 @@ async fn project() -> TempProject {
 }
 
 async fn run(project: &TempProject) -> anyhow::Result<()> {
-    let (cfg, dag) = load_project(project.path())?;
-    runner::run_with(project.path(), &cfg, &dag, &RunOptions::default()).await?;
+    let loaded = load_project(project.path())?;
+    runner::run_with(&Work::on(&loaded), &RunOptions::default()).await?;
     Ok(())
 }
 
@@ -177,8 +177,8 @@ async fn compact_fails_and_changes_nothing() {
     let project = project().await;
     let before = tree(&out(&project));
     let _held = hold(&project);
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let err = compact::compact(project.path(), &cfg, &dag, None, &Events::default())
+    let loaded = load_project(project.path()).unwrap();
+    let err = compact::compact(&loaded, None, &Events::default())
         .await
         .unwrap_err();
     assert_locked(&err, &project);
@@ -191,8 +191,8 @@ async fn rollback_fails_and_changes_nothing() {
     assert!(out(&project).join(".snapshots/m").exists());
     let before = tree(&out(&project));
     let _held = hold(&project);
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let err = snapshot::rollback(project.path(), &cfg, &dag, "m", &Events::default())
+    let loaded = load_project(project.path()).unwrap();
+    let err = snapshot::rollback(&loaded, "m", &Events::default())
         .await
         .unwrap_err();
     assert_locked(&err, &project);
@@ -203,8 +203,8 @@ async fn rollback_fails_and_changes_nothing() {
 async fn query_ignores_the_lock() {
     let project = project().await;
     let _held = hold(&project);
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    runner::query(project.path(), &cfg, &dag, "SELECT * FROM m")
+    let loaded = load_project(project.path()).unwrap();
+    runner::query(&Work::on(&loaded), "SELECT * FROM m")
         .await
         .unwrap()
         .collect()
@@ -226,11 +226,11 @@ async fn leftover_lock_file_does_not_block() {
     let project = project().await;
     assert!(out(&project).join(LOCK_FILE).exists());
     run(&project).await.unwrap();
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    compact::compact(project.path(), &cfg, &dag, None, &Events::default())
+    let loaded = load_project(project.path()).unwrap();
+    compact::compact(&loaded, None, &Events::default())
         .await
         .unwrap();
-    snapshot::rollback(project.path(), &cfg, &dag, "m", &Events::default())
+    snapshot::rollback(&loaded, "m", &Events::default())
         .await
         .unwrap();
 }

@@ -2,7 +2,7 @@
 //! points new users at keeps working as pqflow changes.
 
 use crate::common::TempProject;
-use pqflow::internals::{checks, data_tests, gen, load_project, runner, unit_tests};
+use pqflow::internals::{checks, data_tests, gen, load_project, runner, unit_tests, Work};
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -29,9 +29,9 @@ fn copy_example(name: &str, project: &TempProject) {
 async fn unit_tests_pass_without_data_files() {
     let project = TempProject::new();
     copy_example("production", &project);
-    let (cfg, dag) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
 
-    let units = unit_tests::run(project.path(), &cfg, &dag).await.unwrap();
+    let units = unit_tests::run(&loaded).await.unwrap();
 
     assert!(!units.is_empty());
     assert!(
@@ -46,27 +46,26 @@ async fn production_example_runs_and_its_tests_pass() {
     let project = TempProject::new();
     copy_example("production", &project);
     gen::generate(project.path(), 2_000, 40).await.unwrap();
-    let (cfg, dag) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    let work = Work::on(&loaded);
 
-    let stats = runner::run_with(project.path(), &cfg, &dag, &runner::RunOptions::default())
+    let stats = runner::run_with(&work, &runner::RunOptions::default())
         .await
         .unwrap();
-    let units = unit_tests::run(project.path(), &cfg, &dag).await.unwrap();
-    let fresh = checks::run_freshness(project.path(), &cfg, SystemTime::now())
+    let units = unit_tests::run(&loaded).await.unwrap();
+    let fresh = checks::run_freshness(&loaded, SystemTime::now())
         .await
         .unwrap();
-    let outcomes = checks::run(project.path(), &cfg, &dag).await.unwrap();
+    let outcomes = checks::run(&work).await.unwrap();
     let sql_tests = data_tests::load(project.path()).unwrap();
-    let sql = data_tests::run(project.path(), &cfg, &dag, sql_tests)
-        .await
-        .unwrap();
+    let sql = data_tests::run(&work, sql_tests).await.unwrap();
     assert!(
         !sql.is_empty() && sql.iter().all(|o| o.passed()),
         "{}",
         data_tests::lines(&sql).join("\n")
     );
 
-    assert_eq!(stats.len(), dag.models().len());
+    assert_eq!(stats.len(), loaded.dag().models().len());
     assert!(
         units.iter().all(|o| o.passed()),
         "{}",

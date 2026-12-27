@@ -14,6 +14,7 @@ mod remote;
 use crate::outputs::state::State;
 use crate::project::config::{ClusterRule, Config, Source, SourceFormat};
 use crate::project::dag::{reads, Dag, Model};
+use crate::project::loaded::Loaded;
 use crate::project::output_paths::model_output;
 use crate::storage::location::{Location, Scheme};
 use crate::util::units::human_bytes;
@@ -22,7 +23,6 @@ use anyhow::{bail, Context, Result};
 use datafusion::catalog::TableProvider;
 use datafusion::error::DataFusionError;
 use datafusion::prelude::SessionContext;
-use std::path::Path;
 #[cfg(not(feature = "cluster"))]
 use std::sync::Arc;
 
@@ -38,9 +38,7 @@ pub(crate) enum Job {}
 impl Job {
     pub(crate) async fn new(
         _ctx: &SessionContext,
-        _project: &Path,
-        _cfg: &Config,
-        _dag: &Dag,
+        _loaded: &Loaded,
         _state: &State,
         _model: &Model,
     ) -> Result<Self> {
@@ -102,18 +100,16 @@ pub(crate) struct Decision {
 /// Where `model` runs; `None` when the project has no cluster.
 pub(crate) async fn place(
     ctx: &SessionContext,
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
+    loaded: &Loaded,
     model: &Model,
 ) -> Result<Option<Decision>> {
-    let Some(cluster) = &cfg.cluster else {
+    let Some(cluster) = &loaded.config().cluster else {
         return Ok(None);
     };
     // Nothing to measure for a model that never leaves this machine.
     let inputs = match model.cluster {
         Some(ClusterRule::Never) => Vec::new(),
-        _ => inputs(ctx, project, cfg, dag, model).await?,
+        _ => inputs(ctx, loaded, model).await?,
     };
     let min = &cluster.min_input;
     decide(model, (min.bytes, &min.text), &inputs).map(Some)
@@ -148,27 +144,23 @@ fn decide(model: &Model, min_input: (u64, &str), inputs: &[Input]) -> Result<Dec
 }
 
 /// What `model` reads, through views.
-async fn inputs(
-    ctx: &SessionContext,
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
-    model: &Model,
-) -> Result<Vec<Input>> {
+async fn inputs(ctx: &SessionContext, loaded: &Loaded, model: &Model) -> Result<Vec<Input>> {
     let mut inputs = Vec::new();
-    let reads = reads(dag, model);
+    let reads = reads(loaded.dag(), model);
     for name in reads.sources {
         let label = format!("source '{name}'");
-        let size = match &cfg.sources[name] {
+        let size = match &loaded.config().sources[name] {
             Source::Connector(_) => Err("is not a file source"),
             Source::File(file) if file.format == SourceFormat::Excel => Err("is an Excel workbook"),
-            Source::File(file) => size(ctx, &Location::parse(project, &file.path)?, &label).await?,
+            Source::File(file) => {
+                size(ctx, &Location::parse(loaded.root(), &file.path)?, &label).await?
+            }
         };
         inputs.push(Input { label, size });
     }
     for (name, table) in reads.tables {
         let label = format!("model '{name}'");
-        let size = size(ctx, &model_output(project, cfg, table)?, &label).await?;
+        let size = size(ctx, &model_output(loaded, table)?, &label).await?;
         inputs.push(Input { label, size });
     }
     Ok(inputs)

@@ -10,13 +10,15 @@ use crate::describe::lineage::{self, Boundaries, ColumnRef, Lineage};
 use crate::engine::checks::cases;
 use crate::engine::data_tests;
 use crate::inputs::sources::{register_connector, register_file, resolve_compression};
+use crate::inputs::work::Work;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::state::{read_saved, State};
 use crate::project::config::{
     Check, ClusterRule, Config, Connector, FileSource, Metric, Severity, Source,
 };
 use crate::project::connector::Place;
-use crate::project::dag::{Dag, Model};
+use crate::project::dag::Model;
+use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
 use crate::project::session::session;
 use crate::project::settings::{Every, Materialization};
@@ -312,21 +314,19 @@ impl SourceEntry {
 
 async fn source_entry(
     ctx: &SessionContext,
-    project: &Path,
-    cfg: &Config,
+    work: &Work<'_>,
     name: &str,
     source: &Source,
 ) -> SourceEntry {
     match source {
-        Source::File(file) => file_entry(ctx, project, cfg, name, file).await,
-        Source::Connector(connector) => connector_entry(ctx, project, cfg, name, connector).await,
+        Source::File(file) => file_entry(ctx, work, name, file).await,
+        Source::Connector(connector) => connector_entry(ctx, work, name, connector).await,
     }
 }
 
 async fn file_entry(
     ctx: &SessionContext,
-    project: &Path,
-    cfg: &Config,
+    loaded: &Loaded,
     name: &str,
     file: &FileSource,
 ) -> SourceEntry {
@@ -337,8 +337,8 @@ async fn file_entry(
         location: None,
         exists: None,
     };
-    let mut entry = SourceEntry::new(cfg, name, origin);
-    let loc = match file_location(project, name, file) {
+    let mut entry = SourceEntry::new(loaded.config(), name, origin);
+    let loc = match file_location(loaded.root(), name, file) {
         Ok(loc) => loc,
         Err(e) => return entry.with_columns(Err(e)),
     };
@@ -369,8 +369,7 @@ async fn file_entry(
 /// A source with a `type`: what it says it reads, and its columns once it is opened.
 async fn connector_entry(
     ctx: &SessionContext,
-    project: &Path,
-    cfg: &Config,
+    work: &Work<'_>,
     name: &str,
     connector: &Connector,
 ) -> SourceEntry {
@@ -390,11 +389,11 @@ async fn connector_entry(
         },
     };
     let registered = async {
-        register_connector(ctx, project, cfg, name, connector).await?;
+        register_connector(ctx, work, name, connector).await?;
         columns(ctx, name).await
     }
     .await;
-    SourceEntry::new(cfg, name, origin).with_columns(registered)
+    SourceEntry::new(work.config(), name, origin).with_columns(registered)
 }
 
 fn file_location(project: &Path, name: &str, file: &FileSource) -> Result<Location> {
@@ -405,21 +404,20 @@ fn file_location(project: &Path, name: &str, file: &FileSource) -> Result<Locati
 /// registered.
 async fn register_for_plans(
     ctx: &SessionContext,
-    project: &Path,
-    cfg: &Config,
+    work: &Work<'_>,
     name: &str,
     source: &Source,
 ) -> Result<()> {
     match source {
         Source::File(file) => {
-            let loc = file_location(project, name, file)?;
+            let loc = file_location(work.root(), name, file)?;
             if loc.exists(ctx).await? {
                 let single_file = loc.is_file(ctx).await?;
                 register_file(ctx, name, file, &loc.url(), single_file).await?;
             }
         }
         Source::Connector(connector) => {
-            register_connector(ctx, project, cfg, name, connector).await?;
+            register_connector(ctx, work, name, connector).await?;
         }
     }
     Ok(())
@@ -454,16 +452,14 @@ async fn register(
 type ModelLineage = Result<BTreeMap<String, Lineage>, String>;
 
 async fn plan_lineage(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
+    work: &Work<'_>,
     locations: &[Location],
 ) -> Result<BTreeMap<String, ModelLineage>> {
     let ctx = session()?;
     register_object_stores(&ctx, locations.iter())?;
     let mut known = Boundaries::new();
-    for (name, source) in cfg.sources.iter() {
-        let registered = register_for_plans(&ctx, project, cfg, name, source).await;
+    for (name, source) in work.config().sources.iter() {
+        let registered = register_for_plans(&ctx, work, name, source).await;
         if registered.is_ok() {
             if let Ok(cols) = table_columns(&ctx, name).await {
                 known.insert(name.clone(), cols);
@@ -471,7 +467,7 @@ async fn plan_lineage(
         }
     }
     let mut out = BTreeMap::new();
-    for model in dag.models() {
+    for model in work.dag().models() {
         let planned = async {
             let df = vars::bind(ctx.sql(&model.sql).await?, model)?;
             let plan = df.logical_plan().clone();
@@ -588,14 +584,13 @@ fn settings_entry(model: &Model) -> Settings {
 
 async fn model_entry(
     ctx: &SessionContext,
-    project: &Path,
-    cfg: &Config,
+    loaded: &Loaded,
     model: &Model,
     lineage: &ModelLineage,
     state: &State,
 ) -> Result<ModelEntry> {
     let out = if model.has_output() {
-        Some(Output::saved(project, cfg, state, model)?)
+        Some(Output::saved(loaded, state, model)?)
     } else {
         None
     };
@@ -616,7 +611,7 @@ async fn model_entry(
         output: out.as_ref().map(|o| o.location.url()),
         built,
         columns,
-        tests: tests_for(cfg, &model.name),
+        tests: tests_for(loaded.config(), &model.name),
         reason,
     })
 }
@@ -638,14 +633,15 @@ fn var_entry(name: &str, value: &vars::Value) -> VarEntry {
     }
 }
 
-pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog> {
-    let root = output_root(project, cfg)?;
+pub async fn catalog(work: &Work<'_>) -> Result<Catalog> {
+    let root = output_root(work)?;
     // Everything that is read. A file source that has no valid place is reported
     // in its own entry.
-    let locations: Vec<Location> = cfg
+    let locations: Vec<Location> = work
+        .config()
         .sources
         .files()
-        .filter_map(|(name, file)| file_location(project, name, file).ok())
+        .filter_map(|(name, file)| file_location(work.root(), name, file).ok())
         .chain([root.clone()])
         .collect();
     let ctx = session()?;
@@ -653,31 +649,32 @@ pub async fn catalog(project: &Path, cfg: &Config, dag: &Dag) -> Result<Catalog>
     let state = read_saved(&ctx, &root).await?;
 
     let mut sources = Vec::new();
-    for (name, source) in cfg.sources.iter() {
-        sources.push(source_entry(&ctx, project, cfg, name, source).await);
+    for (name, source) in work.config().sources.iter() {
+        sources.push(source_entry(&ctx, work, name, source).await);
     }
 
-    let lineage = plan_lineage(project, cfg, dag, &locations).await?;
+    let lineage = plan_lineage(work, &locations).await?;
     let mut models = Vec::new();
-    for model in dag.models() {
+    for model in work.dag().models() {
         let lineage = &lineage[&model.name];
-        models.push(model_entry(&ctx, project, cfg, model, lineage, &state).await?);
+        models.push(model_entry(&ctx, work, model, lineage, &state).await?);
     }
     models.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Catalog {
-        vars: cfg
-            .resolved_vars
+        vars: work
+            .vars()
             .iter()
             .map(|(name, value)| var_entry(name, value))
             .collect(),
         sources,
         models,
-        metrics: cfg
+        metrics: work
+            .config()
             .metrics
             .iter()
             .map(|(name, metric)| metric_entry(name, metric))
             .collect::<Result<_>>()?,
-        data_tests: data_tests::load(project)?
+        data_tests: data_tests::load(work.root())?
             .into_iter()
             .map(data_test_entry)
             .collect(),

@@ -9,7 +9,7 @@ use object_store::memory::InMemory;
 use pqflow::internals::event::Events;
 use pqflow::internals::location::{use_store, Scheme};
 use pqflow::internals::runner::{self, RunOptions};
-use pqflow::internals::{as_of, catalog, compact, load_project, snapshot};
+use pqflow::internals::{as_of, catalog, compact, load_project, snapshot, Work};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -40,13 +40,13 @@ async fn project(model: &str) -> TempProject {
 }
 
 async fn try_run(p: &TempProject, full_refresh: bool) -> anyhow::Result<()> {
-    let (cfg, dag) = load_project(p.path())?;
+    let loaded = load_project(p.path())?;
     let options = RunOptions {
         full_refresh,
         skip_up_to_date: true,
         ..RunOptions::default()
     };
-    runner::run_with(p.path(), &cfg, &dag, &options).await?;
+    runner::run_with(&Work::on(&loaded), &options).await?;
     Ok(())
 }
 
@@ -72,8 +72,8 @@ async fn rows_in(ctx: &SessionContext, sql: &str) -> Vec<String> {
 }
 
 async fn context(p: &TempProject) -> SessionContext {
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    runner::context_with_models(p.path(), &cfg, &dag)
+    let loaded = load_project(p.path()).unwrap();
+    runner::context_with_models(&Work::on(&loaded))
         .await
         .unwrap()
 }
@@ -218,8 +218,8 @@ async fn every_way_of_writing_keeps_the_type() {
         ];
         assert_eq!(rows(&p, sql).await, expected, "{header}");
 
-        let (cfg, dag) = load_project(p.path()).unwrap();
-        compact::compact(p.path(), &cfg, &dag, None, &Events::default())
+        let loaded = load_project(p.path()).unwrap();
+        compact::compact(&loaded, None, &Events::default())
             .await
             .unwrap();
         assert_eq!(type_of(&p, "day").await, "Date32", "{header}");
@@ -231,8 +231,8 @@ async fn every_way_of_writing_keeps_the_type() {
 async fn an_unchanged_lookback_partition_is_not_rewritten() {
     let p = project(&format!("-- pqflow: lookback=5 days\n{APPEND}")).await;
     run(&p).await;
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let stats = runner::run(p.path(), &cfg, &dag, None).await.unwrap();
+    let loaded = load_project(p.path()).unwrap();
+    let stats = runner::run(&Work::on(&loaded), None).await.unwrap();
     assert_eq!(stats[0].partitions, Some((0, 2)));
 }
 
@@ -252,16 +252,16 @@ async fn snapshots_keep_the_type_they_were_written_with() {
     run(&p).await;
     assert_eq!(type_of(&p, "day").await, "Utf8");
 
-    let (cfg, dag) = load_project(p.path()).unwrap();
+    let loaded = load_project(p.path()).unwrap();
     let snapshots = std::fs::read_dir(p.path().join("out/.snapshots/m")).unwrap();
     let run_id = snapshots.last().unwrap().unwrap().file_name();
-    let old = as_of::context_as_of(p.path(), &cfg, &dag, run_id.to_str().unwrap())
+    let old = as_of::context_as_of(&Work::on(&loaded), run_id.to_str().unwrap())
         .await
         .unwrap();
     let sql = "SELECT DISTINCT arrow_typeof(day) FROM m";
     assert_eq!(rows_in(&old, sql).await, ["Date32"]);
 
-    snapshot::rollback(p.path(), &cfg, &dag, "m", &Events::default())
+    snapshot::rollback(&loaded, "m", &Events::default())
         .await
         .unwrap();
     assert_eq!(type_of(&p, "day").await, "Date32");
@@ -344,8 +344,8 @@ async fn an_append_over_text_that_is_no_date_is_refused() {
 async fn the_catalog_shows_the_type() {
     let p = project(TABLE).await;
     run(&p).await;
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let doc = catalog::catalog(p.path(), &cfg, &dag).await.unwrap();
+    let loaded = load_project(p.path()).unwrap();
+    let doc = catalog::catalog(&Work::on(&loaded)).await.unwrap();
     let doc = serde_json::to_value(&doc).unwrap();
     let day = &doc["models"][0]["columns"][1];
     assert_eq!(

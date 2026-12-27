@@ -8,8 +8,8 @@ use datafusion::prelude::*;
 use pqflow::internals::catalog::{catalog, to_json};
 use pqflow::internals::compact::compact;
 use pqflow::internals::event::Events;
-use pqflow::internals::load_project;
 use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{load_project, Work};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -67,8 +67,8 @@ async fn project(top: &str, models: &[(&str, &str)], data: &[Row]) -> TempProjec
 }
 
 async fn run(project: &TempProject) -> anyhow::Result<Vec<pqflow::internals::report::ModelStats>> {
-    let (cfg, dag) = load_project(project.path())?;
-    runner::run_with(project.path(), &cfg, &dag, &RunOptions::default()).await
+    let loaded = load_project(project.path())?;
+    runner::run_with(&Work::on(&loaded), &RunOptions::default()).await
 }
 
 fn load_error(project: &TempProject) -> String {
@@ -328,10 +328,8 @@ async fn compact_writes_with_the_current_settings() {
              -- pqflow: bloom_filter_columns=id\n{SELECT}"
         ),
     );
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    compact(project.path(), &cfg, &dag, None, &Events::default())
-        .await
-        .unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    compact(&loaded, None, &Events::default()).await.unwrap();
 
     let dir = out(&project, "m");
     all_codecs(&dir, "gzip(3)");
@@ -410,8 +408,8 @@ async fn a_view_cannot_set_an_option_but_ignores_top_level_ones() {
         &rows(3),
     )
     .await;
-    let (_, dag) = load_project(project.path()).unwrap();
-    assert_eq!(dag.get("v").unwrap().parquet.compression, None);
+    let loaded = load_project(project.path()).unwrap();
+    assert_eq!(loaded.dag().get("v").unwrap().parquet.compression, None);
 
     project.write(
         "models/v.sql",
@@ -482,10 +480,10 @@ async fn compact_checks_bloom_columns_before_writing() {
         "models/m.sql",
         &format!("-- pqflow: partition_by=country\n-- pqflow: bloom_filter_columns=nope\n{SELECT}"),
     );
-    let (cfg, dag) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
     let error = format!(
         "{:#}",
-        compact(project.path(), &cfg, &dag, None, &Events::default())
+        compact(&loaded, None, &Events::default())
             .await
             .unwrap_err()
     );
@@ -507,8 +505,8 @@ async fn a_changed_setting_changes_the_fingerprint_and_reruns_the_model() {
         ..RunOptions::default()
     };
     let go = || async {
-        let (cfg, dag) = load_project(project.path()).unwrap();
-        runner::run_with(project.path(), &cfg, &dag, &options)
+        let loaded = load_project(project.path()).unwrap();
+        runner::run_with(&Work::on(&loaded), &options)
             .await
             .unwrap()
     };
@@ -539,9 +537,9 @@ async fn the_catalog_shows_effective_values() {
         &rows(3),
     )
     .await;
-    let (cfg, dag) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
     let json = pqflow::internals::catalog::to_json(
-        &pqflow::internals::catalog::catalog(project.path(), &cfg, &dag)
+        &pqflow::internals::catalog::catalog(&Work::on(&loaded))
             .await
             .unwrap(),
     )
@@ -640,10 +638,8 @@ async fn page_rows_encodings_and_version_apply_to_partitioned_and_compacted_file
     assert_eq!(found.len(), 4);
     found.iter().for_each(|f| assert_layout(f));
 
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    compact(project.path(), &cfg, &dag, None, &Events::default())
-        .await
-        .unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    compact(&loaded, None, &Events::default()).await.unwrap();
     let found = files(&dir);
     assert_eq!(found.len(), 2);
     found.iter().for_each(|f| assert_layout(f));
@@ -802,8 +798,8 @@ async fn every_encoding_writes_a_column_it_supports() {
 async fn the_catalog_shows_layout_options() {
     let models = [("m", &*format!("{LAYOUT}{SELECT}")), ("plain", SELECT)];
     let project = project("", &models, &rows(1)).await;
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let text = to_json(&catalog(project.path(), &cfg, &dag).await.unwrap()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    let text = to_json(&catalog(&Work::on(&loaded)).await.unwrap()).unwrap();
     let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
     let settings = &doc["models"][0]["settings"];
     assert_eq!(settings["max_page_rows"], 10);

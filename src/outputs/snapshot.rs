@@ -11,7 +11,8 @@ use crate::outputs::local_output::{self, move_to_keep};
 use crate::outputs::output::swap_layout;
 use crate::outputs::state::State;
 use crate::project::config::Config;
-use crate::project::dag::{Dag, Model};
+use crate::project::dag::Model;
+use crate::project::loaded::Loaded;
 use crate::project::output_paths::{output_root, staging_output};
 use crate::project::session::session;
 use crate::storage::location::Location;
@@ -287,21 +288,16 @@ async fn prune(ctx: &SessionContext, root: &Location, name: &str, keep: u32) -> 
 /// replaces becomes a snapshot under a new run id when the model keeps any,
 /// and is deleted otherwise. The model's state entry is dropped, so the next
 /// run rebuilds it. Returns the run id of the snapshot restored.
-pub async fn rollback(
-    project: &Path,
-    cfg: &Config,
-    dag: &Dag,
-    name: &str,
-    events: &Events,
-) -> Result<String> {
+pub async fn rollback(loaded: &Loaded, name: &str, events: &Events) -> Result<String> {
     check_name("model name", name)?;
-    let model = dag
+    let model = loaded
+        .dag()
         .get(name)
         .with_context(|| format!("unknown model '{name}'"))?;
     if !model.has_output() {
         bail!("model '{name}' is a view and has no output to roll back");
     }
-    let root = output_root(project, cfg)?;
+    let root = output_root(loaded)?;
     require_local(&root, "roll back")?;
     let _lock = lock::acquire(&root, events).await?;
     let ids = list(&root, name)?;
@@ -323,7 +319,7 @@ pub async fn rollback(
         .with_context(|| format!("restoring model '{name}' from snapshot {restored}"))?;
     // Out of the way before pruning, which must not count it.
     snapshot.remove(&ctx).await?;
-    let replaced = (new_run_id(), keep(cfg, model));
+    let replaced = (new_run_id(), keep(loaded.config(), model));
     let result = replace(
         &ctx,
         &root,

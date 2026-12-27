@@ -1,8 +1,5 @@
-//! Known problems in the structure of the code may shrink but not grow, and what is written in two
-//! places stays the same in both.
-//!
-//! Each limit is what the code has today, and names the issue that removes it. A change that goes
-//! over one belongs somewhere else; the issue says where. A change that gets below one lowers it.
+//! What was put in order in the structure of the code stays so, and what is written in two places
+//! stays the same in both. A message names the issue that says where the code belongs.
 //!
 //! This uses the standard library alone: `scripts/docs-test.sh` compiles it with rustc.
 
@@ -10,9 +7,6 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 const ISSUES: &str = "https://github.com/nandanthakur/pqflow/issues";
-
-/// Functions that take a project, its config and its DAG as three arguments.
-const LOOSE_PROJECTS: usize = 36;
 
 /// The one file outside `connectors/` that imports it: it lists pqflow's own types.
 const IMPORT_CONNECTORS: [&str; 1] = ["engine/load.rs"];
@@ -92,18 +86,17 @@ fn same_as_listed(found: &BTreeSet<String>, listed: &[&str], list: &str, issue: 
 }
 
 #[test]
-fn no_more_functions_take_a_project_in_pieces() {
+fn no_function_takes_a_project_in_pieces() {
     let count = sources()
         .iter()
         .flat_map(|(_, text)| arguments(text))
         .filter(|arguments| takes_a_loose_project(arguments))
         .count();
-    assert!(
-        count <= LOOSE_PROJECTS,
-        "{count} functions take `project`, `cfg` and `dag`, {LOOSE_PROJECTS} did before; \
+    assert_eq!(
+        count, 0,
+        "take a `&Loaded`, or a `&Work` to open sources, in place of `project`, `cfg` and `dag`; \
          see {ISSUES}/221"
     );
-    assert_eq!(count, LOOSE_PROJECTS, "better: lower LOOSE_PROJECTS");
 }
 
 #[test]

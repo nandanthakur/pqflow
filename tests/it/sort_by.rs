@@ -5,8 +5,8 @@ use datafusion::prelude::*;
 use pqflow::internals::compact::compact;
 use pqflow::internals::dag::SortKey;
 use pqflow::internals::event::Events;
-use pqflow::internals::load_project;
 use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{load_project, Work};
 use std::path::{Path, PathBuf};
 
 /// (id, k, day of January 2026); `k` may be NULL.
@@ -72,8 +72,8 @@ fn skipping() -> RunOptions<'static> {
 }
 
 async fn run(project: &TempProject) -> anyhow::Result<Vec<pqflow::internals::report::ModelStats>> {
-    let (cfg, dag) = load_project(project.path())?;
-    runner::run_with(project.path(), &cfg, &dag, &skipping()).await
+    let loaded = load_project(project.path())?;
+    runner::run_with(&Work::on(&loaded), &skipping()).await
 }
 
 fn load_error(project: &TempProject) -> String {
@@ -141,17 +141,22 @@ async fn header_and_config_forms_load() {
         &rows(),
     )
     .await;
-    let (_, dag) = load_project(p.path()).unwrap();
+    let loaded = load_project(p.path()).unwrap();
     let key = |column: &str, descending| SortKey {
         column: column.into(),
         descending,
     };
     let want = vec![key("day", false), key("id", true)];
-    assert_eq!(dag.get("a").unwrap().sort_by, want);
+    assert_eq!(loaded.dag().get("a").unwrap().sort_by, want);
 
     let p = project("", &[("a", &model("sort_by = day,id desc"))], &rows()).await;
     assert_eq!(
-        load_project(p.path()).unwrap().1.get("a").unwrap().sort_by,
+        load_project(p.path())
+            .unwrap()
+            .dag()
+            .get("a")
+            .unwrap()
+            .sort_by,
         want
     );
 
@@ -162,7 +167,12 @@ async fn header_and_config_forms_load() {
     )
     .await;
     assert_eq!(
-        load_project(p.path()).unwrap().1.get("a").unwrap().sort_by,
+        load_project(p.path())
+            .unwrap()
+            .dag()
+            .get("a")
+            .unwrap()
+            .sort_by,
         want
     );
 }
@@ -324,8 +334,8 @@ async fn compact_keeps_files_sorted() {
     )
     .await;
     run(&p).await.unwrap();
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    compact(p.path(), &cfg, &dag, Some("a"), &Events::default())
+    let loaded = load_project(p.path()).unwrap();
+    compact(&loaded, Some("a"), &Events::default())
         .await
         .unwrap();
     let found = files(&p.path().join("out/a"));
@@ -362,8 +372,8 @@ async fn lookback_rewrite_is_sorted() {
 const DOWN: &str = "SELECT * FROM a ORDER BY k";
 
 async fn plan(p: &TempProject) -> String {
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    runner::explain(p.path(), &cfg, &dag, "b").await.unwrap()
+    let loaded = load_project(p.path()).unwrap();
+    runner::explain(&Work::on(&loaded), "b").await.unwrap()
 }
 
 #[tokio::test]
@@ -456,9 +466,9 @@ async fn catalog_lists_sort_by() {
         &rows(),
     )
     .await;
-    let (cfg, dag) = load_project(p.path()).unwrap();
+    let loaded = load_project(p.path()).unwrap();
     let json = serde_json::to_value(
-        pqflow::internals::catalog::catalog(p.path(), &cfg, &dag)
+        pqflow::internals::catalog::catalog(&Work::on(&loaded))
             .await
             .unwrap(),
     )
@@ -482,10 +492,9 @@ async fn query_and_catalog_work_with_a_corrupt_state_file() {
     let p = project("", &[("a", &model("sort_by = k"))], &rows()).await;
     run(&p).await.unwrap();
     p.write("out/.pqflow-state.toml", "not = [valid");
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let ctx = runner::context_with_models(p.path(), &cfg, &dag)
-        .await
-        .unwrap();
+    let loaded = load_project(p.path()).unwrap();
+    let work = Work::on(&loaded);
+    let ctx = runner::context_with_models(&work).await.unwrap();
     let count = ctx
         .sql("SELECT * FROM a")
         .await
@@ -494,12 +503,8 @@ async fn query_and_catalog_work_with_a_corrupt_state_file() {
         .await
         .unwrap();
     assert_eq!(count, 8);
-    let json = serde_json::to_value(
-        pqflow::internals::catalog::catalog(p.path(), &cfg, &dag)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
+    let json =
+        serde_json::to_value(pqflow::internals::catalog::catalog(&work).await.unwrap()).unwrap();
     assert_eq!(json["models"][0]["built"], true);
 }
 

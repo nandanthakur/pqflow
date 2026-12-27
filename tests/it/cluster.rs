@@ -16,7 +16,7 @@ use pqflow::internals::location::{register_object_stores, Location};
 use pqflow::internals::remote_output::object_name;
 use pqflow::internals::report::ModelStats;
 use pqflow::internals::runner::{context_with_models, run_with, RunOptions};
-use pqflow::internals::{gen, load_project};
+use pqflow::internals::{gen, load_project, Work};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -178,26 +178,22 @@ async fn upload(folder: &str, key: &str, body: Vec<u8>) {
 }
 
 async fn run(project: &TempProject) -> anyhow::Result<Vec<ModelStats>> {
-    let (cfg, dag) = load_project(project.path())?;
+    let loaded = load_project(project.path())?;
     let options = RunOptions {
         now: Some(1_767_225_600),
         skip_up_to_date: true,
         ..Default::default()
     };
-    run_with(project.path(), &cfg, &dag, &options).await
+    run_with(&Work::on(&loaded), &options).await
 }
 
 /// Every model of `expected` holds the same rows in `actual`.
 async fn assert_same(actual: &TempProject, expected: &TempProject) {
-    let (cfg, dag) = load_project(actual.path()).unwrap();
-    let ctx = context_with_models(actual.path(), &cfg, &dag)
-        .await
-        .unwrap();
-    let (cfg, dag) = load_project(expected.path()).unwrap();
-    let local = context_with_models(expected.path(), &cfg, &dag)
-        .await
-        .unwrap();
-    for model in dag.models() {
+    let loaded = load_project(actual.path()).unwrap();
+    let ctx = context_with_models(&Work::on(&loaded)).await.unwrap();
+    let loaded = load_project(expected.path()).unwrap();
+    let local = context_with_models(&Work::on(&loaded)).await.unwrap();
+    for model in loaded.dag().models() {
         let table = local.table_provider(model.name.as_str()).await.unwrap();
         let expected = format!("expected_{}", model.name);
         ctx.register_table(expected.as_str(), table).unwrap();
@@ -434,8 +430,8 @@ async fn workers_skip_objects_that_are_not_part_of_an_output() {
     run(&local).await.unwrap();
     run(&remote).await.unwrap();
 
-    let (cfg, _) = load_project(remote.path()).unwrap();
-    let copies = copy_every_object(&remote, &cfg).await;
+    let loaded = load_project(remote.path()).unwrap();
+    let copies = copy_every_object(&remote, loaded.config()).await;
     assert!(copies >= 4, "{copies}");
     for name in ["by_partition", "by_append"] {
         let sql = models.iter().find(|(n, _)| *n == name).unwrap().1;

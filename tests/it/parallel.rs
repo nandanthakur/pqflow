@@ -1,7 +1,7 @@
 use crate::common::TempProject;
 use pqflow::internals::dag::Dag;
 use pqflow::internals::runner::{self, RunOptions};
-use pqflow::internals::{gen, load_project};
+use pqflow::internals::{gen, load_project, Work};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn stage_names(dag: &Dag) -> Vec<Vec<&str>> {
@@ -58,12 +58,12 @@ async fn wide_project() -> TempProject {
 }
 
 async fn run(project: &TempProject, jobs: usize) -> anyhow::Result<Vec<(String, u64)>> {
-    let (cfg, dag) = load_project(project.path())?;
+    let loaded = load_project(project.path())?;
     let options = RunOptions {
         jobs,
         ..RunOptions::default()
     };
-    let stats = runner::run_with(project.path(), &cfg, &dag, &options).await?;
+    let stats = runner::run_with(&Work::on(&loaded), &options).await?;
     Ok(stats
         .into_iter()
         .map(|s| (s.name, s.rows_written))

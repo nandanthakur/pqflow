@@ -11,6 +11,7 @@ use crate::engine::query::plan_as_view;
 use crate::inputs::sources::{base_context, register_file};
 use crate::project::config::{Config, Source, UnitTest};
 use crate::project::dag::{Dag, Model, Selector};
+use crate::project::loaded::Loaded;
 use crate::project::session::session;
 use crate::project::vars;
 use crate::storage::location::Location;
@@ -22,7 +23,6 @@ use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::datasource::MemTable;
 use datafusion::prelude::SessionContext;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
 use std::sync::Arc;
 
 type Row = BTreeMap<String, toml::Value>;
@@ -112,26 +112,42 @@ enum Known {
 /// The schema of every table a test reads, from source files and from planning
 /// the models in run order; only the tested models and what is upstream of them are
 /// looked at. Nothing is registered in the cases' sessions.
-async fn schemas(project: &Path, cfg: &Config, dag: &Dag) -> Result<HashMap<String, Known>> {
-    let ctx = base_context(project, cfg)?;
+async fn schemas(loaded: &Loaded) -> Result<HashMap<String, Known>> {
+    let ctx = base_context(loaded)?;
     let mut needed = BTreeSet::new();
-    for tested in cfg.unit_tests.values().filter_map(|t| t.model.as_ref()) {
-        needed.extend(dag.select(&Selector {
+    for tested in loaded
+        .config()
+        .unit_tests
+        .values()
+        .filter_map(|t| t.model.as_ref())
+    {
+        needed.extend(loaded.dag().select(&Selector {
             name: tested.clone(),
             upstream: true,
             downstream: false,
         })?);
     }
-    let models = || dag.models().iter().filter(|m| needed.contains(&m.name));
+    let models = || {
+        loaded
+            .dag()
+            .models()
+            .iter()
+            .filter(|m| needed.contains(&m.name))
+    };
     let sources: BTreeSet<&String> = models().flat_map(|m| &m.sources).collect();
     let mut known = HashMap::new();
-    for (name, source) in cfg.sources.iter().filter(|(n, _)| sources.contains(n)) {
+    for (name, source) in loaded
+        .config()
+        .sources
+        .iter()
+        .filter(|(n, _)| sources.contains(n))
+    {
         let Source::File(file) = source else {
             known.insert(name.clone(), Known::Nothing);
             continue;
         };
-        let loc =
-            Location::parse(project, &file.path).with_context(|| format!("source '{name}'"))?;
+        let loc = Location::parse(loaded.root(), &file.path)
+            .with_context(|| format!("source '{name}'"))?;
         let found = async {
             // Never read over the network: types come from the TOML values.
             if loc.is_web() {
@@ -172,14 +188,15 @@ async fn schemas(project: &Path, cfg: &Config, dag: &Dag) -> Result<HashMap<Stri
 
 /// Run every unit test in name order. A case that fails to build or plan is a
 /// failed outcome; the others still run.
-pub async fn run(project: &Path, cfg: &Config, dag: &Dag) -> Result<Vec<Outcome>> {
-    if cfg.unit_tests.is_empty() {
+pub async fn run(loaded: &Loaded) -> Result<Vec<Outcome>> {
+    if loaded.config().unit_tests.is_empty() {
         return Ok(Vec::new());
     }
-    let known = schemas(project, cfg, dag).await?;
-    let mut outcomes = Vec::with_capacity(cfg.unit_tests.len());
-    for (name, test) in &cfg.unit_tests {
-        let model = dag
+    let known = schemas(loaded).await?;
+    let mut outcomes = Vec::with_capacity(loaded.config().unit_tests.len());
+    for (name, test) in &loaded.config().unit_tests {
+        let model = loaded
+            .dag()
             .get(test.model.as_deref().unwrap_or_default())
             .ok_or_else(|| anyhow!("unit test '{name}': unknown model"))?;
         let failure = match run_case(test, model, &known).await {

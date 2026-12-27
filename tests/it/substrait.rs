@@ -5,12 +5,12 @@ use datafusion::prelude::*;
 use datafusion_substrait::logical_plan::consumer::from_substrait_plan;
 use datafusion_substrait::serializer::deserialize_bytes;
 use pqflow::internals::compile::{self, Report};
-use pqflow::internals::{load_project, Loading};
+use pqflow::internals::{load_project, Loading, Work};
 use std::path::Path;
 
 async fn compile(project: &Path, substrait: bool) -> anyhow::Result<Report> {
-    let (cfg, dag) = load_project(project)?;
-    compile::compile(project, &cfg, &dag, substrait).await
+    let loaded = load_project(project)?;
+    compile::compile(&Work::on(&loaded), substrait).await
 }
 
 const BY_COUNTRY: &str = "SELECT country, COUNT(*) AS n FROM events GROUP BY country";
@@ -133,8 +133,8 @@ async fn a_plan_with_variables_is_written_from_the_bound_plan() {
     );
 
     let vars = ["country=DK".to_string()];
-    let (cfg, dag) = Loading::of(p.path()).with_vars(vars).load().unwrap();
-    let report = compile::compile(p.path(), &cfg, &dag, true).await.unwrap();
+    let loaded = Loading::of(p.path()).with_vars(vars).load().unwrap();
+    let report = compile::compile(&Work::on(&loaded), true).await.unwrap();
 
     assert_eq!((report.failed, report.total), (0, 1));
     let bytes = std::fs::read(p.path().join("out/substrait/us.substrait")).unwrap();

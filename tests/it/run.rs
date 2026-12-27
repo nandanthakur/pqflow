@@ -1,9 +1,8 @@
 use crate::common::TempProject;
 use datafusion::prelude::*;
 use pqflow::internals::{
-    config::Config,
     dag::{Dag, Selector},
-    gen, runner, Loading,
+    gen, runner, Loaded, Loading, Work,
 };
 use std::collections::BTreeSet;
 use std::time::SystemTime;
@@ -43,21 +42,21 @@ async fn row_count(path: &std::path::Path) -> usize {
     df.count().await.unwrap()
 }
 
-async fn build(project: &TempProject) -> (Config, Dag) {
+async fn build(project: &TempProject) -> Loaded {
     gen::generate(project.path(), 200, 8).await.unwrap();
     write_models(project);
     let cfg = Loading::of(project.path()).config().unwrap();
     let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
-    (cfg, dag)
+    Loaded::new(project.path(), cfg, dag, Default::default())
 }
 
 #[tokio::test]
 async fn runs_models_in_dependency_order() {
     let project = TempProject::new();
     project.write("pqflow.toml", SOURCES);
-    let (cfg, dag) = build(&project).await;
+    let loaded = build(&project).await;
 
-    runner::run(project.path(), &cfg, &dag, None).await.unwrap();
+    runner::run(&Work::on(&loaded), None).await.unwrap();
 
     let out = project.path().join("out");
     for name in ["a_top", "b_revenue", "c_stg"] {
@@ -77,10 +76,10 @@ async fn legacy_order_is_ignored() {
         "pqflow.toml",
         &format!("{SOURCES}\n[models]\norder = [\"a_top\", \"b_revenue\", \"c_stg\"]\n"),
     );
-    let (cfg, dag) = build(&project).await;
-    assert!(cfg.has_legacy_order());
+    let loaded = build(&project).await;
+    assert!(loaded.config().has_legacy_order());
 
-    runner::run(project.path(), &cfg, &dag, None).await.unwrap();
+    runner::run(&Work::on(&loaded), None).await.unwrap();
     assert!(project.path().join("out/a_top.parquet").exists());
 }
 
@@ -115,10 +114,10 @@ fn modified(project: &TempProject, name: &str) -> SystemTime {
 async fn downstream_selection_rebuilds_everything_below() {
     let project = TempProject::new();
     project.write("pqflow.toml", SOURCES);
-    let (cfg, dag) = build(&project).await;
+    let loaded = build(&project).await;
 
-    let picked = select(&dag, "c_stg+");
-    runner::run(project.path(), &cfg, &dag, Some(&picked))
+    let picked = select(loaded.dag(), "c_stg+");
+    runner::run(&Work::on(&loaded), Some(&picked))
         .await
         .unwrap();
 
@@ -131,18 +130,17 @@ async fn downstream_selection_rebuilds_everything_below() {
 async fn plain_selection_rebuilds_only_that_model() {
     let project = TempProject::new();
     project.write("pqflow.toml", SOURCES);
-    let (cfg, dag) = build(&project).await;
-    runner::run(project.path(), &cfg, &dag, None).await.unwrap();
+    let loaded = build(&project).await;
+    let work = Work::on(&loaded);
+    runner::run(&work, None).await.unwrap();
     let before: Vec<_> = ["a_top", "b_revenue", "c_stg"]
         .iter()
         .map(|n| modified(&project, n))
         .collect();
 
     std::thread::sleep(std::time::Duration::from_millis(20));
-    let picked = select(&dag, "a_top");
-    runner::run(project.path(), &cfg, &dag, Some(&picked))
-        .await
-        .unwrap();
+    let picked = select(loaded.dag(), "a_top");
+    runner::run(&work, Some(&picked)).await.unwrap();
 
     assert!(
         modified(&project, "a_top") > before[0],
@@ -156,10 +154,10 @@ async fn plain_selection_rebuilds_only_that_model() {
 async fn missing_upstream_fails_before_running() {
     let project = TempProject::new();
     project.write("pqflow.toml", SOURCES);
-    let (cfg, dag) = build(&project).await;
+    let loaded = build(&project).await;
 
-    let picked = select(&dag, "a_top");
-    let err = runner::run(project.path(), &cfg, &dag, Some(&picked))
+    let picked = select(loaded.dag(), "a_top");
+    let err = runner::run(&Work::on(&loaded), Some(&picked))
         .await
         .unwrap_err();
 
@@ -175,10 +173,10 @@ async fn missing_upstream_fails_before_running() {
 async fn upstream_selection_builds_from_scratch() {
     let project = TempProject::new();
     project.write("pqflow.toml", SOURCES);
-    let (cfg, dag) = build(&project).await;
+    let loaded = build(&project).await;
 
-    let picked = select(&dag, "+a_top");
-    runner::run(project.path(), &cfg, &dag, Some(&picked))
+    let picked = select(loaded.dag(), "+a_top");
+    runner::run(&Work::on(&loaded), Some(&picked))
         .await
         .unwrap();
 

@@ -1,19 +1,18 @@
 //! Where a model's output and its staging copy are. Paths only; nothing is read.
 
-use crate::project::config::Config;
 use crate::project::dag::Model;
+use crate::project::loaded::Loaded;
 use crate::storage::location::Location;
 use anyhow::{Context, Result};
-use std::path::Path;
 
-pub(crate) fn output_root(project: &Path, cfg: &Config) -> Result<Location> {
-    Location::parse(project, &cfg.output_dir).context("output_dir")
+pub(crate) fn output_root(loaded: &Loaded) -> Result<Location> {
+    Location::parse(loaded.root(), &loaded.config().output_dir).context("output_dir")
 }
 
 /// `<output_dir>/<name>.parquet`, or the `<output_dir>/<name>/` directory
 /// for a partitioned or incremental model.
-pub(crate) fn model_output(project: &Path, cfg: &Config, model: &Model) -> Result<Location> {
-    let root = output_root(project, cfg)?;
+pub(crate) fn model_output(loaded: &Loaded, model: &Model) -> Result<Location> {
+    let root = output_root(loaded)?;
     Ok(if model.writes_directory() {
         root.join(&model.name)
     } else {

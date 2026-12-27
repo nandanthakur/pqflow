@@ -3,7 +3,7 @@ use pqflow::internals::config::{Config, Materialized};
 use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::settings::{materialization, parse_header, Materialization};
 use pqflow::internals::watch::{changes, snapshot, Changes};
-use pqflow::internals::{dag::Dag, load_project};
+use pqflow::internals::{dag::Dag, load_project, Work};
 use std::collections::{BTreeMap, BTreeSet};
 
 const VIEW: &str = "-- pqflow: materialized=view\n";
@@ -28,12 +28,12 @@ async fn run(
     project: &TempProject,
     selected: Option<&BTreeSet<String>>,
 ) -> anyhow::Result<Vec<pqflow::internals::report::ModelStats>> {
-    let (cfg, dag) = load_project(project.path())?;
+    let loaded = load_project(project.path())?;
     let options = RunOptions {
         selected,
         ..RunOptions::default()
     };
-    runner::run_with(project.path(), &cfg, &dag, &options).await
+    runner::run_with(&Work::on(&loaded), &options).await
 }
 
 fn select(names: &[&str]) -> BTreeSet<String> {
@@ -47,8 +47,8 @@ fn dag_error(sql: &str) -> String {
 
 /// Rows of `SELECT id ...` through the same path `pqflow query` takes.
 async fn query_ids(project: &TempProject, sql: &str) -> anyhow::Result<Vec<i64>> {
-    let (cfg, dag) = load_project(project.path())?;
-    let ctx = runner::context_with_models(project.path(), &cfg, &dag).await?;
+    let loaded = load_project(project.path())?;
+    let ctx = runner::context_with_models(&Work::on(&loaded)).await?;
     let batches = ctx.sql(sql).await?.collect().await?;
     Ok(batches
         .iter()
@@ -227,17 +227,14 @@ async fn tests_run_against_a_view_without_an_output() {
          [tests.se_events]\nid = [\"not_null\", \"unique\"]\n",
     );
     run(&project, None).await.unwrap();
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let outcomes = pqflow::internals::checks::run(project.path(), &cfg, &dag)
-        .await
-        .unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    let work = Work::on(&loaded);
+    let outcomes = pqflow::internals::checks::run(&work).await.unwrap();
     assert!(outcomes.iter().all(|o| o.passed()));
 
     // A duplicate id in the source is reported as a failure, not an error.
     write_events(&project, &[(1, 1, "SE"), (1, 2, "SE")]).await;
-    let outcomes = pqflow::internals::checks::run(project.path(), &cfg, &dag)
-        .await
-        .unwrap();
+    let outcomes = pqflow::internals::checks::run(&work).await.unwrap();
     assert_eq!(outcomes.iter().filter(|o| !o.passed()).count(), 1);
 }
 
@@ -325,8 +322,8 @@ async fn query_on_a_view_without_built_input_names_the_view() {
 async fn explain_prints_a_plan_for_a_view() {
     let project = project(VIEW).await;
     run(&project, None).await.unwrap();
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let plan = runner::explain(project.path(), &cfg, &dag, "se_events")
+    let loaded = load_project(project.path()).unwrap();
+    let plan = runner::explain(&Work::on(&loaded), "se_events")
         .await
         .unwrap();
     assert!(!plan.trim().is_empty());
@@ -336,22 +333,23 @@ async fn explain_prints_a_plan_for_a_view() {
 async fn watch_picks_a_changed_view() {
     let project = project(VIEW).await;
     let snap = || {
-        let (cfg, _) = load_project(project.path()).unwrap();
-        snapshot(project.path(), Some(&cfg))
+        let loaded = load_project(project.path()).unwrap();
+        snapshot(project.path(), Some(&loaded))
     };
     let before = snap();
     project.write(
         "models/se_events.sql",
         &format!("{VIEW}SELECT id, ts, country FROM events WHERE id > 1"),
     );
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let picked = changes(project.path(), &cfg, &dag, &before, &snap());
+    let loaded = load_project(project.path()).unwrap();
+    let picked = changes(&loaded, &before, &snap());
     assert_eq!(picked, Changes::Models(select(&["se_events"])));
     // `step` reruns the picked models and everything downstream of them.
     let Changes::Models(models) = picked else {
         unreachable!()
     };
-    let selected = dag
+    let selected = loaded
+        .dag()
         .select(&format!("{}+", models.first().unwrap()).parse().unwrap())
         .unwrap();
     assert_eq!(selected, select(&["se_events", "ids"]));

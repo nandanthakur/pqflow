@@ -7,7 +7,7 @@ use object_store::memory::InMemory;
 use pqflow::internals::event::Events;
 use pqflow::internals::location::{use_store, Scheme};
 use pqflow::internals::runner::{self, RunOptions};
-use pqflow::internals::{compact, load_project};
+use pqflow::internals::{compact, load_project, Work};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -47,15 +47,15 @@ async fn project(output_dir: &str, column: &str, settings: &str) -> TempProject 
 }
 
 async fn run(p: &TempProject) -> anyhow::Result<()> {
-    let (cfg, dag) = load_project(p.path())?;
-    runner::run_with(p.path(), &cfg, &dag, &RunOptions::default()).await?;
+    let loaded = load_project(p.path())?;
+    runner::run_with(&Work::on(&loaded), &RunOptions::default()).await?;
     Ok(())
 }
 
 /// Each row as its values joined by `|`.
 async fn rows(p: &TempProject, sql: &str) -> Vec<String> {
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let ctx = runner::context_with_models(p.path(), &cfg, &dag)
+    let loaded = load_project(p.path()).unwrap();
+    let ctx = runner::context_with_models(&Work::on(&loaded))
         .await
         .unwrap();
     let batches = ctx.sql(sql).await.unwrap().collect().await.unwrap();
@@ -190,8 +190,8 @@ async fn every_partition_value_reads_back() {
         run(&p).await.unwrap();
         for step in ["run", "compact"] {
             if step == "compact" {
-                let (cfg, dag) = load_project(p.path()).unwrap();
-                compact::compact(p.path(), &cfg, &dag, Some("m"), &Events::default())
+                let loaded = load_project(p.path()).unwrap();
+                compact::compact(&loaded, Some("m"), &Events::default())
                     .await
                     .unwrap();
             }

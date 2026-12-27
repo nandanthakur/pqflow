@@ -7,7 +7,7 @@ use datafusion::arrow::datatypes::{DataType, Int64Type, SchemaRef};
 use pqflow::internals::event::Events;
 use pqflow::internals::report::ModelStats;
 use pqflow::internals::runner::{self, RunOptions};
-use pqflow::internals::{catalog, checks, compact, inspect, load_project, snapshot};
+use pqflow::internals::{catalog, checks, compact, inspect, load_project, snapshot, Work};
 use std::path::Path;
 
 const PARTITIONED: &str = "-- pqflow: partition_by=day\n";
@@ -74,8 +74,8 @@ async fn project(header: &str) -> TempProject {
 }
 
 async fn run_with(project: &TempProject, options: RunOptions<'_>) -> Vec<ModelStats> {
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    runner::run_with(project.path(), &cfg, &dag, &options)
+    let loaded = load_project(project.path()).unwrap();
+    runner::run_with(&Work::on(&loaded), &options)
         .await
         .unwrap()
 }
@@ -86,8 +86,8 @@ async fn run(project: &TempProject) -> Vec<ModelStats> {
 
 /// The ids in `table`, in order, and its columns.
 async fn read(project: &TempProject, table: &str) -> (Vec<i64>, SchemaRef) {
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let ctx = runner::context_with_models(project.path(), &cfg, &dag)
+    let loaded = load_project(project.path()).unwrap();
+    let ctx = runner::context_with_models(&Work::on(&loaded))
         .await
         .unwrap();
     let sql = format!("SELECT * FROM {table} ORDER BY id");
@@ -212,18 +212,19 @@ async fn other_commands_take_an_empty_output_as_built() {
         let project = project(header).await;
         run(&project).await;
         let path = project.path();
-        let (cfg, dag) = load_project(path).unwrap();
+        let loaded = load_project(path).unwrap();
+        let work = Work::on(&loaded);
 
-        let outcomes = checks::run(path, &cfg, &dag).await.unwrap();
+        let outcomes = checks::run(&work).await.unwrap();
         assert!(outcomes.iter().all(|o| o.passed()), "{layout}");
-        let report = inspect::inspect(path, &cfg, &dag, "m").await.unwrap();
+        let report = inspect::inspect(&loaded, "m").await.unwrap();
         inspect::render(&report);
         inspect::to_json(&report).unwrap();
-        let catalog = catalog::catalog(path, &cfg, &dag).await.unwrap();
+        let catalog = catalog::catalog(&work).await.unwrap();
         let json = catalog::to_json(&catalog).unwrap();
         assert!(json.contains("\"built\": true"), "{layout}: {json}");
         assert!(!json.contains("\"built\": false"), "{layout}: {json}");
-        compact::compact(path, &cfg, &dag, Some("m"), &Events::default())
+        compact::compact(&loaded, Some("m"), &Events::default())
             .await
             .unwrap();
         assert_ids(&project, &[], layout).await;
@@ -246,8 +247,8 @@ async fn rollback_brings_back_the_rows_an_empty_run_replaced() {
     run(&project).await;
     assert_ids(&project, &[], "after the empty run").await;
 
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    snapshot::rollback(project.path(), &cfg, &dag, "m", &Events::default())
+    let loaded = load_project(project.path()).unwrap();
+    snapshot::rollback(&loaded, "m", &Events::default())
         .await
         .unwrap();
     assert_eq!(read(&project, "m").await.0, [1, 2, 3]);

@@ -6,8 +6,8 @@ use pqflow::internals::compact::compact;
 use pqflow::internals::config::Config;
 use pqflow::internals::dag::Dag;
 use pqflow::internals::event::Events;
-use pqflow::internals::load_project;
 use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{load_project, Work};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -68,20 +68,20 @@ async fn project(models: &[(&str, String)]) -> TempProject {
 }
 
 async fn run(project: &TempProject, full_refresh: bool) -> anyhow::Result<Vec<String>> {
-    let (cfg, dag) = load_project(project.path())?;
+    let loaded = load_project(project.path())?;
     let options = RunOptions {
         full_refresh,
         ..RunOptions::default()
     };
-    let stats = runner::run_with(project.path(), &cfg, &dag, &options).await?;
+    let stats = runner::run_with(&Work::on(&loaded), &options).await?;
     Ok(stats.iter().map(|s| s.line(0)).collect())
 }
 
 /// Run `sql` against the sources and built models and format every row as
 /// comma-separated text, with NULL shown as `NULL`.
 async fn select(project: &TempProject, sql: &str) -> Vec<String> {
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let ctx = runner::context_with_models(project.path(), &cfg, &dag)
+    let loaded = load_project(project.path()).unwrap();
+    let ctx = runner::context_with_models(&Work::on(&loaded))
         .await
         .unwrap();
     let batches = ctx.sql(sql).await.unwrap().collect().await.unwrap();
@@ -303,11 +303,10 @@ async fn query_and_catalog_show_the_added_column() {
     assert!(out.status.success(), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stdout).contains("extra"));
 
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let doc: serde_json::Value = serde_json::from_str(
-        &to_json(&catalog(project.path(), &cfg, &dag).await.unwrap()).unwrap(),
-    )
-    .unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_str(&to_json(&catalog(&Work::on(&loaded)).await.unwrap()).unwrap())
+            .unwrap();
     let columns: Vec<&str> = doc["models"][0]["columns"]
         .as_array()
         .unwrap()
@@ -476,8 +475,8 @@ async fn compact_keeps_every_row_and_column() {
         let before = select(&project, "SELECT id, extra FROM m ORDER BY id").await;
         assert_eq!(before, ["1,NULL", "2,NULL", "3,30", "4,40"]);
 
-        let (cfg, dag) = load_project(project.path()).unwrap();
-        compact(project.path(), &cfg, &dag, Some("m"), &Events::default())
+        let loaded = load_project(project.path()).unwrap();
+        compact(&loaded, Some("m"), &Events::default())
             .await
             .unwrap();
         assert_eq!(

@@ -1,7 +1,7 @@
 use crate::common::TempProject;
 use datafusion::prelude::*;
-use pqflow::internals::load_project;
 use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{load_project, Work};
 use std::path::Path;
 
 /// `rows` rows of `(id, a, payload)`.
@@ -31,13 +31,13 @@ fn load_err(project: &TempProject) -> String {
 }
 
 async fn run(project: &TempProject) -> anyhow::Result<()> {
-    let (cfg, dag) = load_project(project.path())?;
+    let loaded = load_project(project.path())?;
     // Two jobs, so models in one stage start together on any machine.
     let options = RunOptions {
         jobs: 2,
         ..RunOptions::default()
     };
-    runner::run_with(project.path(), &cfg, &dag, &options).await?;
+    runner::run_with(&Work::on(&loaded), &options).await?;
     Ok(())
 }
 
@@ -71,17 +71,24 @@ fn accepts_valid_limits() {
     for text in ["2GB", "512MB", "2 GB"] {
         let p = project(&format!("memory_limit = \"{text}\""), "");
         p.write("models/m.sql", "SELECT * FROM events");
-        let (cfg, _) = load_project(p.path()).unwrap();
-        assert_eq!(cfg.memory_limit.unwrap().text, text);
+        let loaded = load_project(p.path()).unwrap();
+        assert_eq!(loaded.config().memory_limit.as_ref().unwrap().text, text);
     }
     let p = project("", "");
     p.write(
         "models/m.sql",
         "-- pqflow: memory_limit=\"1MB\"\nSELECT * FROM events",
     );
-    let (_, dag) = load_project(p.path()).unwrap();
+    let loaded = load_project(p.path()).unwrap();
     assert_eq!(
-        dag.get("m").unwrap().memory_limit.as_ref().unwrap().bytes,
+        loaded
+            .dag()
+            .get("m")
+            .unwrap()
+            .memory_limit
+            .as_ref()
+            .unwrap()
+            .bytes,
         1 << 20
     );
 }
@@ -302,8 +309,8 @@ async fn a_lookback_over_many_partitions_fits_where_a_whole_build_does_not() {
     p.write("models/m.sql", &model(60));
     run(&p).await.unwrap();
     p.write("models/m.sql", &model(60_000));
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let stats = runner::run_with(p.path(), &cfg, &dag, &RunOptions::default()).await;
+    let loaded = load_project(p.path()).unwrap();
+    let stats = runner::run_with(&Work::on(&loaded), &RunOptions::default()).await;
     let line = stats.unwrap()[0].line(0);
     assert!(line.contains("rewrote 60 of 60 partitions"), "{line}");
 }
@@ -355,12 +362,12 @@ async fn a_failed_limit_keeps_the_previous_output() {
         "pqflow.toml",
         "[sources]\nevents = \"data/events.parquet\"\n[models.m]\nmemory_limit = \"1MB\"\n",
     );
-    let (cfg, dag) = load_project(p.path()).unwrap();
+    let loaded = load_project(p.path()).unwrap();
     let options = RunOptions {
         reset_state: true,
         ..RunOptions::default()
     };
-    let err = runner::run_with(p.path(), &cfg, &dag, &options)
+    let err = runner::run_with(&Work::on(&loaded), &options)
         .await
         .unwrap_err();
     assert!(format!("{err:#}").contains("exceeded its memory_limit of 1MB"));

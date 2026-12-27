@@ -11,7 +11,6 @@ pub(crate) use file_format::FileOf;
 pub(super) use parse::sources;
 
 use crate::project::connector;
-use datafusion::catalog::TableProvider;
 use datafusion::datasource::file_format::file_compression_type::FileCompressionType;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -180,7 +179,6 @@ impl Compression {
 #[derive(Debug, Clone, Default)]
 pub struct Sources {
     all: BTreeMap<String, Source>,
-    pub(crate) opened: Opened,
 }
 
 impl Deref for Sources {
@@ -208,21 +206,6 @@ impl Sources {
                 file.freshness = file.freshness.take().filter(|_| keep(name));
             }
         }
-    }
-}
-
-/// The tables of the sources that read all their rows when they are opened, by source name:
-/// a command opens each of them once. A failure is kept as its message, so a second ask gets
-/// the same answer without another request.
-#[derive(Debug, Default)]
-pub(crate) struct Opened(pub(crate) tokio::sync::Mutex<BTreeMap<String, OpenedTable>>);
-
-type OpenedTable = Result<Arc<dyn TableProvider>, String>;
-
-/// Empty: a copy of the config is for another command, which opens the sources again.
-impl Clone for Opened {
-    fn clone(&self) -> Self {
-        Self::default()
     }
 }
 

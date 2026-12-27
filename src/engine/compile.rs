@@ -9,8 +9,8 @@
 
 use crate::engine::query::plan_as_view;
 use crate::inputs::sources::{self, output_context, reads_of};
-use crate::project::config::Config;
-use crate::project::dag::{name_width, reads_line, Dag, Model};
+use crate::inputs::work::Work;
+use crate::project::dag::{name_width, reads_line, Model};
 use crate::project::output_paths::output_root;
 #[cfg(feature = "substrait")]
 use anyhow::Context;
@@ -25,12 +25,12 @@ pub struct Report {
     pub total: usize,
 }
 
-pub async fn compile(project: &Path, cfg: &Config, dag: &Dag, substrait: bool) -> Result<Report> {
+pub async fn compile(work: &Work<'_>, substrait: bool) -> Result<Report> {
     if substrait && !cfg!(feature = "substrait") {
         bail!("Substrait plans need a build with --features substrait");
     }
     let out_dir = if substrait {
-        let root = output_root(project, cfg)?;
+        let root = output_root(work)?;
         let Some(local) = root.local_path() else {
             bail!("Substrait output is local only for now; output_dir {root} is not a local path");
         };
@@ -38,12 +38,12 @@ pub async fn compile(project: &Path, cfg: &Config, dag: &Dag, substrait: bool) -
     } else {
         None
     };
-    let ctx = output_context(project, cfg, None)?;
-    sources::open(&ctx, project, cfg, dag, &reads_of(dag.models())).await?;
-    let width = name_width(dag);
+    let ctx = output_context(work, None)?;
+    sources::open(&ctx, work, &reads_of(work.dag().models())).await?;
+    let width = name_width(work.dag());
     let mut text = String::new();
     let mut failed = 0;
-    for model in dag.models() {
+    for model in work.dag().models() {
         text.push_str(&reads_line(model, width));
         let planned = plan_as_view(&ctx, model).await;
         let mut ok = planned.is_ok();
@@ -62,7 +62,7 @@ pub async fn compile(project: &Path, cfg: &Config, dag: &Dag, substrait: bool) -
     Ok(Report {
         text,
         failed,
-        total: dag.models().len(),
+        total: work.dag().models().len(),
     })
 }
 

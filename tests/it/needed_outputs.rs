@@ -2,9 +2,9 @@
 //! behind the views it names, and all of them when it lists tables.
 
 use crate::common::TempProject;
-use pqflow::internals::load_project;
 use pqflow::internals::query::Reader;
 use pqflow::internals::runner::{self, RunOptions};
+use pqflow::internals::{load_project, Work};
 use std::collections::BTreeSet;
 use std::process::Command;
 
@@ -18,8 +18,8 @@ async fn project() -> TempProject {
     p.write("models/b.sql", "SELECT 2 AS id_of_b");
     p.write("models/v.sql", &format!("{VIEW}SELECT id_of_a FROM a"));
     p.write("models/w.sql", &format!("{VIEW}SELECT id_of_a FROM v"));
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    runner::run_with(p.path(), &cfg, &dag, &RunOptions::default())
+    let loaded = load_project(p.path()).unwrap();
+    runner::run_with(&Work::on(&loaded), &RunOptions::default())
         .await
         .unwrap();
     p
@@ -42,8 +42,9 @@ fn cli(p: &TempProject, args: &[&str]) -> (bool, String) {
 #[tokio::test]
 async fn a_reader_adds_the_outputs_that_a_later_call_needs() {
     let p = project().await;
-    let (cfg, dag) = load_project(p.path()).unwrap();
-    let mut reader = Reader::new(p.path(), &cfg, &dag);
+    let loaded = load_project(p.path()).unwrap();
+    let work = Work::on(&loaded);
+    let mut reader = Reader::new(&work);
     for (asked, registered) in [
         (vec![], vec![]),
         (vec!["b"], vec!["b"]),

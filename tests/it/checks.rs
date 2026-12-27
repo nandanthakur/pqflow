@@ -1,7 +1,7 @@
 use crate::common::TempProject;
 use pqflow::internals::checks::{self, Case, Outcome};
 use pqflow::internals::config::{Check, Config, Severity};
-use pqflow::internals::{dag::Dag, gen, runner, Loading};
+use pqflow::internals::{dag::Dag, gen, runner, Loaded, Loading, Work};
 
 fn case(table: &str, column: &str, check: Check) -> Case {
     Case {
@@ -15,18 +15,25 @@ fn case(table: &str, column: &str, check: Check) -> Case {
 const DIRTY: &str =
     "SELECT * FROM (VALUES (1, 'a'), (1, 'b'), (NULL, 'zzz'), (2, 'a')) AS t(id, status)";
 
+/// The project without the checks of `Loading::load`, which would find what some of the tests
+/// leave to the run.
+fn unchecked(project: &TempProject) -> Loaded {
+    let cfg = Loading::of(project.path()).config().unwrap();
+    let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
+    Loaded::new(project.path(), cfg, dag, Default::default())
+}
+
 /// A project with no sources and one model built from inline VALUES.
-async fn built(tests_toml: &str) -> (TempProject, Config, Dag) {
+async fn built(tests_toml: &str) -> (TempProject, Loaded) {
     let project = TempProject::new();
     project.write(
         "pqflow.toml",
         &format!("output_dir = \"out\"\n[sources]\n{tests_toml}"),
     );
     project.write("models/dirty.sql", DIRTY);
-    let cfg = Loading::of(project.path()).config().unwrap();
-    let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
-    runner::run(project.path(), &cfg, &dag, None).await.unwrap();
-    (project, cfg, dag)
+    let loaded = unchecked(&project);
+    runner::run(&Work::on(&loaded), None).await.unwrap();
+    (project, loaded)
 }
 
 fn summary(outcomes: &[Outcome]) -> Vec<(String, &'static str, usize)> {
@@ -106,7 +113,7 @@ fn rejects_unknown_check_name() {
 
 #[tokio::test]
 async fn reports_failing_rows_per_check() {
-    let (project, cfg, dag) = built(
+    let (_project, loaded) = built(
         r#"
         [tests.dirty]
         id = ["not_null", "unique", { accepted_values = ["1", "2"] }]
@@ -115,7 +122,7 @@ async fn reports_failing_rows_per_check() {
     )
     .await;
 
-    let outcomes = checks::run(project.path(), &cfg, &dag).await.unwrap();
+    let outcomes = checks::run(&Work::on(&loaded)).await.unwrap();
     assert_eq!(
         summary(&outcomes),
         [
@@ -144,7 +151,7 @@ async fn reports_failing_rows_per_check() {
 /// The checks count rows, and the count must not get the name of the column.
 #[tokio::test]
 async fn every_check_runs_on_a_column_called_n() {
-    let (project, cfg, _) = built(
+    let (project, _) = built(
         "[tests.numbers]\nn = [\"not_null\", \"unique\", { accepted_values = [\"1\"] }, \
          { relationships = { table = \"dirty\", column = \"id\" } }]\n",
     )
@@ -153,9 +160,9 @@ async fn every_check_runs_on_a_column_called_n() {
         "models/numbers.sql",
         "SELECT * FROM (VALUES (1), (1), (7)) AS t(n)",
     );
-    let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
-    runner::run(project.path(), &cfg, &dag, None).await.unwrap();
-    let outcomes = checks::run(project.path(), &cfg, &dag).await.unwrap();
+    let loaded = unchecked(&project);
+    runner::run(&Work::on(&loaded), None).await.unwrap();
+    let outcomes = checks::run(&Work::on(&loaded)).await.unwrap();
     let rows: Vec<usize> = outcomes.iter().map(|o| o.failing_rows).collect();
     assert_eq!(rows, [0, 1, 1, 1]);
 }
@@ -180,19 +187,18 @@ async fn passes_on_clean_source_and_model() {
         "models/by_country.sql",
         "SELECT country, COUNT(*) AS n FROM customers GROUP BY country",
     );
-    let cfg = Loading::of(project.path()).config().unwrap();
-    let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
-    runner::run(project.path(), &cfg, &dag, None).await.unwrap();
+    let loaded = unchecked(&project);
+    runner::run(&Work::on(&loaded), None).await.unwrap();
 
-    let outcomes = checks::run(project.path(), &cfg, &dag).await.unwrap();
+    let outcomes = checks::run(&Work::on(&loaded)).await.unwrap();
     assert_eq!(outcomes.len(), 4);
     assert!(outcomes.iter().all(Outcome::passed), "{outcomes:?}");
 }
 
 #[tokio::test]
 async fn rejects_unknown_table() {
-    let (project, cfg, dag) = built("[tests.nope]\nid = [\"unique\"]\n").await;
-    let err = checks::run(project.path(), &cfg, &dag).await.unwrap_err();
+    let (_project, loaded) = built("[tests.nope]\nid = [\"unique\"]\n").await;
+    let err = checks::run(&Work::on(&loaded)).await.unwrap_err();
     assert_eq!(
         err.to_string(),
         "tests name 'nope', which is neither a model nor a source"
@@ -207,10 +213,9 @@ async fn rejects_unbuilt_model() {
         "output_dir = \"out\"\n[sources]\n[tests.dirty]\nid = [\"unique\"]\n",
     );
     project.write("models/dirty.sql", DIRTY);
-    let cfg = Loading::of(project.path()).config().unwrap();
-    let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
+    let loaded = unchecked(&project);
 
-    let err = checks::run(project.path(), &cfg, &dag).await.unwrap_err();
+    let err = checks::run(&Work::on(&loaded)).await.unwrap_err();
     assert_eq!(
         err.to_string(),
         "model 'dirty' has not been built; run `pqflow run` first"
@@ -219,8 +224,8 @@ async fn rejects_unbuilt_model() {
 
 #[tokio::test]
 async fn names_the_check_on_unknown_column() {
-    let (project, cfg, dag) = built("[tests.dirty]\nnope = [\"not_null\"]\n").await;
-    let err = checks::run(project.path(), &cfg, &dag).await.unwrap_err();
+    let (_project, loaded) = built("[tests.dirty]\nnope = [\"not_null\"]\n").await;
+    let err = checks::run(&Work::on(&loaded)).await.unwrap_err();
     assert_eq!(err.to_string(), "not_null test on dirty.nope");
 }
 
@@ -293,7 +298,7 @@ fn parses_severity() {
 }
 
 /// Models `parents` and `kids` from inline VALUES, built, with `tests_toml` appended.
-async fn rel_project(parents: &str, kids: &str, tests_toml: &str) -> (TempProject, Config, Dag) {
+async fn rel_project(parents: &str, kids: &str, tests_toml: &str) -> (TempProject, Loaded) {
     let project = TempProject::new();
     project.write(
         "pqflow.toml",
@@ -307,10 +312,9 @@ async fn rel_project(parents: &str, kids: &str, tests_toml: &str) -> (TempProjec
         "models/kids.sql",
         &format!("SELECT * FROM (VALUES {kids}) AS t(pid)"),
     );
-    let cfg = Loading::of(project.path()).config().unwrap();
-    let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
-    runner::run(project.path(), &cfg, &dag, None).await.unwrap();
-    (project, cfg, dag)
+    let loaded = unchecked(&project);
+    runner::run(&Work::on(&loaded), None).await.unwrap();
+    (project, loaded)
 }
 
 const REL: &str =
@@ -318,8 +322,8 @@ const REL: &str =
 
 #[tokio::test]
 async fn relationships_pass_when_every_value_exists() {
-    let (p, cfg, dag) = rel_project("(1), (2)", "(1), (2), (2)", REL).await;
-    let out = checks::run(p.path(), &cfg, &dag).await.unwrap();
+    let (_p, loaded) = rel_project("(1), (2)", "(1), (2), (2)", REL).await;
+    let out = checks::run(&Work::on(&loaded)).await.unwrap();
     assert_eq!(
         summary(&out),
         [("kids.pid".to_string(), "relationships", 0)]
@@ -328,11 +332,11 @@ async fn relationships_pass_when_every_value_exists() {
 
 #[tokio::test]
 async fn relationships_count_distinct_missing_values() {
-    let (p, cfg, dag) = rel_project("(1), (2)", "(1), (7), (7), (8)", REL).await;
-    let out = checks::run(p.path(), &cfg, &dag).await.unwrap();
+    let (_p, loaded) = rel_project("(1), (2)", "(1), (7), (7), (8)", REL).await;
+    let out = checks::run(&Work::on(&loaded)).await.unwrap();
     assert_eq!(out[0].failing_rows, 2);
     assert!(checks::lines(&out).join("\n").contains(&out[0].case.sql()));
-    let ctx = pqflow::internals::runner::context_with_models(p.path(), &cfg, &dag)
+    let ctx = pqflow::internals::runner::context_with_models(&Work::on(&loaded))
         .await
         .unwrap();
     let batches = ctx
@@ -357,11 +361,11 @@ async fn relationships_count_distinct_missing_values() {
 
 #[tokio::test]
 async fn relationships_ignore_nulls_on_both_sides() {
-    let (p, cfg, dag) = rel_project("(1), (NULL)", "(1), (NULL)", REL).await;
-    let out = checks::run(p.path(), &cfg, &dag).await.unwrap();
+    let (_p, loaded) = rel_project("(1), (NULL)", "(1), (NULL)", REL).await;
+    let out = checks::run(&Work::on(&loaded)).await.unwrap();
     assert_eq!(out[0].failing_rows, 0);
-    let (p, cfg, dag) = rel_project("(1), (NULL)", "(1), (5), (NULL)", REL).await;
-    let out = checks::run(p.path(), &cfg, &dag).await.unwrap();
+    let (_p, loaded) = rel_project("(1), (NULL)", "(1), (5), (NULL)", REL).await;
+    let out = checks::run(&Work::on(&loaded)).await.unwrap();
     assert_eq!(out[0].failing_rows, 1);
 }
 
@@ -383,9 +387,10 @@ async fn relationships_target_a_source() {
         "models/bad.sql",
         "SELECT customer_id + 1000000 AS cid FROM customers",
     );
-    let (cfg, dag) = pqflow::internals::load_project(project.path()).unwrap();
-    runner::run(project.path(), &cfg, &dag, None).await.unwrap();
-    let out = checks::run(project.path(), &cfg, &dag).await.unwrap();
+    let loaded = pqflow::internals::load_project(project.path()).unwrap();
+    let work = Work::on(&loaded);
+    runner::run(&work, None).await.unwrap();
+    let out = checks::run(&work).await.unwrap();
     // ordered by table: bad, then good
     assert!(out[0].failing_rows > 0);
     assert_eq!(out[1].failing_rows, 0);
@@ -412,16 +417,16 @@ fn relationships_unknown_target_fails_at_load() {
 async fn relationships_unknown_target_column_fails_the_run() {
     let toml =
         "[tests.kids]\npid = [{ relationships = { table = \"parents\", column = \"zzz\" } }]\n";
-    let (p, cfg, dag) = rel_project("(1)", "(1)", toml).await;
-    let err = checks::run(p.path(), &cfg, &dag).await.unwrap_err();
+    let (_p, loaded) = rel_project("(1)", "(1)", toml).await;
+    let err = checks::run(&Work::on(&loaded)).await.unwrap_err();
     assert_eq!(err.to_string(), "relationships test on kids.pid");
 }
 
 #[tokio::test]
 async fn relationships_unbuilt_target_model_fails_the_run() {
-    let (p, cfg, dag) = rel_project("(1)", "(1)", REL).await;
+    let (p, loaded) = rel_project("(1)", "(1)", REL).await;
     std::fs::remove_file(p.path().join("out/parents.parquet")).unwrap();
-    let err = checks::run(p.path(), &cfg, &dag).await.unwrap_err();
+    let err = checks::run(&Work::on(&loaded)).await.unwrap_err();
     assert_eq!(
         err.to_string(),
         "model 'parents' has not been built; run `pqflow run` first"

@@ -5,9 +5,9 @@ use datafusion::prelude::*;
 use pqflow::internals::config::Config;
 use pqflow::internals::dag::Dag;
 use pqflow::internals::event::Events;
-use pqflow::internals::load_project;
 use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::{compact::compact, outcomes::Compaction};
+use pqflow::internals::{load_project, Work};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -56,16 +56,16 @@ async fn project(models: &[(&str, String)], rows: &[Row]) -> TempProject {
 }
 
 async fn run(project: &TempProject) -> anyhow::Result<Vec<pqflow::internals::report::ModelStats>> {
-    let (cfg, dag) = load_project(project.path())?;
-    runner::run_with(project.path(), &cfg, &dag, &RunOptions::default()).await
+    let loaded = load_project(project.path())?;
+    runner::run_with(&Work::on(&loaded), &RunOptions::default()).await
 }
 
 async fn compact_models(
     project: &TempProject,
     only: Option<&str>,
 ) -> anyhow::Result<Vec<Compaction>> {
-    let (cfg, dag) = load_project(project.path())?;
-    compact(project.path(), &cfg, &dag, only, &Events::default()).await
+    let loaded = load_project(project.path())?;
+    compact(&loaded, only, &Events::default()).await
 }
 
 /// Every file under `dir` as (path relative to it, bytes), sorted.
@@ -574,13 +574,13 @@ async fn empty_unpartitioned_target_output_is_still_readable() {
         "models/m.sql",
         &format!("{header}SELECT id, ts FROM src WHERE id > 100"),
     );
-    let (cfg, dag) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
     let options = RunOptions {
         full_refresh: true,
         ..RunOptions::default()
     };
 
-    runner::run_with(project.path(), &cfg, &dag, &options)
+    runner::run_with(&Work::on(&loaded), &options)
         .await
         .unwrap();
 
@@ -605,12 +605,12 @@ async fn compacting_an_empty_output_keeps_its_files() {
     run(&project).await.unwrap();
     let empty = "SELECT id, ts FROM src WHERE id > 100";
     project.write("models/m.sql", &format!("{header}{empty}"));
-    let (cfg, dag) = load_project(project.path()).unwrap();
+    let loaded = load_project(project.path()).unwrap();
     let options = RunOptions {
         full_refresh: true,
         ..RunOptions::default()
     };
-    runner::run_with(project.path(), &cfg, &dag, &options)
+    runner::run_with(&Work::on(&loaded), &options)
         .await
         .unwrap();
     let out = project.path().join("out/m");

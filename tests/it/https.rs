@@ -6,7 +6,7 @@ use crate::common::{
 use datafusion::prelude::SessionContext;
 use pqflow::internals::checks::{self, FreshnessStatus};
 use pqflow::internals::state::STATE_FILE;
-use pqflow::internals::Loading;
+use pqflow::internals::{load_project, Loading};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -336,8 +336,8 @@ fn a_500_names_the_source_and_the_url() {
 
 async fn freshness_of(server: &Server, project: &TempProject) -> FreshnessStatus {
     let _ = server;
-    let cfg = Loading::of(project.path()).config().unwrap();
-    let mut outcomes = checks::run_freshness(project.path(), &cfg, SystemTime::now())
+    let loaded = load_project(project.path()).unwrap();
+    let mut outcomes = checks::run_freshness(&loaded, SystemTime::now())
         .await
         .unwrap();
     assert_eq!(outcomes.len(), 1);
@@ -376,8 +376,8 @@ async fn freshness_without_a_date_fails() {
     let server = Server::start();
     server.put("undated.csv", b"id\n1\n", None);
     let project = fresh_project(&server, "undated.csv");
-    let cfg = Loading::of(project.path()).config().unwrap();
-    let outcomes = checks::run_freshness(project.path(), &cfg, SystemTime::now())
+    let loaded = load_project(project.path()).unwrap();
+    let outcomes = checks::run_freshness(&loaded, SystemTime::now())
         .await
         .unwrap();
     assert!(!outcomes[0].passed());

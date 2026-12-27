@@ -9,7 +9,7 @@ use pqflow::internals::config::SourceFormat;
 use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::state::STATE_FILE;
 use pqflow::internals::watch::{step, Snapshot};
-use pqflow::internals::{load_project, Loading};
+use pqflow::internals::{load_project, Work};
 use std::fs::File;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -34,8 +34,8 @@ fn write(project: &TempProject, rel: &str, text: &str) {
 }
 
 async fn run(project: &TempProject, options: &RunOptions<'_>) -> anyhow::Result<Vec<String>> {
-    let (cfg, dag) = load_project(project.path())?;
-    let stats = runner::run_with(project.path(), &cfg, &dag, options).await?;
+    let loaded = load_project(project.path())?;
+    let stats = runner::run_with(&Work::on(&loaded), options).await?;
     Ok(stats.into_iter().map(|s| s.name).collect())
 }
 
@@ -236,10 +236,9 @@ async fn freshness_on_a_csv_source() {
     let p = project("t = { path = \"data/t.csv\", freshness = \"24h\" }\nd = { path = \"data/d\", format = \"csv\", freshness = \"24h\" }");
     std::fs::create_dir_all(p.path().join("data/d")).unwrap();
     let status = |p: &TempProject| {
-        let cfg = Loading::of(p.path()).config().unwrap();
-        let project = p.path().to_path_buf();
+        let loaded = load_project(p.path()).unwrap();
         async move {
-            checks::run_freshness(&project, &cfg, SystemTime::now())
+            checks::run_freshness(&loaded, SystemTime::now())
                 .await
                 .unwrap()
                 .into_iter()
@@ -373,9 +372,9 @@ async fn catalog_shows_each_sources_format() {
     );
     write(&p, "data/t.csv", CSV);
     p.write("models/m.sql", "SELECT * FROM t");
-    let (cfg, dag) = load_project(p.path()).unwrap();
+    let loaded = load_project(p.path()).unwrap();
     let json: serde_json::Value =
-        serde_json::from_str(&to_json(&catalog(p.path(), &cfg, &dag).await.unwrap()).unwrap())
+        serde_json::from_str(&to_json(&catalog(&Work::on(&loaded)).await.unwrap()).unwrap())
             .unwrap();
     let formats: Vec<(&str, &str)> = json["sources"]
         .as_array()

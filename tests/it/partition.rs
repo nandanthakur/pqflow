@@ -2,7 +2,7 @@ use crate::common::TempProject;
 use pqflow::internals::config::{Config, ModelSettings};
 use pqflow::internals::dag::Dag;
 use pqflow::internals::settings::parse_header;
-use pqflow::internals::{checks, gen, load_project, runner};
+use pqflow::internals::{checks, gen, load_project, runner, Work};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -145,8 +145,8 @@ async fn project(header: &str, extra_toml: &str) -> TempProject {
 }
 
 async fn run(project: &TempProject) -> anyhow::Result<()> {
-    let (cfg, dag) = load_project(project.path())?;
-    runner::run(project.path(), &cfg, &dag, None).await?;
+    let loaded = load_project(project.path())?;
+    runner::run(&Work::on(&loaded), None).await?;
     Ok(())
 }
 
@@ -170,8 +170,8 @@ async fn header_writes_hive_directories_that_downstream_reads() {
     assert_eq!(partitions(&out.join("by_country")), ALL);
     assert!(!out.join("by_country.parquet").exists());
 
-    let (cfg, dag) = load_project(project.path()).unwrap();
-    let outcomes = checks::run(project.path(), &cfg, &dag).await.unwrap();
+    let loaded = load_project(project.path()).unwrap();
+    let outcomes = checks::run(&Work::on(&loaded)).await.unwrap();
     assert!(outcomes.iter().all(|o| o.passed()), "{outcomes:?}");
 
     let ctx = datafusion::prelude::SessionContext::new();
