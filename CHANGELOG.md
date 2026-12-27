@@ -9,6 +9,11 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+## 0.4.0
+
+Models are not built again after the upgrade. Going back to 0.3.0 takes nothing either, unless you then change a variable
+that an incremental model uses: 0.3.0 doesn't know the value that 0.4.0 built it with, so run that model with `--full-refresh`.
+
 ### Breaking
 - A release no longer has the program for macOS, which 0.3.0 had. Use the image, or build it from the source
   ([Without a container](docs/deploying.md#without-a-container))
