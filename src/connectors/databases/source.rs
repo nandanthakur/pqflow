@@ -1,5 +1,6 @@
 //! A type of database as a type of source: what `[sources]` sets for a table of one.
 
+use crate::connectors::column_types;
 use crate::connectors::databases::Database;
 use crate::project::connector::{BoxFuture, Opening, Place, Settings, Source, SourceType};
 use crate::util::errors::ErrorKind;
@@ -70,7 +71,7 @@ impl<D: Database> SourceType for ReadsFrom<D> {
             }
         }
         let connection = settings.text("connection")?;
-        let columns = declared_columns::<D>(settings.value("columns"))?;
+        let columns = declared_columns::<D>(settings)?;
         let table = settings.text("table")?;
         if D::COLUMN_TYPE.is_some() {
             if table.is_empty() || table.contains('\0') {
@@ -119,9 +120,9 @@ impl<D: Database> Source for DatabaseSource<D> {
     }
 }
 
-/// `columns = { name = "type" }`, in the order of their names; none when it is absent.
-fn declared_columns<D: Database>(columns: Option<&toml::Value>) -> Result<Vec<(String, DataType)>> {
-    let Some(columns) = columns else {
+/// The `columns` that a source declares; none when it leaves them out.
+fn declared_columns<D: Database>(settings: &Settings) -> Result<Vec<(String, DataType)>> {
+    let Some(columns) = settings.value("columns") else {
         return Ok(Vec::new());
     };
     let column_type = D::COLUMN_TYPE.ok_or_else(|| {
@@ -130,43 +131,11 @@ fn declared_columns<D: Database>(columns: Option<&toml::Value>) -> Result<Vec<(S
             D::NAME
         )
     })?;
-    let columns = match columns {
-        toml::Value::Table(columns) if !columns.is_empty() => columns,
-        toml::Value::Table(_) => bail!("columns is empty"),
-        other => bail!(
-            "columns must be a table such as {{ id = \"bigint\" }}, got {}",
-            other.type_str()
-        ),
-    };
+    let columns = column_types::table_of(columns)?.iter();
     columns
-        .iter()
         .map(|(name, declared)| {
-            let text = declared.as_str().ok_or_else(|| {
-                let got = declared.type_str();
-                anyhow!("column \"{name}\" must have a type in quotes, got {got}")
-            })?;
-            let data_type = column_type(text).map_err(|e| anyhow!("column \"{name}\": {e}"))?;
+            let data_type = column_types::declared(name, declared, column_type)?;
             Ok((name.clone(), data_type))
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::connectors::databases::mongodb::Mongodb;
-
-    #[test]
-    fn declared_columns_keep_their_names_and_types() {
-        let columns = "\"Odd name\" = \"Decimal(10, 2)\"\nid = \"bigint\"";
-        let columns = toml::Value::Table(columns.parse().unwrap());
-        let expected = [
-            ("Odd name".to_string(), DataType::Decimal128(10, 2)),
-            ("id".to_string(), DataType::Int64),
-        ];
-        assert_eq!(
-            declared_columns::<Mongodb>(Some(&columns)).unwrap(),
-            expected
-        );
-    }
 }

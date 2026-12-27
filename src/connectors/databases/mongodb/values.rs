@@ -4,6 +4,7 @@
 //! A value that doesn't fit its column is an error, never a NULL. A text column holds any
 //! value: a string as it is, everything else as `text` writes it.
 
+use crate::connectors::column_types::column_type;
 use crate::connectors::databases::shared::scan::LibraryError;
 use datafusion::arrow::array::{
     ArrayRef, BinaryBuilder, BooleanBuilder, Date32Builder, Decimal128Builder, Float64Builder,
@@ -21,7 +22,7 @@ use std::sync::Arc;
 const DAY_MILLIS: i64 = 86_400_000;
 
 fn declared(name: &str) -> DataType {
-    super::column_type(name).expect("a type this file names")
+    column_type(name).expect("a type this file names")
 }
 
 /// The type of a column with this value in it; `None` for a NULL.
