@@ -1,14 +1,15 @@
-//! `pqflow run --test`: which test runs after which stage, and what a failure holds back.
+//! `pqflow run --test`: which test runs when, and what a failure holds back.
 //!
-//! A test runs after the last stage with a model it reads, looking through views. When it
+//! A test is due when all the models it reads are done, looking through views. When it
 //! fails, the selected models it reads are held back, and so is what is made from them. A
-//! model that is held back is not published, nor built if its stage is still to come. A
-//! publish therefore waits for the tests of the model and of all it is made from.
+//! model that is held back is not published, nor built if it isn't yet. A publish therefore
+//! waits for the tests of the model and of all it is made from.
 //!
 //! The run state knows nothing of tests: a model that is up to date is tested again.
 
 use crate::engine::checks::{self, ensure_readable, Case};
 use crate::engine::data_tests::{self, SqlTest};
+use crate::engine::runner::schedule::stages;
 use crate::engine::runner::RunOptions;
 use crate::events::event::Event;
 use crate::events::outcomes::{ModelResult, ModelStatus, TestCounts, TestResult, TestStatus};
@@ -74,12 +75,23 @@ impl Test {
     }
 }
 
+/// A test that is due.
 pub(super) struct Planned<'a> {
+    id: usize,
     pub(super) test: Test,
     /// The models it reads, views and what is behind them included, in run order.
     pub(super) reads: Vec<&'a Model>,
-    /// The stage it runs after.
-    after: usize,
+}
+
+/// A test without an outcome yet.
+struct Open<'a> {
+    /// `None` while it runs.
+    test: Option<Test>,
+    reads: Vec<&'a Model>,
+    /// The models it can hold back: those, and all that is made from them.
+    holds: BTreeSet<&'a str>,
+    /// The latest stage of the models it reads.
+    stage: usize,
 }
 
 pub(super) enum Outcome {
@@ -96,15 +108,18 @@ struct Held {
     why: String,
     /// Its own tests failed.
     failed: bool,
+    /// The stage of the test that holds it back; of the earliest, if several do.
+    stage: usize,
 }
 
 /// The tests of one run and what they have held back so far.
 pub(super) struct Gate<'a> {
     dag: &'a Dag,
     options: &'a RunOptions<'a>,
-    tests: Vec<Planned<'a>>,
-    /// The stage after which nothing can hold a model back any more.
-    settled: BTreeMap<&'a str, usize>,
+    /// The tests without an outcome, by their place in the project.
+    tests: BTreeMap<usize, Open<'a>>,
+    /// The models that the run has built or skipped, or won't build any more.
+    done: BTreeSet<&'a str>,
     held: BTreeMap<&'a str, Held>,
     not_built: BTreeSet<String>,
     results: &'a mut Vec<TestResult>,
@@ -129,31 +144,27 @@ impl<'a> Gate<'a> {
             .into_iter()
             .filter(|c| loaded.dag().get(&c.table).is_some() && options.selects(&c.table))
             .map(Test::Column);
-        let stages: BTreeMap<&str, usize> = loaded
-            .dag()
-            .stages()
-            .iter()
-            .enumerate()
-            .flat_map(|(n, models)| models.iter().map(move |m| (m.name.as_str(), n)))
-            .collect();
-        let tests: Vec<Planned> = columns
+        let stage_of = stages(loaded.dag());
+        let tests = columns
             .chain(sql_tests.into_iter().map(Test::Sql))
             .map(|test| {
                 let reads = models_read(loaded.dag(), &test.tables());
-                let after = reads.iter().map(|m| stages[m.name.as_str()]).max();
-                Planned {
-                    test,
+                let stages = reads.iter().map(|m| stage_of[m.name.as_str()]);
+                Open {
+                    test: Some(test),
+                    holds: made_from(loaded.dag(), &reads),
+                    stage: stages.max().unwrap_or(0),
                     reads,
-                    after: after.unwrap_or(0),
                 }
             })
             .filter(|t| t.reads.iter().any(|m| options.selects(&m.name)))
+            .enumerate()
             .collect();
         Ok(Self {
-            settled: settled(loaded.dag(), &tests),
             dag: loaded.dag(),
             options,
             tests,
+            done: BTreeSet::new(),
             held: BTreeMap::new(),
             not_built: BTreeSet::new(),
             results,
@@ -161,22 +172,53 @@ impl<'a> Gate<'a> {
         })
     }
 
-    /// Take the tests that run after `stage`.
-    pub(super) fn due(&mut self, stage: usize) -> Vec<Planned<'a>> {
-        let (due, later) = std::mem::take(&mut self.tests)
-            .into_iter()
-            .partition(|t| t.after == stage);
-        self.tests = later;
-        due
+    /// Note that `model` was built or skipped, or won't be built any more.
+    pub(super) fn finish(&mut self, model: &'a Model) {
+        self.done.insert(&model.name);
     }
 
-    pub(super) fn is_settled(&self, model: &str, stage: usize) -> bool {
-        self.settled.get(model).is_none_or(|after| *after <= stage)
+    /// Take the first test whose models are all done.
+    pub(super) fn next_due(&mut self) -> Option<Planned<'a>> {
+        let done = &self.done;
+        let is_done = |m: &&Model| done.contains(m.name.as_str());
+        self.tests.iter_mut().find_map(|(id, open)| {
+            let test = open.test.take_if(|_| open.reads.iter().all(is_done))?;
+            Some(Planned {
+                id: *id,
+                test,
+                reads: open.reads.clone(),
+            })
+        })
+    }
+
+    /// Whether a test has no outcome yet.
+    pub(super) fn has_open(&self) -> bool {
+        !self.tests.is_empty()
+    }
+
+    /// Whether every test that can hold `model` back has its outcome.
+    pub(super) fn is_settled(&self, model: &str) -> bool {
+        !self.tests.values().any(|t| t.holds.contains(model))
+    }
+
+    /// Whether every test that `model`, which is in `stage`, waits for has its outcome.
+    /// It doesn't wait for one that also reads a model of its own stage or a later one:
+    /// that would keep it until all of those are built.
+    pub(super) fn may_start(&self, model: &str, stage: usize) -> bool {
+        let mut earlier = self.tests.values().filter(|t| t.stage < stage);
+        !earlier.any(|t| t.holds.contains(model))
     }
 
     /// Why `model` is held back, if it is.
     pub(super) fn held(&self, model: &str) -> Option<&str> {
         self.held.get(model).map(|h| h.why.as_str())
+    }
+
+    /// Why `model`, which is in `stage`, is not built, if it isn't. Only the tests it waits
+    /// for count. Whether another one has failed by now depends on how long each took.
+    pub(super) fn keeps_from_building(&self, model: &str, stage: usize) -> Option<&str> {
+        let held = self.held.get(model).filter(|h| h.stage < stage);
+        held.map(|h| h.why.as_str())
     }
 
     pub(super) fn failed_its_tests(&self, model: &str) -> bool {
@@ -200,7 +242,8 @@ impl<'a> Gate<'a> {
         outcome: Outcome,
         records: &mut [ModelResult],
     ) {
-        let Planned { test, reads, .. } = planned;
+        let Planned { id, test, reads } = planned;
+        let stage = self.tests.remove(&id).map_or(0, |open| open.stage);
         let (label, printed) = (test.label(), test.printed());
         let (kind, name) = match &test {
             Test::Column(case) => ("column", case.name()),
@@ -227,18 +270,20 @@ impl<'a> Gate<'a> {
                         self.counts.warned += 1;
                     } else {
                         let noun = if rows == 1 { "row" } else { "rows" };
-                        self.fail(&reads, &format!("{label}: {rows} failing {noun}"), records);
+                        let why = format!("{label}: {rows} failing {noun}");
+                        self.fail(&reads, &why, stage, records);
                     }
                 }
             }
             Outcome::CannotRun(error) => {
                 text = Some(format!("✗ {printed}  could not run\n    {error}"));
-                self.fail(&reads, &format!("{label} could not run: {error}"), records);
+                let why = format!("{label} could not run: {error}");
+                self.fail(&reads, &why, stage, records);
                 result.error = Some(error);
             }
             Outcome::Blocked(why) => {
                 // No text: the line of the model that was not built says it.
-                self.hold(&reads, &format!("{label} did not run: {why}"));
+                self.hold(&reads, &format!("{label} did not run: {why}"), stage);
                 self.leave_out(why, &mut result);
             }
             Outcome::Unbuilt(why) => {
@@ -259,11 +304,12 @@ impl<'a> Gate<'a> {
         result.error = Some(why);
     }
 
-    fn fail(&mut self, reads: &[&'a Model], why: &str, records: &mut [ModelResult]) {
+    fn fail(&mut self, reads: &[&'a Model], why: &str, stage: usize, records: &mut [ModelResult]) {
         self.counts.failed += 1;
         for model in reads.iter().filter(|m| self.options.selects(&m.name)) {
-            let earlier = self.held.get(model.name.as_str()).filter(|h| h.failed);
-            let why = match earlier {
+            let earlier = self.held.get(model.name.as_str());
+            let stage = earlier.map_or(stage, |h| h.stage.min(stage));
+            let why = match earlier.filter(|h| h.failed) {
                 Some(earlier) => format!("{}; {why}", earlier.why),
                 None => why.to_string(),
             };
@@ -272,19 +318,34 @@ impl<'a> Gate<'a> {
                 r.error = Some(why.clone());
                 r.error_kind = Some(ErrorKind::TestsFailed);
             }
-            self.held.insert(&model.name, Held { why, failed: true });
+            let held = Held {
+                why,
+                failed: true,
+                stage,
+            };
+            self.held.insert(&model.name, held);
         }
         self.hold_readers();
     }
 
-    fn hold(&mut self, reads: &[&'a Model], why: &str) {
+    fn hold(&mut self, reads: &[&'a Model], why: &str, stage: usize) {
         for model in reads.iter().filter(|m| self.options.selects(&m.name)) {
-            self.held.entry(&model.name).or_insert_with(|| Held {
-                why: why.to_string(),
-                failed: false,
-            });
+            self.hold_one(model, why.to_string(), stage);
         }
         self.hold_readers();
+    }
+
+    /// Hold `model` back, unless its own tests or a test of an earlier stage do already.
+    fn hold_one(&mut self, model: &'a Model, why: String, stage: usize) {
+        let held = self.held.get(model.name.as_str());
+        if held.is_none_or(|h| !h.failed && stage < h.stage) {
+            let held = Held {
+                why,
+                failed: false,
+                stage,
+            };
+            self.held.insert(&model.name, held);
+        }
     }
 
     /// Hold back what is made from the models held back. An unselected table is not: the
@@ -292,20 +353,20 @@ impl<'a> Gate<'a> {
     fn hold_readers(&mut self) {
         for model in self.dag.models() {
             let made_here = self.options.selects(&model.name) || !model.has_output();
-            if !made_here || self.held.contains_key(model.name.as_str()) {
+            if !made_here {
                 continue;
             }
-            let found = model
-                .deps
-                .iter()
-                .find_map(|dep| Some((dep, self.held.get(dep.as_str())?)));
+            let deps = model.deps.iter();
+            let found = deps
+                .filter_map(|dep| Some((dep, self.held.get(dep.as_str())?)))
+                .min_by_key(|(_, held)| held.stage);
             if let Some((dep, held)) = found {
                 let what = match held.failed {
                     true => "failed its tests",
                     false => "was held back",
                 };
-                let why = format!("reads '{dep}', which {what}");
-                self.held.insert(&model.name, Held { why, failed: false });
+                let (why, stage) = (format!("reads '{dep}', which {what}"), held.stage);
+                self.hold_one(model, why, stage);
             }
         }
     }
@@ -336,23 +397,14 @@ fn text(test: Test, rows: usize) -> String {
     lines.concat()
 }
 
-/// For each model, the last stage after which a test of it, or of a model it is made
-/// from, runs; at least its own.
-fn settled<'a>(dag: &'a Dag, tests: &[Planned<'a>]) -> BTreeMap<&'a str, usize> {
-    let mut settled: BTreeMap<&str, usize> = BTreeMap::new();
-    for test in tests {
-        for model in &test.reads {
-            let after = settled.entry(&model.name).or_default();
-            *after = test.after.max(*after);
+/// `models` and every model made from one of them.
+fn made_from<'a>(dag: &'a Dag, models: &[&'a Model]) -> BTreeSet<&'a str> {
+    let mut made: BTreeSet<&str> = models.iter().map(|m| m.name.as_str()).collect();
+    // In run order, so what a model reads comes before it.
+    for model in dag.models() {
+        if model.deps.iter().any(|dep| made.contains(dep.as_str())) {
+            made.insert(&model.name);
         }
     }
-    for (stage, models) in dag.stages().into_iter().enumerate() {
-        for model in models {
-            let inputs = model.deps.iter().filter_map(|d| settled.get(d.as_str()));
-            let own = settled.get(model.name.as_str());
-            let after = inputs.chain(own).copied().max().unwrap_or(0).max(stage);
-            settled.insert(&model.name, after);
-        }
-    }
-    settled
+    made
 }

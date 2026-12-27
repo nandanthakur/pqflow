@@ -1,15 +1,13 @@
-//! Building the models of one stage: concurrently, each measured as it finishes.
+//! Building models: several at a time, each measured when it is written.
 //!
-//! The models of a stage are tokio tasks on one `SessionContext`.
+//! Each build is a tokio task on the run's `SessionContext`.
 
 use crate::engine::cluster::{query_failure, Job};
 use crate::engine::runner::partitions::RefreshRun;
 use crate::engine::runner::write::{write_model, ReplaceRun, Written};
-use crate::engine::runner::{record_built, record_failure, RunOptions};
 use crate::events::event::{Event, Events};
-use crate::events::outcomes::{ModelResult, ModelStats};
+use crate::events::outcomes::ModelStats;
 use crate::outputs::output::{register_view, Output};
-use crate::outputs::remote_output::Commits;
 use crate::project::config::MemoryLimit;
 use crate::project::dag::Model;
 use crate::project::output_paths::{pending_append, replaced_output, staging_output};
@@ -19,8 +17,8 @@ use anyhow::{bail, Result};
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
 use datafusion::prelude::*;
 use std::collections::{BTreeMap, HashMap};
-use std::time::Instant;
-use tokio::task::JoinSet;
+use std::time::{Duration, Instant};
+use tokio::task::{Id, JoinError, JoinSet};
 
 /// Register a view and remove what the model wrote before it became one.
 /// Nothing is removed if the view does not plan.
@@ -75,96 +73,98 @@ pub(super) struct Built {
     pub(super) keeps_rows: bool,
 }
 
-/// Build one stage's models, at most `options.max_jobs()` at a time, and
-/// register each output as it finishes. After a failure the models already
-/// running finish, nothing new starts, and the first error is returned along
-/// with the models that did build.
-pub(super) async fn build_stage(
-    ctx: &SessionContext,
-    commits: &Commits,
-    models: Vec<Build>,
-    options: &RunOptions<'_>,
-    run_limit: Option<&MemoryLimit>,
-    records: &mut [ModelResult],
-) -> (Vec<Built>, Option<anyhow::Error>) {
-    // The most models that can use the run-wide pool at once.
-    let sharing = models.iter().filter(|b| b.model.memory_limit.is_none());
-    let sharing = sharing.count().min(options.max_jobs());
-    let mut pending = models.into_iter();
-    let mut running = JoinSet::new();
-    // Each task's model and spawn time, to name a model whose task panicked.
-    let mut spawned = HashMap::new();
-    let mut done = Vec::new();
-    let mut failure: Option<anyhow::Error> = None;
-    loop {
-        while failure.is_none() && running.len() < options.max_jobs() {
-            let Some(build) = pending.next() else {
-                break;
+/// The models that are being built, each a task. Dropped, they stop.
+#[derive(Default)]
+pub(super) struct Builds {
+    running: JoinSet<Result<(Build, Built)>>,
+    /// Each task's model and when it started, to name a model whose task panicked.
+    started: HashMap<Id, (String, Instant)>,
+}
+
+/// A build that ended.
+pub(super) struct Ended {
+    pub(super) name: String,
+    pub(super) took: Duration,
+    pub(super) outcome: Result<(Build, Built)>,
+}
+
+impl Builds {
+    pub(super) fn len(&self) -> usize {
+        self.running.len()
+    }
+
+    /// Start to build a model, in one part of `sharing` of the run-wide limit.
+    pub(super) fn start(
+        &mut self,
+        ctx: &SessionContext,
+        build: Build,
+        run_limit: Option<&MemoryLimit>,
+        sharing: usize,
+    ) {
+        let (ctx, run_limit) = (ctx.clone(), run_limit.cloned());
+        let name = build.model.name.clone();
+        let task = self.running.spawn(async move {
+            let run_limit = run_limit.as_ref();
+            let built = match model_context(&ctx, &build.model, run_limit, sharing) {
+                Ok(model_ctx) => build_model(&model_ctx, &build).await,
+                Err(e) => Err(e),
             };
-            let ctx = ctx.clone();
-            let run_limit = run_limit.cloned();
-            let name = build.model.name.clone();
-            options.events.send(Event::Building {
-                model: name.clone(),
-            });
-            let handle = running.spawn(async move {
-                let run_limit = run_limit.as_ref();
-                let built = match model_context(&ctx, &build.model, run_limit, sharing) {
-                    Ok(model_ctx) => build_model(&model_ctx, &build).await,
-                    Err(e) => Err(e),
-                };
-                match built {
-                    Ok(built) => Ok((build, built)),
-                    Err(e) => Err(name_limit(e, &build.model, run_limit)),
-                }
-            });
-            spawned.insert(handle.id(), (name, Instant::now()));
-        }
-        let Some(joined) = running.join_next_with_id().await else {
-            break;
-        };
+            match built {
+                Ok(built) => Ok((build, built)),
+                Err(e) => Err(name_limit(e, &build.model, run_limit)),
+            }
+        });
+        self.started.insert(task.id(), (name, Instant::now()));
+    }
+
+    /// Wait for a build to end. `None` if there is none.
+    pub(super) async fn next(&mut self) -> Option<Ended> {
+        let joined = self.running.join_next_with_id().await?;
+        self.ended(joined)
+    }
+
+    /// A build that has ended already.
+    pub(super) fn try_next(&mut self) -> Option<Ended> {
+        let joined = self.running.try_join_next_with_id()?;
+        self.ended(joined)
+    }
+
+    fn ended(
+        &mut self,
+        joined: std::result::Result<(Id, Result<(Build, Built)>), JoinError>,
+    ) -> Option<Ended> {
         let (id, outcome) = match joined {
-            Ok((id, result)) => (id, result),
+            Ok((id, outcome)) => (id, outcome),
             Err(e) => (
                 e.id(),
                 Err(anyhow::Error::new(e).context("a model task panicked")),
             ),
         };
-        let origin = spawned.remove(&id);
-        let finished = match outcome {
-            Ok((build, built)) => {
-                let Build {
-                    model,
-                    refresh,
-                    out,
-                    ..
-                } = build;
-                options.events.send(Event::Built(built.stats.clone()));
-                for (label, plan) in &refresh.plans.take() {
-                    let plan = DisplayableExecutionPlan::with_metrics(plan.as_ref());
-                    options.events.send(Event::Analyzed {
-                        model: model.name.clone(),
-                        label: label.to_string(),
-                        plan: plan.indent(true).to_string(),
-                    });
-                }
-                record_built(records, &built.stats);
-                let output = Output::recorded(&model, &out, commits).await;
-                let registered = output.register(ctx, true).await;
-                done.push(built);
-                registered
-            }
-            Err(e) => Err(e),
-        };
-        if let Err(e) = finished {
-            if let Some((name, since)) = origin {
-                let took = Some(since.elapsed());
-                record_failure(records, &options.events, &name, &e, took);
-            }
-            failure.get_or_insert(e);
-        }
+        let (name, since) = self.started.remove(&id)?;
+        Some(Ended {
+            name,
+            took: since.elapsed(),
+            outcome,
+        })
     }
-    (done, failure)
+
+    /// Stop them, and wait until they have.
+    pub(super) async fn stop(&mut self) {
+        self.running.shutdown().await;
+    }
+}
+
+/// Say that a model was built, and with `--analyze` how.
+pub(super) fn report_built(events: &Events, build: &Build, built: &Built) {
+    events.send(Event::Built(built.stats.clone()));
+    for (label, plan) in &build.refresh.plans.take() {
+        let plan = DisplayableExecutionPlan::with_metrics(plan.as_ref());
+        events.send(Event::Analyzed {
+            model: build.model.name.clone(),
+            label: label.to_string(),
+            plan: plan.indent(true).to_string(),
+        });
+    }
 }
 
 /// Write one model and measure it.
@@ -195,7 +195,7 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
         Some(why) => anyhow::anyhow!(why),
         None => e,
     })?;
-    let output = Output::recorded(model, out, &replace.commits).await;
+    let output = Output::recorded(model, out, &replace.commits);
     let mut partitions_rewritten = None;
     let mut refresh_counts = None;
     let mut refreshed = BTreeMap::new();
