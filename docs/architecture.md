@@ -73,7 +73,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 
 `outputs/` — the Parquet outputs:
 - `output.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `parquet_write.rs` — the only writer of outputs; `write_checks.rs` — column checks before a write
-- `local_output.rs` — adding to and replacing directory outputs on a local disk; `remote_output.rs` — directory outputs in remote storage; `snapshot.rs` — keeping snapshots, rollback; `compact.rs`
+- `local_output.rs` — adding to and replacing directory outputs on a local disk; `remote_output.rs` — directory outputs in remote storage, and `Commits`, the run state while a run changes it; `snapshot.rs` — keeping snapshots, rollback; `compact.rs`
 - `state.rs` + `state/` — the run state and what makes a model up to date: `fingerprint` (its definition, as a hash), `inputs` (what it read, measured), `file` (loading and saving the state)
 - `output_types.rs`, `partition_types.rs` — the types files are written and read with; `partition_case.rs` — partitions a disk that ignores case takes for one
 - `row_cache.rs` — rows computed once, read several times; `executed_plans.rs` — the plans `--analyze` prints

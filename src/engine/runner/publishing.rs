@@ -4,7 +4,8 @@ use crate::engine::publish;
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::{ModelResult, ModelStatus};
 use crate::outputs::output::Output;
-use crate::outputs::state::{self, State};
+use crate::outputs::remote_output::Commits;
+use crate::outputs::state;
 use crate::project::dag::Model;
 use crate::project::settings::Materialization;
 use crate::storage::location::Location;
@@ -24,14 +25,20 @@ pub(super) struct ToPublish<'a> {
 }
 
 /// Whether the model's table holds its current output, as far as the state knows.
-pub(super) async fn is_published(ctx: &SessionContext, output: &Output<'_>, state: &State) -> bool {
+pub(super) async fn is_published(
+    ctx: &SessionContext,
+    output: &Output<'_>,
+    commits: &Commits,
+) -> bool {
     let model = output.model;
     let Some(publish) = &model.publish else {
         return false;
     };
-    state::output_id(ctx, &output.location)
-        .await
-        .is_some_and(|id| state.is_published(&model.name, &publish.record(model, id)))
+    let Some(id) = state::output_id(ctx, &output.location).await else {
+        return false;
+    };
+    let now = publish.record(model, id);
+    commits.state().is_published(&model.name, &now)
 }
 
 /// The watermark of an output a merge is about to update, when that output is
@@ -39,7 +46,7 @@ pub(super) async fn is_published(ctx: &SessionContext, output: &Output<'_>, stat
 pub(super) async fn published_watermark(
     ctx: &SessionContext,
     output: &Output<'_>,
-    state: &State,
+    commits: &Commits,
 ) -> Result<Option<ScalarValue>> {
     let model = output.model;
     let (Some(_), Materialization::Incremental { updated_at }) =
@@ -49,7 +56,7 @@ pub(super) async fn published_watermark(
     };
     if model.unique_key.is_empty()
         || !output.has_rows(ctx).await?
-        || !is_published(ctx, output, state).await
+        || !is_published(ctx, output, commits).await
     {
         return Ok(None);
     }
@@ -63,7 +70,7 @@ pub(super) async fn publish_stage(
     project: &Path,
     ctx: &SessionContext,
     models: Vec<ToPublish<'_>>,
-    state: &mut State,
+    commits: &Commits,
     records: &mut [ModelResult],
     events: &Events,
 ) -> Vec<String> {
@@ -80,7 +87,10 @@ pub(super) async fn publish_stage(
                 .map(|id| publish.record(model, id)),
             None => None,
         };
-        if record.as_ref().is_some_and(|r| state.is_published(name, r)) {
+        if record
+            .as_ref()
+            .is_some_and(|r| commits.state().is_published(name, r))
+        {
             continue;
         }
         let version = record.as_ref().map(|r| r.output.as_str());
@@ -89,7 +99,7 @@ pub(super) async fn publish_stage(
             Ok(event) => {
                 events.send(event);
                 if let Some(record) = record {
-                    state.record_published(name, record);
+                    commits.state().record_published(name, record);
                 }
             }
             Err(e) => {

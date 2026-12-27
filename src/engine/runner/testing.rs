@@ -1,9 +1,9 @@
-//! `pqflow run --test`: which test runs after which stage, and what a failure holds back.
+//! `pqflow run --test`: which test runs when, and what a failure holds back.
 //!
-//! A test runs after the last stage with a model it reads, looking through views. When it
+//! A test is due when all the models it reads are done, looking through views. When it
 //! fails, the selected models it reads are held back, and so is what is made from them. A
-//! model that is held back is not published, nor built if its stage is still to come. A
-//! publish therefore waits for the tests of the model and of all it is made from.
+//! model that is held back is not published, nor built if it isn't yet. A publish therefore
+//! waits for the tests of the model and of all it is made from.
 //!
 //! The run state knows nothing of tests: a model that is up to date is tested again.
 
@@ -78,8 +78,8 @@ pub(super) struct Planned<'a> {
     pub(super) test: Test,
     /// The models it reads, views and what is behind them included, in run order.
     pub(super) reads: Vec<&'a Model>,
-    /// The stage it runs after.
-    after: usize,
+    /// The models it can hold back: those, and all that is made from them.
+    holds: BTreeSet<&'a str>,
 }
 
 pub(super) enum Outcome {
@@ -102,9 +102,10 @@ struct Held {
 pub(super) struct Gate<'a> {
     dag: &'a Dag,
     options: &'a RunOptions<'a>,
+    /// The tests that are still to run.
     tests: Vec<Planned<'a>>,
-    /// The stage after which nothing can hold a model back any more.
-    settled: BTreeMap<&'a str, usize>,
+    /// The models that the run has built or skipped, or won't build any more.
+    done: BTreeSet<&'a str>,
     held: BTreeMap<&'a str, Held>,
     not_built: BTreeSet<String>,
     results: &'a mut Vec<TestResult>,
@@ -129,31 +130,20 @@ impl<'a> Gate<'a> {
             .into_iter()
             .filter(|c| loaded.dag().get(&c.table).is_some() && options.selects(&c.table))
             .map(Test::Column);
-        let stages: BTreeMap<&str, usize> = loaded
-            .dag()
-            .stages()
-            .iter()
-            .enumerate()
-            .flat_map(|(n, models)| models.iter().map(move |m| (m.name.as_str(), n)))
-            .collect();
         let tests: Vec<Planned> = columns
             .chain(sql_tests.into_iter().map(Test::Sql))
             .map(|test| {
                 let reads = models_read(loaded.dag(), &test.tables());
-                let after = reads.iter().map(|m| stages[m.name.as_str()]).max();
-                Planned {
-                    test,
-                    reads,
-                    after: after.unwrap_or(0),
-                }
+                let holds = made_from(loaded.dag(), &reads);
+                Planned { test, reads, holds }
             })
             .filter(|t| t.reads.iter().any(|m| options.selects(&m.name)))
             .collect();
         Ok(Self {
-            settled: settled(loaded.dag(), &tests),
             dag: loaded.dag(),
             options,
             tests,
+            done: BTreeSet::new(),
             held: BTreeMap::new(),
             not_built: BTreeSet::new(),
             results,
@@ -161,17 +151,20 @@ impl<'a> Gate<'a> {
         })
     }
 
-    /// Take the tests that run after `stage`.
-    pub(super) fn due(&mut self, stage: usize) -> Vec<Planned<'a>> {
+    /// Take the tests that only waited for `models`, which are done now.
+    pub(super) fn due(&mut self, models: Vec<&'a Model>) -> Vec<Planned<'a>> {
+        self.done.extend(models.iter().map(|m| m.name.as_str()));
+        let is_done = |m: &&Model| self.done.contains(m.name.as_str());
         let (due, later) = std::mem::take(&mut self.tests)
             .into_iter()
-            .partition(|t| t.after == stage);
+            .partition(|t| t.reads.iter().all(is_done));
         self.tests = later;
         due
     }
 
-    pub(super) fn is_settled(&self, model: &str, stage: usize) -> bool {
-        self.settled.get(model).is_none_or(|after| *after <= stage)
+    /// Whether no test that is still to run can hold `model` back.
+    pub(super) fn is_settled(&self, model: &str) -> bool {
+        !self.tests.iter().any(|t| t.holds.contains(model))
     }
 
     /// Why `model` is held back, if it is.
@@ -336,23 +329,14 @@ fn text(test: Test, rows: usize) -> String {
     lines.concat()
 }
 
-/// For each model, the last stage after which a test of it, or of a model it is made
-/// from, runs; at least its own.
-fn settled<'a>(dag: &'a Dag, tests: &[Planned<'a>]) -> BTreeMap<&'a str, usize> {
-    let mut settled: BTreeMap<&str, usize> = BTreeMap::new();
-    for test in tests {
-        for model in &test.reads {
-            let after = settled.entry(&model.name).or_default();
-            *after = test.after.max(*after);
+/// `models` and every model made from one of them.
+fn made_from<'a>(dag: &'a Dag, models: &[&'a Model]) -> BTreeSet<&'a str> {
+    let mut made: BTreeSet<&str> = models.iter().map(|m| m.name.as_str()).collect();
+    // In run order, so what a model reads comes before it.
+    for model in dag.models() {
+        if model.deps.iter().any(|dep| made.contains(dep.as_str())) {
+            made.insert(&model.name);
         }
     }
-    for (stage, models) in dag.stages().into_iter().enumerate() {
-        for model in models {
-            let inputs = model.deps.iter().filter_map(|d| settled.get(d.as_str()));
-            let own = settled.get(model.name.as_str());
-            let after = inputs.chain(own).copied().max().unwrap_or(0).max(stage);
-            settled.insert(&model.name, after);
-        }
-    }
-    settled
+    made
 }

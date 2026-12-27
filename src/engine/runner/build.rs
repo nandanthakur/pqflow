@@ -149,7 +149,7 @@ pub(super) async fn build_stage(
                     });
                 }
                 record_built(records, &built.stats);
-                let output = Output::recorded(&model, &out, commits).await;
+                let output = Output::recorded(&model, &out, commits);
                 let registered = output.register(ctx, true).await;
                 done.push(built);
                 registered
@@ -195,7 +195,7 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
         Some(why) => anyhow::anyhow!(why),
         None => e,
     })?;
-    let output = Output::recorded(model, out, &replace.commits).await;
+    let output = Output::recorded(model, out, &replace.commits);
     let mut partitions_rewritten = None;
     let mut refresh_counts = None;
     let mut refreshed = BTreeMap::new();
