@@ -242,7 +242,7 @@ impl<'a> Run<'a> {
         read.keys().any(|t| names.contains(*t))
     }
 
-    async fn is_up_to_date(&self, inputs: &Inputs, output: &Output<'_>) -> Result<bool> {
+    async fn is_up_to_date(&mut self, inputs: &Inputs, output: &Output<'_>) -> Result<bool> {
         let model = output.model;
         // `--full-refresh` asks for incremental models to restart.
         let restart = self.options.full_refresh && is_incremental(model);
@@ -264,7 +264,7 @@ impl<'a> Run<'a> {
         }
     }
 
-    async fn explain(&self, model: &Model) -> Result<()> {
+    async fn explain(&mut self, model: &Model) -> Result<()> {
         if self.options.explain {
             let plan = explain_model(&self.ctx, model).await?;
             self.options.events.send(Event::Planned {
@@ -276,7 +276,7 @@ impl<'a> Run<'a> {
     }
 
     /// The model's query on the cluster, if it runs there.
-    async fn cluster_job(&self, model: &Model) -> Result<Option<Job>> {
+    async fn cluster_job(&mut self, model: &Model) -> Result<Option<Job>> {
         let (ctx, work) = (&self.ctx, self.work);
         let Some(place) = cluster::place(ctx, work, model).await? else {
             return Ok(None);

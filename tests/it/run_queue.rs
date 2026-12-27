@@ -244,6 +244,7 @@ async fn a_failed_test_keeps_its_readers_from_being_built_beside_a_build() {
 #[tokio::test]
 async fn a_test_that_reads_a_later_model_does_not_hold_up_an_earlier_one() {
     let run = Run::new("");
+    std::fs::create_dir(run.dir.path().join("data_tests")).unwrap();
     run.dir.write(
         "data_tests/together.sql",
         "SELECT * FROM quick JOIN both ON quick.id = both.id WHERE quick.id > 0",

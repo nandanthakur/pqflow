@@ -8,7 +8,6 @@ use crate::engine::runner::write::{write_model, ReplaceRun, Written};
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::ModelStats;
 use crate::outputs::output::{register_view, Output};
-use crate::outputs::remote_output::Commits;
 use crate::project::config::MemoryLimit;
 use crate::project::dag::Model;
 use crate::project::output_paths::{pending_append, replaced_output, staging_output};

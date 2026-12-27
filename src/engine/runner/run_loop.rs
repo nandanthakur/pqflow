@@ -83,7 +83,8 @@ pub(super) struct Run<'a> {
     /// The models in `pending` and `builds`.
     building: BTreeMap<String, Starting<'a>>,
     builds: Builds,
-    /// The test and the publish that run.
+    /// The test and the publish that run. They can't be shared between threads, so an async
+    /// method takes `&mut self`, or a caller could not spawn a run.
     others: FuturesUnordered<BoxFuture<'a, Done<'a>>>,
     is_testing: bool,
     is_publishing: bool,
@@ -103,7 +104,7 @@ pub(super) struct Run<'a> {
 }
 
 enum Done<'a> {
-    Built(Ended),
+    Built(Box<Ended>),
     Tested(Planned<'a>, Outcome),
     Published(Published<'a>),
 }
@@ -213,7 +214,7 @@ impl<'a> Run<'a> {
                 break;
             };
             match done {
-                Done::Built(ended) => self.built(ended).await?,
+                Done::Built(ended) => self.built(*ended).await?,
                 Done::Tested(planned, outcome) => {
                     self.is_testing = false;
                     self.record_test(planned, outcome);
@@ -233,7 +234,7 @@ impl<'a> Run<'a> {
     /// Wait for something to end. `None` if nothing runs.
     async fn next(&mut self) -> Option<Done<'a>> {
         tokio::select! {
-            Some(ended) = self.builds.next() => Some(Done::Built(ended)),
+            Some(ended) = self.builds.next() => Some(Done::Built(Box::new(ended))),
             Some(done) = self.others.next() => Some(done),
             else => None,
         }
