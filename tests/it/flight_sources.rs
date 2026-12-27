@@ -2,7 +2,7 @@
 //! protocol, with a login if the test wants one.
 #![cfg(feature = "flight_sql")]
 
-use crate::common::TempProject;
+use crate::common::{ClosedPort, TempProject};
 use arrow_flight::encode::FlightDataEncoderBuilder;
 use arrow_flight::error::FlightError;
 use arrow_flight::flight_service_server::{FlightService, FlightServiceServer};
@@ -397,10 +397,9 @@ fn an_unreachable_server_and_one_without_tls_fail() {
     ));
     assert!(e.contains("could not connect"), "{e}");
     assert!(!e.contains("hunter2"), "{e}");
-    let address = server.address;
-    drop(server);
+    let closed = ClosedPort::new();
     let e = failure(&project(
-        &format!("http://reader:hunter2@{address}"),
+        &format!("http://reader:hunter2@{}", closed.address()),
         "orders",
         "SELECT * FROM t",
     ));

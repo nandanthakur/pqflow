@@ -28,7 +28,7 @@ jobs tests/it/gcs.rs "tests, gcs"
 jobs src/connectors/databases/postgres.rs "tests, features, postgres"
 jobs Dockerfile "features"
 jobs src/outputs/state.rs "tests, s3 gcs azure upgrade, cluster"
-jobs Cargo.lock "tests, features, s3 gcs azure odbc adbc upgrade, postgres mysql clickhouse mssql mongodb cassandra oracle, cluster"
+jobs Cargo.lock "tests, features, s3 gcs azure odbc adbc upgrade, postgres mysql cassandra clickhouse oracle mssql mongodb, cluster"
 
 # The key of CI's cache changes with what compiling depends on, and with nothing else: a needless new one
 # compiles every package again, and a missing one keeps a cache that lacks some.

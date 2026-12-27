@@ -15,6 +15,22 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// An address where nobody listens for as long as this lives. The port is taken, so no other test can get
+/// it. One that a listener had and gave back can answer again at any moment.
+pub struct ClosedPort(tokio::net::TcpSocket);
+
+impl ClosedPort {
+    pub fn new() -> Self {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        Self(socket)
+    }
+
+    pub fn address(&self) -> std::net::SocketAddr {
+        self.0.local_addr().unwrap()
+    }
+}
+
 /// A throwaway project directory, removed on drop. Avoids a `tempfile` dependency.
 pub struct TempProject {
     dir: PathBuf,

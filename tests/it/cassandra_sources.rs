@@ -2,10 +2,9 @@
 //! `dev/run cassandra` starts it and runs them. The tables are in `tests/fixtures/cassandra.cql`.
 #![cfg(feature = "cassandra")]
 
-use crate::common::TempProject;
+use crate::common::{ClosedPort, TempProject};
 use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::prelude::*;
-use std::net::TcpListener;
 use std::process::{Command, Output};
 
 fn connection() -> String {
@@ -320,10 +319,8 @@ fn one_reachable_host_of_the_list_is_enough() {
 
 #[test]
 fn an_unreachable_server_fails_without_the_password() {
-    // Bound and dropped, so nothing listens there.
-    let unused = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = unused.local_addr().unwrap().port();
-    drop(unused);
+    let closed = ClosedPort::new();
+    let port = closed.address().port();
     let p = project("events", "SELECT id FROM t");
     for (host, wants) in [
         (

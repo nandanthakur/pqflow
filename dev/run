@@ -26,11 +26,11 @@
 #   dev/run disk              what this setup takes on disk
 #   dev/run clean             remove all of it; the next run builds it again
 #
-# Each suite starts the one server it needs and removes it with its data before the next suite. The
-# container this runs in is removed when the command ends, also when it fails or is killed. What stays is
-# the images and two volumes: `pqflow-dev-target` (compiled code), of which pqflow's own part, or else
-# all, is removed when it holds more than PQFLOW_DEV_CACHE_GB (20), and `pqflow-dev-cargo` (downloaded
-# packages). PQFLOW_DEV_JOBS is how many crates compile at once (6).
+# Each suite starts the one server it needs, while the suite before it is still tested, and removes it with
+# its data at its end. The container this runs in is removed when the command ends, also when it fails or
+# is killed. What stays is the images and two volumes: `pqflow-dev-target` (compiled code), of which
+# pqflow's own part, or else all, is removed when it holds more than PQFLOW_DEV_CACHE_GB (20), and
+# `pqflow-dev-cargo` (downloaded packages). PQFLOW_DEV_JOBS is how many crates compile at once (6).
 #
 # With PQFLOW_DEV_REGISTRY, an image that is missing is pulled from there if it has it, and with
 # PQFLOW_DEV_PUSH=yes one that had to be built is pushed. CI sets them.
@@ -43,7 +43,8 @@ readonly NEEDED_GB=15
 # And this much has to be free for tests and servers, also when nothing is left to build.
 readonly MARGIN_GB=4
 readonly STORAGE="s3 gcs azure"
-readonly DATABASES="postgres mysql clickhouse mssql mongodb cassandra oracle"
+# In this order, so that Cassandra and Oracle, which start slowly, do so during a long suite and never together.
+readonly DATABASES="postgres mysql cassandra clickhouse oracle mssql mongodb"
 readonly SUITES="$STORAGE $DATABASES odbc adbc cluster upgrade"
 
 checkout="$(pwd -P | cksum | cut -d' ' -f1)"
@@ -189,11 +190,25 @@ pulled() { # service
   done
 }
 
-# Start a server, run a command and remove the server. The job, which makes the bucket, starts the
-# server itself and has to end well before the command starts. A suite can also need only a job.
-with_server() { # server-or-"" job-or-"" command...
-  local server="$1" job="$2" status=0
-  shift 2
+# What a suite starts: a server, or `-`, and a job that has to end well first.
+needs() { # suite
+  case "$1" in
+    odbc) ;;
+    adbc) echo postgres ;;
+    s3 | cluster) echo minio create-bucket ;;
+    gcs) echo fake-gcs-server create-gcs-bucket ;;
+    azure) echo azurite create-azure-container ;;
+    upgrade) echo - last-release ;;
+    *) echo "$1" ;;
+  esac
+}
+
+# A job that makes the bucket starts the server itself.
+start_server() { # suite
+  local server job status=0
+  read -r server job <<< "$(needs "$1")"
+  [[ -n "$server" ]] || return 0
+  [[ "$server" != - ]] || server=""
   pulled "${job:-$server}"
   if [[ -n "$job" ]]; then
     compose --progress quiet up -d "$job" \
@@ -201,13 +216,48 @@ with_server() { # server-or-"" job-or-"" command...
   else
     compose --progress quiet up -d --wait "$server"
   fi || status=$?
-  if [[ "$status" == 0 ]]; then
-    inside "$@" || status=$?
-  else
-    compose logs --tail 20 ${server:+"$server"} ${job:+"$job"} >&2
-  fi
-  compose rm --stop --force --volumes ${server:+"$server"} ${job:+"$job"} > /dev/null 2>&1 || true
+  # shellcheck disable=SC2086  # none or one of each
+  [[ "$status" == 0 ]] || compose logs --tail 20 $server $job >&2
   return "$status"
+}
+
+remove_server() { # suite
+  local server job
+  read -r server job <<< "$(needs "$1")"
+  [[ -n "$server" ]] || return 0
+  # shellcheck disable=SC2086  # none or one of each
+  compose rm --stop --force --volumes ${server#-} $job > /dev/null 2>&1 || true
+}
+
+# The suite whose server starts while the one before it is tested.
+ahead="" ahead_pid="" ahead_log=""
+start_ahead() { # suite
+  ahead="$1"
+  ahead_log="$(mktemp)"
+  start_server "$1" > "$ahead_log" 2>&1 < /dev/null &
+  ahead_pid=$!
+}
+wait_for_ahead() {
+  local status=0
+  wait "$ahead_pid" || status=$?
+  [[ "$status" == 0 ]] || cat "$ahead_log" >&2
+  rm -f "$ahead_log"
+  ahead="" ahead_pid=""
+  return "$status"
+}
+# When this ends early. Its `docker compose` could start the server after everything was removed.
+stop_ahead() {
+  [[ -n "$ahead_pid" ]] || return 0
+  pkill -P "$ahead_pid" || true
+  wait "$ahead_pid" 2> /dev/null || true
+  rm -f "$ahead_log"
+}
+
+# Whether the servers of two suites can run at the same time: not when it is the same one, and Cassandra and
+# Oracle take most of an 8 GB Docker together.
+fit_together() { # suite suite
+  [[ "$(needs "$1")" != "$(needs "$2")" ]] || return 1
+  case "$1 $2" in "cassandra oracle" | "oracle cassandra") return 1 ;; esac
 }
 
 check() {
@@ -243,26 +293,27 @@ run_tests() {
     return
   fi
   local status=0
-  inside cargo test --locked --no-fail-fast || status=$?
+  # `cached_rows` uses no feature, and the second build runs it.
+  inside cargo test --locked --no-fail-fast -- --skip cached_rows_stay_out_of_memory_under_a_limit || status=$?
   all_features --no-fail-fast || status=$?
   return "$status"
 }
 
 # scripts/*-test.sh take FEATURES from the container, and so use the build of all features.
-suite() {
-  case "$1" in
-    odbc) inside scripts/odbc-test.sh ;;
-    adbc) with_server postgres "" scripts/adbc-test.sh ;;
-    s3) with_minio scripts/s3-test.sh ;;
-    cluster) with_minio scripts/cluster-test.sh ;;
-    upgrade) with_server "" last-release scripts/upgrade-test.sh ;;
-    gcs) gcs_image && with_server fake-gcs-server create-gcs-bucket scripts/gcs-test.sh ;;
-    azure) with_server azurite create-azure-container scripts/azure-test.sh ;;
-    *) with_server "$1" "" scripts/db-test.sh "$1" ;;
-  esac
+suite() { # suite next-suite-or-""
+  local status=0
+  if [[ "$ahead" == "$1" ]]; then wait_for_ahead; else start_server "$1"; fi || status=$?
+  # Not during `cluster`, whose tests kill workers at a given moment.
+  if [[ -n "$2" && "$1" != cluster ]] && fit_together "$1" "$2"; then start_ahead "$2"; fi
+  if [[ "$status" == 0 ]]; then
+    case "$1" in
+      s3 | gcs | azure | odbc | adbc | cluster | upgrade) inside "scripts/$1-test.sh" ;;
+      *) inside scripts/db-test.sh "$1" ;;
+    esac || status=$?
+  fi
+  remove_server "$1"
+  return "$status"
 }
-
-with_minio() { minio_image && with_server minio create-bucket "$@"; }
 
 is_suite() { [[ " $SUITES " == *" $1 "* ]]; }
 
@@ -285,10 +336,24 @@ step() { # name command...
 }
 
 run_suites() {
-  local name
   [[ $# -gt 0 ]] || return 0
+  local name
+  # The images that are built here. A suite whose image is missing fails by itself.
+  case " $* " in *" s3 "* | *" cluster "*) minio_image || true ;; esac
+  case " $* " in *" gcs "*) gcs_image || true ;; esac
+  # The others are downloaded while the tests compile.
+  for name in "$@"; do pull_for "$name"; done < /dev/null &
   build_tests || die "the tests don't compile"
-  for name in "$@"; do step "$name" suite "$name"; done
+  wait "$!" || true
+  while [[ $# -gt 0 ]]; do
+    step "$1" suite "$1" "${2:-}"
+    shift
+  done
+}
+pull_for() { # suite
+  local server job
+  read -r server job <<< "$(needs "$1")"
+  [[ -z "$server" ]] || pulled "${job:-$server}"
 }
 
 finish() {
@@ -488,7 +553,7 @@ begin() {
   watcher=$!
   disown "$watcher"
   set +m
-  trap 'kill "$watcher"; remove "$PROJECT"' EXIT
+  trap 'kill "$watcher"; stop_ahead; remove "$PROJECT"' EXIT
   start
 }
 

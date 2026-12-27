@@ -40,9 +40,11 @@ Ballista, and then DataFusion with every connector. Later runs compile only what
   `docker-compose.yml` publishes. That way the scripts below work in it unchanged.
 - `ld.sh` — the linker, which links one program at a time to stay within the memory.
 
-**Nothing keeps running.** Each suite starts the one server it needs, and removes it with its data before
-the next suite starts. The build container goes when the command ends, also when that fails or is
-killed. What a restart of the machine leaves behind, the next command removes. The servers of
+**Nothing keeps running.** Each suite starts the one server it needs, and removes it with its data at its end.
+While a suite is tested, the server of the next one starts, so at most two run at once. Two that are too large for
+that together, Cassandra and Oracle, never do, and nothing starts next to `cluster`, whose tests depend on time.
+The build container goes when the command ends, also when that fails or is killed. What a restart of the
+machine leaves behind, the next command removes. The servers of
 `docker-compose.yml` have profiles, so a plain `docker compose up` starts none.
 
 **There are two builds**: without features, and with all of them. Each set of features compiles its own
@@ -109,7 +111,8 @@ links all of DataFusion. `dev/run test --test it lookback::` runs one module. A 
 something process-wide, such as an environment variable, needs a file of its own in `tests/`.
 
 Each test builds a throwaway project from small generated Parquet files, so there are no binary
-fixtures. Those that need a server are `#[ignore]`d, and `scripts/` has a script for each kind.
+fixtures. One that needs an address where nothing answers takes a `ClosedPort` of `tests/common/`, as a port that was
+given back can answer again. Those that need a server are `#[ignore]`d, and `scripts/` has a script for each kind.
 `dev/run` calls them, and so does CI. They run without Docker around the compiler too, where the
 servers of `docker-compose.yml` answer:
 

@@ -7,7 +7,9 @@ use crate::common::TempProject;
 use datafusion::arrow::array::{ArrayRef, Int64Array, RecordBatch};
 use datafusion::arrow::ipc::writer::{FileWriter, IpcWriteOptions};
 use datafusion::arrow::ipc::MetadataVersion;
+use datafusion::arrow::row::{RowConverter, SortField};
 use datafusion::prelude::*;
+use futures::StreamExt;
 use object_store::aws::AmazonS3Builder;
 use object_store::path::Path as ObjectPath;
 use object_store::ObjectStoreExt;
@@ -17,6 +19,7 @@ use pqflow::internals::remote_output::object_name;
 use pqflow::internals::report::ModelStats;
 use pqflow::internals::runner::{context_with_models, run_with, RunOptions};
 use pqflow::internals::{gen, load_project, Work};
+use std::hash::{DefaultHasher, Hasher};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -197,12 +200,40 @@ async fn assert_same(actual: &TempProject, expected: &TempProject) {
         let table = local.table_provider(model.name.as_str()).await.unwrap();
         let expected = format!("expected_{}", model.name);
         ctx.register_table(expected.as_str(), table).unwrap();
-        assert_eq!(
-            difference(&ctx, &model.name, &expected).await,
-            0,
-            "{expected}"
-        );
+        assert_same_rows(&ctx, &model.name, &expected).await;
     }
+}
+
+async fn assert_same_rows(ctx: &SessionContext, a: &str, b: &str) {
+    if summary(ctx, a).await != summary(ctx, b).await {
+        // Slow with many rows. It accepts two types that hold the same values, which `summary` doesn't.
+        assert_eq!(difference(ctx, a, b).await, 0, "{b}");
+    }
+}
+
+/// How many rows a table has and the sum of their hashes, which doesn't depend on their order. A row that
+/// is wrong, missing or there twice changes it.
+async fn summary(ctx: &SessionContext, table: &str) -> (usize, u64) {
+    let mut batches = (ctx.table(table).await.unwrap())
+        .execute_stream()
+        .await
+        .unwrap();
+    let fields = (batches.schema().fields().iter())
+        .map(|field| SortField::new(field.data_type().clone()))
+        .collect();
+    let rows_of = RowConverter::new(fields).unwrap();
+    let (mut count, mut sum) = (0, 0u64);
+    while let Some(batch) = batches.next().await {
+        let rows = rows_of.convert_columns(batch.unwrap().columns()).unwrap();
+        count += rows.num_rows();
+        for row in rows.iter() {
+            let mut hasher = DefaultHasher::new();
+            hasher.write(row.as_ref());
+            sum = sum.wrapping_add(hasher.finish());
+        }
+    }
+    assert!(count > 0, "{table} is empty");
+    (count, sum)
 }
 
 /// Rows in one table and not the other, plus the difference in row counts,
@@ -228,6 +259,47 @@ fn sources(folder: &str, files: &[(&str, &str)]) -> String {
 fn write_models(project: &TempProject, header: &str, models: &[(&str, &str)]) {
     for (name, sql) in models {
         project.write(&format!("models/{name}.sql"), &format!("{header}{sql}"));
+    }
+}
+
+#[tokio::test]
+async fn the_comparison_notices_one_row() {
+    let ctx = SessionContext::new();
+    let table = |name: &str, rows: &str| {
+        let sql = format!("CREATE TABLE {name} AS SELECT * FROM (VALUES {rows}) AS t(id, a, b)");
+        let ctx = ctx.clone();
+        async move { ctx.sql(&sql).await.unwrap().collect().await.unwrap() }
+    };
+    table("t", "(1, 'x', NULL), (2, 'y', 'z'), (3, 'y', 'z')").await;
+    table("reordered", "(3, 'y', 'z'), (1, 'x', NULL), (2, 'y', 'z')").await;
+    assert_eq!(summary(&ctx, "t").await, summary(&ctx, "reordered").await);
+    assert_same_rows(&ctx, "t", "reordered").await;
+
+    for (name, rows) in [
+        ("wrong", "(1, 'x', NULL), (2, 'y', 'z'), (3, 'y', 'Z')"),
+        ("missing", "(1, 'x', NULL), (2, 'y', 'z')"),
+        (
+            "doubled",
+            "(1, 'x', NULL), (2, 'y', 'z'), (3, 'y', 'z'), (3, 'y', 'z')",
+        ),
+        (
+            "doubled_for_another",
+            "(1, 'x', NULL), (2, 'y', 'z'), (2, 'y', 'z')",
+        ),
+        ("null_moved", "(1, NULL, 'x'), (2, 'y', 'z'), (3, 'y', 'z')"),
+        ("swapped", "(1, 'y', NULL), (2, 'x', 'z'), (3, 'y', 'z')"),
+        (
+            "empty_for_null",
+            "(1, 'x', ''), (2, 'y', 'z'), (3, 'y', 'z')",
+        ),
+    ] {
+        table(name, rows).await;
+        assert_ne!(
+            summary(&ctx, "t").await,
+            summary(&ctx, name).await,
+            "{name}"
+        );
+        assert_ne!(difference(&ctx, "t", name).await, 0, "{name}");
     }
 }
 

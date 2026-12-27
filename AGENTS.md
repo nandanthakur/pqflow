@@ -39,7 +39,7 @@ dev/run exec cargo run -- run               # any other command
 ```
 
 - Test what your change can affect, not everything: `dev/run changed`. It looks up each file you changed in `dev/affected.map`; a file without a line there can affect anything, so everything runs. Keep the map true when you add or move a file.
-- Nothing keeps running. A suite starts the one server it needs and removes it with its data before the next one. Don't start a server with `docker compose up`; the hook refuses that too.
+- Nothing keeps running. A suite starts the one server it needs and removes it with its data at its end; the next one's starts meanwhile. Don't start a server with `docker compose up`; the hook refuses that too.
 - CI runs the same `dev/run` commands, chosen by the same map (`dev/run jobs`). Put a new check into `dev/run`, not into a workflow.
 - There are two builds: no features, and all of them. Don't pass a `--features` list of your own, as that is a third copy.
 - Don't make other `target` folders, and don't copy the repository to build it somewhere else.
