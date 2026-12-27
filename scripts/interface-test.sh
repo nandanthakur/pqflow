@@ -4,8 +4,9 @@
 #
 #   git archive v0.3.0 Cargo.toml Cargo.lock src | scripts/interface-test.sh v0.3.0
 #
-# A break passes when CHANGELOG.md says so, with a heading "Breaking" under "Next". The version in
-# Cargo.toml can't excuse one, as only a release raises it.
+# A break passes when CHANGELOG.md says so, with a heading "Breaking" above the last release: under
+# "Next", or under the new version in the pull request that makes the release. The version in Cargo.toml
+# can't excuse one, as only a release raises it.
 #
 # cargo-semver-checks would compile DataFusion for each of the two versions, in a folder of its own.
 # Here rustdoc describes both with the packages that are compiled already, which takes seconds. Features
@@ -47,7 +48,8 @@ if cargo semver-checks --release-type minor \
   --baseline-rustdoc "$tmp/last.json" --current-rustdoc "$tmp/now.json"; then
   exit 0
 fi
-if sed -n '/^## Next$/,/^## [0-9]/p' CHANGELOG.md | grep -x '### Breaking' > /dev/null; then
+version="${last#v}"
+if sed -n "/^## Next\$/,/^## ${version//./\\.}\$/p" CHANGELOG.md | grep -x '### Breaking' > /dev/null; then
   echo "It breaks what $last had, and CHANGELOG.md has a list of what breaks. Check that this is on it."
   exit 0
 fi
