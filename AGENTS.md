@@ -11,6 +11,7 @@ pqflow is a dbt-style transformation runner in Rust on Apache DataFusion: Parque
 | `docs/` | the user documentation, a page per topic; `README.md` is its index |
 | `wiki/` | the pages of the wiki: a tutorial, the ideas, how it works inside. `main` publishes them |
 | `models/`, `data_tests/`, `pqflow.toml` | the sample project of the quick start |
+| `examples/connector.rs` | a source and a destination of another program, to start from: [Your own sources and destinations](docs/connectors.md) |
 | `examples/production/` | the project of [Running in production](docs/production.md) |
 | `deploy/`, `Dockerfile` | the released container image and recipes for it |
 
