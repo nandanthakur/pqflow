@@ -366,7 +366,7 @@ fn tools_have_one_version_everywhere() {
             "datafusion-ballista-executor:",
         ),
         (&minio, "docker-compose.yml", "minio/minio:"),
-        (&rust, "Cargo.toml", "rust-version = "),
+        (&rust, "Dockerfile", "ARG RUST_VERSION="),
     ] {
         assert_eq!(
             &version(file, key),
@@ -374,6 +374,28 @@ fn tools_have_one_version_everywhere() {
             "{key} in {file}, dev/Dockerfile"
         );
     }
+    // Which patch release a user builds with is up to them.
+    let (minor, _) = rust
+        .rsplit_once('.')
+        .filter(|(minor, _)| minor.contains('.'))
+        .unwrap_or_else(|| panic!("RUST_VERSION {rust} of dev/Dockerfile has no patch release"));
+    assert_eq!(version("Cargo.toml", "rust-version = "), minor);
+}
+
+/// A program is released with the compiler that the tests ran with.
+#[test]
+fn the_macos_program_is_built_with_the_tested_rust() {
+    let workflow = read(".github/workflows/image.yml");
+    assert!(
+        workflow.contains("s/^ARG RUST_VERSION=//p' dev/Dockerfile"),
+        "image.yml doesn't read RUST_VERSION of dev/Dockerfile"
+    );
+    let named: Vec<&str> = workflow
+        .lines()
+        .filter(|line| line.contains("rustup ") || line.contains("cargo "))
+        .filter(|line| !line.contains("$rust"))
+        .collect();
+    assert!(named.is_empty(), "not with that version: {named:?}");
 }
 
 #[test]

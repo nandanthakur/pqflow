@@ -7,7 +7,9 @@
 # CI uses the same image, from the registry (`PQFLOW_DEV_REGISTRY` of `dev/run`). MINIO_RELEASE is
 # also in docker-compose.yml; tests/it/structure.rs compares them.
 
-ARG RUST_VERSION=1.100
+# The one place that decides what pqflow is built with, also when it is released. With the patch release, or
+# a new one would reach a release without a pull request that tests it.
+ARG RUST_VERSION=1.100.1
 ARG DEBIAN_RELEASE=bookworm
 # Built from dev/ballista.Dockerfile; `dev/run` names it.
 ARG BALLISTA_IMAGE=scratch

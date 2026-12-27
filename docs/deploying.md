@@ -32,6 +32,9 @@ account (Workload Identity on GKE, the attached account on Cloud Run) found thro
 its access key or a managed identity setup the `AZURE_*` variables describe. A local run needs
 the data mounted: `docker run --rm -v "$PWD/data:/project/data" pqflow`.
 
+`RUST_VERSION` is the version of Rust it is compiled with. The default is the one that pqflow is tested with, so
+change it only if you have to.
+
 ### Without a container
 
 From 0.3.0 on, each [release](https://github.com/nandanthakur/pqflow/releases) has the program by itself, with the
