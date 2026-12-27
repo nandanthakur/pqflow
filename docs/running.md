@@ -70,9 +70,9 @@ it. So does deleting the file of a local `output_dir`.
 Good to know:
 
 - A remote `output_dir` (`s3://`, `gs://`, `az://`) keeps the state in the object
-  `<output_dir>/.pqflow-state.toml`, loaded at the start of a run and saved after each
-  stage. Before a stage builds, the entries of its models are dropped and saved, so a run
-  that dies mid-build rebuilds them next time. The save is a conditional put: if the object
+  `<output_dir>/.pqflow-state.toml`, loaded at the start of a run and saved when
+  models start and when all of a stage are done. Before models are built, their entries are
+  dropped and saved, so a run that dies mid-build rebuilds them next time. The save is a conditional put: if the object
   changed since this run read it, the run fails with `two runs overlapped` and the other
   run's state stays. The object's first line names the run that wrote it, so a put that is
   sent again because its answer got lost is not taken for an overlap. A store that rejects
@@ -91,10 +91,10 @@ Good to know:
 - `--full` is separate from `--full-refresh`, which only restarts incremental models.
 
 ## Parallel runs
-Models that don't depend on each other run at the same time, up to `--jobs` (`-j`,
-default one per CPU). Their lines can print in any order. If a model fails, the models
-already running finish, nothing new starts, and you get the first error. Use `-j 1` to
-run one model at a time. To cap their memory, see [Memory limits](#memory-limits).
+A model starts as soon as the models it reads are done, and up to `--jobs` run at the same
+time (`-j`, default one per CPU). A test and a publish count as one each. Their lines can
+print in any order. If a model fails, the models already running finish, nothing new starts,
+and you get the first error. Use `-j 1` to run one model at a time. To cap their memory, see [Memory limits](#memory-limits).
 
 ## Memory limits
 `memory_limit = "2GB"` at the top of `pqflow.toml` caps the memory `pqflow run` gives
@@ -107,8 +107,9 @@ number above zero and `MB` or `GB` (1024-based), such as `"512MB"` or `"2 GB"`.
   they reach the limit.
 - Each operator uses one partition per 256 MB of the limit, up to the number of CPUs: one
   below `512MB`, which is slower, and all eight on an 8-core machine from `2GB`. Models that
-  a stage runs at once divide the run-wide limit first, so three of them under `"2GB"` get
-  two partitions each. Fewer `--jobs` or a limit of its own gives a heavy model more.
+  can run at once divide the run-wide limit first, so three of them under `"2GB"` get
+  two partitions each. What counts is how many models that don't read each other can still
+  overlap, up to `--jobs`, and with `--test` one test more. Fewer `--jobs` or a limit of its own gives a heavy model more.
 - A model that fails on its limit stops the run with
   `model '<name>' exceeded its memory_limit of <limit>` (or `the memory_limit of` for the
   run-wide limit) and keeps its previous output.
@@ -121,7 +122,7 @@ number above zero and `MB` or `GB` (1024-based), such as `"512MB"` or `"2 GB"`.
 - Models without their own limit run in parallel (`--jobs`) and share the run-wide limit.
 - A model with its own limit gets a separate pool, so the total can exceed the run-wide
   limit while it runs next to other models.
-- Tests that `run --test` runs use the run-wide limit.
+- Tests that `run --test` runs share the run-wide limit with the models that are built then.
 - Only `run` (and `run --watch`) applies the limit; `query`, `test`, `metric`, `catalog`,
   `compile` and `compact` don't.
 
@@ -245,7 +246,7 @@ failed one, `warning` for a model whose [old rows were written by other
 SQL](models.md#incremental-models). A model that built but couldn't be [published](outputs.md#publishing-to-postgres) is `failed`
 with all of them set, or without `rows` and `bytes` if it was up to date. `run --test` makes a model
 that was built or skipped `tests_failed`, with the tests in `error`; the models it keeps from being built
-are `not_run` with the reason in `error`, and one it keeps from being published has it in `warning`. Two models in one stage can both fail with `-j 2`.
+are `not_run` with the reason in `error`, and one it keeps from being published has it in `warning`. Two models that run at once can both fail with `-j 2`.
 A selection that matches nothing writes `models: []`, or `tests: []` for `pqflow test`.
 
 A `tests` entry has `kind` (`unit`, `freshness`, `column` or `sql`), `name`, `status` (`passed`,

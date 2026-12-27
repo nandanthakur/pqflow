@@ -10,6 +10,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Changed
+- A model starts as soon as the models it reads are done, so a slow model only holds up what reads it. Tests of
+  `run --test` and publishes run next to the builds. With a `memory_limit` a model shares it with all that can run at
+  the same time, which can be more than before; fewer `--jobs` or a limit of its own gives it more
+  ([Parallel runs](docs/running.md#parallel-runs))
 - A command opens and measures up to eight sources at the same time, and reads the files of a folder's columns the
   same way, so a project with many remote sources starts sooner. A run measures each source once, however many models
   read it. In Rust, `Source::open` may be called for several sources at once
