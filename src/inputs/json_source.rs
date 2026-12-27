@@ -1,17 +1,12 @@
 //! The columns of a JSON file, in an order that every build agrees on.
-//!
-//! DataFusion takes a row's columns in the order `serde_json` keeps an object's
-//! keys: by name, unless something in the build turns on its `preserve_order`,
-//! as the `substrait` feature does. Then they come in the order of the file, so
-//! the same project would write its columns differently from one build to the
-//! next. The schema is therefore inferred here, as DataFusion does it, but from
-//! rows whose keys are sorted first.
+//! See `util::json_columns` for why the order isn't left to DataFusion.
 //!
 //! Tests: `json_columns_have_the_same_order_in_every_build` in `tests/it/formats.rs`.
 
 use crate::project::config::Compression;
+use crate::util::json_columns;
 use datafusion::arrow::datatypes::SchemaRef;
-use datafusion::arrow::json::reader::{infer_json_schema_from_iterator, ValueIter};
+use datafusion::arrow::json::reader::ValueIter;
 use datafusion::datasource::file_format::DEFAULT_SCHEMA_INFER_MAX_RECORD;
 use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::error::Result;
@@ -57,11 +52,5 @@ pub(crate) async fn of_object(
         BufReader::new(content),
         Some(DEFAULT_SCHEMA_INFER_MAX_RECORD),
     );
-    let sorted = rows.map(|row| {
-        row.map(|mut row| {
-            row.sort_all_objects();
-            row
-        })
-    });
-    Ok(Arc::new(infer_json_schema_from_iterator(sorted)?))
+    Ok(Arc::new(json_columns::infer(rows)?))
 }

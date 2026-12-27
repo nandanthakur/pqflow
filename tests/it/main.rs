@@ -44,6 +44,8 @@ mod freshness;
 mod gcs;
 mod guard;
 mod header_keys;
+mod http_api;
+mod http_server;
 mod https;
 mod incremental;
 mod inspect;

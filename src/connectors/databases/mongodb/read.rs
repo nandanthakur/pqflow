@@ -6,7 +6,8 @@
 //! a sample: the documents at both ends of the `_id` index, since a new field is in the newest
 //! ones. `values` has the types and how each value is read.
 
-use super::values::{self, Builder};
+use super::values;
+use crate::connectors::column_builder::Builder;
 use crate::connectors::databases::shared::connection::without_login;
 use crate::connectors::databases::shared::connection::RawConnection;
 use crate::connectors::databases::shared::scan::{self, failure, Filters, LibraryError};

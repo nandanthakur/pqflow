@@ -84,9 +84,11 @@ pub(crate) fn client() -> Result<Client> {
 
 /// Send the request that `request` makes, and return the answer if it is a 2xx. While
 /// `is_busy` says that the server asks to come later, it is made and sent again; any other
-/// answer would be the same a second later, and is left to the next run.
+/// answer would be the same a second later, and is left to the next run. `login` names the
+/// settings to check when the server refuses the login.
 pub(crate) async fn send<F>(
     is_busy: impl Fn(StatusCode) -> bool,
+    login: &str,
     request: impl Fn() -> F,
 ) -> Result<Response>
 where
@@ -101,7 +103,7 @@ where
             return Ok(response);
         }
         if !is_busy(status) {
-            bail!("{}", refusal(status));
+            bail!("{}", refusal(status, login));
         }
         if retried == RETRIES {
             bail!("the server answered HTTP {status}, also after {RETRIES} more tries");
@@ -134,11 +136,13 @@ fn retry_after(response: &Response) -> Option<Duration> {
     text.trim().parse().ok().map(Duration::from_secs)
 }
 
-fn refusal(status: StatusCode) -> String {
+fn refusal(status: StatusCode, login: &str) -> String {
     let hint = match status.as_u16() {
-        300..=399 => ", a redirect, which pqflow doesn't follow; set url to where it leads",
-        401 | 403 => "; check token or headers",
-        _ => "",
+        300..=399 => {
+            ", a redirect, which pqflow doesn't follow; set url to where it leads".to_string()
+        }
+        401 | 403 => format!("; check {login}"),
+        _ => String::new(),
     };
     format!("the server answered HTTP {status}{hint}")
 }

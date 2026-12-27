@@ -1,15 +1,11 @@
-//! MongoDB's values: the column type each kind of value asks for, the columns they are read
-//! into, and the comparisons the server makes as DataFusion does.
+//! MongoDB's values: the column type each kind of value asks for, what a column has for them, and
+//! the comparisons the server makes as DataFusion does.
 //!
 //! A value that doesn't fit its column is an error, never a NULL. A text column holds any
 //! value: a string as it is, everything else as `text` writes it.
 
+use crate::connectors::column_builder::{AnyError, Value};
 use crate::connectors::column_types::column_type;
-use crate::connectors::databases::shared::scan::LibraryError;
-use datafusion::arrow::array::{
-    ArrayRef, BinaryBuilder, BooleanBuilder, Date32Builder, Decimal128Builder, Float64Builder,
-    Int64Builder, ListBuilder, StringBuilder, TimestampMicrosecondBuilder,
-};
 use datafusion::arrow::compute::kernels::cast_utils::parse_decimal;
 use datafusion::arrow::datatypes::{DataType, Decimal128Type};
 use datafusion::common::ScalarValue;
@@ -17,7 +13,6 @@ use datafusion::logical_expr::Operator;
 use mongodb::bson::oid::ObjectId;
 use mongodb::bson::spec::BinarySubtype;
 use mongodb::bson::{Bson, DateTime, RawBinaryRef, RawBsonRef, Uuid};
-use std::sync::Arc;
 
 const DAY_MILLIS: i64 = 86_400_000;
 
@@ -63,7 +58,7 @@ fn uuid(binary: RawBinaryRef<'_>) -> Option<Uuid> {
 
 /// A value in a text column; `None` for a NULL. What isn't a plain value is JSON, in the
 /// relaxed form MongoDB's tools write.
-fn text(value: RawBsonRef<'_>) -> Result<Option<String>, LibraryError> {
+fn text(value: RawBsonRef<'_>) -> Result<Option<String>, AnyError> {
     let plain = match value {
         RawBsonRef::Null | RawBsonRef::Undefined => return Ok(None),
         RawBsonRef::String(text) => Some(text.to_string()),
@@ -85,7 +80,7 @@ fn text(value: RawBsonRef<'_>) -> Result<Option<String>, LibraryError> {
 }
 
 /// Documents keep the order of their fields, which `serde_json` would sort.
-fn write_json(value: RawBsonRef<'_>, json: &mut String) -> Result<(), LibraryError> {
+fn write_json(value: RawBsonRef<'_>, json: &mut String) -> Result<(), AnyError> {
     match value {
         RawBsonRef::Document(document) => {
             json.push('{');
@@ -121,131 +116,51 @@ fn write_json(value: RawBsonRef<'_>, json: &mut String) -> Result<(), LibraryErr
     Ok(())
 }
 
-/// A column being read.
-pub(super) enum Builder {
-    Text(StringBuilder),
-    Integer(Int64Builder),
-    Double(Float64Builder),
-    Decimal(Decimal128Builder, u8, i8),
-    Boolean(BooleanBuilder),
-    Timestamp(TimestampMicrosecondBuilder),
-    Date(Date32Builder),
-    Binary(BinaryBuilder),
-    List(ListBuilder<StringBuilder>),
-}
+impl Value for RawBsonRef<'_> {
+    const OWNER: &'static str = "a document";
 
-impl Builder {
-    pub(super) fn new(data_type: &DataType) -> Result<Self, LibraryError> {
-        Ok(match data_type {
-            DataType::Utf8 => Self::Text(StringBuilder::new()),
-            DataType::Int64 => Self::Integer(Int64Builder::new()),
-            DataType::Float64 => Self::Double(Float64Builder::new()),
-            DataType::Decimal128(precision, scale) => Self::Decimal(
-                Decimal128Builder::new().with_data_type(data_type.clone()),
-                *precision,
-                *scale,
-            ),
-            DataType::Boolean => Self::Boolean(BooleanBuilder::new()),
-            DataType::Timestamp(_, zone) => {
-                Self::Timestamp(TimestampMicrosecondBuilder::new().with_timezone_opt(zone.clone()))
-            }
-            DataType::Date32 => Self::Date(Date32Builder::new()),
-            DataType::Binary => Self::Binary(BinaryBuilder::new()),
-            DataType::List(_) => Self::List(ListBuilder::new(StringBuilder::new())),
-            other => return Err(format!("no column can be {other}").into()),
-        })
+    fn is_null(self) -> bool {
+        matches!(self, Self::Null | Self::Undefined)
     }
 
-    /// Adds a document's value, `None` when it has none. The error continues a sentence that
-    /// begins with the field.
-    pub(super) fn append(&mut self, value: Option<RawBsonRef<'_>>) -> Result<(), LibraryError> {
-        let value =
-            value.filter(|value| !matches!(value, RawBsonRef::Null | RawBsonRef::Undefined));
-        let misfit = |column: &str| -> LibraryError {
-            let kind = value.map_or("nothing", kind);
-            format!(
-                "holds {kind} in a document, which doesn't fit its column's type, {column}; give \
-                 the field another type in the source's `columns` (text holds any value)"
-            )
-            .into()
+    fn kind(self) -> &'static str {
+        kind(self)
+    }
+
+    fn text(self) -> Result<Option<String>, AnyError> {
+        text(self)
+    }
+
+    fn integer(self) -> Option<i64> {
+        integer(self)
+    }
+
+    fn double(self) -> Option<f64> {
+        double(self)
+    }
+
+    fn decimal(self, precision: u8, scale: i8) -> Option<i128> {
+        decimal(self, precision, scale)
+    }
+
+    fn boolean(self) -> Option<bool> {
+        self.as_bool()
+    }
+
+    fn micros(self) -> Option<i64> {
+        self.as_datetime()?.timestamp_millis().checked_mul(1000)
+    }
+
+    fn binary(self) -> Option<Vec<u8>> {
+        Some(self.as_binary()?.bytes.to_vec())
+    }
+
+    fn texts(self) -> Result<Option<Vec<Option<String>>>, AnyError> {
+        let Some(items) = self.as_array() else {
+            return Ok(None);
         };
-        match self {
-            Self::Text(column) => column.append_option(value.map(text).transpose()?.flatten()),
-            Self::Integer(column) => column.append_option(
-                value
-                    .map(|value| integer(value).ok_or_else(|| misfit("bigint")))
-                    .transpose()?,
-            ),
-            Self::Double(column) => column.append_option(
-                value
-                    .map(|value| double(value).ok_or_else(|| misfit("double")))
-                    .transpose()?,
-            ),
-            Self::Decimal(column, precision, scale) => column.append_option(
-                value
-                    .map(|value| {
-                        decimal(value, *precision, *scale)
-                            .ok_or_else(|| misfit(&format!("decimal({precision}, {scale})")))
-                    })
-                    .transpose()?,
-            ),
-            Self::Boolean(column) => column.append_option(
-                value
-                    .map(|value| value.as_bool().ok_or_else(|| misfit("boolean")))
-                    .transpose()?,
-            ),
-            Self::Timestamp(column) => column.append_option(
-                value
-                    .map(|value| {
-                        let at = value.as_datetime().map(DateTime::timestamp_millis);
-                        let micros = at.and_then(|at| at.checked_mul(1000));
-                        micros.ok_or_else(|| misfit("timestamp"))
-                    })
-                    .transpose()?,
-            ),
-            Self::Date(column) => column.append_option(
-                value
-                    .map(|value| {
-                        let at = value.as_datetime().map(DateTime::timestamp_millis);
-                        let midnight = at.filter(|at| at.rem_euclid(DAY_MILLIS) == 0);
-                        let day = midnight.and_then(|at| i32::try_from(at / DAY_MILLIS).ok());
-                        day.ok_or_else(|| misfit("date"))
-                    })
-                    .transpose()?,
-            ),
-            Self::Binary(column) => column.append_option(
-                value
-                    .map(|value| {
-                        let binary = value.as_binary().map(|binary| binary.bytes);
-                        binary.ok_or_else(|| misfit("binary"))
-                    })
-                    .transpose()?,
-            ),
-            Self::List(column) => {
-                if let Some(value) = value {
-                    let items = value.as_array().ok_or_else(|| misfit("text[]"))?;
-                    for item in items {
-                        column.values().append_option(text(item?)?);
-                    }
-                }
-                column.append(value.is_some());
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn finish(self) -> ArrayRef {
-        match self {
-            Self::Text(mut column) => Arc::new(column.finish()),
-            Self::Integer(mut column) => Arc::new(column.finish()),
-            Self::Double(mut column) => Arc::new(column.finish()),
-            Self::Decimal(mut column, ..) => Arc::new(column.finish()),
-            Self::Boolean(mut column) => Arc::new(column.finish()),
-            Self::Timestamp(mut column) => Arc::new(column.finish()),
-            Self::Date(mut column) => Arc::new(column.finish()),
-            Self::Binary(mut column) => Arc::new(column.finish()),
-            Self::List(mut column) => Arc::new(column.finish()),
-        }
+        let texts = items.into_iter().map(|item| text(item?));
+        texts.collect::<Result<_, _>>().map(Some)
     }
 }
 
@@ -373,6 +288,7 @@ fn strings(wanted: &str) -> Option<Vec<Bson>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connectors::column_builder::Builder;
     use datafusion::arrow::util::display::array_value_to_string;
     use mongodb::bson::{doc, rawdoc, Decimal128};
 
@@ -500,7 +416,7 @@ mod tests {
         let raw = rawdoc! { "a": null, "b": [null, "x", 1] };
         for column in ["text", "bigint", "text[]", "date"] {
             let mut builder = Builder::new(&declared(column)).unwrap();
-            builder.append(None).unwrap();
+            builder.append(None::<RawBsonRef<'_>>).unwrap();
             builder.append(raw.get("a").unwrap()).unwrap();
             builder.append(Some(RawBsonRef::Undefined)).unwrap();
             assert_eq!(builder.finish().null_count(), 3, "{column}");

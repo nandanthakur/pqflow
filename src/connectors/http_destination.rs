@@ -67,7 +67,7 @@ impl DestinationType for Http {
         let own = ["url", "method", "batch_rows", "token", "headers"];
         settings.only(&[&own, &encoded_file::KEYS[..]].concat())?;
         let text = settings.text("url")?;
-        let url = web::destination(text).map_err(|e| anyhow!("url {e}"))?;
+        let url = web::address(text).map_err(|e| anyhow!("url {e}"))?;
         let sending = match settings.optional_text("method")? {
             None | Some("put") => {
                 if settings.value("batch_rows").is_some() {
@@ -291,7 +291,7 @@ impl<'a> Requests<'a> {
             ]
             .contains(&status)
         };
-        let response = http::send(is_busy, || self.made(request)).await?;
+        let response = http::send(is_busy, "token or headers", || self.made(request)).await?;
         if response.content_length().is_some_and(|n| n <= SMALL_ANSWER) {
             // The rows have arrived, whatever becomes of the rest of the answer.
             let _ = response.bytes().await;
