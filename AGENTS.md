@@ -28,6 +28,7 @@ Read before you change something:
 dev/run changed                             # what your change can affect: format, lints, tests, suites
 dev/run changed --list                      # only show what that is, and why
 dev/run check                               # format and clippy, without and with every feature
+dev/run interface                           # whether the Rust interface still has all of the last release
 dev/run test                                # every test that needs no server, without and with every feature
 dev/run test --test it lookback::           # one module, with every feature
 dev/run gcs                                 # one suite with its server; or several: dev/run s3 postgres

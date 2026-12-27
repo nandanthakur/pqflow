@@ -144,6 +144,11 @@ model of each kind. Then `tests/it/upgrade.rs` runs the current code on it, at t
 If a change has to rebuild something, name the models in `REBUILT_ONCE` of that file in the same pull request,
 with the reason. The image is for amd64, so other machines emulate it, which takes a few seconds.
 
+`dev/run interface` does the same for the Rust interface: [cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks)
+compares it with that of the same release, and fails when something is gone or takes other arguments. It takes a few
+seconds, so `dev/run changed` runs it whenever code changed. A break that has to be goes into `CHANGELOG.md` under
+"Breaking", and the check then lists it and passes.
+
 ## CI
 
 CI does what `dev/run` does, in the same images, so what passes on your machine passes there. The

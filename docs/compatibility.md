@@ -30,7 +30,8 @@ not `latest`, which is the newest commit of `main`.
 | **[Rust interface](library.md)** | What `pqflow` exports, apart from `internals`, breaks only where the middle number is raised. Structs and enums can grow at any time, so start from `default()` and end a `match` with `_` |
 
 The suite `upgrade` ([Development](development.md)) holds the outputs, the state and the snapshots to this:
-it runs the new version on a project that the last release has built.
+it runs the new version on a project that the last release has built. `dev/run interface` compares the Rust
+interface with that of the last release.
 
 ## What isn't
 - **The text a command prints**, also of errors, of `--explain`, `compile` and `inspect`. For a program there are

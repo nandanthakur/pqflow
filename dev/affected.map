@@ -4,7 +4,7 @@
 #
 #   name::       that module of tests/it, and the unit tests of src/ (`@::`: the file's own name)
 #   tests        every test that needs no server, in the build with every feature
-#   check        nothing but format and lints, which always run when code changed
+#   check        nothing but format, lints and the Rust interface, which always run when code changed
 #   docs         scripts/docs-test.sh: links, layers and structure, in a second
 #   features     lints with each feature alone; in CI, or with `dev/run features`
 #   everything   the same as no line
@@ -46,6 +46,7 @@ scripts/odbc-test.sh                         odbc
 scripts/cluster-test.sh                      cluster
 scripts/db-test.sh                           databases
 scripts/upgrade-test.sh                      upgrade
+scripts/interface-test.sh                    check
 tests/fixtures/upgrade/*                     upgrade
 tests/fixtures/postgres*                     postgres
 tests/fixtures/mysql*                        mysql
