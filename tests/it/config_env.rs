@@ -2,12 +2,13 @@ use crate::common::TempProject;
 use pqflow::internals::built_in;
 use pqflow::internals::config::{Check, Config, MemoryLimit, RawLimit, Severity, TestCheck};
 use pqflow::internals::event::Events;
+use pqflow::internals::ProjectFiles;
 use std::env::VarError;
 use std::ffi::OsString;
 
 fn load(project: &TempProject, vars: &[(&str, &str)]) -> anyhow::Result<Config> {
     Config::load_with(
-        project.path(),
+        &ProjectFiles::of(project.path()),
         &built_in(),
         |name| {
             Ok(vars
@@ -217,7 +218,7 @@ fn empty_memory_limit_goes_to_the_limit_error() {
 fn non_unicode_value_is_not_reported_as_unset() {
     let p = project(&format!("output_dir = \"${{cfg_env_uni}}\"\n{SOURCES}"));
     let err = Config::load_with(
-        p.path(),
+        &ProjectFiles::of(p.path()),
         &built_in(),
         |_| Err(VarError::NotUnicode(OsString::from("x"))),
         &Events::default(),

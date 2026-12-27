@@ -21,6 +21,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - `run`, `test` and `compact` take `--events <file>` and write a line of JSON for each thing that happens, while it
   happens ([Follow a run from a program](docs/running.md#follow-a-run-from-a-program)). In Rust there are two new
   events, `Event::Building` and `Event::ModelFailed`, and `event::to_json`
+- Rust: a project can be loaded from text instead of files, with `config`, `model` and `data_test` of the `Loader`
+  ([A project without files](docs/library.md#a-project-without-files))
 
 ### Fixed
 - The columns of a JSON source have the same order in every build. With the feature `substrait` they

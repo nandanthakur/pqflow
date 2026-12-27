@@ -2,6 +2,7 @@
 //! points new users at keeps working as pqflow changes.
 
 use crate::common::TempProject;
+use pqflow::internals::ProjectFiles;
 use pqflow::internals::{checks, data_tests, gen, load_project, runner, unit_tests, Work};
 use std::path::Path;
 use std::time::SystemTime;
@@ -57,7 +58,7 @@ async fn production_example_runs_and_its_tests_pass() {
         .await
         .unwrap();
     let outcomes = checks::run(&work).await.unwrap();
-    let sql_tests = data_tests::load(project.path()).unwrap();
+    let sql_tests = data_tests::load(&ProjectFiles::of(project.path())).unwrap();
     let sql = data_tests::run(&work, sql_tests).await.unwrap();
     assert!(
         !sql.is_empty() && sql.iter().all(|o| o.passed()),

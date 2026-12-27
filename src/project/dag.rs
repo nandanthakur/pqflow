@@ -6,11 +6,11 @@ pub use crate::project::settings::SortKey;
 use crate::project::config::vars::Values;
 use crate::project::config::{ClusterRule, MemoryLimit, ModelSettings, OnSchemaChange, Publish};
 use crate::project::connector::Connectors;
+use crate::project::files::ProjectFiles;
 use crate::project::settings::{
     cluster, keep_snapshots, lookback_days, materialization, memory_limit, merge, parse_header,
     partition_by, refresh_tiers, sort_by, unique_key, Materialization, ParquetWrite, Tier,
 };
-use crate::util::files::sql_files;
 use crate::util::sql::placeholders;
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::logical_expr::SortExpr;
@@ -19,7 +19,6 @@ use datafusion::sql::resolve::resolve_table_references;
 use datafusion::sql::sqlparser::dialect::GenericDialect;
 use datafusion::sql::sqlparser::parser::Parser;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::str::FromStr;
 
 #[derive(Debug, Clone)]
@@ -123,20 +122,9 @@ pub struct Dag {
 }
 
 impl Dag {
-    /// Read every `models/*.sql` under `project` and order them.
-    pub fn load(project: &Path, sources: &BTreeSet<String>) -> Result<Self> {
-        let mut sql = BTreeMap::new();
-        for path in sql_files(project, "models")? {
-            let name = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .with_context(|| format!("model file name {} is not UTF-8", path.display()))?
-                .to_string();
-            let text = std::fs::read_to_string(&path)
-                .with_context(|| format!("reading {}", path.display()))?;
-            sql.insert(name, text);
-        }
-        Self::from_sql(sql, sources)
+    /// Read the models of the project and order them.
+    pub fn load(files: &ProjectFiles, sources: &BTreeSet<String>) -> Result<Self> {
+        Self::from_sql(files.models()?, sources)
     }
 
     /// Build the graph from model name -> SQL text.

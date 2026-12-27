@@ -5,6 +5,7 @@ results as values and the progress as events, and the library prints nothing.
 
 - [Add it](#add-it)
 - [Run a project](#run-a-project)
+- [A project without files](#a-project-without-files)
 - [Errors](#errors)
 - [Events](#events)
 - [Other commands](#other-commands)
@@ -45,6 +46,24 @@ async fn main() -> anyhow::Result<()> {
 The default options do what a plain `pqflow run` does, and each field is a
 [flag of `run`](commands.md). To set [variables](models.md#variables), load the project with
 `Project::loader("path/to/project").vars(["country=DE"]).load()?`.
+
+## A project without files
+A program that makes its models, from a database or a template, can give the loader their text:
+
+```rust
+let project = Project::loader("/data/warehouse")
+    .config("[sources]\norders = \"raw/orders.parquet\"")
+    .model("daily", "SELECT day, count(*) AS orders FROM orders GROUP BY day")
+    .data_test("no_empty_day", "SELECT * FROM daily WHERE orders = 0")
+    .load()?;
+```
+
+The texts are those that `pqflow.toml`, `models/daily.sql` and `data_tests/no_empty_day.sql` would have, with
+`-- pqflow:` lines, `${NAME}` and variables, and the project does what it would do with these files. The
+folder is still needed: relative paths start there, and the outputs go there.
+
+As soon as one of the three is called, no file of a project is read from the folder, so `config` is always
+needed. `watch` needs files, and fails for such a project.
 
 ## Errors
 `run` and `test` can fail halfway, so their error, `Failed`, has two fields: `error`, and the

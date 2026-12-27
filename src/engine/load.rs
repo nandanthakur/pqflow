@@ -11,6 +11,7 @@ use crate::events::event::Events;
 use crate::project::config::Config;
 use crate::project::connector::Connectors;
 use crate::project::dag::Dag;
+use crate::project::files::ProjectFiles;
 use crate::project::loaded::Loaded;
 use crate::project::settings;
 use crate::project::vars;
@@ -21,7 +22,7 @@ use std::path::{Path, PathBuf};
 /// What a project is loaded from, each time it is.
 #[derive(Clone)]
 pub struct Loading {
-    pub project: PathBuf,
+    pub files: ProjectFiles,
     /// `--vars key=value` arguments, on top of the `[vars]` defaults.
     pub vars: Vec<String>,
     /// The types of source and destination the project can name.
@@ -35,7 +36,7 @@ impl Loading {
     /// its events are dropped.
     pub fn of(project: impl Into<PathBuf>) -> Self {
         Self {
-            project: project.into(),
+            files: ProjectFiles::of(project),
             vars: Vec::new(),
             connectors: built_in(),
             events: Events::default(),
@@ -48,10 +49,10 @@ impl Loading {
     }
 
     pub fn config(&self) -> Result<Config> {
-        Config::load(&self.project, &self.connectors, &self.events)
+        Config::load(&self.files, &self.connectors, &self.events)
     }
 
-    /// Load pqflow.toml and build the model DAG with its settings applied.
+    /// Load the config and build the model DAG with its settings applied.
     pub fn load(&self) -> Result<Loaded> {
         self.checked().of_kind(ErrorKind::InvalidProject)
     }
@@ -60,7 +61,7 @@ impl Loading {
         let cfg = self.config()?;
         let vars = vars::resolve(&vars::from_config(&cfg.vars)?, &self.vars)?;
         let defaults = settings::ParquetWrite::of_config(&cfg)?;
-        let dag = Dag::load(&self.project, &cfg.source_names())?
+        let dag = Dag::load(&self.files, &cfg.source_names())?
             .with_settings(&cfg.models.settings)?
             .with_destinations(&cfg.models.settings, &self.connectors)?
             .with_parquet_defaults(&defaults)
@@ -69,7 +70,7 @@ impl Loading {
         unit_tests::validate(&cfg, &dag)?;
         cluster::validate(&cfg, &dag)?;
         checks::validate(&cfg, &dag)?;
-        let loaded = Loaded::new(&self.project, cfg, dag, vars);
+        let loaded = Loaded::new(self.files.clone(), cfg, dag, vars);
         publish::validate(&loaded)?;
         Ok(loaded)
     }

@@ -9,20 +9,16 @@ use crate::engine::query::Reader;
 use crate::inputs::work::Work;
 use crate::project::config::Severity;
 use crate::project::dag::table_refs;
+use crate::project::files::{ProjectFiles, DATA_TESTS};
 use crate::project::loaded::Loaded;
 use crate::project::settings::header_lines;
 use crate::project::vars;
-use crate::util::files::sql_files;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use datafusion::prelude::SessionContext;
 use datafusion::sql::sqlparser::ast::Statement;
 use datafusion::sql::sqlparser::dialect::GenericDialect;
 use datafusion::sql::sqlparser::parser::Parser;
 use std::collections::BTreeSet;
-use std::path::Path;
-
-/// The folder under the project that holds the tests.
-pub const DIR: &str = "data_tests";
 
 #[derive(Debug, Clone)]
 pub struct SqlTest {
@@ -61,9 +57,9 @@ impl SqlTest {
         }
     }
 
-    /// The file, relative to the project.
+    /// The file, relative to the project, or what it would be when the SQL was given as text.
     pub fn path(&self) -> String {
-        format!("{DIR}/{}.sql", self.name)
+        format!("{DATA_TESTS}/{}.sql", self.name)
     }
 }
 
@@ -98,23 +94,11 @@ fn severity(sql: &str) -> Result<Severity> {
     Ok(severity.unwrap_or_default())
 }
 
-/// Every `data_tests/*.sql` under `project`, by name; none without the folder.
-pub fn load(project: &Path) -> Result<Vec<SqlTest>> {
-    if !project.join(DIR).exists() {
-        return Ok(Vec::new());
-    }
-    let mut tests = Vec::new();
-    for path in sql_files(project, DIR)? {
-        let name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .with_context(|| format!("data test file name {} is not UTF-8", path.display()))?;
-        let sql = std::fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
-        tests.push(SqlTest::parse(name, &sql));
-    }
-    tests.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(tests)
+/// Every SQL test of the project, by name.
+pub fn load(files: &ProjectFiles) -> Result<Vec<SqlTest>> {
+    let tests = files.data_tests()?;
+    let parsed = tests.iter().map(|(name, sql)| SqlTest::parse(name, sql));
+    Ok(parsed.collect())
 }
 
 #[derive(Debug)]

@@ -22,6 +22,7 @@ src/project/settings.rs                docs/models.md docs/configuration.md docs
 src/project/dag.rs                     docs/models.md docs/running.md
 src/project/vars.rs                    docs/models.md
 src/project/loaded.rs                  docs/architecture.md
+src/project/files.rs                   docs/library.md docs/architecture.md
 src/project/output_paths.rs            docs/outputs.md
 src/project/session.rs                 docs/running.md
 src/project.rs                         docs/architecture.md

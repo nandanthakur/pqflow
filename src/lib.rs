@@ -159,7 +159,7 @@ pub mod internals {
     pub use crate::events::{event, outcomes, report};
     pub use crate::inputs::{sources, work::Work};
     pub use crate::outputs::{compact, remote_output, snapshot, state};
-    pub use crate::project::{config, dag, loaded::Loaded, settings, vars};
+    pub use crate::project::{config, dag, files::ProjectFiles, loaded::Loaded, settings, vars};
     pub use crate::storage::{location, lock, web};
     pub use crate::util::expand;
 

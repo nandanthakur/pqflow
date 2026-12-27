@@ -21,7 +21,7 @@ fn project(sources: &str) -> TempProject {
 
 fn load(project: &TempProject, vars: &[(&str, &str)]) -> anyhow::Result<Config> {
     Config::load_with(
-        project.path(),
+        &pqflow::internals::ProjectFiles::of(project.path()),
         &built_in(),
         |name| {
             Ok(vars

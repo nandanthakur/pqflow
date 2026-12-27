@@ -29,6 +29,7 @@ pub use values::{bad_memory_limit, MemoryLimit, RawLimit, RawRows, RawText};
 
 use crate::events::event::Events;
 use crate::project::connector::Connectors;
+use crate::project::files::ProjectFiles;
 use crate::util::connection_text::has_written_password;
 use anyhow::{Context, Result};
 use expansion::expand_table;
@@ -37,7 +38,6 @@ use serde::Deserialize;
 use sources::sources;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env::VarError;
-use std::path::Path;
 use tests::tests;
 use values::memory_limit;
 
@@ -97,53 +97,54 @@ fn default_output_dir() -> String {
 }
 
 impl Config {
-    pub fn load(project: &Path, connectors: &Connectors, events: &Events) -> Result<Self> {
+    pub fn load(files: &ProjectFiles, connectors: &Connectors, events: &Events) -> Result<Self> {
         let lookup = |name: &str| match std::env::var(name) {
             Ok(value) => Ok(Some(value)),
             Err(VarError::NotPresent) => Ok(None),
             Err(e) => Err(e),
         };
-        Self::load_with(project, connectors, lookup, events)
+        Self::load_with(files, connectors, lookup, events)
     }
 
     /// `load` with the variable lookup injected. `${NAME}` and `${NAME:-default}`
     /// are expanded in `output_dir`, the source paths, the keys a connector names,
     /// `[cluster].scheduler` and the `memory_limit`s, after parsing, so a value can't change the TOML around it.
     pub fn load_with(
-        project: &Path,
+        files: &ProjectFiles,
         connectors: &Connectors,
         lookup: impl Fn(&str) -> Result<Option<String>, VarError>,
         events: &Events,
     ) -> Result<Self> {
         connectors.check()?;
-        let path = project.join("pqflow.toml");
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
-        let mut table: toml::Table =
-            parse_toml(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let (text, shown) = files.config()?;
+        let parsed = Self::parse(&text, connectors, lookup, events);
+        let cfg = parsed.with_context(|| format!("parsing {shown}"))?;
+        if cfg.has_legacy_order() {
+            events.warn(format!(
+                "{shown}: [models].order is ignored; run order is now inferred from each \
+                 model's SQL. Remove it to silence this warning."
+            ));
+        }
+        Ok(cfg)
+    }
+
+    fn parse(
+        text: &str,
+        connectors: &Connectors,
+        lookup: impl Fn(&str) -> Result<Option<String>, VarError>,
+        events: &Events,
+    ) -> Result<Self> {
+        let mut table: toml::Table = parse_toml(text)?;
         warn_written_passwords(&table, events);
-        expand_table(&mut table, connectors, &lookup)
-            .with_context(|| format!("parsing {}", path.display()))?;
+        expand_table(&mut table, connectors, &lookup)?;
         // Through text, not `Value::try_into`, which would turn a TOML date in
         // `[vars]` into a string and hide the error `vars` reports for it.
         // The text is regenerated, so its line numbers mean nothing: keep the message only.
-        let expanded =
-            toml::to_string(&table).with_context(|| format!("parsing {}", path.display()))?;
-        let mut cfg: Self = toml::from_str(&expanded)
-            .map_err(|e| anyhow::anyhow!("{}", e.message()))
-            .with_context(|| format!("parsing {}", path.display()))?;
-        cfg.sources = read_sources(&table, connectors)
-            .with_context(|| format!("parsing {}", path.display()))?;
-        crate::storage::web::refuse_output_dir(&cfg.output_dir)
-            .map_err(anyhow::Error::msg)
-            .with_context(|| format!("parsing {}", path.display()))?;
-        if cfg.has_legacy_order() {
-            events.warn(format!(
-                "{}: [models].order is ignored; run order is now inferred from each \
-                 model's SQL. Remove it to silence this warning.",
-                path.display()
-            ));
-        }
+        let expanded = toml::to_string(&table)?;
+        let mut cfg: Self =
+            toml::from_str(&expanded).map_err(|e| anyhow::anyhow!("{}", e.message()))?;
+        cfg.sources = read_sources(&table, connectors)?;
+        crate::storage::web::refuse_output_dir(&cfg.output_dir).map_err(anyhow::Error::msg)?;
         Ok(cfg)
     }
 

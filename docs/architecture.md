@@ -57,6 +57,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `config.rs` + `config/` — `pqflow.toml`, one module per table: `sources` (`sources/parse`, and `sources/file_format`, which destinations share), `models` (the one list of model settings), `header` (`-- pqflow:` lines), `tests`, `cluster`, `publish`, `vars`, `values`, `expansion`
 - `connector.rs` — the traits of a source and a destination type, and `Connectors`, the types a project can name; `connector/settings.rs` — the keys one of them reads
 - `settings.rs` — what a model's settings mean and the rules between them; `dag.rs` — models, their order, stages, what each reads and `--select`; `vars.rs` — `$key` variables in SQL
+- `files.rs` — `ProjectFiles`: where the text of the config, the models and the SQL tests comes from, a folder or the program that uses the library
 - `loaded.rs` — `Loaded`: the folder, the config, the models and the variables of one load, which never change after it
 - `output_paths.rs` — where outputs are; `session.rs` — DataFusion sessions and memory limits
 

@@ -2,7 +2,7 @@ use crate::common::TempProject;
 use datafusion::prelude::*;
 use pqflow::internals::{
     dag::{Dag, Selector},
-    gen, runner, Loaded, Loading, Work,
+    gen, runner, Loaded, Loading, ProjectFiles, Work,
 };
 use std::collections::BTreeSet;
 use std::time::SystemTime;
@@ -46,8 +46,13 @@ async fn build(project: &TempProject) -> Loaded {
     gen::generate(project.path(), 200, 8).await.unwrap();
     write_models(project);
     let cfg = Loading::of(project.path()).config().unwrap();
-    let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
-    Loaded::new(project.path(), cfg, dag, Default::default())
+    let dag = Dag::load(&ProjectFiles::of(project.path()), &cfg.source_names()).unwrap();
+    Loaded::new(
+        ProjectFiles::of(project.path()),
+        cfg,
+        dag,
+        Default::default(),
+    )
 }
 
 #[tokio::test]
@@ -89,7 +94,7 @@ fn renders_dag_in_run_order() {
     project.write("pqflow.toml", SOURCES);
     write_models(&project);
     let cfg = Loading::of(project.path()).config().unwrap();
-    let dag = Dag::load(project.path(), &cfg.source_names()).unwrap();
+    let dag = Dag::load(&ProjectFiles::of(project.path()), &cfg.source_names()).unwrap();
 
     assert_eq!(
         runner::render_dag(&dag),

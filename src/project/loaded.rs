@@ -3,21 +3,22 @@
 
 use crate::project::config::Config;
 use crate::project::dag::Dag;
+use crate::project::files::ProjectFiles;
 use crate::project::vars;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Debug)]
 pub struct Loaded {
-    root: PathBuf,
+    files: ProjectFiles,
     config: Config,
     dag: Dag,
     vars: vars::Values,
 }
 
 impl Loaded {
-    pub fn new(root: impl Into<PathBuf>, config: Config, dag: Dag, vars: vars::Values) -> Self {
+    pub fn new(files: ProjectFiles, config: Config, dag: Dag, vars: vars::Values) -> Self {
         Self {
-            root: root.into(),
+            files,
             config,
             dag,
             vars,
@@ -26,12 +27,22 @@ impl Loaded {
 
     /// The same project with another config, such as one with fewer tests.
     pub(crate) fn with_config(&self, config: Config) -> Self {
-        Self::new(&self.root, config, self.dag.clone(), self.vars.clone())
+        Self {
+            files: self.files.clone(),
+            config,
+            dag: self.dag.clone(),
+            vars: self.vars.clone(),
+        }
     }
 
-    /// The folder of `pqflow.toml`, which relative paths start from.
+    /// The folder of the project, which relative paths start from.
     pub fn root(&self) -> &Path {
-        &self.root
+        self.files.root()
+    }
+
+    /// Where its text comes from. The SQL tests are read by the commands that need them.
+    pub fn files(&self) -> &ProjectFiles {
+        &self.files
     }
 
     pub fn config(&self) -> &Config {
