@@ -53,7 +53,7 @@ Rules every type follows:
 
 Add its section to [`docs/sources.md`](https://github.com/nandanthakur/pqflow/blob/main/docs/sources.md) and its tests to `tests/it/`.
 
-A database to publish to also has a `WRITE` in its `Database`, and a `write.rs` in the same module, such as [`postgres/write.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/databases/postgres/write.rs). For other types, [Architecture](https://github.com/nandanthakur/pqflow/blob/main/docs/architecture.md#where-new-code-goes) says where new code goes. A type that only your program needs can stay in it: see [Your own sources and destinations](https://github.com/nandanthakur/pqflow/blob/main/docs/connectors.md).
+A database to publish to also has a `WRITE` in its `Database`, and a `write.rs` in the same module, such as [`postgres/write.rs`](https://github.com/nandanthakur/pqflow/blob/main/src/connectors/databases/postgres/write.rs). For other types, [Architecture](https://github.com/nandanthakur/pqflow/blob/main/docs/architecture.md#where-new-code-goes) says where new code goes. A type that only your program needs can stay in it, and [`examples/connector.rs`](https://github.com/nandanthakur/pqflow/blob/main/examples/connector.rs) is one to start from: see [Your own sources and destinations](https://github.com/nandanthakur/pqflow/blob/main/docs/connectors.md).
 
 ## Ideas and bugs
 

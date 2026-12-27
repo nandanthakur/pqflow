@@ -14,8 +14,10 @@ publish = { type = "chat", url = "${HOOK_URL}" }
 - [A source](#a-source)
 - [A destination](#a-destination)
 - [Settings and secrets](#settings-and-secrets)
+- [Testing a connector](#testing-a-connector)
 - [What to expect](#what-to-expect)
 
+[`examples/connector.rs`](../examples/connector.rs) is a small source and destination in one file, to start from.
 pqflow's own [databases](sources.md#databases), [Google Sheets](sources.md#google-sheets) and
 [publishing](outputs.md#publishing-to-other-databases), also [over HTTP](outputs.md#publishing-over-http), are written with the same traits, in
 `src/connectors/`.
@@ -132,6 +134,24 @@ a number, a list or a type of your own, and `only(keys)`, which refuses any othe
 - **Keep secrets out of what you return**: your errors, `table()`, `target()` and `place()` are printed, or
   written to files. Errors of a client often have its URL.
 - pqflow adds the name of the source or the model to your errors, so they needn't have it.
+
+## Testing a connector
+What pqflow gives a connector can be made in a test, so its parts can be tested without a project:
+
+```rust
+let settings = Settings::from_toml("a helpdesk source", r#"url = "http://localhost:9000"
+token = "test""#)?;
+let source = Helpdesk.parse(&settings)?;
+let table = source.open(Opening::new("tickets", Path::new("."))).await?;
+
+let mut rows = Rows::new(Path::new("."), "daily_tickets", all_rows);
+rows.changed = Some(new_rows);
+destination.write(rows).await?;
+```
+
+`Rows::new` has all the rows of an output that is published for the first time; set `changed`, `unique_key` and `version`
+for the other cases. `${NAME}` is only replaced when a project is loaded. The tests of the example,
+[`tests/it/connector_example.rs`](../tests/it/connector_example.rs), do all of this and then run a project.
 
 ## What to expect
 - A name that is taken, by pqflow or by another of your types, fails `load`.
