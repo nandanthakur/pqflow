@@ -392,12 +392,7 @@ async fn run_case(
         let mem = MemTable::try_new(schema, vec![vec![batch]])?;
         ctx.register_table(table.as_str(), Arc::new(mem))?;
     }
-    let df = vars::bind(
-        ctx.sql(&model.sql)
-            .await
-            .with_context(|| format!("planning model '{}'", model.name))?,
-        model,
-    )?;
+    let df = vars::plan_model(&ctx, model).await?;
     let out_schema = df.schema().inner().clone();
     let batches = df.collect().await.context("running the model")?;
     let names: Vec<String> = out_schema

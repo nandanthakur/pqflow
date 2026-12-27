@@ -2,6 +2,8 @@
 //! what was done until then.
 
 use crate::events::outcomes::{ModelResult, TestResult};
+use crate::storage::lock::LockHeld;
+use crate::util::errors::{causes, kind_of, ErrorKind};
 use std::fmt;
 
 /// What a run did.
@@ -25,10 +27,41 @@ pub struct TestReport {
 /// Why a command failed, and its report until then. `?` turns it into an `anyhow::Error`.
 #[derive(Debug)]
 pub struct Failed<R> {
-    /// The command's own error. Downcast it to `LockHeld` to see whether another command had
-    /// the output directory.
+    /// The command's own error.
     pub error: anyhow::Error,
     pub report: Box<R>,
+}
+
+impl<R> Failed<R> {
+    /// What kind of failure it is.
+    pub fn kind(&self) -> ErrorKind {
+        kind(&self.error)
+    }
+}
+
+/// What kind of failure `error`, which a method of `Project` or `Loader` returned, is. It
+/// comes from the place that failed, never from the text.
+///
+/// ```no_run
+/// # fn example() {
+/// if let Err(error) = pqflow::Project::load("path/to/project") {
+///     if pqflow::kind(&error) == pqflow::ErrorKind::InvalidProject {
+///         // Tell the author.
+///     }
+/// }
+/// # }
+/// ```
+pub fn kind(error: &anyhow::Error) -> ErrorKind {
+    if let Some(failed) = error.downcast_ref::<Failed<RunReport>>() {
+        return failed.kind();
+    }
+    if let Some(failed) = error.downcast_ref::<Failed<TestReport>>() {
+        return failed.kind();
+    }
+    if causes(error).iter().any(|cause| cause.is::<LockHeld>()) {
+        return ErrorKind::LockHeld;
+    }
+    kind_of(error).unwrap_or(ErrorKind::Other)
 }
 
 impl<R> fmt::Display for Failed<R> {

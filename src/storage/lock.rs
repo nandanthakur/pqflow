@@ -8,6 +8,7 @@
 
 use crate::events::event::Events;
 use crate::storage::location::Location;
+use crate::util::errors::{ErrorKind, ResultExt};
 use anyhow::{Context, Result};
 use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -65,7 +66,9 @@ pub async fn acquire(root: &Location, events: &Events) -> Result<Option<OutputLo
     let Some(dir) = root.local_path() else {
         return Ok(None);
     };
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("creating {}", dir.display()))
+        .of_kind(ErrorKind::Storage)?;
     let path = dir.join(LOCK_FILE);
     let file = OpenOptions::new()
         .create(true)
@@ -73,7 +76,8 @@ pub async fn acquire(root: &Location, events: &Events) -> Result<Option<OutputLo
         .write(true)
         .truncate(false)
         .open(&path)
-        .with_context(|| format!("opening {}", path.display()))?;
+        .with_context(|| format!("opening {}", path.display()))
+        .of_kind(ErrorKind::Storage)?;
     let started = Instant::now();
     let result = loop {
         match file.try_lock() {
@@ -98,8 +102,8 @@ pub async fn acquire(root: &Location, events: &Events) -> Result<Option<OutputLo
             }
             Ok(None)
         }
-        Err(TryLockError::Error(e)) => {
-            Err(e).with_context(|| format!("locking {}", path.display()))
-        }
+        Err(TryLockError::Error(e)) => Err(e)
+            .with_context(|| format!("locking {}", path.display()))
+            .of_kind(ErrorKind::Storage),
     }
 }

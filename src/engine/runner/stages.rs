@@ -23,7 +23,8 @@ use crate::project::dag::{reads, Model};
 use crate::project::output_paths::output_root;
 use crate::project::settings::Materialization;
 use crate::storage::location::Location;
-use anyhow::{bail, Context, Result};
+use crate::util::errors::{kind_of, ErrorKind, ResultExt};
+use anyhow::{anyhow, Context, Result};
 use datafusion::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -111,7 +112,9 @@ impl<'a> Run<'a> {
         let (state_file, mut state) = StateFile::open(&ctx, &root, !options.reset_state).await?;
         check_upstream_built(&ctx, work, &state, options).await?;
         if let Some(dir) = root.local_path() {
-            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("creating {}", dir.display()))
+                .of_kind(ErrorKind::Storage)?;
         }
         let commits = Commits::new(state_file, state.clone());
         let saved = (!options.reset_state).then(|| state.clone());
@@ -189,12 +192,16 @@ impl<'a> Run<'a> {
             tests: self.gate.as_ref().map(Gate::counts),
         });
         let mut problems: Vec<String> = self.gate.iter().filter_map(Gate::failure).collect();
+        let kind = match problems.is_empty() {
+            true => ErrorKind::Publish,
+            false => ErrorKind::TestsFailed,
+        };
         if !self.unpublished.is_empty() {
             problems.append(&mut self.unpublished);
             problems.push("the models are built; the next run publishes them again".to_string());
         }
         if !problems.is_empty() {
-            bail!("{}", problems.join("\n"));
+            return Err(kind.error(anyhow!(problems.join("\n"))));
         }
         Ok(self.stats)
     }
@@ -237,6 +244,7 @@ impl<'a> Run<'a> {
         });
         if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
             r.error = Some(why);
+            r.error_kind = Some(ErrorKind::TestsFailed);
         }
         true
     }
@@ -354,7 +362,8 @@ impl<'a> Run<'a> {
     fn check_views_read(&self, model: &Model) -> Result<()> {
         for dep in &model.deps {
             if let Some(e) = self.broken_views.get(dep) {
-                bail!("model '{}' reads view '{dep}': {e:#}", model.name);
+                let error = anyhow!("model '{}' reads view '{dep}': {e:#}", model.name);
+                return Err(kind_of(e).unwrap_or(ErrorKind::Other).error(error));
             }
         }
         Ok(())

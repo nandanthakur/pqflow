@@ -13,6 +13,7 @@ use crate::connectors::databases::shared::file::File;
 use crate::connectors::databases::{Connection, Database};
 use crate::project::config::PUBLISH_SHAPE;
 use crate::project::connector::{BoxFuture, Destination, DestinationType, Rows, Settings, Written};
+use crate::util::errors::ErrorKind;
 use crate::util::sql::is_table_name;
 use anyhow::{anyhow, bail, Error, Result};
 use std::path::{Component, Path, PathBuf};
@@ -124,9 +125,9 @@ impl<D: Database> DatabaseTable<D> {
     fn write(&self) -> Result<Write<D>> {
         let (name, title) = (D::NAME, D::TITLE);
         self.how.write.ok_or_else(|| {
-            anyhow!(
+            ErrorKind::MissingFeature.error(anyhow!(
                 "this build has no {title} support; rebuild with `cargo build --features {name}`"
-            )
+            ))
         })
     }
 }

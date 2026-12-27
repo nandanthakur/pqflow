@@ -8,6 +8,7 @@ use crate::outputs::state::{self, State};
 use crate::project::dag::Model;
 use crate::project::settings::Materialization;
 use crate::storage::location::Location;
+use crate::util::errors::{kind_of, ErrorKind, ResultExt};
 use anyhow::Result;
 use datafusion::common::ScalarValue;
 use datafusion::prelude::*;
@@ -83,7 +84,8 @@ pub(super) async fn publish_stage(
             continue;
         }
         let version = record.as_ref().map(|r| r.output.as_str());
-        match publish::publish(project, ctx, model, publish, version, since.as_ref()).await {
+        let published = publish::publish(project, ctx, model, publish, version, since.as_ref());
+        match published.await.of_kind(ErrorKind::Publish) {
             Ok(event) => {
                 events.send(event);
                 if let Some(record) = record {
@@ -96,6 +98,7 @@ pub(super) async fn publish_stage(
                     // Rows and size stay: the model was built.
                     r.status = ModelStatus::Failed;
                     r.error = Some(error.clone());
+                    r.error_kind = kind_of(&e);
                 }
                 failures.push(error);
             }

@@ -51,9 +51,13 @@ The default options do what a plain `pqflow run` does, and each field is a
 `report` of what was done until then. `?` turns it into an ordinary error.
 
 ```rust
+use pqflow::ErrorKind;
+
 if let Err(failed) = project.run(&options).await {
-    if failed.error.downcast_ref::<pqflow::LockHeld>().is_some() {
-        // Another run is writing to this output directory: try again later.
+    match failed.kind() {
+        ErrorKind::LockHeld | ErrorKind::SourceUnavailable => retry_later(),
+        ErrorKind::TestsFailed => tell_the_owner_of_the_data(&failed.report),
+        _ => tell_the_author(&failed.error),
     }
     for model in &failed.report.models {
         // `status` says which models were built, which failed and which were not reached.
@@ -61,7 +65,24 @@ if let Err(failed) = project.run(&options).await {
 }
 ```
 
-The other methods return an `anyhow::Error`, whose text names the model or the source.
+The other methods return an `anyhow::Error`, whose text names the model or the source;
+`pqflow::kind(&error)` gives its kind. The text can change in any release, the kinds don't:
+
+| Kind | What happened | Can trying again help? |
+|---|---|---|
+| `InvalidProject` | `pqflow.toml`, a file of the project or a variable is wrong | no |
+| `Sql` | the SQL of a model, a query or a test doesn't plan: a syntax error, an unknown column | no, unless a source has changed its columns |
+| `SourceUnavailable` | a source is missing, didn't answer, or isn't in the form the project says | yes, when it is a server or a file that comes later |
+| `Storage` | the output directory or the run state couldn't be read or written, or another run wrote there meanwhile | yes |
+| `LockHeld` | another command is writing to this output directory; nothing was changed | yes, when it is done |
+| `TestsFailed` | everything ran, and a [test](testing.md) failed | when the data is repaired |
+| `MissingFeature` | this build of pqflow lacks the [feature](#add-it) that the project needs | no, build it with the feature |
+| `Publish` | the models are built, and one couldn't be written to its [destination](outputs.md#publishing-to-postgres) | yes, the next run publishes it again |
+| `Other` | anything else, such as a value that can't be cast, or a server that failed while its rows were read | look at the text |
+
+A run in which tests failed and publishes too is `TestsFailed`. In the report, the `error_kind` of a model is
+that of its own `error`. A `LockHeld` can also be taken out of the error with
+`downcast_ref::<pqflow::LockHeld>()`, to see which directory it is about.
 
 ## Events
 Give the loader a handler to follow a command while it works. It gets warnings too, which are

@@ -187,7 +187,8 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
   command with every model's or test's status, rows, bytes and error, so a scheduler wrapper
   can report which model failed without parsing output. The file is written when the command
   fails too (models that never started are `not_run`), not at all when `pqflow.toml` doesn't
-  load; the path must be local ([results file](running.md#results-file)).
+  load; the path must be local ([results file](running.md#results-file)). Its `error_kind` tells a
+  source that didn't answer, which is worth another try, from SQL that somebody has to repair.
 - **Never let two runs overlap.** A local `output_dir` is locked on one machine
   (`<output_dir>/.pqflow.lock`): a second `pqflow run`, `compact` or `rollback` fails
   after retrying for about 250 ms instead of waiting for the first to finish. A remote `output_dir` has no lock. Keep

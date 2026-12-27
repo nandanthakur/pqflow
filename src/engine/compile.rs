@@ -12,9 +12,10 @@ use crate::inputs::sources::{self, output_context, reads_of};
 use crate::inputs::work::Work;
 use crate::project::dag::{name_width, reads_line, Model};
 use crate::project::output_paths::output_root;
+use crate::util::errors::ErrorKind;
 #[cfg(feature = "substrait")]
 use anyhow::Context;
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use datafusion::prelude::SessionContext;
 use std::fmt::Write;
 use std::path::Path;
@@ -27,7 +28,8 @@ pub struct Report {
 
 pub async fn compile(work: &Work<'_>, substrait: bool) -> Result<Report> {
     if substrait && !cfg!(feature = "substrait") {
-        bail!("Substrait plans need a build with --features substrait");
+        let error = anyhow!("Substrait plans need a build with --features substrait");
+        return Err(ErrorKind::MissingFeature.error(error));
     }
     let out_dir = if substrait {
         let root = output_root(work)?;

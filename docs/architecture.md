@@ -44,7 +44,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 `lib.rs` has the public names, which `main.rs` uses alone, and `internals`, which only `tests/` may use.
 
 `util/` — knows nothing of configs, models or files:
-- `sql.rs` — quoting and placeholders; `connection_text.rs` — passwords written in a connection; `expand.rs` — `${NAME}` in config values; `column_types.rs` — types as compared and as written; `units.rs` — counts, sizes and times as printed; `file_copy.rs` — writing a DataFrame to files with DataFusion's `COPY`; `files.rs` — times and sizes of local files, and the `.sql` files of a folder
+- `sql.rs` — quoting and placeholders; `connection_text.rs` — passwords written in a connection; `expand.rs` — `${NAME}` in config values; `column_types.rs` — types as compared and as written; `units.rs` — counts, sizes and times as printed; `errors.rs` — the kind of an error (`ErrorKind`), which every layer can attach; `file_copy.rs` — writing a DataFrame to files with DataFusion's `COPY`; `files.rs` — times and sizes of local files, and the `.sql` files of a folder
 
 `events/` — what a command reports while it works:
 - `event.rs` — `Event`, and `Events`, where it is sent; `outcomes.rs` — results of models and tests; `report.rs` — the line `pqflow` prints for each event

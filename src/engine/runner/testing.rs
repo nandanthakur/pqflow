@@ -15,6 +15,7 @@ use crate::events::outcomes::{ModelResult, ModelStatus, TestCounts, TestResult, 
 use crate::project::config::Severity;
 use crate::project::dag::{models_read, Dag, Model};
 use crate::project::loaded::Loaded;
+use crate::util::errors::ErrorKind;
 use anyhow::{bail, Result};
 use datafusion::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -269,6 +270,7 @@ impl<'a> Gate<'a> {
             if let Some(r) = records.iter_mut().find(|r| r.name == model.name) {
                 r.status = ModelStatus::TestsFailed;
                 r.error = Some(why.clone());
+                r.error_kind = Some(ErrorKind::TestsFailed);
             }
             self.held.insert(&model.name, Held { why, failed: true });
         }

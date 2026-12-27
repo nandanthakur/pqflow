@@ -24,7 +24,7 @@ use crate::project::settings::{Materialization, Tier};
 use crate::project::vars;
 use crate::storage::location::Location;
 use crate::util::sql::newer_than;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use datafusion::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -126,12 +126,7 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
     let output = &write.output;
     let df = match job {
         Some(job) => ctx.read_table(job.rows().await?)?,
-        None => vars::bind(
-            ctx.sql(&model.sql)
-                .await
-                .with_context(|| format!("planning model '{}'", model.name))?,
-            model,
-        )?,
+        None => vars::plan_model(ctx, model).await?,
     };
     check_columns(model, &df)?;
     check_bloom_columns(model, &df)?;

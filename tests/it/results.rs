@@ -89,6 +89,7 @@ fn successful_run_writes_built_models() {
     assert!(doc["elapsed_ms"].is_u64());
     assert_eq!(doc["success"], true);
     assert!(doc["error"].is_null());
+    assert_eq!(doc.get("error_kind"), Some(&Value::Null));
     assert!(doc.get("tests").is_none());
     let names: Vec<_> = doc["models"]
         .as_array()
@@ -157,9 +158,11 @@ fn failed_model_marks_dependents_not_run() {
     );
     assert!(bad["error"].as_str().unwrap().contains("nowhere"));
     assert_eq!(doc["error"], bad["error"]);
+    assert_eq!(doc["error_kind"], "sql");
+    assert_eq!(bad["error_kind"], "sql");
     let after = model(&doc, "after");
     assert_eq!(after["status"], "not_run");
-    for key in ["rows", "bytes", "elapsed_ms", "error"] {
+    for key in ["rows", "bytes", "elapsed_ms", "error", "error_kind"] {
         assert!(after[key].is_null(), "after.{key}");
     }
 }
@@ -206,6 +209,7 @@ async fn early_failure_writes_file() {
     let doc = read(&path);
     assert_eq!(doc["success"], false);
     assert!(doc["error"].as_str().unwrap().contains("overlaps"));
+    assert_eq!(doc["error_kind"], "invalid_project");
     let models = doc["models"].as_array().unwrap();
     assert_eq!(models.len(), 2);
     assert!(models.iter().all(|m| m["status"] == "not_run"));

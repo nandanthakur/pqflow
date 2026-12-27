@@ -13,6 +13,8 @@ mod publish;
 mod write;
 
 use crate::project::connector::{BoxFuture, Opening, Place, Settings, Source, SourceType};
+#[cfg(not(feature = "google-sheets"))]
+use crate::util::errors::ErrorKind;
 use anyhow::{bail, Error, Result};
 use datafusion::arrow::array::RecordBatch;
 use datafusion::catalog::TableProvider;
@@ -86,10 +88,10 @@ async fn read(name: &str, sheet: &SheetSource) -> Result<RecordBatch> {
 
 #[cfg(not(feature = "google-sheets"))]
 async fn read(name: &str, _sheet: &SheetSource) -> Result<RecordBatch> {
-    bail!(
+    Err(ErrorKind::MissingFeature.error(anyhow::anyhow!(
         "source '{name}' is a Google Sheet, but this pqflow was built without Google Sheets \
          support; build it with `--features google-sheets`"
-    )
+    )))
 }
 
 /// A Google Sheet source: one tab of a spreadsheet. `url` is only read for its

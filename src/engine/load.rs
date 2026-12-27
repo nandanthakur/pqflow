@@ -14,6 +14,7 @@ use crate::project::dag::Dag;
 use crate::project::loaded::Loaded;
 use crate::project::settings;
 use crate::project::vars;
+use crate::util::errors::{ErrorKind, ResultExt};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
@@ -52,6 +53,10 @@ impl Loading {
 
     /// Load pqflow.toml and build the model DAG with its settings applied.
     pub fn load(&self) -> Result<Loaded> {
+        self.checked().of_kind(ErrorKind::InvalidProject)
+    }
+
+    fn checked(&self) -> Result<Loaded> {
         let cfg = self.config()?;
         let vars = vars::resolve(&vars::from_config(&cfg.vars)?, &self.vars)?;
         let defaults = settings::ParquetWrite::of_config(&cfg)?;

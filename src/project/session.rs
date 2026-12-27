@@ -4,6 +4,7 @@
 use crate::project::config::MemoryLimit;
 use crate::project::dag::Model;
 use crate::storage::parquet_footer::FIRST_READ_BYTES;
+use crate::util::errors::causes;
 use anyhow::Result;
 use datafusion::error::DataFusionError;
 use datafusion::execution::cache::cache_manager::CacheManagerConfig;
@@ -112,12 +113,12 @@ pub(crate) fn model_context(
 
 /// What the memory pool refused, if that is why `e` failed.
 pub(crate) fn exhausted(e: &anyhow::Error) -> Option<&str> {
-    e.chain().find_map(
-        |cause| match cause.downcast_ref::<DataFusionError>()?.find_root() {
+    causes(e).into_iter().find_map(|cause| {
+        match cause.downcast_ref::<DataFusionError>()?.find_root() {
             DataFusionError::ResourcesExhausted(message) => Some(message.as_str()),
             _ => None,
-        },
-    )
+        }
+    })
 }
 
 /// Say which model and limit a `ResourcesExhausted` failure hit, and what to

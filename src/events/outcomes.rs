@@ -1,6 +1,7 @@
 //! What became of each model, test and compacted output: the entries of a results file
 //! and of the reports that commands return.
 
+use crate::util::errors::ErrorKind;
 use serde::Serialize;
 use std::time::Duration;
 
@@ -42,6 +43,7 @@ pub enum ModelStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct ModelResult {
     pub name: String,
     pub status: ModelStatus,
@@ -49,6 +51,8 @@ pub struct ModelResult {
     pub bytes: Option<u64>,
     pub elapsed_ms: Option<u64>,
     pub error: Option<String>,
+    /// Set whenever `error` is.
+    pub error_kind: Option<ErrorKind>,
     /// What the run printed about a model it built, such as rows its old SQL wrote or
     /// why it was not published.
     pub warning: Option<String>,
@@ -63,6 +67,7 @@ impl ModelResult {
             bytes: None,
             elapsed_ms: None,
             error: None,
+            error_kind: None,
             warning: None,
         }
     }

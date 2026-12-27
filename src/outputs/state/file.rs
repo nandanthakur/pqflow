@@ -5,6 +5,7 @@
 use super::State;
 use crate::events::event::Events;
 use crate::storage::location::{Location, Scheme};
+use crate::util::errors::{ErrorKind, ResultExt};
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::prelude::SessionContext;
 use object_store::path::Path as ObjectPath;
@@ -51,6 +52,11 @@ impl StateFile {
     /// SQL hashes, and a remote state's object lists and publishes. A state that
     /// can't be parsed is then taken as empty, so the first save replaces it.
     pub async fn open(ctx: &SessionContext, root: &Location, read: bool) -> Result<(Self, State)> {
+        let opened = Self::read(ctx, root, read).await;
+        opened.of_kind(ErrorKind::Storage)
+    }
+
+    async fn read(ctx: &SessionContext, root: &Location, read: bool) -> Result<(Self, State)> {
         let location = root.join(STATE_FILE);
         let mut file = Self {
             location,
@@ -104,6 +110,10 @@ impl StateFile {
     /// no failure (`own_write`). A store without conditional puts gets a plain
     /// put, and a warning the first time.
     pub async fn save(&mut self, ctx: &SessionContext, state: &State) -> Result<()> {
+        self.put(ctx, state).await.of_kind(ErrorKind::Storage)
+    }
+
+    async fn put(&mut self, ctx: &SessionContext, state: &State) -> Result<()> {
         if let Some(path) = self.location.local_path() {
             return state.save(path);
         }

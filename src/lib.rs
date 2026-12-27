@@ -42,9 +42,10 @@ mod interface;
 
 pub use interface::options::{RunOptions, TestOptions, WatchOptions};
 pub use interface::project::{Loader, Project};
-pub use interface::report::{Failed, RunReport, TestReport};
+pub use interface::report::{kind, Failed, RunReport, TestReport};
 pub use project::dag::Selector;
 pub use storage::lock::LockHeld;
+pub use util::errors::ErrorKind;
 
 /// The DataFusion that `Project::query` returns a `DataFrame` of.
 pub use datafusion;
