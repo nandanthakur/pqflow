@@ -1,9 +1,9 @@
 //! `publish = { type = "http" }`: sending a model's output to a web server, which is in the test.
 
 use crate::common::TempProject;
-use crate::http_server::Server;
-use serde_json::{json, Value};
-
+use crate::http_server::{Request, Server};
+use serde_json::json;
+use std::net::TcpListener;
 use std::process::{Command, Output};
 
 fn cli(p: &TempProject, args: &[&str]) -> Output {
