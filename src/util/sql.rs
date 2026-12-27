@@ -11,16 +11,18 @@ use datafusion::sql::sqlparser::tokenizer::{Token, Tokenizer};
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
-pub(crate) fn quote_ident(name: &str) -> String {
+/// A name in SQL, whatever characters it has: `"order ""x"""`.
+pub fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-pub(crate) fn quote_literal(value: &str) -> String {
+/// A text in SQL, for servers where a backslash is a plain character: `'it''s'`.
+pub fn quote_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
 /// Whether `text` names a table without quotes, with or without one schema.
-pub(crate) fn is_table_name(text: &str) -> bool {
+pub fn is_table_name(text: &str) -> bool {
     let identifier = |part: &str| {
         part.chars()
             .next()

@@ -80,6 +80,28 @@ fn has_password(connection: &str) -> bool {
     })
 }
 
+/// `text`, the error of a client or a server, with nothing of a login in it. Empty passwords and
+/// an empty user are none.
+/// Masking a password would show where it matched, so a text that contains it is dropped whole.
+pub fn without_login<'a>(
+    text: &str,
+    user: &str,
+    passwords: impl IntoIterator<Item = &'a str>,
+) -> String {
+    let mut passwords = passwords.into_iter().filter(|p| !p.is_empty());
+    if passwords.any(|p| text.contains(p)) {
+        return "the database reported an error; it is not shown because its text contains \
+                the password"
+            .into();
+    }
+    if user.is_empty() {
+        return text.to_string();
+    }
+    [format!("'{user}'"), format!("\"{user}\"")]
+        .iter()
+        .fold(text.to_string(), |text, user| text.replace(user, "(user)"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

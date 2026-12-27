@@ -15,6 +15,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   most of it ([Known services](docs/sources.md#known-services))
 - Rust: a connector can be tested without a project, with `Settings::from_toml`, `Opening::new` and `Rows::new`, and
   `examples/connector.rs` is one to start from. `connector::testing` checks what a correct one does ([Testing a connector](docs/connectors.md#testing-a-connector))
+- Rust: `connector::sql` has the quoting, the filters and the hiding of a login that pqflow's own databases use
+  ([Asking a server for less](docs/connectors.md#asking-a-server-for-less))
 
 ### Changed
 - A model starts as soon as the models it reads are done, so a slow model only holds up what reads it. Tests of

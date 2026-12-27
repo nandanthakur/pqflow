@@ -7,6 +7,7 @@ pub mod errors;
 pub mod expand;
 pub(crate) mod file_copy;
 pub(crate) mod files;
+pub(crate) mod filters;
 pub(crate) mod json_columns;
 pub(crate) mod requests;
 pub(crate) mod sql;
