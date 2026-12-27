@@ -321,7 +321,7 @@ other commands use the `[vars]` defaults only.
   of its fingerprint, so changing one rebuilds that model and everything downstream; a
   model that doesn't use it stays skipped. An *incremental* model whose values changed
   is rebuilt whole, as `--full-refresh` would, so `--vars start=2026-01-01` backfills
-  instead of appending after the old watermark; the same goes for an incremental model
+  instead of appending after the old watermark, also when the first run with them failed; the same goes for an incremental model
   that reads a table rebuilt for that reason. Values are written to `.pqflow-state.toml` and shown in errors, so
   don't pass secrets through `--vars`. A `refresh` model is never rebuilt whole:
   a changed value reaches the partitions its tiers rebuild, and older frozen partitions

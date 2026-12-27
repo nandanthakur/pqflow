@@ -26,8 +26,8 @@ struct Entry {
     /// refresh. Empty for every other model.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     refreshed: BTreeMap<String, i64>,
-    /// The variable values the model was built with, as `type=text`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    /// Where version 0.2 had what `State::vars` has now.
+    #[serde(default, skip_serializing)]
     vars: BTreeMap<String, String>,
 }
 
@@ -62,6 +62,10 @@ pub struct State {
     /// them through `forget`, `--full` and a source that can't be measured.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     sql: BTreeMap<String, String>,
+    /// The variable values each model was last built with, as `type=text`, for those that
+    /// use any. Apart from `models` for the same reason as `sql`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    vars: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Default for State {
@@ -72,6 +76,7 @@ impl Default for State {
             outputs: BTreeMap::new(),
             published: BTreeMap::new(),
             sql: BTreeMap::new(),
+            vars: BTreeMap::new(),
         }
     }
 }
@@ -97,19 +102,40 @@ impl State {
     }
 
     /// True if `model` was built with other variable values than it has now.
-    /// A model with no entry, or built without variables, is not changed.
+    /// A model that wasn't built, or was built without variables, is not changed.
     pub fn vars_changed(&self, model: &Model) -> bool {
-        self.models
+        self.vars
             .get(&model.name)
-            .is_some_and(|e| !e.vars.is_empty() && e.vars != canonical_vars(model))
+            .is_some_and(|vars| *vars != canonical_vars(model))
+    }
+
+    /// Remember that the output of `model` is built with the values it has now.
+    pub(crate) fn record_vars(&mut self, model: &Model) {
+        match canonical_vars(model) {
+            vars if vars.is_empty() => self.vars.remove(&model.name),
+            vars => self.vars.insert(model.name.clone(), vars),
+        };
+    }
+
+    /// This state with the variable values of its entries, as version 0.2 wrote them, in
+    /// `vars`.
+    fn with_vars_of_entries(mut self) -> Self {
+        for (name, entry) in &mut self.models {
+            let vars = std::mem::take(&mut entry.vars);
+            if !vars.is_empty() {
+                self.vars.entry(name.clone()).or_insert(vars);
+            }
+        }
+        self
     }
 
     /// Make `vars_changed` true for `name` until it is built again: a model it reads
     /// was built with new values, and the run may end before this one is.
     pub(crate) fn mark_vars_changed(&mut self, name: &str) {
-        if let Some(entry) = self.models.get_mut(name) {
+        if self.models.contains_key(name) || self.sql.contains_key(name) {
             // No variable has an empty name, so this equals no set of values.
-            entry.vars.insert(String::new(), String::new());
+            let vars = self.vars.entry(name.to_string()).or_default();
+            vars.insert(String::new(), String::new());
         }
     }
 
@@ -134,7 +160,7 @@ impl State {
             fingerprint: fingerprint(model),
             inputs,
             refreshed,
-            vars: canonical_vars(model),
+            vars: BTreeMap::new(),
         };
         self.models.insert(model.name.clone(), entry);
     }
@@ -161,6 +187,7 @@ impl State {
     pub fn retain_models(&mut self, dag: &Dag) {
         self.models.retain(|name, _| dag.get(name).is_some());
         self.sql.retain(|name, _| dag.get(name).is_some());
+        self.vars.retain(|name, _| dag.get(name).is_some());
         self.published
             .retain(|name, _| dag.get(name).is_some_and(|m| m.publish.is_some()));
     }
@@ -213,6 +240,37 @@ mod tests {
         assert!(state.models.is_empty());
         assert!(state.sql_changed(&new));
         assert!(!state.sql_changed(&old));
+    }
+
+    #[test]
+    fn the_variable_values_are_kept_when_the_entry_is_not() {
+        let with = |country: &str| {
+            let vars = toml::from_str(&format!("country = \"{country}\"")).unwrap();
+            model("m", "SELECT * FROM orders WHERE country = $country")
+                .with_vars(&crate::project::vars::from_config(&vars).unwrap())
+        };
+        let mut state = State::default();
+        assert!(!state.vars_changed(&with("DE")), "never built");
+        // What reads a database gets no entry.
+        state.record(&with("DE"), unmeasured(Inputs::default()), Map::new());
+        state.record_vars(&with("DE"));
+        state.forget("m");
+        assert!(state.models.is_empty());
+        assert!(state.vars_changed(&with("SE")));
+        assert!(!state.vars_changed(&with("DE")));
+        state.record_vars(&model("m", "SELECT * FROM orders"));
+        assert!(state.vars.is_empty());
+    }
+
+    #[test]
+    fn the_variable_values_of_an_older_state_are_read() {
+        let text = "version = 1\n[models.m]\nfingerprint = \"x\"\n[models.m.inputs]\n\
+                    [models.m.vars]\ncountry = \"text=DE\"\n";
+        let state = State::parse(text).unwrap();
+        assert!(state.vars_changed(&model("m", "SELECT 1")));
+        let saved = State::parse(&toml::to_string(&state).unwrap()).unwrap();
+        assert_eq!(saved, state);
+        assert!(!state.vars.is_empty());
     }
 
     #[test]
