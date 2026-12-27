@@ -12,6 +12,7 @@
 #   dev/run SUITE...          tests that need a server or a driver, for example: dev/run gcs postgres
 #                             storage: s3 gcs azure   databases: postgres mysql clickhouse mssql
 #                             mongodb cassandra oracle   others: odbc adbc cluster (Ballista)
+#                             mixed (a model over Postgres and MySQL)
 #                             upgrade (a project that the last release built)
 #   dev/run features          lints with each feature alone, and with those of the released image
 #   dev/run all               everything; ends with what failed
@@ -29,7 +30,7 @@
 #   dev/run disk              what this setup takes on disk
 #   dev/run clean             remove all of it; the next run builds it again
 #
-# Each suite starts the one server it needs, while the suite before it is still tested, and removes it with
+# Each suite starts the server it needs (`mixed` two), while the suite before it is still tested, and removes it with
 # its data at its end. The container this runs in is removed when the command ends, also when it fails or
 # is killed. What stays is the images and two volumes: `pqflow-dev-target` (compiled code), of which
 # pqflow's own part, or else all, is removed when it holds more than PQFLOW_DEV_CACHE_GB (20), and
@@ -48,7 +49,7 @@ readonly MARGIN_GB=4
 readonly STORAGE="s3 gcs azure"
 # In this order, so that Cassandra and Oracle, which start slowly, do so during a long suite and never together.
 readonly DATABASES="postgres mysql cassandra clickhouse oracle mssql mongodb"
-readonly SUITES="$STORAGE $DATABASES odbc adbc cluster upgrade"
+readonly SUITES="$STORAGE $DATABASES mixed odbc adbc cluster upgrade"
 
 checkout="$(pwd -P | cksum | cut -d' ' -f1)"
 ballista="$(cksum < dev/ballista.Dockerfile | cut -d' ' -f1)"
@@ -194,11 +195,12 @@ pulled() { # service
   done
 }
 
-# What a suite starts: a server, or `-`, and a job that has to end well first.
+# What a suite starts: a server, several with commas between them, or `-`, and a job that has to end well first.
 needs() { # suite
   case "$1" in
     odbc) ;;
     adbc) echo postgres ;;
+    mixed) echo postgres,mysql ;;
     s3 | cluster) echo minio create-bucket ;;
     gcs) echo fake-gcs-server create-gcs-bucket ;;
     azure) echo azurite create-azure-container ;;
@@ -209,19 +211,20 @@ needs() { # suite
 
 # A job that makes the bucket starts the server itself.
 start_server() { # suite
-  local server job status=0
+  local server job name status=0
   read -r server job <<< "$(needs "$1")"
   [[ -n "$server" ]] || return 0
   [[ "$server" != - ]] || server=""
-  pulled "${job:-$server}"
+  for name in ${job:-${server//,/ }}; do pulled "$name"; done
   if [[ -n "$job" ]]; then
     compose --progress quiet up -d "$job" \
       && [[ "$(docker wait "$(compose ps -aq "$job")")" == 0 ]]
   else
-    compose --progress quiet up -d --wait "$server"
+    # shellcheck disable=SC2086  # one or more
+    compose --progress quiet up -d --wait ${server//,/ }
   fi || status=$?
   # shellcheck disable=SC2086  # none or one of each
-  [[ "$status" == 0 ]] || compose logs --tail 20 $server $job >&2
+  [[ "$status" == 0 ]] || compose logs --tail 20 ${server//,/ } $job >&2
   return "$status"
 }
 
@@ -229,8 +232,9 @@ remove_server() { # suite
   local server job
   read -r server job <<< "$(needs "$1")"
   [[ -n "$server" ]] || return 0
-  # shellcheck disable=SC2086  # none or one of each
-  compose rm --stop --force --volumes ${server#-} $job > /dev/null 2>&1 || true
+  server="${server#-}"
+  # shellcheck disable=SC2086  # a list of names
+  compose rm --stop --force --volumes ${server//,/ } $job > /dev/null 2>&1 || true
 }
 
 # The suite whose server starts while the one before it is tested.
@@ -258,10 +262,10 @@ stop_ahead() {
 }
 
 # Whether the servers of two suites can run at the same time: not when it is the same one, and Cassandra and
-# Oracle take most of an 8 GB Docker together.
+# Oracle take most of an 8 GB Docker together. `mixed` has two servers already, which others use as well.
 fit_together() { # suite suite
   [[ "$(needs "$1")" != "$(needs "$2")" ]] || return 1
-  case "$1 $2" in "cassandra oracle" | "oracle cassandra") return 1 ;; esac
+  case "$1 $2" in "cassandra oracle" | "oracle cassandra" | *mixed*) return 1 ;; esac
 }
 
 check() {
@@ -318,6 +322,7 @@ suite() { # suite next-suite-or-""
   if [[ "$status" == 0 ]]; then
     case "$1" in
       s3 | gcs | azure | odbc | adbc | cluster | upgrade) inside "scripts/$1-test.sh" ;;
+      mixed) inside scripts/db-test.sh postgres mysql -- mixed_sources:: ;;
       *) inside scripts/db-test.sh "$1" ;;
     esac || status=$?
   fi
@@ -403,9 +408,9 @@ run_suites() {
   done
 }
 pull_for() { # suite
-  local server job
+  local server job name
   read -r server job <<< "$(needs "$1")"
-  [[ -z "$server" ]] || pulled "${job:-$server}"
+  for name in ${job:-${server//,/ }}; do pulled "$name"; done
 }
 
 finish() {
@@ -483,7 +488,7 @@ print_jobs() { # [base]
   if grep -qvxE 'docs|features' <<< "$names"; then
     jobs+=("{\"name\":\"tests\",\"run\":\"$rest\"}")
   fi
-  for group in features "$STORAGE odbc adbc upgrade" "$DATABASES" cluster; do
+  for group in features "$STORAGE odbc adbc upgrade" "$DATABASES mixed" cluster; do
     found=""
     for name in $group; do
       ! grep -qxF "$name" <<< "$names" || found="$found $name"

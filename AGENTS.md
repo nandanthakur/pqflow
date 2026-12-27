@@ -35,12 +35,12 @@ dev/run test --test it lookback::           # one module, with every feature
 dev/run gcs                                 # one suite with its server; or several: dev/run s3 postgres
 dev/run features                            # lints with each connector's feature alone, as CI does
 dev/run program                             # the released program, in a release build: slow
-dev/run all                                 # everything: storage, databases, odbc, adbc, cluster, upgrade too
+dev/run all                                 # everything: storage, databases, mixed, odbc, adbc, cluster, upgrade too
 dev/run exec cargo run -- run               # any other command
 ```
 
 - Test what your change can affect, not everything: `dev/run changed`. It looks up each file you changed in `dev/affected.map`; a file without a line there can affect anything, so everything runs. Keep the map true when you add or move a file.
-- Nothing keeps running. A suite starts the one server it needs and removes it with its data at its end; the next one's starts meanwhile. Don't start a server with `docker compose up`; the hook refuses that too.
+- Nothing keeps running. A suite starts the server it needs (`mixed` starts two) and removes it with its data at its end; the next one's starts meanwhile. Don't start a server with `docker compose up`; the hook refuses that too.
 - CI runs the same `dev/run` commands, chosen by the same map (`dev/run jobs`). Put a new check into `dev/run`, not into a workflow. `checks`, `links`, `image` and `codeql-rust` have to pass before a merge, so each has to report on every pull request.
 - There are two builds: no features, and all of them. Don't pass a `--features` list of your own, as that is a third copy.
 - Don't make other `target` folders, and don't copy the repository to build it somewhere else.
