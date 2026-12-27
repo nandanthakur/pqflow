@@ -1,6 +1,7 @@
 //! The connection of a database server: a URL, parsed by hand so that
 //! no error or debug output can show it.
 
+use crate::util::connection_text::without_login;
 use std::fmt;
 
 /// What a type of server takes as its connection.
@@ -237,28 +238,6 @@ fn address(host: &str, port: u16) -> String {
         true => format!("[{host}]:{port}"),
         false => format!("{host}:{port}"),
     }
-}
-
-/// `text` with nothing of a login in it; empty passwords and an empty user are none.
-/// Masking a password would show where it matched, so a text that contains it is dropped whole.
-#[cfg_attr(not(feature = "database-scan"), allow(dead_code))]
-pub(crate) fn without_login<'a>(
-    text: &str,
-    user: &str,
-    passwords: impl IntoIterator<Item = &'a str>,
-) -> String {
-    let mut passwords = passwords.into_iter().filter(|p| !p.is_empty());
-    if passwords.any(|p| text.contains(p)) {
-        return "the database reported an error; it is not shown because its text contains \
-                the password"
-            .into();
-    }
-    if user.is_empty() {
-        return text.to_string();
-    }
-    [format!("'{user}'"), format!("\"{user}\"")]
-        .iter()
-        .fold(text.to_string(), |text, user| text.replace(user, "(user)"))
 }
 
 /// `host`, `host:port` or `[ipv6]:port`.

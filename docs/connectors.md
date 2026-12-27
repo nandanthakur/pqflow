@@ -14,6 +14,7 @@ publish = { type = "chat", url = "${HOOK_URL}" }
 - [A source](#a-source)
 - [A destination](#a-destination)
 - [Settings and secrets](#settings-and-secrets)
+- [Asking a server for less](#asking-a-server-for-less)
 - [Testing a connector](#testing-a-connector)
 - [What to expect](#what-to-expect)
 
@@ -134,6 +135,21 @@ a number, a list or a type of your own, and `only(keys)`, which refuses any othe
 - **Keep secrets out of what you return**: your errors, `table()`, `target()` and `place()` are printed, or
   written to files. Errors of a client often have its URL.
 - pqflow adds the name of the source or the model to your errors, so they needn't have it.
+
+## Asking a server for less
+A source whose server can filter should send it the filters of a query, or every row comes over the network. The
+table that `open` returns is a `TableProvider` of DataFusion, which gets them in `scan`. `connector::sql` has what
+pqflow's own databases use for that:
+
+| | |
+|---|---|
+| `Filters` | a trait that turns the filters into conditions. You write how one comparison looks; it takes the filters apart and leaves out those that could lose rows |
+| `quote_ident`, `quote_literal` | names and texts in SQL |
+| `is_table_name` | whether a setting is `table` or `schema.table`, which needs no quotes |
+| `without_login` | the error of a client without the user, and without its text when that has the password |
+
+Answer `Inexact` in `supports_filters_pushdown`, so that DataFusion checks the rows again: a server may compare text
+or round numbers in another way. The [checks](#testing-a-connector) find a filter that loses rows.
 
 ## Testing a connector
 What pqflow gives a connector can be made in a test, so its parts can be tested without a project:

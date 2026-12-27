@@ -4,10 +4,9 @@
 use super::join_keys::JoinKeyScan;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::catalog::{Session, TableProvider};
-use datafusion::common::ScalarValue;
 use datafusion::datasource::TableType;
 use datafusion::error::{DataFusionError, Result};
-use datafusion::logical_expr::{BinaryExpr, Operator, TableProviderFilterPushDown};
+use datafusion::logical_expr::TableProviderFilterPushDown;
 use datafusion::physical_plan::streaming::{PartitionStream, StreamingTableExec};
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::prelude::Expr;
@@ -54,101 +53,6 @@ pub(crate) trait Source: std::fmt::Debug + Send + Sync + 'static {
         filters: &[Expr],
         limit: Option<usize>,
     ) -> Arc<dyn PartitionStream>;
-}
-
-/// Filters in the database's language.
-pub(crate) trait Filters {
-    type Condition;
-
-    /// `column op value`, true for at least every row DataFusion would keep; `None` when that
-    /// is not certain. The operators are the six comparisons and any other a filter may hold.
-    fn comparison(
-        &self,
-        column: &str,
-        op: Operator,
-        value: &ScalarValue,
-    ) -> Option<Self::Condition>;
-
-    /// `column` equals one of `values`, of which there is at least one; `None` when `comparison`
-    /// gives none for any of them. Most servers look a value up in a list, but try the
-    /// conditions of an `OR` one by one for every row.
-    fn one_of(&self, column: &str, values: &[&ScalarValue]) -> Option<Self::Condition>;
-
-    /// How long a condition is in a statement, in bytes.
-    fn length(condition: &Self::Condition) -> usize;
-
-    /// Joins conditions, never none, with `AND` or `OR`.
-    fn joined(&self, op: Operator, conditions: Vec<Self::Condition>) -> Self::Condition;
-
-    /// `filter` as a condition that is true for at least every row DataFusion would keep;
-    /// `None` when that is not certain. There is no `NOT`, which would turn extra
-    /// rows into missing ones.
-    fn condition(&self, filter: &Expr) -> Option<Self::Condition> {
-        match filter {
-            Expr::BinaryExpr(BinaryExpr { left, op, right }) => match op {
-                Operator::And | Operator::Or => {
-                    let both = vec![self.condition(left)?, self.condition(right)?];
-                    Some(self.joined(*op, both))
-                }
-                _ => match (left.as_ref(), right.as_ref()) {
-                    (Expr::Column(c), Expr::Literal(value, _)) => {
-                        self.comparison(&c.name, *op, value)
-                    }
-                    (Expr::Literal(value, _), Expr::Column(c)) => {
-                        self.comparison(&c.name, op.swap()?, value)
-                    }
-                    _ => None,
-                },
-            },
-            Expr::Between(between) if !between.negated => {
-                let Expr::Column(c) = between.expr.as_ref() else {
-                    return None;
-                };
-                let (Expr::Literal(low, _), Expr::Literal(high, _)) =
-                    (between.low.as_ref(), between.high.as_ref())
-                else {
-                    return None;
-                };
-                let both = vec![
-                    self.comparison(&c.name, Operator::GtEq, low)?,
-                    self.comparison(&c.name, Operator::LtEq, high)?,
-                ];
-                Some(self.joined(Operator::And, both))
-            }
-            Expr::InList(list) if !list.negated && !list.list.is_empty() => {
-                let Expr::Column(c) = list.expr.as_ref() else {
-                    return None;
-                };
-                let values = list
-                    .list
-                    .iter()
-                    .map(|item| match item {
-                        Expr::Literal(value, _) => Some(value),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                self.one_of(&c.name, &values)
-            }
-            _ => None,
-        }
-    }
-
-    /// The conditions of a statement that has `room` bytes left. One that doesn't fit is left
-    /// out, which is safe because DataFusion checks the rows again.
-    fn conditions(&self, filters: &[Expr], mut room: usize) -> Vec<Self::Condition> {
-        let conditions = filters.iter().filter_map(|filter| self.condition(filter));
-        conditions
-            .filter(
-                |condition| match room.checked_sub(Self::length(condition)) {
-                    Some(left) => {
-                        room = left;
-                        true
-                    }
-                    None => false,
-                },
-            )
-            .collect()
-    }
 }
 
 pub(crate) fn provider(source: impl Source) -> Arc<dyn TableProvider> {

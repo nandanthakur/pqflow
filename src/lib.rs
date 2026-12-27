@@ -122,6 +122,24 @@ pub mod connector {
     pub mod testing {
         pub use crate::interface::connector_testing::{destination, source};
     }
+
+    /// For connectors that write SQL, or that send filters to a server: what pqflow's own
+    /// databases use for it.
+    ///
+    /// ```
+    /// use pqflow::connector::sql::{quote_ident, quote_literal, without_login};
+    ///
+    /// let sql = format!("SELECT * FROM {} WHERE city = {}", quote_ident("my orders"), quote_literal("L'Aquila"));
+    /// assert_eq!(sql, r#"SELECT * FROM "my orders" WHERE city = 'L''Aquila'"#);
+    ///
+    /// let error = without_login("no access for 'ann'", "ann", ["s3cret"]);
+    /// assert_eq!(error, "no access for (user)");
+    /// ```
+    pub mod sql {
+        pub use crate::util::connection_text::without_login;
+        pub use crate::util::filters::Filters;
+        pub use crate::util::sql::{is_table_name, quote_ident, quote_literal};
+    }
 }
 
 /// What happens during a command, and the lines `pqflow` prints for it and writes for

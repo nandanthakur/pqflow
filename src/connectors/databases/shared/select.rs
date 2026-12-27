@@ -20,9 +20,10 @@ use std::future::{poll_fn, Future};
 use std::pin::Pin;
 use std::sync::Arc;
 
+use super::scan;
 pub(crate) use super::scan::LibraryError;
-use super::scan::{self, Filters};
 pub(crate) use super::scan::{failure, label};
+use crate::util::filters::Filters;
 
 /// The rows of a query.
 pub(crate) type Rows<'a> = Pin<
