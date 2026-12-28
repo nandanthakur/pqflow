@@ -5,6 +5,7 @@
 //! a type of source needs, and `config` is given the types.
 
 mod cluster;
+mod connections;
 mod expansion;
 mod header;
 mod models;
@@ -136,7 +137,8 @@ impl Config {
     ) -> Result<Self> {
         let mut table: toml::Table = parse_toml(text)?;
         warn_written_passwords(&table, events);
-        expand_table(&mut table, connectors, &lookup)?;
+        let named = connections::fill_in(&mut table, connectors)?;
+        expand_table(&mut table, connectors, &named, &lookup)?;
         // Through text, not `Value::try_into`, which would turn a TOML date in
         // `[vars]` into a string and hide the error `vars` reports for it.
         // The text is regenerated, so its line numbers mean nothing: keep the message only.
@@ -186,12 +188,16 @@ fn parse_toml(text: &str) -> Result<toml::Table> {
 }
 
 fn warn_written_passwords(table: &toml::Table, events: &Events) {
-    let sources = table.get("sources").and_then(toml::Value::as_table);
-    for (name, source) in sources.into_iter().flatten() {
+    let entries = |key: &str| table.get(key).and_then(toml::Value::as_table);
+    let sources = entries("sources").into_iter().flatten();
+    let connections = entries("connections").into_iter().flatten();
+    let sources = sources.map(|(name, source)| (format!("source '{name}'"), source));
+    let connections = connections.map(|(name, keys)| (format!("connection '{name}'"), keys));
+    for (owner, source) in sources.chain(connections) {
         let connection = source.get("connection").and_then(toml::Value::as_str);
         if connection.is_some_and(has_written_password) {
             events.warn(format!(
-                "source '{name}': the connection has a password written in pqflow.toml; \
+                "{owner}: the connection has a password written in pqflow.toml; \
                  put it in an environment variable and write ${{NAME}} instead"
             ));
         }
@@ -199,7 +205,7 @@ fn warn_written_passwords(table: &toml::Table, events: &Events) {
         for (key, value) in options.into_iter().flatten() {
             if is_secret(key) && value.as_str().is_some_and(|text| !text.contains("${")) {
                 events.warn(format!(
-                    "source '{name}': the option \"{key}\" looks like a secret and is written in \
+                    "{owner}: the option \"{key}\" looks like a secret and is written in \
                      pqflow.toml; put it in an environment variable and write ${{NAME}} instead"
                 ));
             }
