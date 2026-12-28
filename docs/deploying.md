@@ -105,7 +105,7 @@ exits non-zero. Examples, each overriding the image entrypoint to run both comma
 
 - [Kubernetes CronJob](../deploy/kubernetes/cronjob.yaml) (EKS, AKS, GKE identity examples)
 - [Ballista cluster on Kubernetes](../deploy/kubernetes/ballista.yaml) for [large models](running.md#large-models-on-a-cluster), with worker autoscaling
-- [AWS ECS Fargate + EventBridge Scheduler](../deploy/aws-ecs.md)
+- [AWS ECS Fargate + EventBridge Scheduler](../deploy/aws-ecs.md), or the same as a [Terraform module](../deploy/terraform/aws/README.md)
 - [Azure Container Apps Jobs](../deploy/azure-container-apps.md)
 - [Google Cloud Run Jobs + Cloud Scheduler](../deploy/gcp-cloud-run.md)
 - [Apache Airflow](../deploy/airflow.md): one task for the whole project, or with a Ballista cluster that runs only during it

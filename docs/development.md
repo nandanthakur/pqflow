@@ -161,6 +161,13 @@ account can edit, in which the test makes a tab `pqflow test`. Then run
 The three object storages share one test body, `tests/common/remote.rs`, and
 `scripts/create-azurite-container.sh` makes Azurite's container.
 
+### The Terraform module
+
+`dev/run terraform` checks the format of `deploy/terraform`, validates the module and its example, and runs
+`deploy/terraform/aws/tests`, in HashiCorp's image. The tests use a stand-in for AWS, so they show which
+resources and permissions the module asks for, not that AWS accepts them. Before a release that changes the module, somebody
+applies it to a real account by hand, which costs a little.
+
 ### Upgrading from the last release
 
 `dev/run upgrade` has the image of the last release run a small project, `tests/fixtures/upgrade/`, with a
@@ -188,7 +195,7 @@ workflow `tests` has these jobs:
 2. **`images`** builds the images of `dev/` that `ghcr.io/nandanthakur/pqflow-ci` doesn't have yet, which is
    only after a change to one of their Dockerfiles. All the others pull them.
 3. **The tests**, side by side, each a `dev/run` command that you can run as well:
-   `dev/run changed --no-servers`, `dev/run features`, and the suites in three groups.
+   `dev/run changed --no-servers`, `dev/run features`, the suites in three groups, and `dev/run terraform`.
 4. **`checks`** passes when all of them did. A pull request can't be merged without it, so a failing
    database or cluster suite stops one too.
 
