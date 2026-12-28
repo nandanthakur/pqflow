@@ -106,7 +106,7 @@ fn rejects_settings_for_unknown_model() {
         .unwrap_err();
     assert_eq!(
         err.to_string(),
-        "[models.nope] in pqflow.toml names no model (no models/nope.sql)"
+        "[models.nope] in pqflow.toml names no model (no nope.sql in models/)"
     );
 }
 
