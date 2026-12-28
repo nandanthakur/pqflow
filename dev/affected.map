@@ -6,6 +6,7 @@
 #   tests        every test that needs no server, in the build with every feature
 #   check        nothing but format, lints and the Rust interface, which always run when code changed
 #   docs         scripts/docs-test.sh: links, layers and structure, in a second
+#   checkouts    whether two checkouts each run their own code: scripts/checkouts-test.sh
 #   features     lints with each feature alone; in CI, or with `dev/run features`
 #   everything   the same as no line
 #   google_sheets, cached_rows
@@ -35,12 +36,15 @@ NOTICE                                       docs
 Dockerfile                                   docs features
 dev/*.map                                    docs
 dev/count-lines.sh                           docs
+dev/rustc.sh                                 docs checkouts
+dev/bin/*                                    docs checkouts
 
 # The suites and what they start with.
 docker-compose.yml                           storage databases mixed cluster
 scripts/docs-*.sh                            docs
 scripts/bench.sh                             docs
 scripts/ci-test.sh                           docs
+scripts/checkouts-test.sh                    docs checkouts
 scripts/tested-before.sh                     docs
 scripts/release-*.sh                         docs
 scripts/program-test.sh                      docs

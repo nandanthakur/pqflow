@@ -32,6 +32,7 @@ dev/run check                               # format and clippy, without and wit
 dev/run interface                           # whether the Rust interface still has all of the last release
 dev/run test                                # every test that needs no server, without and with every feature
 dev/run test --test it lookback::           # one module, with every feature
+dev/run checkouts                           # whether two checkouts each run their own code
 dev/run gcs                                 # one suite with its server; or several: dev/run s3 postgres
 dev/run features                            # lints with each connector's feature alone, as CI does
 dev/run program                             # the released program, in a release build: slow
@@ -43,6 +44,7 @@ dev/run exec cargo run -- run               # any other command
 - Nothing keeps running. A suite starts the server it needs (`mixed` starts two) and removes it with its data at its end; the next one's starts meanwhile. Don't start a server with `docker compose up`; the hook refuses that too.
 - CI runs the same `dev/run` commands, chosen by the same map (`dev/run jobs`). Put a new check into `dev/run`, not into a workflow. `checks`, `links`, `image` and `codeql-rust` have to pass before a merge, so each has to report on every pull request.
 - There are two builds: no features, and all of them. Don't pass a `--features` list of your own, as that is a third copy.
+- Several worktrees can use `dev/run` at the same time: each runs its own build of pqflow, and they share the packages.
 - Don't make other `target` folders, and don't copy the repository to build it somewhere else.
 - Low on disk: `dev/run disk` shows what this takes, and `dev/run clean` removes all of it.
 
