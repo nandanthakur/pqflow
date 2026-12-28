@@ -59,6 +59,11 @@ impl Loading {
 
     fn checked(&self) -> Result<Loaded> {
         let cfg = self.config()?;
+        for link in self.files.unread_links() {
+            self.events.warn(format!(
+                "{link} is a link to a folder, so the .sql files in it are not read"
+            ));
+        }
         let vars = vars::resolve(&vars::from_config(&cfg.vars)?, &self.vars)?;
         let defaults = settings::ParquetWrite::of_config(&cfg)?;
         let dag = Dag::load(&self.files, &cfg.source_names())?

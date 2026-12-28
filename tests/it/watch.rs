@@ -1,7 +1,9 @@
 use crate::common::TempProject;
-use pqflow::internals::watch::{changes, snapshot, step, Changes, Snapshot};
-use pqflow::internals::{gen, load_project};
+use pqflow::internals::event::{Event, Events};
+use pqflow::internals::watch::{changes, snapshot, step, step_with, Changes, Snapshot};
+use pqflow::internals::{gen, load_project, Loading};
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
 const TOML: &str = r#"
 output_dir = "out"
@@ -113,25 +115,94 @@ async fn new_model_picks_it() {
     assert_eq!(changes_since(&project, &before), models(&["countries"]));
 }
 
-/// The project doesn't load while a subfolder of models/ holds SQL, so what was
-/// edited in the meantime has to run once it is gone.
+/// The project doesn't load while two files have one name, so what was edited in the
+/// meantime has to run once one of them is gone.
 #[tokio::test]
-async fn removing_a_model_from_a_subfolder_reruns_everything() {
+async fn removing_the_second_file_of_a_model_reruns_everything() {
     let project = project().await;
     let (before, _) = step(project.path(), &Snapshot::new(), 0).await;
-    let folder = project.path().join("models/staging");
-    std::fs::create_dir(&folder).unwrap();
-    project.write("models/staging/stray.sql", "SELECT 1 AS x");
+    std::fs::create_dir(project.path().join("models/staging")).unwrap();
+    project.write("models/staging/summary.sql", "SELECT 1 AS n");
     let (broken, result) = step(project.path(), &before, 0).await;
     let err = result.expect("the new file is noticed").unwrap_err();
-    assert!(
-        err.to_string().contains("models/staging/stray.sql"),
-        "{err}"
-    );
+    assert!(err.to_string().contains("both have the name"), "{err}");
 
-    std::fs::remove_file(folder.join("stray.sql")).unwrap();
+    std::fs::remove_file(project.path().join("models/staging/summary.sql")).unwrap();
     let (_, result) = step(project.path(), &broken, 0).await;
     assert_eq!(ran(result).len(), 3);
+}
+
+fn move_file(project: &TempProject, from: &str, to: &str) {
+    let to = project.path().join(to);
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::rename(project.path().join(from), to).unwrap();
+}
+
+#[tokio::test]
+async fn moving_a_model_to_another_folder_reruns_nothing() {
+    let project = project().await;
+    let before = now(&project);
+    move_file(
+        &project,
+        "models/by_country.sql",
+        "models/staging/by_country.sql",
+    );
+    assert_eq!(changes_since(&project, &before), Changes::Nothing);
+
+    project.write("models/summary.sql", "SELECT 1 AS n");
+    assert_eq!(changes_since(&project, &before), models(&["summary"]));
+}
+
+/// Under another name it is another model, and out of a hidden folder it is a new one: the
+/// project didn't load while it was there.
+#[tokio::test]
+async fn a_move_that_adds_a_model_reruns_everything() {
+    for (from, to) in [
+        ("models/by_country.sql", "models/staging/countries.sql"),
+        ("models/.copies/one.sql", "models/one.sql"),
+    ] {
+        let project = project().await;
+        std::fs::create_dir(project.path().join("models/.copies")).unwrap();
+        project.write("models/summary.sql", "SELECT 1 AS n");
+        if from.contains(".copies") {
+            project.write(from, "SELECT 1 AS x");
+        }
+        let before = snapshot(project.path(), None);
+        move_file(&project, from, to);
+        assert_eq!(changes_since(&project, &before), Changes::Everything);
+    }
+}
+
+#[tokio::test]
+async fn a_model_in_a_subfolder_is_watched() {
+    let project = project().await;
+    std::fs::create_dir(project.path().join("models/staging")).unwrap();
+    project.write("models/staging/one.sql", "SELECT 1 AS x");
+    let before = now(&project);
+    project.write("models/staging/one.sql", "SELECT 11 AS x");
+    assert_eq!(changes_since(&project, &before), models(&["one"]));
+}
+
+/// The project is loaded each second, and a warning about it is news only after a change.
+#[tokio::test]
+async fn a_warning_is_not_repeated_while_nothing_changes() {
+    let project = project().await;
+    project.write("pqflow.toml", &format!("{TOML}[models]\norder = []\n"));
+    let seen = Arc::new(Mutex::new(0));
+    let count = Arc::clone(&seen);
+    let loading = Loading {
+        events: Events::to(move |event| {
+            if matches!(event, Event::Warning(_)) {
+                *count.lock().unwrap() += 1;
+            }
+        }),
+        ..Loading::of(project.path())
+    };
+    let (mut last, _) = step_with(&loading, &Snapshot::new(), 0, false).await;
+    for _ in 0..3 {
+        last = step_with(&loading, &last, 0, false).await.0;
+    }
+    assert_eq!(*seen.lock().unwrap(), 1);
 }
 
 #[tokio::test]

@@ -1,4 +1,4 @@
-//! Model dependency graph: every `models/*.sql` is a model, its dependencies
+//! Model dependency graph: every `.sql` file in `models/` is a model, its dependencies
 //! are the other models its SQL reads, and models run in topological order.
 
 pub use crate::project::settings::SortKey;
@@ -26,6 +26,8 @@ use std::str::FromStr;
 #[derive(Debug, Clone)]
 pub struct Model {
     pub name: String,
+    /// The file relative to the project; `None` when the SQL was given as text.
+    pub path: Option<String>,
     pub sql: String,
     /// Models this one reads, sorted.
     pub deps: Vec<String>,
@@ -142,7 +144,16 @@ pub struct Dag {
 impl Dag {
     /// Read the models of the project and order them.
     pub fn load(files: &ProjectFiles, sources: &BTreeSet<String>) -> Result<Self> {
-        Self::from_sql(files.models()?, sources)
+        let files = files.models()?;
+        let sql = files.iter().map(|(name, f)| (name.clone(), f.sql.clone()));
+        let dag = Self::from_sql(sql.collect(), sources)?;
+        let models = dag.models.into_iter().map(|model| Model {
+            path: files.get(&model.name).and_then(|f| f.path.clone()),
+            ..model
+        });
+        Ok(Self {
+            models: models.collect(),
+        })
     }
 
     /// Build the graph from model name -> SQL text.
@@ -175,6 +186,7 @@ impl Dag {
                 .collect();
             let model = Model {
                 name: name.clone(),
+                path: None,
                 sql: text.clone(),
                 deps,
                 sources: srcs,
@@ -210,7 +222,7 @@ impl Dag {
     /// there and in the model's header is an error, so neither silently wins.
     pub fn with_settings(self, settings: &BTreeMap<String, ModelSettings>) -> Result<Self> {
         if let Some(name) = settings.keys().find(|n| self.get(n).is_none()) {
-            bail!("[models.{name}] in pqflow.toml names no model (no models/{name}.sql)");
+            bail!("[models.{name}] in pqflow.toml names no model (no {name}.sql in models/)");
         }
         let models = self
             .models

@@ -1,4 +1,4 @@
-//! SQL data tests: each `data_tests/<name>.sql` holds one SELECT over sources
+//! SQL data tests: each `.sql` file in `data_tests/` holds one SELECT over sources
 //! and models that returns the offending rows; it passes when there are none.
 //!
 //! A file that can't be used is kept with its error and reported as a failed test, so
@@ -23,6 +23,8 @@ use std::collections::BTreeSet;
 #[derive(Debug, Clone)]
 pub struct SqlTest {
     pub name: String,
+    /// The file relative to the project; `None` when the SQL was given as text.
+    pub file: Option<String>,
     pub sql: String,
     pub severity: Severity,
     /// The sources and models the SELECT reads: by the names in the SQL when it was only
@@ -38,6 +40,7 @@ impl SqlTest {
     pub fn parse(name: &str, sql: &str) -> Self {
         let test = SqlTest {
             name: name.to_string(),
+            file: None,
             sql: sql.to_string(),
             severity: Severity::Error,
             reads: BTreeSet::new(),
@@ -60,7 +63,8 @@ impl SqlTest {
 
     /// The file, relative to the project, or what it would be when the SQL was given as text.
     pub fn path(&self) -> String {
-        format!("{DATA_TESTS}/{}.sql", self.name)
+        let given = || format!("{DATA_TESTS}/{}.sql", self.name);
+        self.file.clone().unwrap_or_else(given)
     }
 }
 
@@ -98,8 +102,11 @@ fn severity(sql: &str) -> Result<Severity> {
 /// Every SQL test of the project, by name.
 pub fn load(loaded: &Loaded) -> Result<Vec<SqlTest>> {
     let tests = loaded.files().data_tests()?;
-    let parsed = tests.iter().map(|(name, sql)| {
-        let test = SqlTest::parse(name, sql);
+    let parsed = tests.into_iter().map(|(name, file)| {
+        let test = SqlTest {
+            file: file.path,
+            ..SqlTest::parse(&name, &file.sql)
+        };
         match loaded.names_read(&test.reads) {
             Ok(reads) => SqlTest { reads, ..test },
             Err(e) => SqlTest {

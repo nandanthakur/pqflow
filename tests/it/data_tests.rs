@@ -170,25 +170,69 @@ fn unit_runs_no_sql_tests_and_other_files_are_ignored() {
     assert!(!cli(&p, &["test"]).1.contains("notes"));
 }
 
-#[test]
-fn a_test_in_a_subfolder_is_an_error_at_any_depth() {
+#[tokio::test]
+async fn a_test_in_a_subfolder_runs_and_its_file_is_named() {
     for folder in ["data_tests/more", "data_tests/more/orders"] {
         let p = built(&[("passes", "SELECT * FROM m WHERE id < 1")]);
         std::fs::create_dir_all(p.path().join(folder)).unwrap();
         p.write(&format!("{folder}/high.sql"), "SELECT * FROM m");
-        let (ok, stdout, stderr) = cli(&p, &["test"]);
+        let (ok, stdout, _) = cli(&p, &["test"]);
         assert!(!ok, "{stdout}");
         assert!(
-            stderr.contains(&format!(
-                "{folder}/high.sql is not read: move it into data_tests/ \
-                 (pqflow doesn't read subfolders)"
+            stdout.contains(&format!(
+                "✗ sql  high  3 failing rows\n    {folder}/high.sql\n"
             )),
-            "{stderr}"
+            "{stdout}"
         );
-        // The other commands don't read the tests.
-        assert!(cli(&p, &["run"]).0);
-        assert!(cli(&p, &["test", "--unit"]).0);
+        let loaded = load_project(p.path()).unwrap();
+        let listed = to_json(&catalog(&Work::on(&loaded)).await.unwrap()).unwrap();
+        let listed: Value = serde_json::from_str(&listed).unwrap();
+        assert_eq!(
+            listed["data_tests"][0]["path"],
+            format!("{folder}/high.sql")
+        );
+        assert_eq!(listed["models"][0]["path"], "models/m.sql");
     }
+}
+
+#[test]
+fn two_tests_with_one_name_are_an_error_that_names_both() {
+    let p = built(&[("high", "SELECT * FROM m WHERE id < 1")]);
+    std::fs::create_dir(p.path().join("data_tests/more")).unwrap();
+    p.write("data_tests/more/high.sql", "SELECT * FROM m");
+    let (ok, _, stderr) = cli(&p, &["test"]);
+    assert!(!ok);
+    let both = "data_tests/high.sql and data_tests/more/high.sql both have the name 'high'";
+    assert!(stderr.contains(both), "{stderr}");
+    // The other commands don't read the tests.
+    assert!(cli(&p, &["run"]).0);
+    assert!(cli(&p, &["test", "--unit"]).0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_with_sql_files_is_a_warning() {
+    let p = project(&[("passes", "SELECT * FROM m WHERE id < 1")]);
+    let elsewhere = p.path().join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("empty")).unwrap();
+    p.write("elsewhere/other.sql", "SELECT 1 AS x");
+    for (to, link) in [
+        ("elsewhere", "models/linked"),
+        ("elsewhere", "data_tests/linked"),
+        ("elsewhere/empty", "models/empty"),
+    ] {
+        std::os::unix::fs::symlink(p.path().join(to), p.path().join(link)).unwrap();
+    }
+    let (ok, stdout, stderr) = cli(&p, &["run"]);
+    assert!(ok, "{stdout}{stderr}");
+    assert!(!stdout.contains("other"), "{stdout}");
+    let expected = |link| {
+        format!("warning: {link} is a link to a folder, so the .sql files in it are not read\n")
+    };
+    assert_eq!(
+        stderr,
+        expected("models/linked") + &expected("data_tests/linked")
+    );
 }
 
 #[test]
@@ -233,7 +277,7 @@ async fn catalog_lists_sql_tests() {
     assert_eq!(
         doc["data_tests"][1],
         json!({
-            "name": "low", "sql": warn, "severity": "warn",
+            "name": "low", "path": "data_tests/low.sql", "sql": warn, "severity": "warn",
             "reads": ["m"], "variables": ["low"], "reason": null
         })
     );

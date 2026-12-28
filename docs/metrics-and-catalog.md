@@ -61,6 +61,7 @@ pqflow catalog
   "models": [
     {
       "name": "top_customers",
+      "path": "models/top_customers.sql",
       "sql": "SELECT ...",
       "variables": [],
       "reads": { "models": ["stg_orders"], "sources": [] },
@@ -126,7 +127,9 @@ pqflow catalog
 - A database source has its `type` and `table` instead of `compression`, `location` and `exists`,
   which would show its connection. A Google Sheet or a web API has its type as `format`, and a web API only the
   server's address as `location`. An Excel source also has its `sheet`, if one is set.
-- `data_tests` lists each `data_tests/<name>.sql` sorted by name, with its `sql`, `severity`,
+- `path` is the file of a model or a SQL test, from the project's folder. It is null when a program
+  [gave the text](library.md).
+- `data_tests` lists each `.sql` file of `data_tests/` sorted by name, with its `path`, `sql`, `severity`,
   `reads` and `variables`; `reason` says why a file can't run, else null.
 - `metrics` lists each `[metrics.<name>]` sorted by name. `sql` is the ungrouped SQL that
   `pqflow metric <name>` runs without `--by`.

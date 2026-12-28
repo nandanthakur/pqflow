@@ -56,13 +56,13 @@ impl Loader {
         self
     }
 
-    /// Add a model, with the text that `models/<name>.sql` would have, `-- pqflow:` lines too.
+    /// Add a model, with the text that its file in `models/` would have, `-- pqflow:` lines too.
     pub fn model(mut self, name: impl Into<String>, sql: impl Into<String>) -> Self {
         self.0.files = self.0.files.with_model(name.into(), sql.into());
         self
     }
 
-    /// Add a SQL test, with the text that `data_tests/<name>.sql` would have.
+    /// Add a SQL test, with the text that its file in `data_tests/` would have.
     pub fn data_test(mut self, name: impl Into<String>, sql: impl Into<String>) -> Self {
         self.0.files = self.0.files.with_data_test(name.into(), sql.into());
         self

@@ -345,7 +345,14 @@ async fn a_project_from_text_is_the_same_as_one_in_files() {
     let catalog = |project: Project| async move {
         pqflow::catalog::to_json(&project.catalog().await.unwrap()).unwrap()
     };
-    assert_eq!(catalog(from_files).await, catalog(from_text).await);
+    // Only a file has a path.
+    let mut expected = catalog(from_files).await;
+    for path in ["models/ids", "models/total", "data_tests/no_tens"] {
+        let path = format!("\"path\": \"{path}.sql\"");
+        assert!(expected.contains(&path), "{expected}");
+        expected = expected.replace(&path, "\"path\": null");
+    }
+    assert_eq!(expected, catalog(from_text).await);
 }
 
 #[tokio::test]
