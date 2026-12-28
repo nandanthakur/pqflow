@@ -8,9 +8,9 @@ use crate::project::config::{ClusterRule, MemoryLimit, ModelSettings, OnSchemaCh
 use crate::project::connector::Connectors;
 use crate::project::files::ProjectFiles;
 use crate::project::settings::{
-    cluster, deletes, keep_snapshots, lookback_days, materialization, memory_limit, merge,
-    parse_header, partition_by, refresh_tiers, sort_by, unique_key, Deletes, Materialization,
-    ParquetWrite, Tier,
+    cluster, deletes, keep_history, keep_snapshots, lookback_days, materialization, memory_limit,
+    merge, parse_header, partition_by, refresh_tiers, sort_by, unique_key, Deletes,
+    Materialization, ParquetWrite, Tier,
 };
 use crate::util::sql::placeholders;
 use anyhow::{anyhow, bail, Context, Result};
@@ -58,6 +58,8 @@ pub struct Model {
     pub unique_key: Vec<String>,
     /// Only with a `unique_key`.
     pub deletes: Deletes,
+    /// The output has every version of a row; see `project/history`. Only with a `unique_key`.
+    pub keep_history: bool,
     /// Where every run copies the output; set by `with_destinations`.
     pub publish: Option<Publish>,
     /// The `$key` variables this model's own SQL uses, sorted.
@@ -102,6 +104,7 @@ impl Model {
         let sort_by = sort_by(&self.name, &settings)?;
         let unique_key = unique_key(&self.name, &settings)?;
         let deletes = deletes(&self.name, &settings)?;
+        let keep_history = keep_history(&self.name, &settings)?;
         Ok(Self {
             partition_by,
             materialization,
@@ -116,6 +119,7 @@ impl Model {
             sort_by,
             unique_key,
             deletes,
+            keep_history,
             ..self
         })
     }
@@ -179,6 +183,7 @@ impl Dag {
                 sort_by: Vec::new(),
                 unique_key: Vec::new(),
                 deletes: Deletes::default(),
+                keep_history: false,
                 publish: None,
                 variables: variables.clone(),
                 vars: Values::new(),

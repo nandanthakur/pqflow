@@ -11,6 +11,7 @@ pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out 
 | `table`, `view`, `incremental` | the same three |
 | `is_incremental()` and a hand-written filter | `updated_at=<column>`; pqflow adds the filter |
 | `unique_key` with the `merge` strategy | `unique_key`; the output is rewritten with the changed rows merged in. `delete_when` and `delete_missing` drop deleted rows |
+| `dbt snapshot` with the `timestamp` strategy | `keep_history = true` on a model with `unique_key`; `valid_from` and `valid_to` are `dbt_valid_from` and `dbt_valid_to`. `delete_missing` is `hard_deletes: invalidate` |
 | `on_schema_change` | `on_schema_change`, with `fail` (default) and `append_new_columns` |
 | generic tests: `not_null`, `unique`, `accepted_values`, `relationships` | the same four, under `[tests.<table>]`, and `range` and `pattern` |
 | the columns of a model contract | `[tests.<table>.columns]`, checked by `test` and `run --test` after the model is built |
@@ -29,8 +30,8 @@ pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out 
 
 ## Same word, different thing
 
-- **Snapshots.** In dbt a snapshot records how rows change over time (SCD type 2). In pqflow it is a kept copy of a whole replaced output, for `rollback` and `query --as-of`. pqflow has no SCD type 2 feature.
-- **`--full` and `--full-refresh`.** `--full-refresh` restarts incremental models, as in dbt. `--full` ignores the run state, so models that are up to date run too; an incremental one still only adds to its output.
+- **Snapshots.** In dbt a snapshot records how rows change over time (SCD type 2). In pqflow it is a kept copy of a whole replaced output, for `rollback` and `query --as-of`. What dbt calls a snapshot is `keep_history` here, a setting of an ordinary model that `pqflow run` builds. There is no `check` strategy: the source needs a column that says when a row changed.
+- **`--full` and `--full-refresh`.** `--full-refresh` restarts incremental models, as in dbt, except those with `keep_history`. `--full` ignores the run state, so models that are up to date run too; an incremental one still only adds to its output.
 
 ## Habits to change
 

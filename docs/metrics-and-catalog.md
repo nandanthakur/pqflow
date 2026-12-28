@@ -82,6 +82,7 @@ pqflow catalog
         "unique_key": null,
         "delete_missing": null,
         "delete_when": null,
+        "keep_history": null,
         "cluster": null,
         "publish": null
       },

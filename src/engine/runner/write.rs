@@ -8,6 +8,7 @@
 //! gets one file with the columns and no rows, and the next run starts it again.
 
 use crate::engine::runner::build::Build;
+use crate::engine::runner::history::all_versions;
 use crate::engine::runner::merge::merged_rows;
 use crate::engine::runner::partitions::{
     check_no_null_days, day_text, existing_days, refresh_partitions, rewrite_window,
@@ -20,6 +21,7 @@ use crate::outputs::write_checks::{
     check_append_schema, check_bloom_columns, check_columns, check_parquet_columns, date_setting,
 };
 use crate::project::dag::Model;
+use crate::project::history::with_versions;
 use crate::project::settings::{Materialization, Tier};
 use crate::project::vars;
 use crate::storage::location::Location;
@@ -80,6 +82,8 @@ enum Strategy<'m> {
     /// Replace the output by its rows merged with the changed ones, or
     /// without `existing` rows by the SELECT's newest row per key.
     Merge { updated_at: &'m str, existing: bool },
+    /// As `Merge`, but keep the versions of a row that newer ones replace.
+    History { updated_at: &'m str },
     /// Replace the output by the SELECT's rows.
     Rebuild,
 }
@@ -92,6 +96,10 @@ fn strategy(model: &Model, has_rows: bool, full_refresh: bool) -> Strategy<'_> {
     // A refresh model is never rebuilt as a whole once it has an output.
     if let (true, Some(tiers)) = (has_rows, &model.refresh) {
         return Strategy::Refresh(tiers);
+    }
+    // Neither is a history, which can't be read again.
+    if model.keep_history {
+        return Strategy::History { updated_at };
     }
     let existing = has_rows && !full_refresh;
     if !model.unique_key.is_empty() {
@@ -125,7 +133,7 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
     let mut write = OutputWrite::begin(ctx, model, out, root, run_id, Some(commits), *stop).await?;
     let output = &write.output;
     let df = match job {
-        Some(job) => ctx.read_table(job.rows().await?)?,
+        Some(job) => with_versions(model, ctx.read_table(job.rows().await?)?)?,
         None => vars::plan_model(ctx, model).await?,
     };
     check_columns(model, &df)?;
@@ -160,6 +168,13 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
             let df = merged_rows(ctx, output, df, updated_at, existing, plans).await?;
             match replace_whole(df, &write, replace.keep, plans).await? {
                 Written::Rebuilt(rows) if existing => Ok(Written::Merged(rows)),
+                written => Ok(written),
+            }
+        }
+        Strategy::History { updated_at } => {
+            let df = all_versions(ctx, output, df, updated_at, has_rows, refresh).await?;
+            match replace_whole(df, &write, replace.keep, plans).await? {
+                Written::Rebuilt(rows) if has_rows => Ok(Written::Merged(rows)),
                 written => Ok(written),
             }
         }

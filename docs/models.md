@@ -11,6 +11,7 @@ holds a `.sql` file is an error naming the file.
   - [Adding columns: `on_schema_change`](#adding-columns-on_schema_change)
   - [Merging changed rows: `unique_key`](#merging-changed-rows-unique_key)
   - [Removing deleted rows](#removing-deleted-rows)
+  - [Keeping the history of a row: `keep_history`](#keeping-the-history-of-a-row-keep_history)
 - [Late-arriving data: `lookback`](#late-arriving-data-lookback)
 - [Tiered refresh: `refresh`](#tiered-refresh-refresh)
 - [Views](#views)
@@ -221,6 +222,59 @@ SELECT order_id, status, updated_at FROM orders
 Both can be set, and both need `unique_key`. `lookback` and `refresh` need neither: they drop what the SELECT doesn't
 have any more in the partitions that they check. A model with one of the two settings
 [publishes](outputs.md#publishing-to-postgres) all its rows each time, so the rows leave the published table too.
+
+### Keeping the history of a row: `keep_history`
+A model with `unique_key` replaces a row that changed. With `keep_history` it keeps the old version too, and says from when
+until when each was valid, which is known as a slowly changing dimension of type 2, or a snapshot in dbt:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=updated_at
+-- pqflow: unique_key=customer_id
+-- pqflow: keep_history=true
+SELECT customer_id, city, updated_at FROM customers
+```
+
+| customer_id | city | updated_at | valid_from | valid_to |
+|---|---|---|---|---|
+| 1 | Berlin | 2026-01-01 | 2026-01-01 | 2026-03-01 |
+| 1 | Hamburg | 2026-03-01 | 2026-03-01 | |
+
+pqflow adds the last two columns: `valid_from` is the `updated_at` of the version, and `valid_to` that of the next one.
+The current version has no `valid_to`. Other models read the output as any other:
+
+```sql
+-- Each customer as it is now
+SELECT * FROM customer_history WHERE valid_to IS NULL
+```
+
+```sql
+-- Each order with the city that the customer lived in then
+SELECT o.order_id, c.city
+FROM orders o JOIN customer_history c ON c.customer_id = o.customer_id
+  AND o.ordered_at >= c.valid_from AND (o.ordered_at < c.valid_to OR c.valid_to IS NULL)
+```
+
+- **The output is never rebuilt**, as the source doesn't have the old versions any more. `--full-refresh` and a changed
+  `[vars]` value read the whole SELECT, write the versions that it has again, add those that are missing, and keep all
+  others. To start a new history, delete the output, or move it away. **It is the only copy**, so have a backup or set
+  [`keep_snapshots`](outputs.md#snapshots-and-rollback).
+- **Deleted rows** end instead of leaving the output. With `delete_when`, the last version ends at the `updated_at` of the row
+  that meets the condition, and that row isn't kept. With `delete_missing`, it ends at the time of the run, in UTC, for which
+  `updated_at` has to be a timestamp or a date. A row that comes back with a newer `updated_at` starts a new version.
+- **Only what a run reads is kept.** A table with the newest row of each key shows one of several changes between two runs.
+  A log with all of them gives all versions, also on the first run.
+- A row with a new `updated_at` is a new version, even if nothing else in it changed.
+- Two different rows with the same key and the same `updated_at` fail the model. If they come in different runs, the later
+  one replaces the version. A NULL in `updated_at` fails it too.
+- On a model that has an output already, its rows are the first versions. To turn it off, remove the setting and run the
+  model with `--full-refresh`, which drops the history.
+- `on_schema_change = "append_new_columns"` adds a column, which is NULL in the older versions. A removed or retyped one
+  fails the model.
+- It [publishes](outputs.md#publishing-to-postgres) all rows each time, with `unique_key` and `valid_from` as the key.
+- `unique` in `[tests]` on the key alone fails, as the key has several versions. Write an
+  [SQL test](testing.md#tests-written-in-sql) on the current ones instead. [Unit tests](testing.md#unit-tests) see the SELECT, without the two columns.
+- Each run rewrites the whole output, which only grows.
 
 ## Late-arriving data: `lookback`
 Add `lookback` to an incremental model partitioned by one date column and each run

@@ -228,7 +228,8 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
     let (rows_written, total_rows) = match written {
         Written::Rebuilt(rows) => (rows, None),
         Written::Merged(rows) => {
-            keeps_rows = true;
+            // `--full-refresh` leaves a history only the rows that the source can't give again.
+            keeps_rows = !refresh.full_refresh;
             (rows, None)
         }
         Written::Appended(rows) => {

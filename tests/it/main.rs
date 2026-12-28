@@ -69,6 +69,7 @@ mod many_partitions;
 mod memory_limit;
 mod merge;
 mod merge_deletes;
+mod merge_history;
 mod metrics;
 mod mixed_sources;
 mod model_settings;

@@ -24,6 +24,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - A model with `unique_key` can drop the rows that were deleted in the source: `delete_when = "deleted_at IS NOT NULL"` for a
   source that marks them, and `delete_missing = true` for one that removes them. The catalog has both in the settings of
   each model ([Removing deleted rows](docs/models.md#removing-deleted-rows))
+- `keep_history = true` keeps every version of a row in a model with `unique_key`, and adds `valid_from` and `valid_to` (a
+  slowly changing dimension of type 2). `--full-refresh` doesn't rebuild such an output
+  ([Keeping the history of a row](docs/models.md#keeping-the-history-of-a-row-keep_history))
 - Checks for a range of values, a pattern, and the columns and types that a table should have
   ([Ranges and patterns](docs/testing.md#ranges-and-patterns), [Expected columns](docs/testing.md#expected-columns)).
   In the catalog, the entry of the expected columns has `null` as its `column`

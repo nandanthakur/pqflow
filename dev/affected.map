@@ -147,6 +147,7 @@ src/events/*                                 tests
 src/project/config*                          tests
 src/project/dag.rs                           tests upgrade
 src/project/vars.rs                          tests upgrade
+src/project/history.rs                       tests cluster databases upgrade
 src/main.rs                                  tests
 models/*                                     tests
 data_tests/*                                 tests

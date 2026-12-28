@@ -675,9 +675,13 @@ fn warn_of_old_rows(events: &Events, records: &mut [ModelResult], model: &Model)
         None => ("existing rows", "--full-refresh"),
     };
     let name = &model.name;
+    let effect = match model.keep_history {
+        true => "write those again that the source still has",
+        false => "rebuild them",
+    };
     let warning = format!(
         "the SQL of model '{name}' has changed, but its {rows} were written by the old SQL; \
-         run `pqflow run --select {name} {flag}` to rebuild them"
+         run `pqflow run --select {name} {flag}` to {effect}"
     );
     events.warn(&warning);
     if let Some(r) = records.iter_mut().find(|r| r.name == *name) {

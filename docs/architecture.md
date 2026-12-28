@@ -57,7 +57,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 `project/` — what a project says:
 - `config.rs` + `config/` — `pqflow.toml`, one module per table: `sources` (`sources/parse`, and `sources/file_format`, which destinations share), `models` (the one list of model settings), `header` (`-- pqflow:` lines), `tests`, `cluster`, `publish`, `connections` (puts each named one where it is used, so nothing after it knows of names), `vars`, `values`, `expansion`
 - `connector.rs` — the traits of a source and a destination type, and `Connectors`, the types a project can name; `connector/settings.rs` — the keys one of them reads
-- `settings.rs` — what a model's settings mean and the rules between them; `dag.rs` — models, their order, stages, what each reads and `--select`; `vars.rs` — `$key` variables in SQL
+- `settings.rs` — what a model's settings mean and the rules between them; `dag.rs` — models, their order, stages, what each reads and `--select`; `vars.rs` — `$key` variables in SQL; `history.rs` — the columns that `keep_history` adds to an output
 - `files.rs` — `ProjectFiles`: where the text of the config, the models and the SQL tests comes from, a folder or the program that uses the library
 - `loaded.rs` — `Loaded`: the folder, the config, the models and the variables of one load, which never change after it
 - `output_paths.rs` — where outputs are; `session.rs` — DataFusion sessions and memory limits
@@ -83,7 +83,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 
 `engine/` — what the commands do:
 - `load.rs` — `Loading`, what a project is loaded from, and `load`: config, DAG, settings and every check, as a `Loaded`
-- `runner.rs` + `runner/` — `run_loop` (what starts when, and what makes a crash safe), `schedule` (which models are ready), `prepare` (skips a model or gets it ready), `build`, `write` (picks how), `merge` (`unique_key`), `partitions` (`lookback`, `refresh`), `publishing`, `testing` (`run --test`)
+- `runner.rs` + `runner/` — `run_loop` (what starts when, and what makes a crash safe), `schedule` (which models are ready), `prepare` (skips a model or gets it ready), `build`, `write` (picks how), `merge` (`unique_key`), `history` (`keep_history`), `partitions` (`lookback`, `refresh`), `publishing`, `testing` (`run --test`)
 - `cluster.rs` + `cluster/remote.rs` — SELECTs on Ballista (feature `cluster`); `publish.rs` — copies an output to its destination
 - `test_run.rs` — what `test` runs, in order; `watch.rs` — `run --watch`; `results.rs` — the `--results` file
 - `query.rs` (and `Reader`, the context other commands read in), `as_of.rs` (`query --as-of`), `metrics.rs`, `compile.rs` (plans; Substrait with feature `substrait`), `gen.rs` — sample data

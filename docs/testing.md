@@ -194,7 +194,8 @@ case can type a column differently in a checkout with data files and one without
 
 **Comparison.** Expected cells are cast to the output column's type, then both sides are
 printed the same way, so `"12.50"` matches a `DECIMAL(10, 2)` of 12.5. Output columns and
-expected keys must be the same set. Rows match as a multiset unless `ordered = true`.
+expected keys must be the same set. `valid_from` and `valid_to` of a
+model with [`keep_history`](models.md#keeping-the-history-of-a-row-keep_history) aren't among them. Rows match as a multiset unless `ordered = true`.
 
 **Load errors.** A test with no `model` or no `expect`, an unknown model, a `given` table
 the model does not read, or a cell that is not one of the types above fails every command

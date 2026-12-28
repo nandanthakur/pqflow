@@ -3,7 +3,7 @@
 
 use pqflow::internals::settings::{header_keys, parse_header};
 
-const KEYS: [&str; 21] = [
+const KEYS: [&str; 22] = [
     "partition_by",
     "materialized",
     "updated_at",
@@ -21,13 +21,14 @@ const KEYS: [&str; 21] = [
     "unique_key",
     "delete_missing",
     "delete_when",
+    "keep_history",
     "max_page_rows",
     "writer_version",
     "encodings",
     "cluster",
 ];
 
-const SAMPLES: [(&str, &str); 21] = [
+const SAMPLES: [(&str, &str); 22] = [
     ("partition_by", "partition_by=country"),
     ("materialized", "materialized=table"),
     ("updated_at", "updated_at=ts"),
@@ -51,6 +52,7 @@ const SAMPLES: [(&str, &str); 21] = [
     ("unique_key", "unique_key=[\"id\"]"),
     ("delete_missing", "delete_missing=true"),
     ("delete_when", "delete_when=\"status = 'gone'\""),
+    ("keep_history", "keep_history=true"),
     ("max_page_rows", "max_page_rows=5000"),
     ("writer_version", "writer_version=2.0"),
     ("encodings", "encodings={ id = \"delta_binary_packed\" }"),
@@ -60,7 +62,7 @@ const SAMPLES: [(&str, &str); 21] = [
 const EXPECTED_LIST: &str = "partition_by, materialized, updated_at, lookback, refresh, \
     target_rows_per_file, on_schema_change, memory_limit, keep_snapshots, compression, \
     max_row_group_size, bloom_filter_columns, statistics, sort_by, unique_key, delete_missing, \
-    delete_when, max_page_rows, \
+    delete_when, keep_history, max_page_rows, \
     writer_version, encodings or cluster";
 
 #[test]
