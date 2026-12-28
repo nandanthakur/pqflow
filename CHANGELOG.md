@@ -17,6 +17,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - A database can have a name: write its `type` and `connection` once in `[connections]`, and `connection = "<name>"`
   in the sources and the `publish` that use it. Everything that worked before still does ([Connections](docs/configuration.md#connections))
 
+### Fixed
+- A column check works on a model or source whose name has a capital letter, such as `Top`, also as the target of
+  `relationships`. It failed with `table 'datafusion.public.Top' not found` ([Data tests](docs/testing.md#data-tests))
+
 ## 0.4.0
 
 Models are not built again after the upgrade. Going back to 0.3.0 takes nothing either, unless you then change a variable

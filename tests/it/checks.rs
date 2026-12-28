@@ -437,3 +437,76 @@ async fn relationships_unbuilt_target_model_fails_the_run() {
         "model 'parents' has not been built; run `pqflow run` first"
     );
 }
+
+/// DataFusion registers `Top` as `top`, and `My-Top`, which is no identifier, as it is.
+#[tokio::test]
+async fn every_check_reads_a_name_with_capitals() {
+    for materialized in ["table", "view"] {
+        for name in ["Top", "My-Top"] {
+            let project = TempProject::new();
+            std::fs::create_dir_all(project.path().join("data")).unwrap();
+            project.write("data/ids.csv", "id\n1\n");
+            project.write(
+                "pqflow.toml",
+                &format!(
+                    "output_dir = \"out\"\n[sources]\nIds = \"data/ids.csv\"\n\
+                     [tests.Ids]\nid = [\"unique\"]\n\
+                     [tests.{name}]\nid = [\"not_null\", \"unique\", {{ accepted_values = [\"1\"] }}, \
+                     {{ relationships = {{ table = \"{name}\", column = \"parent\" }} }}, \
+                     {{ relationships = {{ table = \"Ids\", column = \"id\" }} }}]\n"
+                ),
+            );
+            project.write(
+                &format!("models/{name}.sql"),
+                &format!(
+                    "-- pqflow: materialized={materialized}\n\
+                     SELECT * FROM (VALUES (1, 1), (7, 1), (7, 1), (NULL, 1)) AS t(id, parent)"
+                ),
+            );
+            let loaded = pqflow::internals::load_project(project.path()).unwrap();
+            let work = Work::on(&loaded);
+            runner::run(&work, None).await.unwrap();
+
+            let outcomes = checks::run(&work).await.unwrap();
+            let id = format!("{name}.id");
+            let mut expected = vec![
+                ("Ids.id".to_string(), "unique", 0),
+                (id.clone(), "not_null", 1),
+                (id.clone(), "unique", 1),
+                (id.clone(), "accepted_values", 1),
+                (id.clone(), "relationships", 1),
+                (id.clone(), "relationships", 1),
+            ];
+            expected.sort_by_key(|(target, ..)| target.clone());
+            assert_eq!(summary(&outcomes), expected, "{materialized}");
+            let report = checks::lines(&outcomes).join("\n");
+            assert!(
+                report.contains(&format!("✗ not_null         {id}")),
+                "{report}"
+            );
+        }
+    }
+}
+
+/// Both are registered as `top`, so the check of `Top` would read the source.
+#[tokio::test]
+async fn a_check_does_not_read_another_table_of_the_same_registered_name() {
+    let project = TempProject::new();
+    std::fs::create_dir_all(project.path().join("data")).unwrap();
+    project.write("data/top.csv", "id\n1\n");
+    project.write(
+        "pqflow.toml",
+        "output_dir = \"out\"\n[sources]\ntop = \"data/top.csv\"\n\
+         [tests.Top]\nid = [\"not_null\"]\n",
+    );
+    project.write(
+        "models/Top.sql",
+        "-- pqflow: materialized=view\nSELECT CAST(NULL AS INT) AS id FROM top",
+    );
+    let loaded = pqflow::internals::load_project(project.path()).unwrap();
+    let err = checks::run(&Work::on(&loaded)).await.unwrap_err();
+    assert_eq!(
+        format!("{err:#}"),
+        "not_null test on Top.id: 'Top' and 'top' are the same table name in SQL; rename one"
+    );
+}
