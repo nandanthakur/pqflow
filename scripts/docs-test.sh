@@ -23,13 +23,13 @@ print(*(job["name"] for job in json.load(sys.stdin)), sep=", ")')"
   [[ "$names" == "$2" ]] || { echo "CI would run '$names' for $1, not '$2'" >&2; exit 1; }
 }
 jobs README.md ""
-jobs docs/commands.md "tests"
-jobs tests/it/gcs.rs "tests, gcs"
-jobs src/connectors/databases/postgres.rs "tests, features, postgres mixed"
-jobs Dockerfile "features"
+jobs docs/commands.md "lints, tests"
+jobs tests/it/gcs.rs "lints, gcs"
+jobs src/connectors/databases/postgres.rs "lints, tests, features, features 2, postgres mixed"
+jobs Dockerfile "features, features 2"
 jobs deploy/terraform/aws/main.tf "terraform"
-jobs src/outputs/state.rs "tests, s3 gcs azure upgrade, cluster"
-jobs Cargo.lock "tests, no features, features, s3 gcs azure odbc adbc upgrade mssql mongodb oracle, postgres mysql cassandra clickhouse mixed, cluster, terraform"
+jobs src/outputs/state.rs "lints, tests, s3 gcs azure upgrade, cluster-1, cluster-2"
+jobs Cargo.lock "lints, tests, no features, features, features 2, s3 gcs azure odbc adbc upgrade mssql mongodb oracle, postgres mysql cassandra clickhouse mixed, cluster-1, cluster-2, terraform"
 
 # The key of CI's cache changes with what compiling depends on, and with nothing else: a needless new one
 # compiles every package again, and a missing one keeps a cache that lacks some.

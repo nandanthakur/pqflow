@@ -45,7 +45,7 @@ Ballista, and then DataFusion with every connector. Later runs compile only what
 **Nothing keeps running.** Each suite starts the server it needs, and removes it with its data at its end.
 While a suite is tested, the server of the next one starts, so at most two run at once. `mixed`, a model over
 Postgres and MySQL, starts two itself and runs next to no other. Two that are too large for
-that together, Cassandra and Oracle, never do, and nothing starts next to `cluster`, whose tests depend on time.
+that together, Cassandra and Oracle, never do, and nothing starts next to `cluster-1` and `cluster-2`, whose tests depend on time.
 The build container goes when the command ends, also when that fails or is killed. What a restart of the
 machine leaves behind, the next command removes. The servers of
 `docker-compose.yml` have profiles, so a plain `docker compose up` starts none.
@@ -195,9 +195,10 @@ workflow `tests` has these jobs:
 2. **`images`** builds the images of `dev/` that `ghcr.io/nandanthakur/pqflow-ci` doesn't have yet, which is
    only after a change to one of their Dockerfiles. All the others pull them.
 3. **The tests**, side by side, each a `dev/run` command that you can run as well:
-   `dev/run changed --no-servers`, `dev/run test --no-features` when a change can affect everything, `dev/run features`,
-   the suites in three groups, and `dev/run terraform`. The groups are made to take about equally long, as the slowest
-   one decides how long a pull request waits.
+   `dev/run changed --only lints` and `--only tests`, `dev/run test --no-features` when a change can affect everything,
+   `dev/run features` in two halves, the suites in four groups, and `dev/run terraform`. They are divided to take about
+   equally long, as the slowest one decides how long a pull request waits. That is why the tests of Ballista are two
+   suites, `cluster-1` and `cluster-2`: `dev/run cluster` runs both.
 4. **`checks`** passes when all of them did. A pull request can't be merged without it, so a failing
    database or cluster suite stops one too.
 
