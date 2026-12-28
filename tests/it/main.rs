@@ -31,6 +31,7 @@ mod config_env_run;
 mod connections;
 mod connector_example;
 mod connectors;
+mod cut_connections;
 mod dag;
 mod data_tests;
 mod db_source_load;
