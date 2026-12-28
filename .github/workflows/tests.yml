@@ -118,7 +118,7 @@ jobs:
       contents: read
       packages: read
     env:
-      BUILD: ${{ matrix.name == 'features' && 'features' || 'tests' }}
+      BUILD: ${{ startsWith(matrix.name, 'features') && 'features' || 'tests' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -161,10 +161,17 @@ jobs:
         # Several words.
         run: dev/run $RUN
 
-      # Only main saves, because a pull request can't read another's. The job `no features` reads this cache too.
-      - name: Compile what the job `no features` needs
+      # Only main saves, because a pull request can't read another's. Two jobs save, each for the others that
+      # read its cache.
+      - name: Compile what the jobs `no features` and `lints` need
         if: matrix.name == 'tests' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
-        run: dev/run test --no-features --no-run
+        run: |
+          dev/run test --no-features --no-run
+          dev/run check
+          dev/run interface
+      - name: Compile what the job `features 2` needs
+        if: matrix.name == 'features' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: dev/run features 2/2
       - name: Remove pqflow's own programs, which every change compiles again
         id: prune
         if: matrix.name == env.BUILD && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'

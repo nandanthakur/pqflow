@@ -13,10 +13,12 @@
 #   dev/run test ARGS         `cargo test ARGS` with every feature: dev/run test --test it lookback::
 #   dev/run SUITE...          tests that need a server or a driver, for example: dev/run gcs postgres
 #                             storage: s3 gcs azure   databases: postgres mysql clickhouse mssql
-#                             mongodb cassandra oracle   others: odbc adbc cluster (Ballista)
+#                             mongodb cassandra oracle   others: odbc adbc
+#                             cluster (Ballista): cluster-1 cluster-2
 #                             mixed (a model over Postgres and MySQL)
 #                             upgrade (a project that the last release built)
-#   dev/run features          lints with each feature alone, and with those of the released image
+#   dev/run features [PART]   lints with each feature alone, and with those of the released image; 1/2 is every
+#                             second of them, and 2/2 the others
 #   dev/run terraform         format and tests of deploy/terraform, with a stand-in for AWS: no account, no cost
 #   dev/run all               everything; ends with what failed
 #
@@ -53,7 +55,9 @@ readonly MARGIN_GB=4
 readonly STORAGE="s3 gcs azure"
 # In this order, so that Cassandra and Oracle, which start slowly, do so during a long suite and never together.
 readonly DATABASES="postgres mysql cassandra clickhouse oracle mssql mongodb"
-readonly SUITES="$STORAGE $DATABASES mixed odbc adbc cluster upgrade"
+# The tests of tests/it/cluster.rs in two parts, which take about as long.
+readonly CLUSTER="cluster-1 cluster-2"
+readonly SUITES="$STORAGE $DATABASES mixed odbc adbc $CLUSTER upgrade"
 readonly TERRAFORM_IMAGE=hashicorp/terraform:1.17.3
 
 checkout="$(pwd -P | cksum | cut -d' ' -f1)"
@@ -225,8 +229,8 @@ remove_dead() {
   done
 }
 
-# Before the servers start, so that the compiler has the memory to itself.
-build_tests() { inside sh -c 'cargo test --locked --features "$FEATURES" --no-run'; }
+# Before the servers start, so that the compiler has the memory to itself. All suites are in this program.
+build_tests() { inside sh -c 'cargo test --locked --features "$FEATURES" --test it --no-run'; }
 
 # Get a server's image before it starts. A registry that is busy for a moment fails no suite; one
 # that stays so is reported when the server starts.
@@ -245,7 +249,7 @@ needs() { # suite
     odbc) ;;
     adbc) echo postgres ;;
     mixed) echo postgres,mysql ;;
-    s3 | cluster) echo minio create-bucket ;;
+    s3 | cluster-*) echo minio create-bucket ;;
     gcs) echo fake-gcs-server create-gcs-bucket ;;
     azure) echo azurite create-azure-container ;;
     upgrade) echo - last-release ;;
@@ -352,12 +356,17 @@ terraform_module() {
 
 # A build with one connector can fail where the two builds above pass: on code that only another
 # connector uses, or a `cfg` that names the wrong one.
-features() {
-  inside sh -c 'for features in $(echo "$FEATURES" | tr , " ") \
+features() { # [part/parts]
+  local part="${1:-1/1}"
+  [[ "$part" =~ ^[1-9]/[1-9]$ && "${part%/*}" -le "${part#*/}" ]] || die "'$part' is no part such as 1/2"
+  inside sh -c 'number=0
+  for features in $(echo "$FEATURES" | tr , " ") \
       "$(sed -n "s/^ARG FEATURES=\"\(.*\)\"\$/\1/p" Dockerfile)"; do
+    number=$((number + 1))
+    [ $((number % $2)) = $(($1 % $2)) ] || continue
     echo "-- $features"
     cargo clippy --quiet --all-targets --locked --features "$features" -- -D warnings || exit
-  done'
+  done' sh "${part%/*}" "${part#*/}"
 }
 
 all_features() { inside sh -c 'cargo test --locked --features "$FEATURES" "$@"' sh "$@"; }
@@ -386,11 +395,12 @@ run_tests() {
 suite() { # suite next-suite-or-""
   local status=0
   if [[ "$ahead" == "$1" ]]; then wait_for_ahead; else start_server "$1"; fi || status=$?
-  # Not during `cluster`, whose tests kill workers at a given moment.
-  if [[ -n "$2" && "$1" != cluster ]] && fit_together "$1" "$2"; then start_ahead "$2"; fi
+  # Not during `cluster-*`, whose tests kill workers at a given moment.
+  if [[ -n "$2" && "$1" != cluster-* ]] && fit_together "$1" "$2"; then start_ahead "$2"; fi
   if [[ "$status" == 0 ]]; then
     case "$1" in
-      s3 | gcs | azure | odbc | adbc | cluster | upgrade) inside "scripts/$1-test.sh" ;;
+      s3 | gcs | azure | odbc | adbc | upgrade) inside "scripts/$1-test.sh" ;;
+      cluster-*) inside scripts/cluster-test.sh "${1#cluster-}" ;;
       mixed) inside scripts/db-test.sh postgres mysql -- mixed_sources:: ;;
       *) inside scripts/db-test.sh "$1" ;;
     esac || status=$?
@@ -401,13 +411,14 @@ suite() { # suite next-suite-or-""
 
 is_suite() { [[ " $SUITES " == *" $1 "* ]]; }
 
-# `storage` and `databases` as the suites they stand for; the others as they are.
+# `storage`, `databases` and `cluster` as the suites they stand for; the others as they are.
 expand() {
   local name
   for name in "$@"; do
     case "$name" in
       storage) printf '%s\n' $STORAGE ;;
       databases) printf '%s\n' $DATABASES ;;
+      cluster) printf '%s\n' $CLUSTER ;;
       *) printf '%s\n' "$name" ;;
     esac
   done
@@ -473,7 +484,7 @@ run_suites() {
   [[ $# -gt 0 ]] || return 0
   local name
   # The images that are built here. A suite whose image is missing fails by itself.
-  case " $* " in *" s3 "* | *" cluster "*) minio_image || true ;; esac
+  case " $* " in *" s3 "* | *" cluster-"*) minio_image || true ;; esac
   case " $* " in *" gcs "*) gcs_image || true ;; esac
   # The others are downloaded while the tests compile.
   for name in "$@"; do pull_for "$name"; done < /dev/null &
@@ -495,21 +506,32 @@ finish() {
   say "everything passed"
 }
 
-run_all() {
-  step docs inside scripts/docs-test.sh
-  step check check
-  step interface interface
-  step checkouts checkouts
-  if [[ "${1:-}" == --no-servers ]]; then
-    # CI has a job of its own for the build without features.
-    step test all_features --no-fail-fast
-  else
-    step test run_tests
-    step features features
-    step terraform terraform_module
-    run_suites $SUITES
+run_all() { # [--only lints|tests]
+  local only=""
+  [[ $# -eq 0 ]] || only="$(part_of "$@")"
+  if [[ "$only" != tests ]]; then
+    step docs inside scripts/docs-test.sh
+    step check check
+    step interface interface
+    step checkouts checkouts
   fi
+  case "$only" in
+    # CI has a job of its own for the build without features.
+    tests) step test all_features --no-fail-fast ;;
+    "")
+      step test run_tests
+      step features features
+      step terraform terraform_module
+      run_suites $SUITES
+      ;;
+  esac
   finish
+}
+
+# What CI runs on two machines. Each leaves out the suites, `features` and `terraform`, which have others.
+part_of() { # --only lints|tests
+  [[ "$1" == --only && "${2:-}" =~ ^(lints|tests)$ ]] || die "unknown option '$*'; see dev/run help"
+  echo "$2"
 }
 
 # The files that differ from the commit where this branch left `$1`, committed or not.
@@ -560,21 +582,26 @@ print_jobs() { # [base]
   if [[ $# -gt 0 ]]; then
     if [[ "$1" == - ]]; then names="$(cat)"; else names="$(changed_files "$1")"; fi
     names="$(affected <<< "$names" | wanted)"
-    rest="changed --no-servers $1"
+    rest="changed --only PART $1"
   else
     names="$(printf '%s\n' everything tests features terraform $SUITES)"
-    rest="all --no-servers"
+    rest="all --only PART"
   fi
-  # The check `links` runs `docs` for every change. A suite alone needs this job as well, for format and
-  # lints.
+  # The check `links` runs `docs` for every change. A suite alone needs the lints as well.
   if grep -qvxE 'docs|features|terraform' <<< "$names"; then
-    jobs+=("{\"name\":\"tests\",\"run\":\"$rest\"}")
+    jobs+=("{\"name\":\"lints\",\"run\":\"${rest/PART/lints}\"}")
+  fi
+  if grep -qE '::$|^(everything|tests|google_sheets|cached_rows)$' <<< "$names"; then
+    jobs+=("{\"name\":\"tests\",\"run\":\"${rest/PART/tests}\"}")
   fi
   # A machine for the build without features: with both builds on one, that job was the slowest.
   ! grep -qxF everything <<< "$names" || jobs+=('{"name":"no features","run":"test --no-features"}')
-  # The suites are divided so that both groups take about as long. `mixed` is with the servers it uses.
-  for group in features "$STORAGE odbc adbc upgrade mssql mongodb oracle" \
-    "postgres mysql cassandra clickhouse mixed" cluster terraform; do
+  # .github/workflows/tests.yml chooses the cache by these names.
+  ! grep -qxF features <<< "$names" \
+    || jobs+=('{"name":"features","run":"features 1/2"}' '{"name":"features 2","run":"features 2/2"}')
+  # The suites are divided so that the groups take about as long. `mixed` is with the servers it uses.
+  for group in "$STORAGE odbc adbc upgrade mssql mongodb oracle" \
+    "postgres mysql cassandra clickhouse mixed" $CLUSTER terraform; do
     found=""
     for name in $group; do
       ! grep -qxF "$name" <<< "$names" || found="$found $name"
@@ -630,11 +657,11 @@ release_key() {
 }
 
 run_changed() {
-  local list="" servers=yes base=origin/main
+  local list="" only="" base=origin/main
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --list) list=yes ;;
-      --no-servers) servers="" ;;
+      --only) only="$(part_of "$@")"; shift ;;
       -*) die "unknown option '$1'; see dev/run help" ;;
       *) base="$1" ;;
     esac
@@ -654,7 +681,7 @@ run_changed() {
       *) ! is_suite "$name" || suites+=("$name") ;;
     esac
   done
-  [[ "$servers" == yes ]] || suites=()
+  [[ -z "$only" ]] || suites=()
 
   say "$(wc -l <<< "$files" | tr -d ' ') files changed since $base; to test:" $wanted
   # Only a pull request can say why it needs no page, so this is no failure here.
@@ -664,16 +691,22 @@ run_changed() {
     return
   fi
   # It takes minutes and gigabytes, and rarely finds something.
-  [[ "$servers" != yes ]] || ! has features || say "not run here, but in CI: dev/run features"
+  [[ -n "$only" ]] || ! has features || say "not run here, but in CI: dev/run features"
   begin
-  ! has docs || step docs inside scripts/docs-test.sh
-  if grep -qvxE 'docs|features|terraform' <<< "$wanted"; then
-    step check check
-    step interface interface
+  if [[ "$only" != tests ]]; then
+    ! has docs || step docs inside scripts/docs-test.sh
+    if grep -qvxE 'docs|features|terraform' <<< "$wanted"; then
+      step check check
+      step interface interface
+    fi
+    ! has checkouts || step checkouts checkouts
   fi
-  ! has checkouts || step checkouts checkouts
-  if has terraform && [[ "$servers" == yes ]]; then step terraform terraform_module; fi
-  if has everything && [[ "$servers" == yes ]]; then
+  if has terraform && [[ -z "$only" ]]; then step terraform terraform_module; fi
+  if [[ "$only" == lints ]]; then
+    finish
+    return
+  fi
+  if has everything && [[ -z "$only" ]]; then
     step tests run_tests
   elif has tests; then
     step tests all_features --no-fail-fast
@@ -711,7 +744,7 @@ case "$command" in
   checkouts) checkouts ;;
   terraform) terraform_module ;;
   test) begin; run_tests "$@" ;;
-  features) begin; features ;;
+  features) begin; features "$@" ;;
   all) begin; run_all "$@" ;;
   exec) begin; inside "$@" ;;
   shell) begin; compose exec dev bash ;;

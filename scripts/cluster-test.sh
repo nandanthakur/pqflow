@@ -26,7 +26,13 @@ if [[ -z "$BALLISTA_SCHEDULER" || -z "$BALLISTA_EXECUTOR" ]]; then
 fi
 export BALLISTA_SCHEDULER BALLISTA_EXECUTOR
 
-# Arguments replace this filter: `$0 cluster::<test>` runs one test.
-[[ $# -gt 0 ]] || set -- cluster::
+# Arguments replace this filter: `$0 cluster::<test>` runs one test. `1` and `2` are the two parts that CI runs on
+# a machine each. What isn't in the second is in the first, so that none is left out.
+early=cluster::a_worker_killed_early_never_leaves_a_wrong_output
+case "${1:-}" in
+  "") set -- cluster:: ;;
+  1) set -- cluster:: --skip "$early" ;;
+  2) set -- --exact "$early" ;;
+esac
 # One at a time: each test starts its own cluster. FEATURES replaces the features of the build.
 cargo test --locked --features "${FEATURES:-cluster}" --test it -- --ignored --test-threads=1 "$@"
