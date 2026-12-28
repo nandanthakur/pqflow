@@ -41,8 +41,8 @@ pqflow doesn't start anything by itself, so a tag is no schedule. Two schedules 
 `--select tag:hourly` and `--select tag:daily`, but [only one of them can run at a time](outputs.md#locking-a-remote-output_dir).
 
 Models outside the selection aren't rebuilt; their last outputs are read instead. If one
-of them hasn't been built yet, pqflow stops before running anything and suggests a selector that builds it, such as `+model` or `+tag:hourly`.
-Only the [sources the selected models read](sources.md#which-sources-a-command-opens) are
+of them hasn't been built yet, pqflow stops before running anything and suggests a selector that
+builds it, such as `+model` or `+tag:hourly`. Only the [sources the selected models read](sources.md#which-sources-a-command-opens) are
 opened, so a missing source stops a run only when one of those models reads it.
 `pqflow test` takes the same selectors ([testing part of the graph](testing.md#test-part-of-the-graph)), and `pqflow run --test` runs the
 tests of the selected models as it builds them ([test during the run](testing.md#test-during-the-run)).
@@ -54,7 +54,7 @@ skips a model (printing `- name  up to date`) when all of this still holds:
 - its SQL, the variable values it uses and the settings that decide its output are the same:
   `partition_by`, `materialized` with `updated_at`, `lookback`, `refresh`, `target_rows_per_file`,
   `sort_by`, `unique_key`, `delete_when`, `delete_missing`, `keep_history` and the [Parquet write options](outputs.md#parquet-write-options).
-  Changing `on_schema_change`, `memory_limit`, `keep_snapshots`, `cluster` or `publish` rebuilds nothing;
+  Changing `on_schema_change`, `memory_limit`, `keep_snapshots`, `cluster`, `tags` or `publish` rebuilds nothing;
 - every source it reads has the same path in `pqflow.toml` and the same files, each
   with the same modification time and size (a remote source's objects are listed, and their
   ETags are compared too);
