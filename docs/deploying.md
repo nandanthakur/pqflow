@@ -126,6 +126,8 @@ Plan for these:
 - **Set `memory_limit` below the container's memory** (`"3GB"` in a 4 GB task) so a large
   model spills or fails with a clear message instead of being killed.
 
+Instead of a schedule, or besides it, [a new file in a bucket or a webhook](../deploy/events.md) can start the same container.
+
 If the data fits on one machine and only pqflow reads the outputs, a VM with a local
 `output_dir` and a cron job is simpler, and keeps snapshots and atomic swaps.
 
