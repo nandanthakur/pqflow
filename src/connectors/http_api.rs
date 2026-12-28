@@ -1,14 +1,14 @@
 //! Web APIs that answer with JSON, as sources: `pages` asks for one page after another, `paging`
 //! says how the next one is asked for, `answer` finds the rows in what comes back, and `rows`
 //! keeps them on disk as the table that models read. `incremental` asks only for the rows since
-//! a time. `services` has the settings of well-known APIs.
+//! a time, and `oauth` gets the token. `services` has the settings of well-known APIs.
 //!
 //! What matters most here is never to have fewer rows without an error, as nobody would notice.
 //! So whatever doesn't clearly say that a page was the last one is an error: a cursor of another
 //! kind, the same page twice, or more pages than `max_pages`. That a page has fewer rows than
 //! were asked for says nothing, as many services cap a page.
 //!
-//! The login goes to one address: redirects are not followed, and the address of a next page must
+//! The login goes to one address, and that of `oauth` to its `token_url`: redirects are not followed, and the address of a next page must
 //! be on the same server. Any part of the URL but its origin can be a secret, and so can every
 //! setting, so errors and the catalog have the origin only.
 //!
@@ -17,6 +17,7 @@
 
 mod answer;
 mod incremental;
+mod oauth;
 mod pages;
 mod paging;
 mod rows;
@@ -30,6 +31,7 @@ use answer::Pointer;
 use anyhow::{bail, Context, Result};
 use datafusion::catalog::TableProvider;
 use incremental::{Incremental, SinceTable};
+use oauth::OAuth;
 use paging::Paging;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::Url;
@@ -47,6 +49,7 @@ struct Api {
     url: Url,
     headers: HeaderMap,
     login: Option<(String, String)>,
+    oauth: Option<OAuth>,
     /// What a `POST` sends; `None` for a `GET`.
     body: Option<Body>,
     /// Where the rows are; the answer itself is the list when it is `None`.
@@ -63,7 +66,7 @@ struct ApiSource(Arc<Api>);
 /// The fields of a JSON object, each as it is written.
 type Body = BTreeMap<String, Box<RawValue>>;
 
-const KEYS: [&str; 14] = [
+const KEYS: [&str; 15] = [
     "service",
     "path",
     "url",
@@ -73,6 +76,7 @@ const KEYS: [&str; 14] = [
     "user",
     "password",
     "headers",
+    "oauth",
     "rows",
     "paging",
     "max_pages",
@@ -87,7 +91,7 @@ impl SourceType for HttpApi {
 
     fn variables(&self) -> &[&str] {
         &[
-            "url", "path", "token", "user", "password", "headers", "body",
+            "url", "path", "token", "user", "password", "headers", "oauth", "body",
         ]
     }
 
@@ -99,6 +103,12 @@ impl SourceType for HttpApi {
         let (settings, url) = &services::with_service(settings)?;
         let mut headers = http::headers(settings, &[CONTENT_TYPE])?;
         let login = login(settings, &headers)?;
+        let oauth = settings.value("oauth").map(OAuth::parse).transpose()?;
+        if oauth.is_some() && (login.is_some() || headers.contains_key(AUTHORIZATION)) {
+            bail!(
+                "oauth gets the token itself; remove token, user and the header \"Authorization\""
+            );
+        }
         // Some services refuse a request that doesn't say what sends it.
         let program = concat!("pqflow/", env!("CARGO_PKG_VERSION"));
         for (name, value) in [(USER_AGENT, program), (ACCEPT, "application/json")] {
@@ -135,6 +145,7 @@ impl SourceType for HttpApi {
             url: url.clone(),
             headers,
             login,
+            oauth,
             rows: rows.map(|text| Pointer::parse("rows", text)).transpose()?,
             paging,
             body,
@@ -285,6 +296,11 @@ mod tests {
             (
                 "rows = \"data\"",
                 "rows must be a JSON pointer, such as \"/data\"",
+            ),
+            ("oauth = \"hunter2\"", "oauth must be a table, got string"),
+            (
+                "token = \"hunter2\"\noauth = { token_url = \"https://h\", client_id = \"a\", client_secret = \"b\" }",
+                "oauth gets the token itself; remove token",
             ),
             ("freshness = \"1h\"", "freshness needs a column here"),
             (

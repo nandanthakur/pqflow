@@ -10,6 +10,7 @@ What a model can read, and where files can live.
   - [Compressed CSV and JSON](#compressed-csv-and-json)
 - [Google Sheets](#google-sheets)
 - [Web APIs](#web-apis)
+  - [Logging in with OAuth](#logging-in-with-oauth)
   - [Only the new rows of a web API](#only-the-new-rows-of-a-web-api)
   - [Known services](#known-services)
 - [Object storage](#object-storage)
@@ -695,6 +696,7 @@ country = { type = "text", from = "/address/country" }
 | `token` | sent as `Authorization: Bearer …` |
 | `user`, `password` | the login of services that use HTTP Basic |
 | `headers` | a table of other headers, for any other login: `{ X-Api-Key = "${KEY}" }` |
+| `oauth` | how to [get a token](#logging-in-with-oauth), for services that give out short-lived ones |
 | `method`, `body` | `"post"` sends `body`, a table, as JSON, for services that search with a `POST` |
 | `rows` | where the list of rows is in the answer. Without it the answer itself is the list |
 | `paging` | how to ask for the next page. Without it there is one request |
@@ -702,7 +704,7 @@ country = { type = "text", from = "/address/country" }
 | `columns` | the columns and their types |
 | `incremental` | how to ask for [new rows only](#only-the-new-rows-of-a-web-api) |
 
-`${NAME}` works in `url`, `path`, `token`, `user`, `password`, `headers` and `body`. `rows`, and `from` and `more` below, are
+`${NAME}` works in `url`, `path`, `token`, `user`, `password`, `headers`, `oauth` and `body`. `rows`, and `from` and `more` below, are
 [JSON pointers](https://www.rfc-editor.org/rfc/rfc6901): `/meta/next` is the field `next` of the field `meta`, and
 `/tags/0` the first of a list.
 
@@ -749,11 +751,44 @@ text nor a number, the server sends the same page again, or there are more than 
   in memory.
 - An answer of 429 or 5xx is tried three more times, after the time that `Retry-After` asks for, up to 60 seconds. Any
   other error fails at once.
-- The login is sent to the server in `url` only. Redirects aren't followed, and the address of a next page must be on
+- The login is sent to the server in `url` only, and that of `oauth` to its `token_url`. Redirects aren't followed, and the address of a next page must be on
   the same server. Messages and the catalog have the server's name, never the rest of the address or a login.
 - `run --watch` doesn't watch it, [`freshness`](testing.md#freshness-of-databases-web-apis-and-sheets) names a column, and `test --unit` sends nothing.
-- It can't sign in with OAuth to get a token first, send GraphQL queries that page inside `variables`, or read XML. To
+- It can't send GraphQL queries that page inside `variables`, or read XML. To
   send rows to an API, [publish](outputs.md#publishing-over-http) a model.
+
+### Logging in with OAuth
+Some services take only a token that lasts an hour or so. `oauth` says where pqflow gets one:
+
+```toml
+[sources.accounts]
+type = "http_api"
+url = "https://api.example.com/v1/accounts"
+rows = "/data"
+
+[sources.accounts.oauth]
+token_url = "https://login.example.com/oauth/token"
+client_id = "${EXAMPLE_CLIENT_ID}"
+client_secret = "${EXAMPLE_CLIENT_SECRET}"
+scope = "accounts:read"
+```
+
+| Key | What it is |
+|-----|------------|
+| `token_url` | the address that gives out tokens. `https://` only, except for this machine |
+| `client_id`, `client_secret` | the login of the app that you registered at the service |
+| `refresh_token` | for a service that a person has to give access: what you got when they did. Without it pqflow logs in as the app itself (`client_credentials`). An app without a secret needs only this |
+| `scope` | what the token is for, separated by spaces |
+| `in` | where `client_id` and `client_secret` go: `"body"`, or `"header"` for a service that wants HTTP Basic |
+| `params` | a table of anything else that the service asks for, such as `{ audience = "https://api.example.com" }` |
+
+- pqflow asks for a token when a command first reads the source, and for a new one when the API answers 401, as a long
+  read can outlast it. It is kept in memory only, and each source gets its own.
+- **The refresh token must stay valid.** Some services replace it each time it is used. pqflow uses the new one until
+  the command ends, but can't keep it, so the next run fails with `the refresh_token is not valid any more`. Choose
+  `client_credentials` or a refresh token that doesn't change, if the service has one.
+- pqflow can't open a browser for someone to give access, or sign a request with a key (JWT).
+- It is for sources. [Publishing over HTTP](outputs.md#publishing-over-http) takes a `token` or `headers`.
 
 ### Only the new rows of a web API
 Many services can leave out what is older than a time. `incremental` names the parameter for that, and the column that

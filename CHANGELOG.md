@@ -31,6 +31,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   before it changes anything ([Locking a remote output_dir](docs/outputs.md#locking-a-remote-output_dir))
 - An incremental model can ask a web API for its new rows only: `incremental = { column = "updated_at", parameter = "since" }`
   in the source ([Only the new rows of a web API](docs/sources.md#only-the-new-rows-of-a-web-api))
+- pqflow can log in to a web API with OAuth: `oauth` in the source gets the token, with a client's own login or a refresh
+  token ([OAuth](docs/sources.md#logging-in-with-oauth))
 
 ### Fixed
 - A column check works on a model or source whose name has a capital letter, such as `Top`, also as the target of

@@ -334,7 +334,7 @@ fn a_refused_login_or_a_redirect_is_an_error_without_the_url() {
         (
             401,
             "",
-            "HTTP 401 Unauthorized; check token, user and password, or headers",
+            "HTTP 401 Unauthorized; check token, user and password, headers or oauth",
         ),
         (
             302,
