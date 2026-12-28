@@ -107,6 +107,7 @@ A `DestinationType` reads the settings of a model's `publish`, and a `Destinatio
 | `check()` | whether a run can publish at all; an error stops the run before it builds anything |
 | `write(rows)` | writes the output of one model, and returns how many rows it wrote |
 | `deletes()` | whether `write` deletes the rows in `deleted`; `false` unless you write it |
+| `only_new()` | whether the settings ask for only the rows in `appended`; `false` unless you write it. `load` then refuses a model that doesn't only append |
 
 Two more methods matter to a destination that writes a file: `file` names it, as a path relative to the
 project or a URL such as `s3://bucket/key`. A path that the project needs, such as a source or an

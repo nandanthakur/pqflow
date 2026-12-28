@@ -516,6 +516,10 @@ for Postgres.
   with `unique_key` sends only new and changed rows when pqflow knows which they are, else all; some
   can be ones that the server has. pqflow doesn't tell the server which rows went away: a model that
   [removes deleted rows](models.md#removing-deleted-rows) sends all that are left. Without rows, nothing is sent.
+- **`only_new = true`**, with `post`, sends only the rows that a run added, not all of them each time. The model has to be
+  [incremental](models.md#incremental-models) without `unique_key`, `lookback` or `refresh`; one with `unique_key` sends only its
+  changed rows anyway. All rows are still sent after the first build, `--full-refresh`, a changed variable, a rollback,
+  `compact` or a publish that failed. Turning it on or off sends nothing by itself.
 - **`url`** is `https://`, or `http://` for `localhost` and `127.0.0.1`. It can have a query.
 - **Login.** `token` is sent as `Authorization: Bearer <token>`. `headers = { X-Api-Key = "${KEY}" }` adds
   any others, and can replace the `Content-Type`. `url`, `token` and the texts of `headers` take

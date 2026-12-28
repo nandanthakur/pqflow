@@ -149,6 +149,12 @@ pub trait Destination: Send + Sync {
         false
     }
 
+    /// Whether the settings ask for `Rows::appended`. pqflow then refuses a model that doesn't only
+    /// append, as it never has any.
+    fn only_new(&self) -> bool {
+        false
+    }
+
     /// Whether a run can publish at all; an error stops it before anything is built.
     fn check(&self) -> Result<()> {
         Ok(())

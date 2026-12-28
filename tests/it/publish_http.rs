@@ -78,6 +78,13 @@ fn ids(requests: &[Request]) -> Vec<Vec<u64>> {
     requests.iter().map(ids).collect()
 }
 
+/// The ids of all requests together. An append has no order.
+fn sorted_ids(requests: &[Request]) -> Vec<u64> {
+    let mut all = ids(requests).concat();
+    all.sort_unstable();
+    all
+}
+
 #[test]
 fn puts_one_file_and_only_when_the_output_changes() {
     let server = Server::start();
@@ -365,6 +372,95 @@ fn posts_only_the_changed_rows_of_a_merge() {
     assert!(!ids(&server.take())[0].contains(&1));
 }
 
+/// The model `m`, which appends the rows of `t` with a larger `n`.
+fn appending(settings: &str) -> TempProject {
+    let sql = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=n\nSELECT id, n FROM t";
+    project(settings, sql)
+}
+
+#[test]
+fn posts_only_the_new_rows_of_a_model_that_appends() {
+    let server = Server::start();
+    let settings = format!("url = \"{}\", method = \"post\"", server.origin());
+    let only_new = format!("{settings}, only_new = true");
+    for (settings, sent) in [(settings, vec![1, 2, 3]), (only_new, vec![3])] {
+        let p = appending(&settings);
+        succeeds(&p, &["run"]);
+        assert_eq!(sorted_ids(&server.take()), [1, 2], "{settings}");
+
+        p.write("data/t.csv", "id,n\n1,10\n2,20\n3,30\n");
+        succeeds(&p, &["run"]);
+        assert_eq!(sorted_ids(&server.take()), sent, "{settings}");
+
+        succeeds(&p, &["run"]);
+        assert_eq!(server.take().len(), 0, "{settings}");
+    }
+}
+
+/// The server may lack rows of an earlier output, or have some that are gone.
+#[test]
+fn posts_all_rows_when_the_server_may_not_have_the_earlier_ones() {
+    let server = Server::start();
+    let settings = format!(
+        "url = \"{}\", method = \"post\", only_new = true",
+        server.origin()
+    );
+    let p = appending(&settings);
+    succeeds(&p, &["run"]);
+    server.take();
+
+    p.write("data/t.csv", "id,n\n1,10\n2,20\n3,30\n");
+    server.answer(500, "");
+    fails(&p, &["run"]);
+    let failed = server.take();
+    assert_eq!(sorted_ids(&failed), [3]);
+    succeeds(&p, &["run"]);
+    let again = server.take();
+    assert_eq!(sorted_ids(&again), [1, 2, 3]);
+    assert_ne!(failed[0].key(), again[0].key());
+
+    p.write("data/t.csv", "id,n\n1,10\n2,20\n3,30\n4,40\n");
+    succeeds(&p, &["run", "--full-refresh"]);
+    assert_eq!(sorted_ids(&server.take()), [1, 2, 3, 4]);
+}
+
+/// The server has the rows already, whichever way they were sent.
+#[test]
+fn turning_only_new_on_publishes_nothing_again() {
+    let server = Server::start();
+    let settings = format!("url = \"{}\", method = \"post\"", server.origin());
+    let p = appending(&settings);
+    succeeds(&p, &["run"]);
+    server.take();
+    config(
+        &p,
+        "",
+        &format!("[models.m]\npublish = {{ type = \"http\", {settings}, only_new = true }}\n"),
+    );
+    succeeds(&p, &["run"]);
+    assert_eq!(server.take().len(), 0);
+}
+
+#[test]
+fn only_new_needs_a_model_that_only_appends() {
+    let settings = "url = \"https://h/hunter2\", method = \"post\", only_new = true";
+    let incremental = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n";
+    for header in [
+        String::new(),
+        "-- pqflow: materialized=view\n".to_string(),
+        format!("{incremental}-- pqflow: unique_key=id\n"),
+        format!("{incremental}-- pqflow: partition_by=ts\n-- pqflow: lookback=2 days\n"),
+    ] {
+        let sql = format!("{header}SELECT id, DATE '2026-01-02' AS ts FROM t");
+        let out = fails(&project(settings, &sql), &["compile"]);
+        assert!(
+            out.contains("model 'm'") && out.contains("only_new needs an incremental model"),
+            "{header}: {out}"
+        );
+        assert!(!out.contains("hunter2"), "{out}");
+    }
+}
+
 /// A view's SQL runs when it is published, so it can fail in the middle.
 #[test]
 fn rows_that_fail_part_way_put_nothing() {
@@ -432,6 +528,14 @@ fn bad_settings_are_load_errors_that_name_the_model_and_no_value() {
         (
             "url = \"https://h/m.csv\", batch_rows = 5",
             "batch_rows only applies",
+        ),
+        (
+            "url = \"https://h/m.csv\", only_new = true",
+            "only_new only applies",
+        ),
+        (
+            "url = \"https://h/m\", method = \"post\", only_new = \"hunter2\"",
+            "only_new must be true or false",
         ),
         (
             "url = \"https://h/m\", method = \"post\", format = \"csv\"",
