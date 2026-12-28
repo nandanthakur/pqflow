@@ -18,6 +18,7 @@ use crate::project::config::{
 };
 use crate::project::connector::Place;
 use crate::project::dag::Model;
+use crate::project::history::with_versions;
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
 use crate::project::session::session;
@@ -189,6 +190,7 @@ struct Settings {
     unique_key: Option<Vec<String>>,
     delete_missing: Option<bool>,
     delete_when: Option<String>,
+    keep_history: Option<bool>,
     cluster: Option<&'static str>,
     publish: Option<PublishEntry>,
 }
@@ -496,7 +498,7 @@ async fn plan_lineage(
     let mut out = BTreeMap::new();
     for model in work.dag().models() {
         let planned = async {
-            let df = vars::bind(ctx.sql(&model.sql).await?, model)?;
+            let df = with_versions(model, vars::bind(ctx.sql(&model.sql).await?, model)?)?;
             let plan = df.logical_plan().clone();
             ctx.register_table(model.name.as_str(), df.into_view())?;
             Ok::<_, anyhow::Error>(plan)
@@ -603,6 +605,7 @@ fn settings_entry(model: &Model) -> Settings {
         unique_key: (!model.unique_key.is_empty()).then(|| model.unique_key.clone()),
         delete_missing: model.deletes.missing.then_some(true),
         delete_when: model.deletes.when.clone(),
+        keep_history: model.keep_history.then_some(true),
         cluster: model.cluster.map(ClusterRule::name),
         publish: model.publish.as_ref().map(|p| PublishEntry {
             kind: p.kind.clone(),

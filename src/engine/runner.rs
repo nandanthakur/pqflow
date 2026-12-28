@@ -8,6 +8,7 @@
 //! from their own modules.
 
 mod build;
+mod history;
 mod merge;
 mod partitions;
 mod prepare;

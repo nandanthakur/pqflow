@@ -65,6 +65,7 @@ people, not something pqflow checks.
 | is small, or must be recomputed in full each time | a table (the default) | simplest; skipped when nothing changed |
 | only ever grows (events, logs) | `incremental` with `updated_at` | appends new rows only |
 | changes rows in place and has a key (orders, customers) | `incremental` with `updated_at` and `unique_key` | merges changed rows into the output by key; rewrites the whole output each run |
+| changes rows in place, and you ask how they were (a customer's address then) | the same with `keep_history` | keeps every version with the time it was valid; back the output up, as it [can't be rebuilt](models.md#keeping-the-history-of-a-row-keep_history) |
 | gets late corrections within a few days | `incremental` + `partition_by` a date + `lookback = "3 days"` | rewrites the recent partitions that changed |
 | is long history with rare old corrections | `incremental` + `partition_by` a date + `refresh` tiers | checks recent days every run, older ones less often, freezes the oldest |
 
@@ -287,7 +288,7 @@ that share a table overwrite each other's rows.
 | You need to… | Run | What happens |
 |--------------|-----|--------------|
 | rebuild one model and what depends on it | `pqflow run --select model+ --full` | only those models, ignoring the run state; incremental ones still add to their output |
-| restart incremental models after changing their SQL | `pqflow run --full-refresh` | each incremental model is rebuilt whole (a `refresh` model refreshes every partition that isn't frozen) |
+| restart incremental models after changing their SQL | `pqflow run --full-refresh` | each incremental model is rebuilt whole (a `refresh` model refreshes every partition that isn't frozen, and a `keep_history` model keeps its history) |
 | reprocess a different date range | `pqflow run --vars start_date=2026-06-01` | an incremental model whose values changed is rebuilt whole |
 | … on a `refresh` model | add `--include-frozen` | without it, only partitions due under the tiers see the new value; frozen ones keep the old rows |
 | pick up corrections to old partitions of a `refresh` model | `pqflow run --include-frozen` | frozen partitions are compared and rewritten if they changed |

@@ -27,6 +27,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - An incremental model that only appends sends a database only its new rows when it is published, not all of them. This holds
   for Postgres, MySQL, SQLite, DuckDB, SQL Server and Oracle. A connector of your own finds them in the new `Rows::appended`
   ([Publishing to Postgres](docs/outputs.md#publishing-to-postgres))
+- `keep_history = true` keeps every version of a row in a model with `unique_key`, and adds `valid_from` and `valid_to` (a
+  slowly changing dimension of type 2). `--full-refresh` doesn't rebuild such an output
+  ([Keeping the history of a row](docs/models.md#keeping-the-history-of-a-row-keep_history))
 - Checks for a range of values, a pattern, and the columns and types that a table should have
   ([Ranges and patterns](docs/testing.md#ranges-and-patterns), [Expected columns](docs/testing.md#expected-columns)).
   In the catalog, the entry of the expected columns has `null` as its `column`

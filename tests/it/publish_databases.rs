@@ -58,6 +58,7 @@ macro_rules! transactions {
             updates_only_the_changed_rows_by_key,
             a_deleted_row_leaves_the_table_too,
             appends_only_the_new_rows_without_a_key,
+            a_history_has_all_versions_in_the_table,
             adds_a_column_and_refuses_a_removed_or_retyped_one,
             refuses_a_changed_key,
         );
@@ -808,6 +809,23 @@ async fn a_model_that_rewrites_partitions_replaces_all_rows() {
     db.p.write("data/t.csv", "id,n\n1,5\n2,20\n3,30\n");
     db.run(&[]);
     assert_eq!(db.rows().await, ["1|5", "2|20", "3|30"]);
+}
+
+/// The key of the table has `valid_from`, or the versions of a row would replace each other.
+async fn a_history_has_all_versions_in_the_table(kind: &'static str) {
+    let settings = format!("{MERGE}keep_history = true\n");
+    let sql = "SELECT id, n FROM t";
+    let sorted = "SELECT id, n FROM t ORDER BY id, n";
+    let db = Db::start(kind, "history", &settings, sql).await;
+    db.run(&[]);
+    db.p.write("data/t.csv", "id,n\n1,15\n2,25\n3,30\n");
+    db.run(&["--full-refresh"]);
+    let expected = ["1|10", "1|15", "2|20", "2|25", "3|30"];
+    assert_eq!(db.read(sorted).await, expected, "{kind}");
+    db.p.write("data/t.csv", "id,n\n3,40\n");
+    db.run(&[]);
+    let expected = ["1|10", "1|15", "2|20", "2|25", "3|30", "3|40"];
+    assert_eq!(db.read(sorted).await, expected, "{kind}");
 }
 
 async fn keys_differ_by_case(kind: &'static str) {

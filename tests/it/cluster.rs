@@ -414,6 +414,12 @@ async fn incremental_models_give_the_same_rows() {
              -- pqflow: unique_key=id\nSELECT id, amount, ts FROM orders",
         ),
         (
+            "kept",
+            "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n\
+             -- pqflow: unique_key=id\n-- pqflow: keep_history=true\n\
+             SELECT id, amount, ts FROM orders",
+        ),
+        (
             "looked_back",
             "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n\
              -- pqflow: partition_by=day\n-- pqflow: lookback=\"3 days\"\n\

@@ -21,6 +21,7 @@ src/project/config*                    docs/configuration.md
 src/project/settings.rs                docs/models.md docs/configuration.md docs/outputs.md
 src/project/dag.rs                     docs/models.md docs/running.md
 src/project/vars.rs                    docs/models.md
+src/project/history.rs                 docs/models.md
 src/project/loaded.rs                  docs/architecture.md
 src/project/files.rs                   docs/library.md docs/architecture.md
 src/project/output_paths.rs            docs/outputs.md

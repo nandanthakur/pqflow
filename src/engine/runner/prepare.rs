@@ -178,8 +178,10 @@ impl<'a> Run<'a> {
         self.register_read(model).await?;
         self.explain(model).await?;
         let job = self.cluster_job(model).await?;
-        // A destination can't be told yet which rows went away, so it gets all that are left.
-        let since = match self.options.full_refresh || restart || model.deletes.any() {
+        // A destination can't be told yet which rows went away, so it gets all that are left. In a
+        // history the rows that change, as they end, are older than the watermark.
+        let needs_all = model.deletes.any() || model.keep_history;
+        let since = match self.options.full_refresh || restart || needs_all {
             true => None,
             false => published_watermark(&self.ctx, &output, &self.commits).await?,
         };

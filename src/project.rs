@@ -5,6 +5,7 @@ pub mod config;
 pub mod connector;
 pub mod dag;
 pub mod files;
+pub(crate) mod history;
 pub mod loaded;
 pub(crate) mod output_paths;
 pub(crate) mod session;
