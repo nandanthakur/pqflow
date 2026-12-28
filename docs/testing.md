@@ -83,7 +83,8 @@ It is fresh when at least one row has a time within the limit. Otherwise the che
   future counts as age zero. A later one is ignored, as it is usually a placeholder such as `9999-12-31`.
 - **The cost.** A server that [filters](sources.md#postgres-and-mysql) dates and times itself sends only the new rows.
   Of a column with a time zone, such as `timestamptz`, or with texts, pqflow reads every value, and so it does where
-  filters don't run in the server. A web API or a sheet is read whole, once for all the tests of a command. For a large
+  filters don't run in the server. A web API or a sheet is read whole, once for all the tests of a command; a web API with
+  [`incremental`](sources.md#only-the-new-rows-of-a-web-api) for the same column sends only the new rows. For a large
   table, a view with the newest rows is cheaper.
 - A source that can't be read, or has no such column, fails the command after the freshness of the files was printed.
 

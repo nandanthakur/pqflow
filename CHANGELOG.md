@@ -27,6 +27,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - `freshness` for databases, web APIs, Google Sheets and connectors of your own:
   `freshness = { column = "updated_at", within = "24h" }` looks for a new enough row
   ([Freshness of databases, web APIs and sheets](docs/testing.md#freshness-of-databases-web-apis-and-sheets))
+- An incremental model can ask a web API for its new rows only: `incremental = { column = "updated_at", parameter = "since" }`
+  in the source ([Only the new rows of a web API](docs/sources.md#only-the-new-rows-of-a-web-api))
 
 ### Fixed
 - A column check works on a model or source whose name has a capital letter, such as `Top`, also as the target of
