@@ -29,6 +29,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   ([Freshness of databases, web APIs and sheets](docs/testing.md#freshness-of-databases-web-apis-and-sheets))
 - `remote_lock = true` locks a remote `output_dir` while `run` or `compact` writes to it, so that a second one fails
   before it changes anything ([Locking a remote output_dir](docs/outputs.md#locking-a-remote-output_dir))
+- An incremental model can ask a web API for its new rows only: `incremental = { column = "updated_at", parameter = "since" }`
+  in the source ([Only the new rows of a web API](docs/sources.md#only-the-new-rows-of-a-web-api))
 
 ### Fixed
 - A column check works on a model or source whose name has a capital letter, such as `Top`, also as the target of

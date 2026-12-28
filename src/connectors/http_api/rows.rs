@@ -55,7 +55,7 @@ impl Columns {
         columns.collect::<Result<_>>().map(Self)
     }
 
-    fn schema(&self) -> SchemaRef {
+    pub(super) fn schema(&self) -> SchemaRef {
         let fields = self.0.iter();
         let fields = fields.map(|c| Field::new(&c.name, c.data_type.clone(), true));
         Arc::new(Schema::new(fields.collect::<Vec<_>>()))

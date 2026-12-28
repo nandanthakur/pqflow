@@ -79,7 +79,8 @@ SELECT id, ts, country FROM events
 
 The first run builds the whole model into `<output_dir>/<name>/`. Each later run finds
 the newest `ts` already written and appends only rows with a strictly greater `ts`, as a
-new file in that directory. It works together with `partition_by`.
+new file in that directory. It works together with `partition_by`. A database sends only those rows where it can
+filter them itself, and so does a [web API](sources.md#only-the-new-rows-of-a-web-api) with `incremental`.
 
 By default this is append-only, like dbt's basic incremental mode:
 - a changed row with a newer `updated_at` is appended again, not updated in place;

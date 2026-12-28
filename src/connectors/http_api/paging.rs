@@ -34,11 +34,27 @@ pub(super) enum Paging {
     },
 }
 
-/// Where the value that asks for a page goes.
-#[derive(Debug, Clone)]
+/// Where a value that pqflow sends goes.
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct Parameter {
     pub(super) name: String,
     pub(super) in_body: bool,
+}
+
+impl Parameter {
+    /// `place` is the `in` of the setting `key`.
+    pub(super) fn new(key: &str, name: &str, place: Option<&str>, is_post: bool) -> Result<Self> {
+        let in_body = match place {
+            Some(_) if !is_post => bail!("in only applies to method = \"post\""),
+            Some("query") => false,
+            None | Some("body") => is_post,
+            Some(_) => bail!("in of {key} must be \"body\" or \"query\""),
+        };
+        Ok(Self {
+            name: name.to_string(),
+            in_body,
+        })
+    }
 }
 
 /// What asks for a page.
@@ -100,16 +116,7 @@ impl Paging {
                 .transpose()
         };
         let sent = || -> Result<Parameter> {
-            let in_body = match of("in")? {
-                Some(_) if !is_post => bail!("in only applies to method = \"post\""),
-                Some("query") => false,
-                None | Some("body") => is_post,
-                Some(_) => bail!("in of paging must be \"body\" or \"query\""),
-            };
-            Ok(Parameter {
-                name: needed("parameter")?.to_string(),
-                in_body,
-            })
+            Parameter::new("paging", needed("parameter")?, of("in")?, is_post)
         };
         Ok(match kind {
             "link" => Self::Link,

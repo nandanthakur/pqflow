@@ -1,7 +1,7 @@
 //! Web APIs that answer with JSON, as sources: `pages` asks for one page after another, `paging`
 //! says how the next one is asked for, `answer` finds the rows in what comes back, and `rows`
-//! keeps them on disk as the table that models read. `services` has the settings of well-known
-//! APIs.
+//! keeps them on disk as the table that models read. `incremental` asks only for the rows since
+//! a time. `services` has the settings of well-known APIs.
 //!
 //! What matters most here is never to have fewer rows without an error, as nobody would notice.
 //! So whatever doesn't clearly say that a page was the last one is an error: a cursor of another
@@ -12,9 +12,11 @@
 //! be on the same server. Any part of the URL but its origin can be a secret, and so can every
 //! setting, so errors and the catalog have the origin only.
 //!
-//! An API has no queries, so it is read whole when it is opened, once in a command.
+//! An API has no queries, so it is read whole when it is opened, once in a command. With
+//! `incremental` it can be asked for the rows since a time, and is read by the first scan.
 
 mod answer;
+mod incremental;
 mod pages;
 mod paging;
 mod rows;
@@ -27,6 +29,7 @@ use crate::project::connector::{
 use answer::Pointer;
 use anyhow::{bail, Context, Result};
 use datafusion::catalog::TableProvider;
+use incremental::{Incremental, SinceTable};
 use paging::Paging;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::Url;
@@ -51,12 +54,16 @@ struct Api {
     paging: Option<Paging>,
     max_pages: usize,
     columns: Option<Columns>,
+    incremental: Option<Arc<Incremental>>,
 }
+
+/// The API as a source. The table of one with `incremental` keeps it, to ask it later.
+struct ApiSource(Arc<Api>);
 
 /// The fields of a JSON object, each as it is written.
 type Body = BTreeMap<String, Box<RawValue>>;
 
-const KEYS: [&str; 13] = [
+const KEYS: [&str; 14] = [
     "service",
     "path",
     "url",
@@ -70,6 +77,7 @@ const KEYS: [&str; 13] = [
     "paging",
     "max_pages",
     "columns",
+    "incremental",
 ];
 
 impl SourceType for HttpApi {
@@ -110,19 +118,57 @@ impl SourceType for HttpApi {
         let rows = settings.optional_text("rows")?;
         let rows = rows.filter(|text| !text.is_empty());
         let paging = settings.value("paging");
-        Ok(Arc::new(Api {
+        let paging = paging
+            .map(|paging| Paging::parse(paging, body.is_some()))
+            .transpose()?;
+        let columns = settings.value("columns").map(Columns::parse).transpose()?;
+        let incremental = match settings.value("incremental") {
+            None => None,
+            Some(value) => {
+                let schema = columns.as_ref().map(Columns::schema);
+                let incremental = Incremental::parse(value, schema.as_deref(), body.is_some())?;
+                is_free(&incremental, url, body.as_ref(), paging.as_ref())?;
+                Some(Arc::new(incremental))
+            }
+        };
+        Ok(Arc::new(ApiSource(Arc::new(Api {
             url: url.clone(),
             headers,
             login,
             rows: rows.map(|text| Pointer::parse("rows", text)).transpose()?,
-            paging: paging
-                .map(|paging| Paging::parse(paging, body.is_some()))
-                .transpose()?,
+            paging,
             body,
             max_pages,
-            columns: settings.value("columns").map(Columns::parse).transpose()?,
-        }))
+            columns,
+            incremental,
+        }))))
     }
+}
+
+/// Nothing else may set the parameter that says where to start. A fixed start in the address
+/// would come and go with the one that is sent, and so would the rows before it.
+fn is_free(
+    incremental: &Incremental,
+    url: &Url,
+    body: Option<&Body>,
+    paging: Option<&Paging>,
+) -> Result<()> {
+    let sent = &incremental.sent;
+    let name = &sent.name;
+    if paging.and_then(Paging::parameter) == Some(sent) {
+        bail!("paging and incremental both set the parameter \"{name}\"");
+    }
+    let is_set = match body {
+        Some(body) if sent.in_body => body.contains_key(name),
+        _ => url.query_pairs().any(|(set, _)| set == name.as_str()),
+    };
+    if is_set {
+        bail!(
+            "incremental sets the parameter \"{name}\", which the address or body has already; \
+             to leave out old rows, filter them in the model"
+        );
+    }
+    Ok(())
 }
 
 /// `user` and `password`. Nothing else may set the header that they are sent in.
@@ -185,13 +231,19 @@ fn json(value: &toml::Value) -> Result<serde_json::Value> {
     })
 }
 
-impl Source for Api {
-    fn open<'a>(&'a self, _: Opening<'a>) -> BoxFuture<'a, Result<Arc<dyn TableProvider>>> {
-        Box::pin(pages::read(self))
+impl Source for ApiSource {
+    fn open<'a>(&'a self, opening: Opening<'a>) -> BoxFuture<'a, Result<Arc<dyn TableProvider>>> {
+        let api = &self.0;
+        if let (Some(incremental), Some(columns)) = (&api.incremental, &api.columns) {
+            let (api, incremental) = (Arc::clone(api), Arc::clone(incremental));
+            let table = SinceTable::new(opening.name, api, incremental, columns.schema());
+            return Box::pin(async move { Ok(Arc::new(table) as Arc<dyn TableProvider>) });
+        }
+        Box::pin(pages::read(api, None))
     }
 
     fn place(&self) -> Place {
-        Place::Url(self.url.origin().ascii_serialization())
+        Place::Url(self.0.url.origin().ascii_serialization())
     }
 
     fn reads_on_open(&self) -> bool {
@@ -264,6 +316,45 @@ mod tests {
             (
                 "columns = { a = { type = \"text\", from = \"b\" } }",
                 "column \"a\": from must be a JSON pointer",
+            ),
+            (
+                "incremental = \"at\"",
+                "incremental must be a table such as",
+            ),
+            (
+                "incremental = { column = \"at\" }",
+                "incremental needs a parameter",
+            ),
+            (
+                "incremental = { column = \"at\", parameter = \"since\" }",
+                "incremental needs columns",
+            ),
+            (
+                "columns = { b = \"date\" }\nincremental = { column = \"at\", parameter = \"since\" }",
+                "columns has no \"at\"",
+            ),
+            (
+                "columns = { at = \"text\" }\nincremental = { column = \"at\", parameter = \"since\" }",
+                "column \"at\" must be a timestamp, a date or a bigint",
+            ),
+            (
+                "columns = { at = \"date\" }\nincremental = { column = \"at\", parameter = \"key\" }",
+                "the parameter \"key\", which the address or body has already",
+            ),
+            (
+                "columns = { at = \"date\" }\nincremental = { column = \"at\", parameter = \"p\" }\n\
+                 paging = { type = \"page\", parameter = \"p\" }",
+                "paging and incremental both set the parameter \"p\"",
+            ),
+            (
+                "columns = { at = \"date\" }\n\
+                 incremental = { column = \"at\", parameter = \"p\", format = \"iso\" }",
+                "format of incremental must be \"rfc3339\"",
+            ),
+            (
+                "columns = { at = \"bigint\" }\n\
+                 incremental = { column = \"at\", parameter = \"p\", format = \"unix\" }",
+                "format of incremental only applies to a timestamp or a date",
             ),
             (
                 "columns = { a = { from = \"/b\" } }",

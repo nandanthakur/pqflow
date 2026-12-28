@@ -50,6 +50,7 @@ mod gcs;
 mod guard;
 mod header_keys;
 mod http_api;
+mod http_api_incremental;
 mod http_api_services;
 mod http_server;
 mod https;

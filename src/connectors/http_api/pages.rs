@@ -2,7 +2,8 @@
 
 use crate::connectors::http::{self, ANSWER_TIMEOUT};
 use crate::connectors::http_api::answer::{items, kind, text};
-use crate::connectors::http_api::paging::{Next, Page};
+use crate::connectors::http_api::incremental::Since;
+use crate::connectors::http_api::paging::{Next, Page, Parameter};
 use crate::connectors::http_api::rows::Rows;
 use crate::connectors::http_api::{Api, Body};
 use anyhow::{anyhow, bail, Context, Result};
@@ -14,11 +15,11 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-/// All the rows, as a table.
-pub(super) async fn read(api: &Api) -> Result<Arc<dyn TableProvider>> {
+/// All the rows, or those from `since` on, as a table.
+pub(super) async fn read(api: &Api, since: Option<Since>) -> Result<Arc<dyn TableProvider>> {
     let client = http::client()?;
     let mut rows = Rows::new(api.columns.as_ref())?;
-    let mut request = Request::first(api)?;
+    let mut request = Request::first(api, since)?;
     let mut last = Last::default();
     for number in 1.. {
         let next = read_page(api, &client, &request, &mut rows, &mut last, number);
@@ -120,11 +121,14 @@ struct Request {
 }
 
 impl Request {
-    fn first(api: &Api) -> Result<Self> {
-        let request = Self {
+    fn first(api: &Api, since: Option<Since>) -> Result<Self> {
+        let mut request = Self {
             url: api.url.clone(),
             body: api.body.clone(),
         };
+        if let (Some(incremental), Some(since)) = (&api.incremental, since) {
+            request.set(&incremental.sent, incremental.value(since)?);
+        }
         match api.paging.as_ref().and_then(|paging| paging.first()) {
             Some(first) => request.next(api, first),
             None => Ok(request),
@@ -147,7 +151,11 @@ impl Request {
         let Some(sent) = api.paging.as_ref().and_then(|paging| paging.parameter()) else {
             return Ok(self);
         };
-        let value = RawValue::from_string(value)?;
+        self.set(sent, RawValue::from_string(value)?);
+        Ok(self)
+    }
+
+    fn set(&mut self, sent: &Parameter, value: Box<RawValue>) {
         match &mut self.body {
             Some(body) if sent.in_body => {
                 body.insert(sent.name.clone(), value);
@@ -157,7 +165,6 @@ impl Request {
                 self.url = with_parameter(&self.url, &sent.name, &plain);
             }
         }
-        Ok(self)
     }
 
     fn made(&self, api: &Api, client: &Client) -> Result<reqwest::RequestBuilder> {

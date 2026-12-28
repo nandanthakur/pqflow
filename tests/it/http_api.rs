@@ -6,7 +6,7 @@ use datafusion::arrow::util::pretty::pretty_format_batches;
 use datafusion::prelude::{ParquetReadOptions, SessionContext};
 use std::process::{Command, Output};
 
-fn cli(p: &TempProject, args: &[&str]) -> Output {
+pub fn cli(p: &TempProject, args: &[&str]) -> Output {
     let temp = p.path().join("temp");
     std::fs::create_dir_all(&temp).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_pqflow"))
@@ -22,7 +22,7 @@ fn cli(p: &TempProject, args: &[&str]) -> Output {
     output
 }
 
-fn text(o: &Output) -> String {
+pub fn text(o: &Output) -> String {
     let (out, err) = (&o.stdout, &o.stderr);
     format!(
         "{}{}",
@@ -31,7 +31,7 @@ fn text(o: &Output) -> String {
     )
 }
 
-fn succeeds(p: &TempProject) -> String {
+pub fn succeeds(p: &TempProject) -> String {
     let o = cli(p, &["run"]);
     assert!(o.status.success(), "{}", text(&o));
     text(&o)
@@ -45,7 +45,7 @@ fn fails(p: &TempProject) -> String {
 }
 
 /// A project whose model `m` has every row of the API at `server`.
-fn project(server: &Server, settings: &str) -> TempProject {
+pub fn project(server: &Server, settings: &str) -> TempProject {
     let p = TempProject::new();
     let url = format!("{}/items?limit=2", server.origin());
     p.write(
@@ -74,7 +74,7 @@ async fn ids(p: &TempProject) -> Vec<String> {
         .collect()
 }
 
-fn lines(server: &Server) -> Vec<String> {
+pub fn lines(server: &Server) -> Vec<String> {
     server.take().into_iter().map(|r| r.line).collect()
 }
 

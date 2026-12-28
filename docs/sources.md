@@ -10,6 +10,7 @@ What a model can read, and where files can live.
   - [Compressed CSV and JSON](#compressed-csv-and-json)
 - [Google Sheets](#google-sheets)
 - [Web APIs](#web-apis)
+  - [Only the new rows of a web API](#only-the-new-rows-of-a-web-api)
   - [Known services](#known-services)
 - [Object storage](#object-storage)
 
@@ -699,6 +700,7 @@ country = { type = "text", from = "/address/country" }
 | `paging` | how to ask for the next page. Without it there is one request |
 | `max_pages` | how many pages to read before giving up (1000) |
 | `columns` | the columns and their types |
+| `incremental` | how to ask for [new rows only](#only-the-new-rows-of-a-web-api) |
 
 `${NAME}` works in `url`, `path`, `token`, `user`, `password`, `headers` and `body`. `rows`, and `from` and `more` below, are
 [JSON pointers](https://www.rfc-editor.org/rfc/rfc6901): `/meta/next` is the field `next` of the field `meta`, and
@@ -742,7 +744,7 @@ text nor a number, the server sends the same page again, or there are more than 
 
 **What it does and doesn't do.**
 - It is fetched at most once per command, and only by a command that [reads it](#which-sources-a-command-opens). Every
-  run reads all of it. A model that reads it is **never skipped** as up to date.
+  run reads all of it, unless `incremental` says how to ask for [less](#only-the-new-rows-of-a-web-api). A model that reads it is **never skipped** as up to date.
 - The pages go to a private temporary folder as they arrive, which is removed at the end, so all the rows needn't fit
   in memory.
 - An answer of 429 or 5xx is tried three more times, after the time that `Retry-After` asks for, up to 60 seconds. Any
@@ -752,6 +754,55 @@ text nor a number, the server sends the same page again, or there are more than 
 - `run --watch` doesn't watch it, [`freshness`](testing.md#freshness-of-databases-web-apis-and-sheets) names a column, and `test --unit` sends nothing.
 - It can't sign in with OAuth to get a token first, send GraphQL queries that page inside `variables`, or read XML. To
   send rows to an API, [publish](outputs.md#publishing-over-http) a model.
+
+### Only the new rows of a web API
+Many services can leave out what is older than a time. `incremental` names the parameter for that, and the column that
+it is about:
+
+```toml
+[sources.issues]
+type = "http_api"
+service = "github"
+path = "/repos/apache/datafusion/issues?state=all"
+token = "${GITHUB_TOKEN}"
+columns = { id = "bigint", title = "text", state = "text", updated_at = "timestamp" }
+incremental = { column = "updated_at", parameter = "since" }
+```
+
+An [incremental model](models.md#incremental-models) needs only the rows after its newest one, so that is what pqflow
+then asks for:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=updated_at
+-- pqflow: unique_key=id
+SELECT id, title, state, updated_at FROM issues
+```
+
+The first run and `--full-refresh` read everything. Where to start comes from the output of the model, so there is
+nothing else to keep or to reset.
+
+| Key | What it is |
+|-----|------------|
+| `column` | one of `columns`, a `timestamp`, a `date` or a `bigint` |
+| `parameter` | the name of the parameter |
+| `format` | how a time is written: `"rfc3339"` (`2026-01-05T10:00:00Z`, for a `timestamp`), `"date"` (`2026-01-05`, for a `date`), `"unix"`, the seconds since 1970, or `"unix_ms"`. A `bigint` has none and is sent as a number |
+| `in` | `"query"` or `"body"` of a `POST`, as for `paging` |
+
+- **The parameter must be about the same column**, and leave out only rows before the time. With `created_after` for a
+  model that goes by `updated_at`, the changes of older rows never arrive, and pqflow can't notice. Stripe's
+  `created[gte]` finds new charges, for example, not changed ones.
+- pqflow asks from a little earlier than needed, a second, a day for dates, or 1 for a `bigint`, and leaves out the
+  extra rows itself. So it doesn't matter whether the service includes the time itself, and one that ignores the
+  parameter costs time, not wrong rows.
+- Any condition of a model that sets a start works too, such as `WHERE updated_at >= TIMESTAMP '2026-01-01T00:00:00Z'`,
+  also to keep the first run small. It must compare the column as it is: after a cast or a function everything is
+  read.
+- What one model has read is used for the others of the same command. A model that needs earlier rows than those asks
+  once more.
+- A row that was deleted in the service stays in the model until `--full-refresh`.
+- The value goes into a parameter of its own. A service that takes the time inside a text or a nested filter, such as the
+  JQL of Jira or a search of HubSpot, can't be asked this way.
 
 ### Known services
 `service` fills in what is the same for every address of a service: where it is, the headers it needs, where the rows
