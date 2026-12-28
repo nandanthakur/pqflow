@@ -160,7 +160,8 @@ before anything is written.
 - **Staging and prod** set the variables in the job definition, for example
   `PQFLOW_OUTPUT_DIR=s3://staging-bucket/pqflow` and a source path variable such as
   `PQFLOW_SOURCE_ROOT`, used as `orders = "${PQFLOW_SOURCE_ROOT}/orders/"`. The same image,
-  built from the same commit, runs in every environment.
+  built from the same commit, runs in every environment. On AWS, each can be one use of the
+  [Terraform module](../deploy/terraform/aws/README.md) with other values.
 - **The tests, unit tests and metrics are the same everywhere**, because there is one file.
 
 Never point a dev or staging `output_dir` at production storage. pqflow refuses an output

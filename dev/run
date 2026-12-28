@@ -16,6 +16,7 @@
 #                             mixed (a model over Postgres and MySQL)
 #                             upgrade (a project that the last release built)
 #   dev/run features          lints with each feature alone, and with those of the released image
+#   dev/run terraform         format and tests of deploy/terraform, with a stand-in for AWS: no account, no cost
 #   dev/run all               everything; ends with what failed
 #
 #   dev/run exec CMD...       any command in the container: dev/run exec cargo run -- run
@@ -52,6 +53,7 @@ readonly STORAGE="s3 gcs azure"
 # In this order, so that Cassandra and Oracle, which start slowly, do so during a long suite and never together.
 readonly DATABASES="postgres mysql cassandra clickhouse oracle mssql mongodb"
 readonly SUITES="$STORAGE $DATABASES mixed odbc adbc cluster upgrade"
+readonly TERRAFORM_IMAGE=hashicorp/terraform:1.17.3
 
 checkout="$(pwd -P | cksum | cut -d' ' -f1)"
 ballista="$(cksum < dev/ballista.Dockerfile | cut -d' ' -f1)"
@@ -332,6 +334,21 @@ interface() {
 
 checkouts() { scripts/checkouts-test.sh; }
 
+# In an image of its own, as it needs nothing of pqflow. It works on a copy, and leaves nothing in the checkout.
+terraform_module() {
+  docker run --rm --entrypoint sh --volume "$PWD/deploy/terraform:/src:ro" "$TERRAFORM_IMAGE" -ec '
+    cp -r /src /tmp/terraform
+    cd /tmp/terraform/aws
+    rm -rf .terraform example/.terraform
+    terraform fmt -check -diff -recursive
+    terraform init -backend=false -input=false > /dev/null
+    terraform validate
+    terraform test
+    # With the provider that is here now, instead of another download.
+    terraform -chdir=example init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers" > /dev/null
+    terraform -chdir=example validate'
+}
+
 # A build with one connector can fail where the two builds above pass: on code that only another
 # connector uses, or a `cfg` that names the wrong one.
 features() {
@@ -477,6 +494,7 @@ run_all() {
   step test run_tests
   if [[ "${1:-}" != --no-servers ]]; then
     step features features
+    step terraform terraform_module
     run_suites $SUITES
   fi
   finish
@@ -514,7 +532,7 @@ wanted() {
   # shellcheck disable=SC2046  # a list of names
   names="$(expand $(cut -f2) | sort -u)"
   if grep -qxF everything <<< "$names"; then
-    names="$(printf '%s\n' everything docs checkouts tests features $SUITES)"
+    names="$(printf '%s\n' everything docs checkouts terraform tests features $SUITES)"
   fi
   # Every test includes these.
   if grep -qxF tests <<< "$names"; then
@@ -532,15 +550,15 @@ print_jobs() { # [base]
     names="$(affected <<< "$names" | wanted)"
     rest="changed --no-servers $1"
   else
-    names="$(printf '%s\n' tests features $SUITES)"
+    names="$(printf '%s\n' tests features terraform $SUITES)"
     rest="all --no-servers"
   fi
   # The check `links` runs `docs` for every change. A suite alone needs this job as well, for format and
   # lints.
-  if grep -qvxE 'docs|features' <<< "$names"; then
+  if grep -qvxE 'docs|features|terraform' <<< "$names"; then
     jobs+=("{\"name\":\"tests\",\"run\":\"$rest\"}")
   fi
-  for group in features "$STORAGE odbc adbc upgrade" "$DATABASES mixed" cluster; do
+  for group in features "$STORAGE odbc adbc upgrade" "$DATABASES mixed" cluster terraform; do
     found=""
     for name in $group; do
       ! grep -qxF "$name" <<< "$names" || found="$found $name"
@@ -633,11 +651,12 @@ run_changed() {
   [[ "$servers" != yes ]] || ! has features || say "not run here, but in CI: dev/run features"
   begin
   ! has docs || step docs inside scripts/docs-test.sh
-  if grep -qvxE 'docs|features' <<< "$wanted"; then
+  if grep -qvxE 'docs|features|terraform' <<< "$wanted"; then
     step check check
     step interface interface
   fi
   ! has checkouts || step checkouts checkouts
+  if has terraform && [[ "$servers" == yes ]]; then step terraform terraform_module; fi
   if has everything; then
     step tests run_tests
   elif has tests; then
@@ -674,6 +693,7 @@ case "$command" in
   check) begin; check ;;
   interface) begin; interface ;;
   checkouts) checkouts ;;
+  terraform) terraform_module ;;
   test) begin; run_tests "$@" ;;
   features) begin; features ;;
   all) begin; run_all "$@" ;;

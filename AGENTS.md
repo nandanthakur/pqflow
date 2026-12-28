@@ -35,6 +35,7 @@ dev/run test --test it lookback::           # one module, with every feature
 dev/run checkouts                           # whether two checkouts each run their own code
 dev/run gcs                                 # one suite with its server; or several: dev/run s3 postgres
 dev/run features                            # lints with each connector's feature alone, as CI does
+dev/run terraform                           # the Terraform module, with a stand-in for AWS
 dev/run program                             # the released program, in a release build: slow
 dev/run all                                 # everything: storage, databases, mixed, odbc, adbc, cluster, upgrade too
 dev/run exec cargo run -- run               # any other command
