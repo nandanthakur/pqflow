@@ -107,6 +107,7 @@ A `DestinationType` reads the settings of a model's `publish`, and a `Destinatio
 | `check()` | whether a run can publish at all; an error stops the run before it builds anything |
 | `write(rows)` | writes the output of one model, and returns how many rows it wrote |
 | `deletes()` | whether `write` deletes the rows in `deleted`; `false` unless you write it |
+| `deletes_apart()` | where the keys of deleted rows go, when a write that fails can leave some of its rows; `None` unless you write it |
 | `only_new()` | whether the settings ask for only the rows in `appended`; `false` unless you write it. `load` then refuses a model that doesn't only append |
 
 Two more methods matter to a destination that writes a file: `file` names it, as a path relative to the
@@ -122,6 +123,10 @@ and writes `all` is right too.
 A model can [remove rows](models.md#removing-deleted-rows). `changed` doesn't show that, so a destination then gets
 `all` only. One whose `deletes()` returns `true` gets `changed` and, in `deleted`, the keys of the rows that went away: delete
 those rows in the same write.
+
+A destination that can't write all or nothing would miss deletes this way, as only the failed run knew them. With
+`deletes_apart()`, a text like that of `target()`, pqflow remembers every key that the destination may have. `deleted` then has
+all those that the output doesn't, also when all rows are written, and again after a failure.
 
 Two rules keep a table right:
 

@@ -514,15 +514,16 @@ for Postgres.
 - **`method = "post"`** sends JSON arrays of at most `batch_rows` rows (1000), one request after
   another. A row is an object with every column, `null` included, and values as in a JSON file. A model
   with `unique_key` sends only new and changed rows when pqflow knows which they are, else all; some
-  can be ones that the server has. pqflow doesn't tell the server which rows went away: a model that
-  [removes deleted rows](models.md#removing-deleted-rows) sends all that are left. Without rows, nothing is sent.
+  can be ones that the server has. Without rows, nothing is sent. The server isn't told which rows went away, and a
+  model that [removes deleted rows](models.md#removing-deleted-rows) sends all that are left, unless there is a `delete_url`.
+- **`delete_url`**, with `post` and a model with `unique_key`, gets the [keys of deleted rows](#telling-the-server-what-was-deleted).
 - **`only_new = true`**, with `post`, sends only the rows that a run added, not all of them each time. The model has to be
   [incremental](models.md#incremental-models) without `unique_key`, `lookback` or `refresh`; one with `unique_key` sends only its
   changed rows anyway. All rows are still sent after the first build, `--full-refresh`, a changed variable, a rollback,
   `compact` or a publish that failed. Turning it on or off sends nothing by itself.
 - **`url`** is `https://`, or `http://` for `localhost` and `127.0.0.1`. It can have a query.
 - **Login.** `token` is sent as `Authorization: Bearer <token>`. `headers = { X-Api-Key = "${KEY}" }` adds
-  any others, and can replace the `Content-Type`. `url`, `token` and the texts of `headers` take
+  any others, and can replace the `Content-Type`. `url`, `delete_url`, `token` and the texts of `headers` take
   `${NAME}`. pqflow shows only the scheme and host of the URL, and never a token or a header.
 
 **What it promises is less than for a database or a file**, because the rest is up to the server:
@@ -541,6 +542,31 @@ answer's text is not shown.
 
 Two models can't send to one URL, nor `put` to the URL of a source. Changing `url`, `method` or the
 format publishes again without a build.
+
+### Telling the server what was deleted
+```toml
+[models.customers]
+unique_key = "customer_id"
+delete_missing = true
+publish = { type = "http", url = "https://api.example.com/customers", method = "post", delete_url = "https://api.example.com/customers/deleted" }
+```
+
+pqflow sends `delete_url` a `POST` with a JSON array of the keys, such as `[{"customer_id": 7}]`: at most `batch_rows` in
+each, with the same `token` and `headers`, and an `Idempotency-Key`. They go **before** the rows, because a new row can
+have a value of a deleted one that must be unique, such as an email address.
+
+- **Which keys.** All that the server may have and the output doesn't, whatever removed them: `delete_when`,
+  `delete_missing`, `--full-refresh`, a changed variable or a rollback. After a failed publish they are sent again, so
+  answer `2xx` for a key that you don't have.
+- **What is kept for this.** The keys that the server may have are in `<output_dir>/.published/`, a Parquet file for each
+  model and `url` with only the columns of `unique_key`. Every publish compares it with the output: 5 million whole numbers
+  take a few seconds and some 260 MB, or less with a [`memory_limit`](running.md#memory-limits), under which they go to
+  temporary files. If the file is deleted, or `output_dir`, `url` or `unique_key` changes, the rows deleted by
+  the next publish stay on the server.
+- **Turning it on** sends all rows once. Rows that were deleted before, or in that run, stay on the server. Changing its address
+  later sends nothing.
+- **The address** must have the scheme, host and port of `url`, as the token goes there too, and no other model may use it.
+- Between the two kinds of requests, readers can see the deletes without the new rows; if the rows fail, until the next run.
 
 ## Publishing to a Google Sheet
 `publish` can also put a model's result in a tab of a Google Sheet:

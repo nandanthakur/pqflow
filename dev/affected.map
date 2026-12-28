@@ -117,9 +117,9 @@ src/connectors/databases/shared/join_keys.rs postgres mysql mixed db_source_load
 src/connectors/databases/shared/swap.rs      clickhouse mongodb publish_databases:: features
 src/connectors/database*                     tests databases mixed odbc adbc upgrade features
 src/connectors/google_sheet*                 google_sheets sheet_config:: source_config:: publish_sheet:: connectors:: needed_outputs:: features
-src/connectors/http.rs                       publish_http:: http_api:: connectors::
+src/connectors/http.rs                       publish_http:: publish_http_deletes:: http_api:: connectors::
 src/connectors/http_api*                     http_api:: http_api_incremental:: http_api_oauth:: http_api_services:: column_freshness:: source_config:: connectors::
-src/connectors/http_destination.rs           publish_http:: connectors::
+src/connectors/http_destination.rs           publish_http:: publish_http_deletes:: connectors::
 src/connectors/column_types.rs               mongodb http_api:: db_source_load:: source_config:: features
 src/connectors/column_builder.rs             mongodb http_api:: features
 src/connectors/file_destination.rs           publish_file:: connectors:: storage
@@ -133,6 +133,7 @@ src/storage/*                                tests storage cluster
 src/outputs/compact.rs                       tests storage
 src/outputs/executed_plans.rs                tests
 src/outputs/local_output.rs                  tests upgrade
+src/outputs/published_keys.rs                publish_http_deletes:: structure:: layers::
 src/outputs/*                                tests storage cluster upgrade
 src/engine/cluster*                          cluster_rules:: cluster
 src/engine/publish.rs                        tests storage databases upgrade

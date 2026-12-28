@@ -149,6 +149,15 @@ pub trait Destination: Send + Sync {
         false
     }
 
+    /// Where the keys of deleted rows go, if a write that fails can leave some of its rows there: a
+    /// text like `target`, which no other model may have either. It needs a `unique_key`, and
+    /// `deletes` has to say yes. pqflow then remembers every key that the destination may have,
+    /// and `Rows::deleted` has those that the output doesn't, also when all rows are written. The
+    /// same key can be there again after a failure.
+    fn deletes_apart(&self) -> Option<String> {
+        None
+    }
+
     /// Whether the settings ask for `Rows::appended`. pqflow then refuses a model that doesn't only
     /// append, as it never has any.
     fn only_new(&self) -> bool {
@@ -190,7 +199,8 @@ pub struct Rows<'a> {
     pub appended: Option<DataFrame>,
     /// With `changed`, the keys of the rows that went away since the output that the table holds:
     /// a row of each, with the columns of `unique_key` in that order. Delete those rows. None of
-    /// the keys is in `changed`. Only for a destination whose `deletes()` says so.
+    /// the keys is in `changed`. Only for a destination whose `deletes()` says so. One with
+    /// `deletes_apart()` gets them together with `all` too.
     pub deleted: Option<DataFrame>,
 }
 

@@ -11,6 +11,7 @@ pub(crate) mod output_write;
 pub(crate) mod parquet_write;
 pub(crate) mod partition_case;
 pub(crate) mod partition_types;
+pub(crate) mod published_keys;
 pub mod remote_output;
 pub(crate) mod row_cache;
 pub mod snapshot;

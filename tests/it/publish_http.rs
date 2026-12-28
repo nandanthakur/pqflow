@@ -5,7 +5,7 @@ use crate::http_server::{Request, Server};
 use serde_json::json;
 use std::process::{Command, Output};
 
-fn cli(p: &TempProject, args: &[&str]) -> Output {
+pub fn cli(p: &TempProject, args: &[&str]) -> Output {
     let temp = p.path().join("temp");
     std::fs::create_dir_all(&temp).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_pqflow"))
@@ -21,7 +21,7 @@ fn cli(p: &TempProject, args: &[&str]) -> Output {
     output
 }
 
-fn text(o: &Output) -> String {
+pub fn text(o: &Output) -> String {
     format!(
         "{}{}",
         String::from_utf8_lossy(&o.stdout),
@@ -29,20 +29,20 @@ fn text(o: &Output) -> String {
     )
 }
 
-fn succeeds(p: &TempProject, args: &[&str]) -> String {
+pub fn succeeds(p: &TempProject, args: &[&str]) -> String {
     let o = cli(p, args);
     assert!(o.status.success(), "{args:?}: {}", text(&o));
     text(&o)
 }
 
-fn fails(p: &TempProject, args: &[&str]) -> String {
+pub fn fails(p: &TempProject, args: &[&str]) -> String {
     let o = cli(p, args);
     assert!(!o.status.success(), "{args:?}: {}", text(&o));
     text(&o)
 }
 
 /// A project with a CSV source `t` and the model `m`, published with these settings.
-fn project(settings: &str, sql: &str) -> TempProject {
+pub fn project(settings: &str, sql: &str) -> TempProject {
     let p = TempProject::new();
     std::fs::create_dir_all(p.path().join("data")).unwrap();
     p.write("data/t.csv", "id,n\n1,10\n2,20\n");
@@ -55,21 +55,21 @@ fn project(settings: &str, sql: &str) -> TempProject {
     p
 }
 
-fn config(p: &TempProject, sources: &str, models: &str) {
+pub fn config(p: &TempProject, sources: &str, models: &str) {
     p.write(
         "pqflow.toml",
         &format!("output_dir = \"out\"\n[sources]\nt = \"data/t.csv\"\n{sources}\n{models}"),
     );
 }
 
-const ALL: &str = "SELECT id, n FROM t ORDER BY id";
+pub const ALL: &str = "SELECT id, n FROM t ORDER BY id";
 
 /// Rows numbered from 1.
 fn numbered(rows: u32) -> String {
     format!("SELECT value AS id FROM generate_series(1, {rows}) ORDER BY value")
 }
 
-fn ids(requests: &[Request]) -> Vec<Vec<u64>> {
+pub fn ids(requests: &[Request]) -> Vec<Vec<u64>> {
     let ids = |r: &Request| {
         let rows = r.rows();
         let rows = rows.as_array().unwrap().iter();
@@ -79,7 +79,7 @@ fn ids(requests: &[Request]) -> Vec<Vec<u64>> {
 }
 
 /// The ids of all requests together. An append has no order.
-fn sorted_ids(requests: &[Request]) -> Vec<u64> {
+pub fn sorted_ids(requests: &[Request]) -> Vec<u64> {
     let mut all = ids(requests).concat();
     all.sort_unstable();
     all
@@ -487,9 +487,17 @@ fn nothing_that_can_be_a_secret_is_shown() {
         let settings = format!(
             "url = \"{origin}/${{pqflow_test_secret}}/m.csv?key=${{pqflow_test_secret}}\", \
              method = \"{method}\", token = \"${{pqflow_test_secret}}\", \
-             headers = {{ X-Api-Key = \"${{pqflow_test_secret}}\" }}"
+             headers = {{ X-Api-Key = \"${{pqflow_test_secret}}\" }}{}",
+            match method {
+                "post" => format!(", delete_url = \"{origin}/gone/${{pqflow_test_secret}}\""),
+                _ => String::new(),
+            }
         );
-        let p = project(&settings, ALL);
+        let p = project(
+            &settings,
+            "-- pqflow: materialized=incremental\n-- pqflow: updated_at=n\n\
+             -- pqflow: unique_key=id\nSELECT id, n FROM t",
+        );
         server.answer(403, "");
         let mut shown = fails(&p, &["run"]);
         assert!(shown.contains(&origin), "{shown}");
@@ -536,6 +544,22 @@ fn bad_settings_are_load_errors_that_name_the_model_and_no_value() {
         (
             "url = \"https://h/m\", method = \"post\", only_new = \"hunter2\"",
             "only_new must be true or false",
+        ),
+        (
+            "url = \"https://h/m.csv\", delete_url = \"https://h/hunter2\"",
+            "delete_url only applies",
+        ),
+        (
+            "url = \"https://h/m\", method = \"post\", delete_url = \"https://h/m\"",
+            "delete_url must be another address than url",
+        ),
+        (
+            "url = \"https://h/m\", method = \"post\", delete_url = \"https://hunter2/m\"",
+            "delete_url must have the scheme, host and port of url",
+        ),
+        (
+            "url = \"https://h/m\", method = \"post\", delete_url = \"ftp://h/hunter2\"",
+            "delete_url must start with https://",
         ),
         (
             "url = \"https://h/m\", method = \"post\", format = \"csv\"",

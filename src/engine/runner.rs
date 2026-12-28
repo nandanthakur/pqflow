@@ -31,6 +31,7 @@ use crate::inputs::sources::source_locations;
 use crate::inputs::work::Work;
 use crate::outputs::output::Output;
 use crate::outputs::output_lock::with_lock;
+use crate::outputs::published_keys::published_dir;
 use crate::outputs::remote_output::Stop;
 use crate::outputs::snapshot;
 use crate::outputs::state::State;
@@ -124,6 +125,10 @@ fn check_outputs_apart_from_sources(loaded: &Loaded) -> Result<()> {
     targets.extend(snapshot::guarded_paths(
         &root,
         loaded.dag().models().iter().map(|m| m.name.as_str()),
+    ));
+    targets.push((
+        "the keys of published rows".to_string(),
+        published_dir(&root),
     ));
     targets.push(("output_dir".to_string(), root));
     for (name, source) in source_locations(loaded)? {

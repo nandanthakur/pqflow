@@ -39,6 +39,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - `only_new = true` for publishing over HTTP with `method = "post"` sends only the rows that a run added to a model that
   only appends. Without it, all rows are sent each time, as before. A destination of your own can ask for the same with the new
   method `only_new()` ([Publishing over HTTP](docs/outputs.md#publishing-over-http))
+- `delete_url` for publishing over HTTP with `method = "post"` gets the keys of deleted rows, and the model sends only its
+  changed rows with them. A key arrives also when a publish failed in between. A destination of your own can have the same
+  with the new method `deletes_apart()` ([Telling the server what was deleted](docs/outputs.md#telling-the-server-what-was-deleted))
 - Checks for a range of values, a pattern, and the columns and types that a table should have
   ([Ranges and patterns](docs/testing.md#ranges-and-patterns), [Expected columns](docs/testing.md#expected-columns)).
   In the catalog, the entry of the expected columns has `null` as its `column`
