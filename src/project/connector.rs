@@ -171,6 +171,11 @@ pub struct Rows<'a> {
     /// Only the rows that were added or changed since the output that the table holds. `None`
     /// when that isn't known, and the whole table must be replaced.
     pub changed: Option<DataFrame>,
+    /// Only the rows that were added since the output that the table holds, of a model without a
+    /// `unique_key` that never changes a row: insert them, as none is in the table. `None` when
+    /// that isn't known. Not in `changed`, whose rows are updated by a key; a destination that
+    /// doesn't look here writes `all`.
+    pub appended: Option<DataFrame>,
 }
 
 impl<'a> Rows<'a> {
@@ -184,6 +189,7 @@ impl<'a> Rows<'a> {
             version: None,
             all,
             changed: None,
+            appended: None,
         }
     }
 }

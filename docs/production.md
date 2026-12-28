@@ -260,8 +260,8 @@ speaks S3 but doesn't, set `AWS_CONDITIONAL_PUT=disabled`.
 **Dashboards and apps** usually want a database, not files. Give the marts they read a
 [`publish`](outputs.md#publishing-to-postgres) setting: pqflow copies each one into a Postgres
 table in one transaction after it builds, wherever `output_dir` is. Publish small marts, not raw
-or staging models: except with `unique_key`, every row is written again each time the model
-changes.
+or staging models: every row is written again each time the model changes, except in an
+[incremental model](outputs.md#publishing-to-postgres) that merges or appends.
 
 ```toml
 [models.mart_daily_revenue]

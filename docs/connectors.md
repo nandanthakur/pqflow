@@ -114,14 +114,16 @@ write, and refuses a source that reads it.
 
 `write` gets the project's directory, the model's name, its `unique_key`, a `version` that names the output (`None` for a view), `all` its rows as a DataFrame, and `changed`: only the
 rows that are new or changed since the output the table holds, or `None` when the whole table must be
-replaced. Two rules keep a table right:
+replaced. A model without `unique_key` that only appends has them in `appended` instead. A destination that ignores both
+and writes `all` is right too. Two rules keep a table right:
 
 - **All or nothing.** Its readers see the old rows until all the new ones are there, and a failure
   leaves the old ones. pqflow keeps the output and publishes it again on the next run.
   pqflow's own `http` can't promise this, because its server decides; a destination like it should
   say so, and send the `version` along so that the server can tell a repeat.
 - **Any row can come twice.** Rows in `changed` may be in the table already, so update by
-  `unique_key`; never append.
+  `unique_key`; never append. Those in `appended` are never in the table, provided that a write either happens as a whole
+  or not at all: insert them.
 
 pqflow decides when to publish: after the model's [tests](testing.md), and only when its output or `target()`
 changed since the last time.

@@ -41,7 +41,7 @@ pub(super) async fn is_published(
     commits.state().is_published(&model.name, &now)
 }
 
-/// The watermark of an output a merge is about to update, when that output is
+/// The watermark of an output a merge or an append is about to update, when that output is
 /// what the model's table holds: the table then only needs the rows from it on.
 pub(super) async fn published_watermark(
     ctx: &SessionContext,
@@ -54,7 +54,9 @@ pub(super) async fn published_watermark(
     else {
         return Ok(None);
     };
-    if model.unique_key.is_empty()
+    // These rewrite partitions, which may change any row.
+    if model.lookback_days.is_some()
+        || model.refresh.is_some()
         || !output.has_rows(ctx).await?
         || !is_published(ctx, output, commits).await
     {

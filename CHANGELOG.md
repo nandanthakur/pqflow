@@ -24,6 +24,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - A model with `unique_key` can drop the rows that were deleted in the source: `delete_when = "deleted_at IS NOT NULL"` for a
   source that marks them, and `delete_missing = true` for one that removes them. The catalog has both in the settings of
   each model ([Removing deleted rows](docs/models.md#removing-deleted-rows))
+- An incremental model that only appends sends a database only its new rows when it is published, not all of them. This holds
+  for Postgres, MySQL, SQLite, DuckDB, SQL Server and Oracle. A connector of your own finds them in the new `Rows::appended`
+  ([Publishing to Postgres](docs/outputs.md#publishing-to-postgres))
 - Checks for a range of values, a pattern, and the columns and types that a table should have
   ([Ranges and patterns](docs/testing.md#ranges-and-patterns), [Expected columns](docs/testing.md#expected-columns)).
   In the catalog, the entry of the expected columns has `null` as its `column`
