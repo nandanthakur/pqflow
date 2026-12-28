@@ -2,7 +2,7 @@
 # Whether the public Rust interface still has everything the last release had, with cargo-semver-checks.
 # The source of that release comes as a tar archive, from `dev/run interface`:
 #
-#   git archive v0.4.0 Cargo.toml Cargo.lock src | scripts/interface-test.sh v0.4.0
+#   git archive v0.4.1 Cargo.toml Cargo.lock src | scripts/interface-test.sh v0.4.1
 #
 # A break passes when CHANGELOG.md says so, with a heading "Breaking" above the last release: under
 # "Next", or under the new version in the pull request that makes the release. The version in Cargo.toml

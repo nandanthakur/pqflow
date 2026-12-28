@@ -9,6 +9,15 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+## 0.4.1
+
+Only the models that the second entry under "Breaking" names are built again after the upgrade. The first entry there can
+break a project with a table `[connections]` of its own, although only the last number of the version is higher.
+
+To go back to 0.4.0, first remove the settings that came with 0.4.1. 0.4.0 refuses to run a model that has one of the new
+settings, but ignores `remote_lock` without a warning. Copy the output of a model with `keep_history` before that: without
+the setting, 0.4.0 builds it anew, and the older versions are lost.
+
 ### Breaking
 - A table `[connections]` in `pqflow.toml` has a meaning now. It was ignored, so a project that has one for something else
   gets an error: rename it
