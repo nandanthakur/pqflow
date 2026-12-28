@@ -7,7 +7,7 @@
 //!
 //! The run state knows nothing of tests: a model that is up to date is tested again.
 
-use crate::engine::checks::{self, ensure_readable, Case};
+use crate::engine::checks::{self, ensure_readable, Case, Failing};
 use crate::engine::data_tests::{self, SqlTest};
 use crate::engine::runner::schedule::stages;
 use crate::engine::runner::RunOptions;
@@ -57,20 +57,19 @@ impl Test {
         }
     }
 
-    /// The rows it returns; what it reads is registered on `ctx`.
-    pub(super) async fn failing_rows(
-        &self,
-        ctx: &SessionContext,
-        loaded: &Loaded,
-    ) -> Result<usize> {
+    /// What it finds; what it reads is registered on `ctx`.
+    pub(super) async fn failing(&self, ctx: &SessionContext, loaded: &Loaded) -> Result<Failing> {
         match self {
             Test::Column(case) => {
                 for model in case.tables().iter().filter_map(|t| loaded.dag().get(t)) {
                     ensure_readable(ctx, loaded.dag(), model).await?;
                 }
-                checks::failing_rows(ctx, case).await
+                checks::failing(ctx, case).await
             }
-            Test::Sql(test) => data_tests::failing_rows(ctx, loaded, test).await,
+            Test::Sql(test) => {
+                let rows = data_tests::failing_rows(ctx, loaded, test).await?;
+                Ok(Failing::Rows(rows))
+            }
         }
     }
 }
@@ -95,7 +94,7 @@ struct Open<'a> {
 }
 
 pub(super) enum Outcome {
-    Rows(usize),
+    Ran(Failing),
     /// Counts as a failure.
     CannotRun(String),
     /// A model it reads was not built in this run.
@@ -258,19 +257,20 @@ impl<'a> Gate<'a> {
         };
         let mut text = None;
         match outcome {
-            Outcome::Rows(rows) => {
-                result.status = TestStatus::from_passed(rows == 0);
-                result.failing_rows = Some(rows as u64);
+            Outcome::Ran(failing) => {
+                let passed = failing.count() == 0;
+                result.status = TestStatus::from_passed(passed);
+                result.failing_rows = failing.rows();
+                result.error = failing.error();
                 let warns = test.severity() == Severity::Warn;
-                if rows == 0 {
+                if passed {
                     self.counts.passed += 1;
                 } else {
-                    text = Some(self::text(test, rows));
+                    let why = format!("{label}: {}", failing.summary());
+                    text = Some(self::text(test, failing));
                     if warns {
                         self.counts.warned += 1;
                     } else {
-                        let noun = if rows == 1 { "row" } else { "rows" };
-                        let why = format!("{label}: {rows} failing {noun}");
                         self.fail(&reads, &why, stage, records);
                     }
                 }
@@ -382,16 +382,13 @@ impl<'a> Gate<'a> {
     }
 }
 
-/// What `pqflow test` prints for a test that found rows.
-fn text(test: Test, rows: usize) -> String {
+/// What `pqflow test` prints for a test that failed.
+fn text(test: Test, failing: Failing) -> String {
     let lines = match test {
-        Test::Column(case) => checks::lines(&[checks::Outcome {
-            case,
-            failing_rows: rows,
-        }]),
+        Test::Column(case) => checks::lines(&[checks::Outcome { case, failing }]),
         Test::Sql(test) => data_tests::lines(&[data_tests::Outcome {
             test,
-            result: Ok(rows),
+            result: Ok(failing.count()),
         }]),
     };
     lines.concat()

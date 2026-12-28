@@ -16,6 +16,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ### Added
 - A database can have a name: write its `type` and `connection` once in `[connections]`, and `connection = "<name>"`
   in the sources and the `publish` that use it. Everything that worked before still does ([Connections](docs/configuration.md#connections))
+- Checks for a range of values, a pattern, and the columns and types that a table should have
+  ([Ranges and patterns](docs/testing.md#ranges-and-patterns), [Expected columns](docs/testing.md#expected-columns)).
+  In the catalog, the entry of the expected columns has `null` as its `column`
 
 ## 0.4.0
 

@@ -54,9 +54,10 @@ billing = { type = "postgres", connection = "${BILLING_DB_URL}" }
 [models.customer_revenue]
 partition_by = ["country"]
 
-# Optional column checks for `pqflow test`
+# Optional checks of columns and their values for `pqflow test`
 [tests.customer_revenue]
 customer_id = ["not_null", "unique"]
+revenue = [{ range = { min = 0 } }]
 
 # Optional model unit tests for `pqflow test` (see Unit tests)
 [unit_tests.stg_orders_drops_cancelled]

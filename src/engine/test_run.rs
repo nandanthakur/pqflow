@@ -129,8 +129,8 @@ fn column_result(o: &checks::Outcome) -> TestResult {
         kind: "column".to_string(),
         name: o.case.name(),
         status: TestStatus::from_passed(o.passed()),
-        failing_rows: Some(o.failing_rows as u64),
-        error: None,
+        failing_rows: o.failing.rows(),
+        error: o.failing.error(),
     }
 }
 

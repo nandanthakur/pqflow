@@ -48,7 +48,7 @@ fn summary(outcomes: &[Outcome]) -> Vec<(String, &'static str, usize)> {
             (
                 format!("{}.{}", o.case.table, o.case.column),
                 o.case.kind(),
-                o.failing_rows,
+                o.failing.count(),
             )
         })
         .collect()
@@ -57,11 +57,11 @@ fn summary(outcomes: &[Outcome]) -> Vec<(String, &'static str, usize)> {
 #[test]
 fn compiles_checks_to_sql() {
     assert_eq!(
-        case("t", "c", Check::NotNull).sql(),
+        case("t", "c", Check::NotNull).sql().unwrap(),
         r#"SELECT * FROM "t" WHERE "c" IS NULL"#
     );
     assert_eq!(
-        case("t", "c", Check::Unique).sql(),
+        case("t", "c", Check::Unique).sql().unwrap(),
         r#"SELECT "c", COUNT(*) FROM "t" WHERE "c" IS NOT NULL GROUP BY "c" HAVING COUNT(*) > 1"#
     );
     assert_eq!(
@@ -70,14 +70,17 @@ fn compiles_checks_to_sql() {
             "c",
             Check::AcceptedValues(vec!["a".into(), "b".into()])
         )
-        .sql(),
+        .sql()
+        .unwrap(),
         r#"SELECT "c", COUNT(*) FROM "t" WHERE "c" IS NOT NULL AND CAST("c" AS VARCHAR) NOT IN ('a', 'b') GROUP BY "c""#
     );
 }
 
 #[test]
 fn escapes_quotes_in_names_and_values() {
-    let sql = case("my\"t", "o\"c", Check::AcceptedValues(vec!["it's".into()])).sql();
+    let sql = case("my\"t", "o\"c", Check::AcceptedValues(vec!["it's".into()]))
+        .sql()
+        .unwrap();
     assert!(sql.contains(r#"FROM "my""t""#), "{sql}");
     assert!(
         sql.contains(r#"CAST("o""c" AS VARCHAR) NOT IN ('it''s')"#),
@@ -168,7 +171,7 @@ async fn every_check_runs_on_a_column_called_n() {
     let loaded = unchecked(&project);
     runner::run(&Work::on(&loaded), None).await.unwrap();
     let outcomes = checks::run(&Work::on(&loaded)).await.unwrap();
-    let rows: Vec<usize> = outcomes.iter().map(|o| o.failing_rows).collect();
+    let rows: Vec<usize> = outcomes.iter().map(|o| o.failing.count()).collect();
     assert_eq!(rows, [0, 1, 1, 1]);
 }
 
@@ -244,7 +247,7 @@ fn rel(table: &str, column: &str) -> Check {
 #[test]
 fn compiles_relationships_to_sql() {
     assert_eq!(
-        case("o", "cid", rel("c", "id")).sql(),
+        case("o", "cid", rel("c", "id")).sql().unwrap(),
         r#"SELECT "cid", COUNT(*) FROM "o" WHERE "cid" IS NOT NULL AND CAST("cid" AS VARCHAR) NOT IN (SELECT CAST("id" AS VARCHAR) FROM "c" WHERE "id" IS NOT NULL) GROUP BY "cid""#
     );
     assert_eq!(case("o", "cid", rel("c", "id")).kind(), "relationships");
@@ -339,13 +342,15 @@ async fn relationships_pass_when_every_value_exists() {
 async fn relationships_count_distinct_missing_values() {
     let (_p, loaded) = rel_project("(1), (2)", "(1), (7), (7), (8)", REL).await;
     let out = checks::run(&Work::on(&loaded)).await.unwrap();
-    assert_eq!(out[0].failing_rows, 2);
-    assert!(checks::lines(&out).join("\n").contains(&out[0].case.sql()));
+    assert_eq!(out[0].failing.count(), 2);
+    assert!(checks::lines(&out)
+        .join("\n")
+        .contains(&out[0].case.sql().unwrap()));
     let ctx = pqflow::internals::runner::context_with_models(&Work::on(&loaded))
         .await
         .unwrap();
     let batches = ctx
-        .sql(&out[0].case.sql())
+        .sql(&out[0].case.sql().unwrap())
         .await
         .unwrap()
         .collect()
@@ -368,10 +373,10 @@ async fn relationships_count_distinct_missing_values() {
 async fn relationships_ignore_nulls_on_both_sides() {
     let (_p, loaded) = rel_project("(1), (NULL)", "(1), (NULL)", REL).await;
     let out = checks::run(&Work::on(&loaded)).await.unwrap();
-    assert_eq!(out[0].failing_rows, 0);
+    assert_eq!(out[0].failing.count(), 0);
     let (_p, loaded) = rel_project("(1), (NULL)", "(1), (5), (NULL)", REL).await;
     let out = checks::run(&Work::on(&loaded)).await.unwrap();
-    assert_eq!(out[0].failing_rows, 1);
+    assert_eq!(out[0].failing.count(), 1);
 }
 
 #[tokio::test]
@@ -397,8 +402,8 @@ async fn relationships_target_a_source() {
     runner::run(&work, None).await.unwrap();
     let out = checks::run(&work).await.unwrap();
     // ordered by table: bad, then good
-    assert!(out[0].failing_rows > 0);
-    assert_eq!(out[1].failing_rows, 0);
+    assert!(out[0].failing.count() > 0);
+    assert_eq!(out[1].failing.count(), 0);
 }
 
 #[test]

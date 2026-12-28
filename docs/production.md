@@ -110,6 +110,8 @@ country code, a source that stopped arriving.
 - Every primary key gets `["not_null", "unique"]`.
 - `unique` and `accepted_values` ignore NULLs, so pair them with `not_null`.
 - `accepted_values` compares as text: a numeric column uses `["1", "2"]`.
+- Give a source that others change its [expected columns](testing.md#expected-columns), so a renamed column is named before
+  the models that read it fail.
 - Foreign keys get `{ relationships = { table = "customers", column = "customer_id" } }`;
   NULLs are ignored on both sides, so pair it with `not_null` too. Values compare as
   text: cast both sides to one type in the model when they differ.
