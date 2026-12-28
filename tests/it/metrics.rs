@@ -328,3 +328,47 @@ fn no_metrics_is_reported_by_lookup() {
         "{err}"
     );
 }
+
+/// DataFusion registers `Top` as `top`, and `Events` as `events`.
+#[tokio::test]
+async fn a_metric_reads_a_name_with_a_capital_letter() {
+    let toml = "Events = \"data/events.parquet\"\n\
+                [metrics.of_model]\ntable = \"Top\"\nexpression = \"SUM(n)\"\n\
+                [metrics.of_source]\ntable = \"Events\"\nexpression = \"COUNT(*)\"\n";
+    for materialized in ["table", "view"] {
+        let project = TempProject::new();
+        project.write(
+            "pqflow.toml",
+            &format!("output_dir = \"out\"\n[sources]\n{toml}"),
+        );
+        write_events(&project, &ROWS).await;
+        project.write(
+            "models/Top.sql",
+            &format!("-- pqflow: materialized={materialized}\nSELECT 7 AS n"),
+        );
+        let loaded = load_project(project.path()).unwrap();
+        let work = Work::on(&loaded);
+        runner::run(&work, None).await.unwrap();
+        for (name, value) in [("of_model", "7"), ("of_source", "4")] {
+            let df = metrics::run(&work, name, &[]).await.unwrap();
+            let batches = df.collect().await.unwrap();
+            let column = batches[0].column(0);
+            let text = datafusion::arrow::util::display::array_value_to_string(column, 0).unwrap();
+            assert_eq!(text, value, "{name}, {materialized}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_metric_does_not_read_another_table_of_the_same_registered_name() {
+    let project = project("[metrics.n]\ntable = \"Events\"\nexpression = \"COUNT(*)\"\n").await;
+    project.write("models/Events.sql", "SELECT 1 AS n");
+    let loaded = load_project(project.path()).unwrap();
+    let err = metrics::run(&Work::on(&loaded), "n", &[])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "'Events' and 'events' are the same table name in SQL; rename one"
+    );
+}

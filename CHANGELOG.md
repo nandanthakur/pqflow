@@ -23,6 +23,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ### Fixed
 - A column check works on a model or source whose name has a capital letter, such as `Top`, also as the target of
   `relationships`. It failed with `table 'datafusion.public.Top' not found` ([Data tests](docs/testing.md#data-tests))
+- `pqflow metric` and `pqflow compile --substrait` work on such a name too. They failed with the same message
+  ([Metrics](docs/metrics-and-catalog.md#metrics), [compile](docs/metrics-and-catalog.md#compile))
 
 ## 0.4.0
 
