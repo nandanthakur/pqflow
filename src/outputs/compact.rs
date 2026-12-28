@@ -9,6 +9,7 @@ use crate::events::outcomes::Compaction;
 use crate::inputs::sources::base_context;
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::local_output;
+use crate::outputs::output_lock::with_lock;
 use crate::outputs::output_write::OutputWrite;
 use crate::outputs::parquet_write::one_writer;
 use crate::outputs::remote_output::Commits;
@@ -18,7 +19,6 @@ use crate::project::dag::Model;
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::{model_output, output_root};
 use crate::storage::location::Location;
-use crate::storage::lock;
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::*;
 
@@ -35,13 +35,22 @@ pub async fn compact(
         }
     }
     let root = output_root(loaded)?;
-    let _lock = lock::acquire(&root, events).await?;
+    let work = compact_locked(loaded, only, events, &root);
+    with_lock(loaded, &root, events, work).await
+}
+
+async fn compact_locked(
+    loaded: &Loaded,
+    only: Option<&str>,
+    events: &Events,
+    root: &Location,
+) -> Result<Vec<Compaction>> {
     let ctx = base_context(loaded)?;
     events.attach(&ctx);
-    let commits = match &root {
+    let commits = match root {
         Location::Local(_) => None,
         Location::Remote { .. } => {
-            let (file, state) = StateFile::open(&ctx, &root, true).await?;
+            let (file, state) = StateFile::open(&ctx, root, true).await?;
             let commits = Commits::new(file, state);
             // A run that overlaps this one fails here, before anything changes.
             commits.save(&ctx).await?;
@@ -57,7 +66,7 @@ pub async fn compact(
     {
         let out = model_output(loaded, model)?;
         let outcome =
-            compact_model(&ctx, &root, model, &out, only.is_some(), commits.as_ref()).await?;
+            compact_model(&ctx, root, model, &out, only.is_some(), commits.as_ref()).await?;
         events.send(Event::Compacted(outcome.clone()));
         outcomes.push(outcome);
     }

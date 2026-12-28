@@ -93,6 +93,13 @@ would land on (or inside) a source, so pqflow refused to start and wrote nothing
 **`.pqflow-state.toml cannot be used`.** The run state is damaged or from another pqflow
 version. Run `pqflow run --full` once.
 
+**`output_dir s3://... is locked: another pqflow command is using it`.** Another run or compaction holds the
+[lock](outputs.md#locking-a-remote-output_dir) that `remote_lock` turns on. Wait for it. If it was killed, the lock
+expires two minutes later, and the next command takes it over. There is nothing to delete.
+
+**`remote_lock needs a store with conditional writes`.** Something set `AWS_CONDITIONAL_PUT=disabled`,
+or the server can't do them. It then can't have the lock: remove `remote_lock` and keep runs apart with the scheduler.
+
 **A model says `up to date` but you expected a rebuild.** Only file times and sizes are
 compared. Run `pqflow run --full`, or `--select` the model with `--full`.
 

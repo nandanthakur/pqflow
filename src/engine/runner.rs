@@ -29,6 +29,7 @@ use crate::events::outcomes::{ModelResult, ModelStats, ModelStatus, TestResult};
 use crate::inputs::sources::source_locations;
 use crate::inputs::work::Work;
 use crate::outputs::output::Output;
+use crate::outputs::output_lock::with_lock;
 use crate::outputs::remote_output::Stop;
 use crate::outputs::snapshot;
 use crate::outputs::state::State;
@@ -36,7 +37,7 @@ use crate::project::dag::{Dag, Model};
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::{output_root, pending_append, replaced_output, staging_output};
 use crate::project::vars;
-use crate::storage::lock;
+use crate::storage::location::Location;
 use crate::util::errors::{kind_of, ErrorKind, ResultExt};
 use anyhow::{bail, Result};
 use datafusion::prelude::*;
@@ -218,7 +219,17 @@ async fn run_checked(
     cluster::check_supported(work.config())?;
     check_outputs_apart_from_sources(work).of_kind(ErrorKind::InvalidProject)?;
     let root = output_root(work)?;
-    let _lock = lock::acquire(&root, &options.events).await?;
+    let run = run_locked(work, options, records, tests, &root);
+    with_lock(work, &root, &options.events, run).await
+}
+
+async fn run_locked(
+    work: &Work<'_>,
+    options: &RunOptions<'_>,
+    records: &mut [ModelResult],
+    tests: &mut Vec<TestResult>,
+    root: &Location,
+) -> Result<Vec<ModelStats>> {
     let selected = || {
         work.dag()
             .models()
@@ -228,7 +239,7 @@ async fn run_checked(
     for model in selected() {
         vars::check(work.dag(), model)?;
     }
-    snapshot::check_run_local(work.config(), &root, selected())
+    snapshot::check_run_local(work.config(), root, selected())
         .of_kind(ErrorKind::InvalidProject)?;
     publish::check(selected())?;
     let gate = match options.test {

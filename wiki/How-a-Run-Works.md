@@ -3,7 +3,7 @@ What `pqflow run` does from start to finish, and what is left behind if it stops
 ```mermaid
 flowchart TD
   load[Load the project<br/>config, DAG, settings] --> guard[Check that no output overlaps a source]
-  guard --> lock[Lock a local output_dir]
+  guard --> lock[Lock output_dir]
   lock --> check[Check variables, snapshots,<br/>destinations and SQL tests]
   check --> open[Open the sources the selected models read<br/>and the run state]
   open --> ready
@@ -26,7 +26,7 @@ Loading a project checks all of it: every setting, the rules between settings, t
 Then, in this order, `run`:
 
 1. refuses to start if an output would land on or inside a source, so a mistyped `output_dir` can't delete raw data;
-2. locks a local `output_dir`, so a second `run`, `compact` or `rollback` fails instead of interfering;
+2. locks `output_dir` (a remote one only with `remote_lock = true`), so a second `run`, `compact` or `rollback` fails instead of interfering;
 3. checks that every `$key` the selected models use has a value;
 4. refuses `keep_snapshots` with a remote `output_dir`, and a `publish` to a type that this build has no feature for;
 5. with `--test`, reads the SQL tests, and stops if one can't be parsed;
@@ -106,7 +106,7 @@ The failing model's own Parquet output has already been replaced by then, so who
 | A `lookback` or `refresh` run fails between partitions of a local output | some partitions new, some old; the next run compares again and finishes |
 | Publishing fails | the Parquet output is in place, and a Postgres table keeps its old rows; the next run only repeats the copy. [Publishing](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md#publishing-to-postgres) says what each other destination keeps |
 | Azure gives up on a copy it had accepted | a directory output keeps its rows; a single file stays empty until the next run builds it again |
-| Two runs overlap on a remote `output_dir` | the one that saves second fails with `two runs overlapped`. There is no lock there, so don't let the scheduler overlap them |
+| Two runs overlap on a remote `output_dir` | the one that saves second fails with `two runs overlapped`. With `remote_lock = true` the second one fails at its start instead |
 
 A local state is saved after each model, and before its tests and its publish, so a test or a publish that is cut short never costs a build. With a remote `output_dir` each save is a request, so results are saved together: when the next models start, when a stage of the graph is done, and at the end. A run that is killed in between builds those models again.
 

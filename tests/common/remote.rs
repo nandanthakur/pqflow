@@ -8,6 +8,7 @@ use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, UpdateVersion};
 use pqflow::internals::checks::FreshnessStatus;
 use pqflow::internals::location::{register_object_stores, Location, Scheme};
+use pqflow::internals::lock::{LockHeld, LOCK_FILE};
 use pqflow::internals::remote_output::Stop;
 use pqflow::internals::report::ModelStats;
 use pqflow::internals::runner::{self, RunOptions};
@@ -495,6 +496,37 @@ pub async fn rebuilds_after_a_source_object_is_added_or_removed(remote: &Remote)
         .unwrap();
     assert_eq!(built(&project).await, ["m"]);
     assert!(built(&project).await.is_empty());
+}
+
+/// With `remote_lock`, a run renews and frees the lock with the store's own versions, and
+/// one that finds it held changes nothing.
+pub async fn locks_the_output(remote: &Remote) {
+    let project = project(remote).await;
+    let config = std::fs::read_to_string(project.path().join("pqflow.toml")).unwrap();
+    project.write("pqflow.toml", &format!("remote_lock = true\n{config}"));
+    match try_run(&project, None).await {
+        Ok(stats) => assert_eq!(stats.len(), ALL.len()),
+        // See `detects_overlapping_runs`.
+        Err(e) if remote.scheme == Scheme::Gcs => {
+            let error = format!("{e:#}");
+            assert!(error.contains("remote_lock needs a store"), "{error}");
+            eprintln!("note: this GCS server names no generation; the lock is not tested");
+            return;
+        }
+        Err(e) => panic!("{e:#}"),
+    }
+    assert!(built(&project).await.is_empty());
+
+    let lock = remote.key(&format!("out/{LOCK_FILE}"));
+    let text = remote.store.get(&lock).await.unwrap().bytes().await;
+    assert!(text.unwrap().starts_with(b"free "));
+    let held = "held 00000000deadbeef 1\n";
+    remote.store.put(&lock, held.into()).await.unwrap();
+    let state = remote.key(&format!("out/{STATE_FILE}"));
+    let before = remote.store.head(&state).await.unwrap().e_tag;
+    let error = try_run(&project, None).await.unwrap_err();
+    assert!(error.downcast_ref::<LockHeld>().is_some(), "{error:#}");
+    assert_eq!(remote.store.head(&state).await.unwrap().e_tag, before);
 }
 
 /// A save from a version another run has replaced fails, and the object keeps

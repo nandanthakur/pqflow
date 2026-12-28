@@ -5,7 +5,8 @@
 #   (s3://, gs:// or az://). The sample pqflow.toml reads local data/ paths.
 # - Overlap guard: `concurrencyPolicy: Forbid` plus `activeDeadlineSeconds`. A hung pod
 #   blocks every later run until the deadline ends it. A manual
-#   `kubectl create job --from=cronjob/pqflow ...` can still overlap a scheduled run.
+#   `kubectl create job --from=cronjob/pqflow ...` can still overlap a scheduled run,
+#   unless pqflow.toml has `remote_lock = true`.
 #
 # Identity: pick one of the commented examples below, matching your cluster.
 #

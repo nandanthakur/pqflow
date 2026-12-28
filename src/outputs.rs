@@ -5,6 +5,7 @@ pub mod compact;
 pub(crate) mod executed_plans;
 pub(crate) mod local_output;
 pub(crate) mod output;
+pub(crate) mod output_lock;
 pub(crate) mod output_types;
 pub(crate) mod output_write;
 pub(crate) mod parquet_write;
