@@ -80,7 +80,7 @@ async fn register_stored(
 /// `pqflow query --as-of <run-id>`: the rows of `sql` in `context_as_of`, not
 /// computed yet.
 pub async fn query_as_of(work: &Work<'_>, run_id: &str, sql: &str) -> Result<DataFrame> {
-    let tables = tables_of_query(work.config(), work.dag(), sql)?;
+    let tables = tables_of_query(work, sql)?;
     let ctx = context_as_of_for(work, run_id, &tables).await?;
     vars::plan_query(&ctx, sql, work.vars()).await
 }

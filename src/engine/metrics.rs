@@ -1,8 +1,6 @@
 //! `[metrics.<name>]`: a named aggregate over a source or model, run by `pqflow metric`.
 
-use crate::engine::query::{
-    context_with_models_for, ensure_own_name, quote_table, tables_of_query,
-};
+use crate::engine::query::{self, ensure_own_name, quote_table};
 use crate::inputs::work::Work;
 use crate::project::config::{Config, Metric};
 use crate::project::dag::Dag;
@@ -106,9 +104,5 @@ pub async fn run(work: &Work<'_>, name: &str, by: &[String]) -> Result<DataFrame
     if let Some(model) = work.dag().get(table).filter(|model| !model.has_output()) {
         vars::check(work.dag(), model)?;
     }
-    // The query has the registered name, `events` for the source `Events`, which opens nothing.
-    let mut tables = tables_of_query(work.config(), work.dag(), &query)?;
-    tables.insert(table.to_string());
-    let ctx = context_with_models_for(work, &tables).await?;
-    vars::plan_query(&ctx, &query, work.vars()).await
+    query::query(work, &query).await
 }

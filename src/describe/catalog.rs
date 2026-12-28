@@ -677,7 +677,7 @@ pub async fn catalog(work: &Work<'_>) -> Result<Catalog> {
             .iter()
             .map(|(name, metric)| metric_entry(name, metric))
             .collect::<Result<_>>()?,
-        data_tests: data_tests::load(work.files())?
+        data_tests: data_tests::load(work)?
             .into_iter()
             .map(data_test_entry)
             .collect(),

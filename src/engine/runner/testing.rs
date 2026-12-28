@@ -134,7 +134,7 @@ impl<'a> Gate<'a> {
         results: &'a mut Vec<TestResult>,
     ) -> Result<Self> {
         checks::known_tables(loaded.config(), loaded.dag())?;
-        let sql_tests = data_tests::load(loaded.files())?;
+        let sql_tests = data_tests::load(loaded)?;
         for test in &sql_tests {
             if let Some(reason) = &test.invalid {
                 bail!("{}: {reason}; nothing was built", test.path());

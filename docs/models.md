@@ -5,6 +5,7 @@ How a model is built: whole, partitioned, incrementally or as a view.
 Every model is a `.sql` file directly in `models/`. pqflow doesn't read subfolders, and one that
 holds a `.sql` file is an error naming the file.
 
+- [Names](#names)
 - [Partitioned output](#partitioned-output)
 - [Incremental models](#incremental-models)
   - [Adding columns: `on_schema_change`](#adding-columns-on_schema_change)
@@ -13,6 +14,14 @@ holds a `.sql` file is an error naming the file.
 - [Tiered refresh: `refresh`](#tiered-refresh-refresh)
 - [Views](#views)
 - [Variables](#variables)
+
+## Names
+A model has the name of its file, and SQL reads it by that name: `FROM Top` reads `models/Top.sql`. Without quotes,
+capital letters don't matter in SQL, so `FROM top` reads it too, but `FROM "Top"` finds nothing. The same holds for
+sources. In `pqflow.toml` and on the command line, write a name as it is.
+
+Don't use two names that differ only in capital letters. If one of them is all small letters, SQL reads that one;
+otherwise reading either is an error that names both.
 
 ## Partitioned output
 Set `partition_by` to write a model as Hive-style directories
