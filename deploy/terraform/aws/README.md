@@ -25,6 +25,7 @@ module "pqflow" {
 
 [`example/`](example/main.tf) is a whole configuration, for the project of
 [`examples/production`](../../../examples/production/README.md). [`variables.tf`](variables.tf) describes every value.
+`<release>` is one after 0.4.1, which doesn't have the module yet; until then, name a commit of `main`.
 
 **It hasn't been applied to an AWS account yet.** Its tests use a stand-in for AWS, so look at what
 `terraform plan` shows before you apply it, and try it in a test account first.
@@ -53,7 +54,7 @@ the execution role may read it, not pqflow's. For one field of a JSON secret, en
 
 ## Without a schedule
 
-Leave `schedule` out, and Airflow, a webhook or another program starts the task. The outputs
+Leave `schedule` out, and [Airflow](../../airflow.md), [a webhook or a new file](../../events.md), or another program starts the task. The outputs
 have what it needs: `cluster_arn`, `task_definition_arn`, `network_configuration`, and `run_task_policy`, the policy for
 whoever starts it. By hand:
 
