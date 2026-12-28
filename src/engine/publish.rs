@@ -13,6 +13,7 @@ use crate::project::config::Publish;
 use crate::project::connector::{Destination, Rows};
 use crate::project::dag::Model;
 use crate::project::files::DATA_TESTS;
+use crate::project::history::{output_key, with_versions};
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
 use crate::project::settings::Materialization;
@@ -42,7 +43,7 @@ impl Publish {
     pub(crate) fn record(&self, model: &Model, output: String) -> Published {
         Published {
             table: self.destination.table().to_string(),
-            target: self.target_id(&model.unique_key),
+            target: self.target_id(&output_key(model)),
             output,
         }
     }
@@ -190,8 +191,9 @@ pub(crate) async fn publish(
         ),
         _ => None,
     };
+    let key = output_key(model);
     let mut rows = Rows::new(project, &model.name, all);
-    rows.unique_key = &model.unique_key;
+    rows.unique_key = &key;
     rows.version = version;
     rows.changed = changed;
     let written = publish.destination.write(rows).await.with_context(failed)?;
@@ -212,7 +214,7 @@ async fn output_rows(ctx: &SessionContext, model: &Model) -> Result<DataFrame> {
     if built && model.partition_by.is_empty() {
         return Ok(ctx.table(name).await?);
     }
-    let planned = vars::bind(ctx.sql(&model.sql).await?, model)?;
+    let planned = with_versions(model, vars::bind(ctx.sql(&model.sql).await?, model)?)?;
     // An output with no files left is not registered; it publishes no rows.
     if !built {
         return Ok(planned.limit(0, Some(0))?);

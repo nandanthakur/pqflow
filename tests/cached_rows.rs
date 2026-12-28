@@ -52,7 +52,7 @@ async fn write_events(project: &TempProject) {
 }
 
 /// The settings of each kind of model that caches rows.
-const CACHING: [(&str, &str); 4] = [
+const CACHING: [(&str, &str); 5] = [
     (
         "lookback",
         "materialized=incremental\n-- pqflow: updated_at=ts\n-- pqflow: partition_by=day\n\
@@ -70,6 +70,11 @@ const CACHING: [(&str, &str); 4] = [
     (
         "unique_key",
         "materialized=incremental\n-- pqflow: updated_at=ts\n-- pqflow: unique_key=id",
+    ),
+    (
+        "keep_history",
+        "materialized=incremental\n-- pqflow: updated_at=ts\n-- pqflow: unique_key=id\n\
+         -- pqflow: keep_history=true",
     ),
 ];
 

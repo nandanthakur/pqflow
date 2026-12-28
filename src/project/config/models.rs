@@ -130,6 +130,9 @@ model_settings! {
         /// The condition of a row that a merge drops; validated in `settings`.
         #[serde(default)]
         pub delete_when: Option<String>,
+        /// Whether a merge keeps the versions that a changed row replaces.
+        #[serde(default)]
+        pub keep_history: Option<bool>,
         /// Most rows in one Parquet data page; validated in `settings`.
         #[serde(default)]
         pub max_page_rows: Option<RawRows>,

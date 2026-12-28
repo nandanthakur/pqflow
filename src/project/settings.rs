@@ -289,6 +289,14 @@ pub fn deletes(name: &str, settings: &ModelSettings) -> Result<Deletes> {
     })
 }
 
+/// Whether a merge by `unique_key` keeps the versions that it replaces (`project/history`).
+pub fn keep_history(name: &str, settings: &ModelSettings) -> Result<bool> {
+    if settings.keep_history.is_some() && settings.unique_key.is_none() {
+        bail!("model '{name}' sets keep_history but no unique_key, which says what row is meant");
+    }
+    Ok(settings.keep_history.unwrap_or_default())
+}
+
 /// A Parquet encoding a column can be given in `encodings`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Encoding {

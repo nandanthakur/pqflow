@@ -13,6 +13,7 @@ pub use crate::project::config::vars::{from_config, resolve, Value, Values};
 pub use crate::util::sql::placeholders;
 
 use crate::project::dag::{Dag, Model};
+use crate::project::history::with_versions;
 use crate::util::errors::{ErrorKind, ResultExt};
 use anyhow::{anyhow, Context, Result};
 use datafusion::common::ParamValues;
@@ -80,8 +81,14 @@ pub fn query_params(sql: &str, values: &Values) -> Result<ParamValues> {
     Ok(ParamValues::from(params))
 }
 
-/// Plan a model's SELECT with its variables bound.
+/// Plan the rows of a model's output, with its variables bound: its SELECT and the columns
+/// that `keep_history` adds.
 pub(crate) async fn plan_model(ctx: &SessionContext, model: &Model) -> Result<DataFrame> {
+    with_versions(model, plan_select(ctx, model).await?)
+}
+
+/// Plan a model's SELECT alone, with its variables bound.
+pub(crate) async fn plan_select(ctx: &SessionContext, model: &Model) -> Result<DataFrame> {
     let df = ctx
         .sql(&model.sql)
         .await

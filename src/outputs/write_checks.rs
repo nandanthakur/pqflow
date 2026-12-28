@@ -223,6 +223,9 @@ pub(crate) async fn check_append_schema(
         // A refresh model is never rebuilt whole, so `--full-refresh` cannot fix it.
         let remedy = match model.refresh {
             Some(_) => format!("delete {out} to rebuild it"),
+            None if model.keep_history => {
+                format!("undo the change, or move {out} away to start a new history")
+            }
             None => "run `pqflow run --full-refresh` to rebuild it".to_string(),
         };
         bail!(
