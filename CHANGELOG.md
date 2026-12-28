@@ -12,6 +12,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ### Breaking
 - A table `[connections]` in `pqflow.toml` has a meaning now. It was ignored, so a project that has one for something else
   gets an error: rename it
+- A model that reads a view whose name has a capital letter is built once more if the view reads a source or a table. It
+  wasn't built again so far when those changed. There is nothing to do ([Names](docs/models.md#names))
 
 ### Added
 - A database can have a name: write its `type` and `connection` once in `[connections]`, and `connection = "<name>"`
@@ -33,6 +35,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   `relationships`. It failed with `table 'datafusion.public.Top' not found` ([Data tests](docs/testing.md#data-tests))
 - `pqflow metric` and `pqflow compile --substrait` work on such a name too. They failed with the same message
   ([Metrics](docs/metrics-and-catalog.md#metrics), [compile](docs/metrics-and-catalog.md#compile))
+- A model can read a model or source whose name has a capital letter: `FROM Top` is known to read `Top`, so it is built
+  after it and again when it changes. It failed with `table 'datafusion.public.top' not found`. `run --test` and
+  `test --select` left out a SQL test that reads such a model, and `query` didn't find such a source ([Names](docs/models.md#names))
 
 ## 0.4.0
 

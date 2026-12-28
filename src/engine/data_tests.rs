@@ -9,7 +9,7 @@ use crate::engine::query::Reader;
 use crate::inputs::work::Work;
 use crate::project::config::Severity;
 use crate::project::dag::table_refs;
-use crate::project::files::{ProjectFiles, DATA_TESTS};
+use crate::project::files::DATA_TESTS;
 use crate::project::loaded::Loaded;
 use crate::project::settings::header_lines;
 use crate::project::vars;
@@ -25,7 +25,8 @@ pub struct SqlTest {
     pub name: String,
     pub sql: String,
     pub severity: Severity,
-    /// The sources and models the SELECT reads.
+    /// The sources and models the SELECT reads: by the names in the SQL when it was only
+    /// parsed, as the project writes them after `load`.
     pub reads: BTreeSet<String>,
     /// The `$key` variables it uses, sorted.
     pub variables: Vec<String>,
@@ -95,9 +96,18 @@ fn severity(sql: &str) -> Result<Severity> {
 }
 
 /// Every SQL test of the project, by name.
-pub fn load(files: &ProjectFiles) -> Result<Vec<SqlTest>> {
-    let tests = files.data_tests()?;
-    let parsed = tests.iter().map(|(name, sql)| SqlTest::parse(name, sql));
+pub fn load(loaded: &Loaded) -> Result<Vec<SqlTest>> {
+    let tests = loaded.files().data_tests()?;
+    let parsed = tests.iter().map(|(name, sql)| {
+        let test = SqlTest::parse(name, sql);
+        match loaded.names_read(&test.reads) {
+            Ok(reads) => SqlTest { reads, ..test },
+            Err(e) => SqlTest {
+                invalid: Some(format!("{e:#}")),
+                ..test
+            },
+        }
+    });
     Ok(parsed.collect())
 }
 

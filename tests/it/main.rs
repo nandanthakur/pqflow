@@ -15,6 +15,7 @@ mod analyze;
 mod azure;
 mod azure_copies;
 mod benchmarks;
+mod capital_names;
 mod cassandra_sources;
 mod catalog;
 mod changed_sql;
