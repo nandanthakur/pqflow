@@ -87,7 +87,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `cluster.rs` + `cluster/remote.rs` — SELECTs on Ballista (feature `cluster`); `publish.rs` — copies an output to its destination
 - `test_run.rs` — what `test` runs, in order; `watch.rs` — `run --watch`; `results.rs` — the `--results` file
 - `query.rs` (and `Reader`, the context other commands read in), `as_of.rs` (`query --as-of`), `metrics.rs`, `compile.rs` (plans; Substrait with feature `substrait`), `gen.rs` — sample data
-- `checks.rs` (column checks, freshness), `data_tests.rs` (SQL tests), `unit_tests.rs`, `test_select.rs` (`test --select`)
+- `checks.rs` (column checks, freshness of files), `freshness.rs` (of a source with a `type`, from a column), `data_tests.rs` (SQL tests), `unit_tests.rs`, `test_select.rs` (`test --select`)
 
 `describe/` — describing a project without changing it:
 - `catalog.rs`, `lineage.rs`, `inspect.rs` + `inspect/` (`facts`, `suggest`)

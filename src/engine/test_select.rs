@@ -42,8 +42,8 @@ pub fn narrow(
 
 /// Whether `pqflow test` (with `unit`, `pqflow test --unit`) has nothing to run.
 pub fn is_empty(cfg: &Config, sql_tests: &[SqlTest], unit: bool) -> bool {
-    let fresh = || cfg.sources.files().any(|(_, f)| f.freshness.is_some());
-    cfg.unit_tests.is_empty() && (unit || cfg.tests.is_empty() && sql_tests.is_empty() && !fresh())
+    cfg.unit_tests.is_empty()
+        && (unit || cfg.tests.is_empty() && sql_tests.is_empty() && !cfg.sources.any_freshness())
 }
 
 /// Whether one of `tables` is a selected model or a view that reads one.

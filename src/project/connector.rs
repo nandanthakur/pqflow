@@ -7,7 +7,7 @@
 //! in `connectors`, above this layer; `config` finds them in the `Connectors` it is given.
 //!
 //! Files are not connectors: how old they are, their formats and where they are matter to
-//! `freshness`, `--watch`, skipping and clusters, which a type outside pqflow can't answer.
+//! `--watch`, skipping and clusters, which a type outside pqflow can't answer.
 
 mod settings;
 
@@ -22,6 +22,10 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
+
+/// Why a connector of pqflow refuses `freshness = "24h"`, which is for files.
+pub(crate) const FRESHNESS_NEEDS_COLUMN: &str = "freshness needs a column here, as there is no \
+     file whose age it could check: { column = \"updated_at\", within = \"24h\" }";
 
 /// A type of source, for `{ type = "<name>", ... }` in `[sources]`.
 pub trait SourceType: Send + Sync {

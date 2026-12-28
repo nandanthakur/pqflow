@@ -3,7 +3,7 @@
 //! that query returns none. The check of a table's `columns` looks at its schema instead.
 //!
 //! Source freshness (`run_freshness`) is here too: the age of a source's newest file
-//! against its limit.
+//! against its limit. That of a source without files is in `freshness`.
 
 use crate::engine::query::{quote_table, Reader};
 use crate::inputs::sources::base_context;
@@ -372,6 +372,8 @@ pub enum FreshnessStatus {
     Stale(Duration),
     Missing(String),
     NoFiles(String),
+    /// No row whose date or time in this column is within the limit.
+    NoRow(String),
     /// A web source whose response has no `Last-Modified`.
     NoDate(String),
 }
@@ -394,6 +396,7 @@ impl FreshnessOutcome {
             FreshnessStatus::Fresh(age) | FreshnessStatus::Stale(age) => {
                 format!("age {}h, limit {}", age.as_secs() / 3600, self.limit.text)
             }
+            FreshnessStatus::NoRow(column) => format!("no {column} within {}", self.limit.text),
             FreshnessStatus::Missing(loc) => format!("missing at {loc}"),
             FreshnessStatus::NoFiles(loc) => format!("no files at {loc}"),
             FreshnessStatus::NoDate(loc) => format!("server gave no date at {loc}"),
@@ -401,7 +404,8 @@ impl FreshnessOutcome {
     }
 }
 
-/// Check every source that sets `freshness`, against one `now`. Needs no
+/// Check every file source that sets `freshness`, against one `now`. The others are in
+/// `engine::freshness`. Needs no
 /// models and no tables; a failed read of a source is an error, not a failure.
 pub async fn run_freshness(loaded: &Loaded, now: SystemTime) -> Result<Vec<FreshnessOutcome>> {
     let checked: Vec<_> = loaded

@@ -16,7 +16,8 @@ pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out 
 | the columns of a model contract | `[tests.<table>.columns]`, checked by `test` and `run --test` after the model is built |
 | singular tests | `data_tests/<name>.sql` |
 | unit tests | `[unit_tests.<name>]` |
-| `dbt source freshness` | `freshness = "24h"` on a source, checked by `pqflow test` |
+| `dbt source freshness` | `freshness = "24h"` on a source of files, checked by `pqflow test` |
+| `loaded_at_field` | `freshness = { column = "updated_at", within = "24h" }` on a database, a web API or a sheet |
 | `dbt run --select +model+` | `pqflow run --select +model+` |
 | `dbt test --select model+` | `pqflow test --select model+` |
 | `dbt build` | `pqflow run --test`, for column checks and SQL tests on models |

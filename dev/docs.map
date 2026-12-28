@@ -48,6 +48,7 @@ src/engine/runner*                     docs/running.md docs/models.md wiki/How-a
 src/engine/watch.rs                    docs/running.md
 src/engine/results.rs                  docs/running.md
 src/engine/checks.rs                   docs/testing.md
+src/engine/freshness.rs                docs/testing.md
 src/engine/*test*                      docs/testing.md
 src/engine/as_of.rs                    docs/outputs.md
 src/engine/metrics.rs                  docs/metrics-and-catalog.md

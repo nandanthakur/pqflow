@@ -21,6 +21,7 @@ mod changed_sql;
 mod checks;
 mod cluster;
 mod cluster_rules;
+mod column_freshness;
 mod compact;
 mod compile;
 mod compressed_sources;
