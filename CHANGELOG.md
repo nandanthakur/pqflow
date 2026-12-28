@@ -29,6 +29,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   ([Freshness of databases, web APIs and sheets](docs/testing.md#freshness-of-databases-web-apis-and-sheets))
 - An incremental model can ask a web API for its new rows only: `incremental = { column = "updated_at", parameter = "since" }`
   in the source ([Only the new rows of a web API](docs/sources.md#only-the-new-rows-of-a-web-api))
+- pqflow can log in to a web API with OAuth: `oauth` in the source gets the token, with a client's own login or a refresh
+  token ([OAuth](docs/sources.md#logging-in-with-oauth))
 
 ### Fixed
 - A column check works on a model or source whose name has a capital letter, such as `Top`, also as the target of

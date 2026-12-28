@@ -8,7 +8,7 @@ use crate::connectors::http_api::rows::Rows;
 use crate::connectors::http_api::{Api, Body};
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::catalog::TableProvider;
-use reqwest::header::{HeaderValue, CONTENT_TYPE};
+use reqwest::header::{HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{Client, StatusCode, Url};
 use serde_json::value::RawValue;
 use std::collections::hash_map::DefaultHasher;
@@ -61,9 +61,30 @@ async fn read_page(
     number: u64,
 ) -> Result<Option<Next>> {
     let is_busy = |s: StatusCode| s == StatusCode::TOO_MANY_REQUESTS || s.is_server_error();
-    let made = || async { request.made(api, client) };
-    let login = "token, user and password, or headers";
-    let response = http::send(is_busy, login, made).await?;
+    let response = match &api.oauth {
+        None => {
+            let login = "token, user and password, headers or oauth";
+            let made = || async { request.made(api, client) };
+            http::send(is_busy, login, made).await?
+        }
+        Some(oauth) => {
+            let mut token = oauth.token(client, None).await?;
+            let ask = async |token: &HeaderValue| {
+                let made = || async {
+                    let request = request.made(api, client)?;
+                    Ok(request.header(AUTHORIZATION, token.clone()))
+                };
+                http::answer(is_busy, made).await
+            };
+            let mut response = ask(&token).await?;
+            // It may have run out since the last page.
+            if response.status() == StatusCode::UNAUTHORIZED {
+                token = oauth.token(client, Some(&token)).await?;
+                response = ask(&token).await?;
+            }
+            http::accepted(response, "oauth")?
+        }
+    };
     let headers = response.headers().clone();
     let answer = response.bytes().await;
     let answer = answer.map_err(|_| anyhow!("the connection broke during the server's answer"))?;

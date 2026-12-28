@@ -64,7 +64,8 @@ pub(crate) fn headers(settings: &Settings, own: &[HeaderName]) -> Result<HeaderM
     Ok(headers)
 }
 
-fn secret(text: &str, what: &str) -> Result<HeaderValue> {
+/// `text` as the value of a header that is never shown.
+pub(crate) fn secret(text: &str, what: &str) -> Result<HeaderValue> {
     let value = HeaderValue::from_str(text);
     let mut value =
         value.map_err(|_| anyhow!("{what} has a character that a header can't have"))?;
@@ -94,16 +95,32 @@ pub(crate) async fn send<F>(
 where
     F: Future<Output = Result<RequestBuilder>>,
 {
+    accepted(answer(is_busy, request).await?, login)
+}
+
+/// `response` if it is a 2xx.
+pub(crate) fn accepted(response: Response, login: &str) -> Result<Response> {
+    match response.status() {
+        status if status.is_success() => Ok(response),
+        status => Err(refused(status, login)),
+    }
+}
+
+/// As `send`, but any answer of a server that isn't busy is returned.
+pub(crate) async fn answer<F>(
+    is_busy: impl Fn(StatusCode) -> bool,
+    request: impl Fn() -> F,
+) -> Result<Response>
+where
+    F: Future<Output = Result<RequestBuilder>>,
+{
     let mut delay = FIRST_RETRY_DELAY;
     let mut retried = 0;
     loop {
         let response = request().await?.send().await.map_err(|e| failed(&e))?;
         let status = response.status();
-        if status.is_success() {
+        if status.is_success() || !is_busy(status) {
             return Ok(response);
-        }
-        if !is_busy(status) {
-            bail!("{}", refusal(status, login));
         }
         if retried == RETRIES {
             bail!("the server answered HTTP {status}, also after {RETRIES} more tries");
@@ -136,7 +153,7 @@ fn retry_after(response: &Response) -> Option<Duration> {
     text.trim().parse().ok().map(Duration::from_secs)
 }
 
-fn refusal(status: StatusCode, login: &str) -> String {
+pub(crate) fn refused(status: StatusCode, login: &str) -> anyhow::Error {
     let hint = match status.as_u16() {
         300..=399 => {
             ", a redirect, which pqflow doesn't follow; set url to where it leads".to_string()
@@ -144,7 +161,7 @@ fn refusal(status: StatusCode, login: &str) -> String {
         401 | 403 => format!("; check {login}"),
         _ => String::new(),
     };
-    format!("the server answered HTTP {status}{hint}")
+    anyhow!("the server answered HTTP {status}{hint}")
 }
 
 /// How many folders this process made: two can be made in one tick of the clock.
