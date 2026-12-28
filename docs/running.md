@@ -78,7 +78,7 @@ Good to know:
   run's state stays. The object's first line names the run that wrote it, so a put that is
   sent again because its answer got lost is not taken for an overlap. To stop the second run before it
   builds anything, [lock the `output_dir`](outputs.md#locking-a-remote-output_dir). A store that rejects
-  conditional puts (S3 needs `AWS_CONDITIONAL_PUT=etag`)
+  conditional puts, or S3 with `AWS_CONDITIONAL_PUT=disabled`,
   gets a plain put and one warning per run; overlaps then go unnoticed. So does a Google
   Cloud Storage server that sends no object generation (the conditional update needs it; pqflow
   asks for it with a head request after a put, and treats an object with another ETag than

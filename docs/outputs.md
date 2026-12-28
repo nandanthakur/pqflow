@@ -118,8 +118,8 @@ bucket and says `free` after the command.
   anymore, and takes it over with a warning. So a scheduler that starts a killed run again needs to wait for more than two
   minutes, or to try more than once.
 - **Every command needs the setting.** One with an older pqflow, or without `remote_lock`, takes no notice of the lock.
-- **The store has to do conditional writes.** Google Cloud Storage and Azure do. S3 needs
-  `AWS_CONDITIONAL_PUT=etag`. Without them the command fails before it builds anything.
+- **The store has to do conditional writes.** S3, Google Cloud Storage and Azure do, unless
+  `AWS_CONDITIONAL_PUT=disabled` is set. Without them the command fails before it builds anything.
 - **A machine that sleeps for more than two minutes can lose the lock** in the middle of a run. The run warns that
   two may overlap, and fails with `two runs overlapped` when it saves its state after the other one did.
 - It is off by default, because of the first point. A local `output_dir` always has its own lock, whatever this says.

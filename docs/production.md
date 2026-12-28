@@ -239,8 +239,8 @@ A source that can't be listed is never skipped.
 
 On a remote `output_dir` the state is written with a conditional put. A store that rejects
 conditional puts gets a plain put and one warning per run, and then overlapping runs are not
-detected at all. S3 only does conditional writes when asked: set `AWS_CONDITIONAL_PUT=etag`
-(MinIO and recent S3 support it); Google Cloud Storage and Azure Blob Storage support them.
+detected at all. S3, MinIO, Google Cloud Storage and Azure Blob Storage support them. For an older server that
+speaks S3 but doesn't, set `AWS_CONDITIONAL_PUT=disabled`.
 
 - **Choose local** when the data fits on one machine and only that machine (or a volume it
   shares) reads the outputs. Every feature works.

@@ -119,7 +119,7 @@ Plan for these:
   `.pqflow-state.toml` at its root, so unchanged models are skipped, but snapshots and
   rollback are unavailable: use the bucket's object versioning to recover old outputs. Without
   `remote_lock`, overlapping runs are only detected on the state file.
-- **S3 does conditional writes only when asked**: set `AWS_CONDITIONAL_PUT=etag`, or a run
+- **Leave conditional writes on.** With `AWS_CONDITIONAL_PUT=disabled` a run
   warns and saves its state with a plain put, and `remote_lock` fails.
 - **Tools that read a remote directory output directly should read between runs**: during one
   they can see old and new files together ([output safety](outputs.md#output-safety)). pqflow itself doesn't.

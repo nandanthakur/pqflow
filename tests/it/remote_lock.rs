@@ -148,7 +148,10 @@ async fn a_store_that_cannot_lock_is_an_error_and_builds_nothing() {
     let store = Arc::new(LocalFileSystem::new_with_prefix(dir.path()).unwrap());
     let remote = remote_with("remote-lock-plain", "remote_lock = true", store).await;
     let error = format!("{:#}", remote.run().await.unwrap_err());
-    assert!(error.contains("AWS_CONDITIONAL_PUT=etag"), "{error}");
+    assert!(
+        error.contains("remote_lock needs a store with conditional writes"),
+        "{error}"
+    );
     assert!(!remote.has_output().await);
 }
 

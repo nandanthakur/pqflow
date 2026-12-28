@@ -288,8 +288,8 @@ impl Lease {
 
     fn unsupported<T>(&self) -> Result<T> {
         let error = anyhow::anyhow!(
-            "remote_lock needs a store with conditional writes, and that of {} has none; for S3, \
-             set AWS_CONDITIONAL_PUT=etag",
+            "remote_lock needs a store with conditional writes, and that of {} has none \
+             (for S3, AWS_CONDITIONAL_PUT=disabled turns them off)",
             self.location
         );
         Err(error).of_kind(ErrorKind::Storage)

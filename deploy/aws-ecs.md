@@ -135,7 +135,7 @@ aws scheduler create-schedule --name pqflow-nightly \
 ## Overlapping runs
 
 ECS `RunTask` has no concurrency policy, so a second task can start while the first runs. Set
-`remote_lock = true` in `pqflow.toml` and the variable `AWS_CONDITIONAL_PUT=etag`, so that it fails before it
+`remote_lock = true` in `pqflow.toml`, so that it fails before it
 changes anything ([the lock](../docs/outputs.md#locking-a-remote-output_dir)). Also keep the schedule interval longer than the longest
 run. The task definition wraps the pipeline in `timeout 7200` (seconds; keep it below the
 schedule interval), so a stuck run exits non-zero and is stopped on time. This guide adds no

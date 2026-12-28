@@ -97,8 +97,8 @@ version. Run `pqflow run --full` once.
 [lock](outputs.md#locking-a-remote-output_dir) that `remote_lock` turns on. Wait for it. If it was killed, the lock
 expires two minutes later, and the next command takes it over. There is nothing to delete.
 
-**`remote_lock needs a store with conditional writes`.** For S3, set `AWS_CONDITIONAL_PUT=etag`. A server that
-can't do them can't have the lock: remove `remote_lock` and keep runs apart with the scheduler.
+**`remote_lock needs a store with conditional writes`.** Something set `AWS_CONDITIONAL_PUT=disabled`,
+or the server can't do them. It then can't have the lock: remove `remote_lock` and keep runs apart with the scheduler.
 
 **A model says `up to date` but you expected a rebuild.** Only file times and sizes are
 compared. Run `pqflow run --full`, or `--select` the model with `--full`.
