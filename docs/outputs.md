@@ -355,7 +355,7 @@ Parquet file stays the model's real output; the copy is made from it once it is 
   the comment. It never drops a table, so removing `publish` or changing `table` leaves the old one.
 - **Rows.** Every publish is one transaction: readers see the old rows until the new ones are
   committed. All rows are replaced, except that a model with `unique_key` only updates the rows
-  its run added or changed. It replaces them all after a first build, `--full-refresh`, a rollback,
+  its run added or changed. It replaces them all in a model that [removes deleted rows](models.md#removing-deleted-rows), and after a first build, `--full-refresh`, a rollback,
   `compact` or a publish that failed.
 - **Columns.** A new column is added to the table, which makes readers wait until that publish
   commits. A removed or retyped column, or a changed `unique_key`, fails and asks you to drop the

@@ -75,7 +75,7 @@ Things to know before you choose:
 - **A plain incremental model never updates a row in place.** A changed row with a newer
   `updated_at` is appended again. Add `unique_key` to merge changed rows by key (it
   rewrites the whole output on every run, and rows deleted from the source stay until
-  `--full-refresh`), or use `lookback` or `refresh` when rows change after they are first
+  `--full-refresh`, unless the model [removes them](models.md#removing-deleted-rows)), or use `lookback` or `refresh` when rows change after they are first
   written ([incremental models](models.md#incremental-models)).
 - **A `refresh` model is never skipped**, because its partitions come due as time passes.
   Put `refresh` on the fact tables that need it, and keep what reads them cheap.

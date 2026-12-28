@@ -124,6 +124,12 @@ model_settings! {
         /// changed rows into the output; validated in `settings`.
         #[serde(default)]
         pub unique_key: Option<Vec<String>>,
+        /// Whether a merge drops the rows whose key the SELECT doesn't have any more.
+        #[serde(default)]
+        pub delete_missing: Option<bool>,
+        /// The condition of a row that a merge drops; validated in `settings`.
+        #[serde(default)]
+        pub delete_when: Option<String>,
         /// Most rows in one Parquet data page; validated in `settings`.
         #[serde(default)]
         pub max_page_rows: Option<RawRows>,

@@ -10,7 +10,7 @@ pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out 
 | `{{ var('country') }}` | `$country`, bound as a query parameter |
 | `table`, `view`, `incremental` | the same three |
 | `is_incremental()` and a hand-written filter | `updated_at=<column>`; pqflow adds the filter |
-| `unique_key` with the `merge` strategy | `unique_key`; the output is rewritten with the changed rows merged in |
+| `unique_key` with the `merge` strategy | `unique_key`; the output is rewritten with the changed rows merged in. `delete_when` and `delete_missing` drop deleted rows |
 | `on_schema_change` | `on_schema_change`, with `fail` (default) and `append_new_columns` |
 | generic tests: `not_null`, `unique`, `accepted_values`, `relationships` | the same four, under `[tests.<table>]`, and `range` and `pattern` |
 | the columns of a model contract | `[tests.<table>.columns]`, checked by `test` and `run --test` after the model is built |

@@ -10,6 +10,7 @@ holds a `.sql` file is an error naming the file.
 - [Incremental models](#incremental-models)
   - [Adding columns: `on_schema_change`](#adding-columns-on_schema_change)
   - [Merging changed rows: `unique_key`](#merging-changed-rows-unique_key)
+  - [Removing deleted rows](#removing-deleted-rows)
 - [Late-arriving data: `lookback`](#late-arriving-data-lookback)
 - [Tiered refresh: `refresh`](#tiered-refresh-refresh)
 - [Views](#views)
@@ -162,7 +163,8 @@ A composite key (`unique_key=["a", "b"]`) matches only when every column does.
   `materialized = "incremental"`.
 
 Limits:
-- Rows deleted from the source stay in the output until `pqflow run --full-refresh`.
+- Rows deleted from the source stay in the output until `pqflow run --full-refresh`, unless the model
+  says [how to find them](#removing-deleted-rows).
 - Each merge rewrites the whole output, so it costs more as the output grows.
 - A run that reads no new rows still rewrites the whole output, so with `keep_snapshots`
   it takes a snapshot and can rotate an old one out.
@@ -172,6 +174,53 @@ Limits:
 - A correction whose `updated_at` is older than the watermark is missed: only rows at or
   after the newest `updated_at` already in the output are read. Use `lookback` or
   `refresh` for late corrections, or `--full-refresh`.
+
+### Removing deleted rows
+A model with `unique_key` can also drop the rows that were deleted in the source. How depends on what the source does
+with them.
+
+**It marks them**, for example with a time in `deleted_at`. Say how to tell with `delete_when`, a condition on the
+columns of the model:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=updated_at
+-- pqflow: unique_key=order_id
+-- pqflow: delete_when="deleted_at IS NOT NULL"
+SELECT order_id, status, updated_at, deleted_at FROM orders
+```
+
+- If the newest version of a key meets the condition, the key leaves the output. It comes back with a newer version that
+  doesn't.
+- The mark must come with a new `updated_at`, as only new rows are read. Don't leave the marked rows out in the SELECT:
+  then nothing tells the run to drop the old copy.
+- A condition that is NULL isn't met. It can't have a `$key` of `[vars]`, a subquery or an aggregate.
+- After adding or changing it, run the model once with `--full-refresh`: rows that are already in the output aren't
+  compared with it.
+
+**It removes them.** Then only a look at all keys shows it, which `delete_missing` asks for:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=updated_at
+-- pqflow: unique_key=order_id
+-- pqflow: delete_missing=true
+SELECT order_id, status, updated_at FROM orders
+```
+
+- Each run also reads the columns of `unique_key` for **all** rows of the SELECT, and drops the rows of the output whose key
+  isn't there. From a database that is one more query, for those columns only. A source that can't be asked for less, such
+  as a web API or a sheet, is read whole.
+- The SELECT must have every row that should stay. One with `WHERE updated_at > now() - INTERVAL '7 days'` would drop
+  everything older.
+- A SELECT without any rows fails the model and keeps its output, as an empty source is more often a fault than the truth.
+  `--full-refresh` empties it.
+- All keys are held in memory while they are compared.
+- A row that is deleted during a run may stay until the next one.
+
+Both can be set, and both need `unique_key`. `lookback` and `refresh` need neither: they drop what the SELECT doesn't
+have any more in the partitions that they check. A model with one of the two settings
+[publishes](outputs.md#publishing-to-postgres) all its rows each time, so the rows leave the published table too.
 
 ## Late-arriving data: `lookback`
 Add `lookback` to an incremental model partitioned by one date column and each run

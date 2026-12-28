@@ -1,7 +1,8 @@
 //! `unique_key` models: merging changed rows by key into the existing output.
 //!
 //! The merged rows are the whole new output, written like a table's, so snapshots,
-//! `sort_by` and the Parquet settings apply to it.
+//! `sort_by` and the Parquet settings apply to it. Rows that were deleted in the source are left
+//! out: those that say so (`delete_when`) and those whose key is gone (`delete_missing`).
 
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::Output;
@@ -9,10 +10,14 @@ use crate::outputs::parquet_write::one_writer;
 use crate::outputs::row_cache::cache_rows;
 use crate::outputs::write_checks::check_append_schema;
 use crate::project::dag::Model;
+use crate::util::column_types::type_name;
 use crate::util::sql::{newer_than, quote_ident};
 use anyhow::{bail, Context, Result};
+use datafusion::arrow::datatypes::DataType;
 use datafusion::common::ScalarValue;
 use datafusion::functions_aggregate::expr_fn::count;
+use datafusion::logical_expr::utils::{find_aggregate_exprs, find_window_exprs};
+use datafusion::logical_expr::ExprSchemable;
 use datafusion::prelude::*;
 
 /// Name of the column that ranks the rows of one key by `updated_at`; it is
@@ -37,6 +42,7 @@ pub(super) async fn merged_rows(
     if df.schema().has_column_with_unqualified_name(RANK_COLUMN) {
         bail!("model '{name}' has a column named '{RANK_COLUMN}', which unique_key uses");
     }
+    let select = model.deletes.missing.then(|| df.clone());
     let df = if existing {
         let watermark = output.max_value(ctx, updated_at).await?;
         check_append_schema(ctx, output, &df).await?;
@@ -48,11 +54,19 @@ pub(super) async fn merged_rows(
         .await
         .with_context(|| format!("running model '{name}'"))?;
     let latest = latest_per_key(model, rows, updated_at).await?;
+    // Deleted rows too are taken out of the existing ones, by their key.
+    let added = match &model.deletes.when {
+        Some(when) => without_deleted(model, latest.clone(), when)?,
+        None => latest.clone(),
+    };
     let merged = if existing {
-        let kept = existing_rows_without(ctx, output, &latest).await?;
-        kept.union(latest)?
+        let mut kept = existing_rows_without(ctx, output, &latest).await?;
+        if let Some(select) = select {
+            kept = still_there(model, kept, select, plans).await?;
+        }
+        kept.union(added)?
     } else {
-        latest
+        added
     };
     // A union has several partitions, which DataFusion would write as one
     // file each; so would a first build's.
@@ -107,6 +121,52 @@ async fn latest_per_key(model: &Model, rows: DataFrame, updated_at: &str) -> Res
         );
     }
     Ok(latest.drop_columns(&[RANK_COLUMN])?)
+}
+
+/// The rows that don't meet the condition `when` of `delete_when`; one that is NULL isn't met.
+fn without_deleted(model: &Model, rows: DataFrame, when: &str) -> Result<DataFrame> {
+    let failed = || {
+        format!(
+            "model '{}' has a delete_when that is not a condition on its columns",
+            model.name
+        )
+    };
+    let deleted = rows.parse_sql_expr(when).with_context(failed)?;
+    // DataFusion refuses these too, but only when the rows are written.
+    if !find_aggregate_exprs([&deleted]).is_empty() || !find_window_exprs([&deleted]).is_empty() {
+        bail!("{}: it is about several rows", failed());
+    }
+    let data_type = deleted.get_type(rows.schema()).with_context(failed)?;
+    if data_type != DataType::Boolean {
+        bail!("{}: it is {}", failed(), type_name(&data_type));
+    }
+    rows.filter(deleted.is_not_true()).with_context(failed)
+}
+
+/// The rows of `kept` whose key `select`, the model's whole SELECT, still has.
+///
+/// The new rows aren't compared, as they were read at another time than the keys: one that came
+/// in between would be dropped, and never read again once a later one is in the output.
+async fn still_there(
+    model: &Model,
+    kept: DataFrame,
+    select: DataFrame,
+    plans: &Plans,
+) -> Result<DataFrame> {
+    let name = &model.name;
+    let keys: Vec<&str> = model.unique_key.iter().map(String::as_str).collect();
+    let found = select.select_columns(&keys)?.distinct()?;
+    let found = cache_rows(found, plans)
+        .await
+        .with_context(|| format!("reading the keys of model '{name}'"))?;
+    if found.clone().limit(0, Some(1))?.count().await? == 0 {
+        bail!(
+            "the SELECT of model '{name}' has no rows, so delete_missing would remove every row \
+             of its output; if that is right, run `pqflow run --select {name} --full-refresh`"
+        );
+    }
+    // The keys go into the join's hash table: they are smaller than the rows.
+    Ok(found.join(kept, JoinType::RightSemi, &keys, &keys, None)?)
 }
 
 /// The rows of the existing output whose key is not in `latest`, in `latest`'s

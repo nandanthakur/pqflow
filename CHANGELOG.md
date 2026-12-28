@@ -21,6 +21,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - A model whose database hangs up while its rows are read is built again, up to three more times after 1, 4 and 10
   seconds, instead of failing at once. This holds for Postgres, MySQL, ClickHouse, SQL Server, Oracle and MongoDB
   ([Databases](docs/sources.md#databases))
+- A model with `unique_key` can drop the rows that were deleted in the source: `delete_when = "deleted_at IS NOT NULL"` for a
+  source that marks them, and `delete_missing = true` for one that removes them. The catalog has both in the settings of
+  each model ([Removing deleted rows](docs/models.md#removing-deleted-rows))
 - Checks for a range of values, a pattern, and the columns and types that a table should have
   ([Ranges and patterns](docs/testing.md#ranges-and-patterns), [Expected columns](docs/testing.md#expected-columns)).
   In the catalog, the entry of the expected columns has `null` as its `column`
