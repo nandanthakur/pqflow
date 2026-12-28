@@ -1,5 +1,5 @@
 //! M35: one exclusive OS lock per local `output_dir`, so two pqflow commands
-//! that write there never overlap. Remote outputs are not locked.
+//! that write there never overlap. `remote_lock` is the lock of a remote one.
 //!
 //! Taken by `run` (once it knows that no output overlaps a source), `compact` and
 //! `rollback`; commands that only read never take it. A held lock is an error, not a
@@ -48,7 +48,11 @@ impl fmt::Display for LockHeld {
             f,
             "output_dir {dir} is locked: another pqflow command is using it ({dir}/{LOCK_FILE}); nothing was changed",
             dir = self.output_dir
-        )
+        )?;
+        if self.output_dir.contains("://") {
+            write!(f, ". If that command was killed, try again in two minutes")?;
+        }
+        Ok(())
     }
 }
 

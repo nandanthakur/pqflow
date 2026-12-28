@@ -196,7 +196,8 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
   [`--events`](running.md#follow-a-run-from-a-program).
 - **Never let two runs overlap.** A local `output_dir` is locked on one machine
   (`<output_dir>/.pqflow.lock`): a second `pqflow run`, `compact` or `rollback` fails
-  after retrying for about 250 ms instead of waiting for the first to finish. A remote `output_dir` has no lock. Keep
+  after retrying for about 250 ms instead of waiting for the first to finish. For a remote `output_dir`, set
+  [`remote_lock = true`](outputs.md#locking-a-remote-output_dir). Also keep
   `concurrencyPolicy: Forbid` on a Kubernetes CronJob, and a schedule interval longer than
   the longest run.
 - **Run `test` after every `run`**, even when the run succeeded: the tests are what catch
@@ -221,8 +222,7 @@ Jobs ([deploying](deploying.md)).
 ## 8. Choose local or remote outputs
 
 This is the most important choice in a deployment. Run state, and so skipping, works with
-either, and so does replacing an output all at once; snapshots and the run lock need a local
-`output_dir`.
+either, and so does replacing an output all at once; snapshots need a local `output_dir`.
 
 | | Local `output_dir` (a disk or a mounted volume) | Remote `output_dir` (`s3://`, `gs://`, `az://`) |
 |---|---|---|
@@ -230,7 +230,7 @@ either, and so does replacing an output all at once; snapshots and the run lock 
 | `refresh` remembers when each partition was refreshed | yes | yes, in the same state object |
 | Snapshots, `rollback`, `query --as-of` | yes (`keep_snapshots`) | no: use the bucket's object versioning |
 | Replacing a directory output | an atomic rename | all at once for pqflow, through the list of objects in the state; a tool that lists the folder itself can see old and new files together during a run ([output safety](outputs.md#output-safety)) |
-| Run lock (`.pqflow.lock`) | yes, on one machine; a network filesystem may not enforce it between machines | no lock: overlapping runs are only detected on the state file, so keep them from overlapping with the scheduler |
+| Run lock (`.pqflow.lock`) | yes, on one machine; a network filesystem may not enforce it between machines | with [`remote_lock = true`](outputs.md#locking-a-remote-output_dir), also between machines; a killed run holds it for two more minutes. Without it, overlapping runs are only detected on the state file |
 | Who can read the outputs | the machine with the disk | anything with access to the bucket |
 
 Models that read a **remote source** are skipped too when its objects are unchanged (same
@@ -239,8 +239,8 @@ A source that can't be listed is never skipped.
 
 On a remote `output_dir` the state is written with a conditional put. A store that rejects
 conditional puts gets a plain put and one warning per run, and then overlapping runs are not
-detected at all. S3 only does conditional writes when asked: set `AWS_CONDITIONAL_PUT=etag`
-(MinIO and recent S3 support it); Google Cloud Storage and Azure Blob Storage support them.
+detected at all. S3, MinIO, Google Cloud Storage and Azure Blob Storage support them. For an older server that
+speaks S3 but doesn't, set `AWS_CONDITIONAL_PUT=disabled`.
 
 - **Choose local** when the data fits on one machine and only that machine (or a volume it
   shares) reads the outputs. Every feature works.
@@ -254,8 +254,8 @@ detected at all. S3 only does conditional writes when asked: set `AWS_CONDITIONA
   - never delete `.pqflow-state.toml`, which says which files are the output; to rebuild
     everything use `pqflow run --full --full-refresh` (`--full` alone still adds to
     incremental models);
-  - keep runs from overlapping with the scheduler: there is no lock, and the state file is
-    the only place an overlap is noticed.
+  - set `remote_lock = true`, so that a second run fails before it changes anything. Without it the state
+    file is the only place an overlap is noticed.
 
 **Dashboards and apps** usually want a database, not files. Give the marts they read a
 [`publish`](outputs.md#publishing-to-postgres) setting: pqflow copies each one into a Postgres

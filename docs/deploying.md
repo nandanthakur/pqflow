@@ -113,21 +113,21 @@ Plan for these:
 
 - **Never let two runs overlap.** A local `output_dir` is locked on one machine
   (`.pqflow.lock`), so a second `run`, `compact` or `rollback` fails (after a retry of about 250 ms); a remote
-  `output_dir` has no lock. Keep `concurrencyPolicy: Forbid` on a CronJob, or a schedule
+  `output_dir` is locked with [`remote_lock = true`](outputs.md#locking-a-remote-output_dir). Also keep `concurrencyPolicy: Forbid` on a CronJob, or a schedule
   longer than a run.
 - **A remote (`s3://`, `gs://`, `az://`) `output_dir` keeps its run state** in
   `.pqflow-state.toml` at its root, so unchanged models are skipped, but snapshots and
-  rollback are unavailable: use the bucket's object versioning to recover old outputs. There
-  is no lock; overlapping runs are only detected on the state file.
-- **S3 does conditional writes only when asked**: set `AWS_CONDITIONAL_PUT=etag`, or a run
-  warns and saves its state with a plain put.
+  rollback are unavailable: use the bucket's object versioning to recover old outputs. Without
+  `remote_lock`, overlapping runs are only detected on the state file.
+- **Leave conditional writes on.** With `AWS_CONDITIONAL_PUT=disabled` a run
+  warns and saves its state with a plain put, and `remote_lock` fails.
 - **Tools that read a remote directory output directly should read between runs**: during one
   they can see old and new files together ([output safety](outputs.md#output-safety)). pqflow itself doesn't.
 - **Set `memory_limit` below the container's memory** (`"3GB"` in a 4 GB task) so a large
   model spills or fails with a clear message instead of being killed.
 
 If the data fits on one machine and only pqflow reads the outputs, a VM with a local
-`output_dir` and a cron job is simpler, and keeps snapshots, the run lock and atomic swaps.
+`output_dir` and a cron job is simpler, and keeps snapshots and atomic swaps.
 
 ## An image with an ODBC driver
 [ODBC sources](sources.md#odbc) need unixODBC to build and to run, and the database's driver. For a

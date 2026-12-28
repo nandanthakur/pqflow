@@ -73,6 +73,9 @@ pub struct Config {
     /// How many replaced outputs each model keeps; a model's own setting wins.
     #[serde(default, deserialize_with = "default_keep_snapshots")]
     pub keep_snapshots: u32,
+    /// Lock a remote `output_dir` while a command writes to it. A local one always is.
+    #[serde(default)]
+    pub remote_lock: bool,
     /// Parquet write defaults for every model that doesn't set its own.
     #[serde(default)]
     pub compression: Option<String>,
