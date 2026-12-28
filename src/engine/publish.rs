@@ -82,6 +82,7 @@ pub(crate) fn validate(loaded: &Loaded) -> Result<()> {
             }
         }
     }
+    check_only_new(&models)?;
     check_alone(loaded, &models)?;
     check_files(loaded, &models)
 }
@@ -93,6 +94,18 @@ fn named(destination: &dyn Destination) -> String {
         true => table.to_string(),
         false => format!("the table {table}"),
     }
+}
+
+/// Only an append tells the new rows apart from those that a table has.
+fn check_only_new(models: &[(&Model, &Publish)]) -> Result<()> {
+    let has_none = |(m, p): &&(&Model, &Publish)| p.destination.only_new() && !m.only_appends();
+    if let Some((model, _)) = models.iter().find(has_none) {
+        bail!(
+            "{}: only_new needs an incremental model without unique_key, lookback or refresh",
+            at(model)
+        );
+    }
+    Ok(())
 }
 
 /// A database that must have its file to itself can't publish to one that a source keeps open.

@@ -51,7 +51,11 @@ enum Sending {
     /// All the rows, as one file.
     Put(Encoding),
     /// JSON arrays of at most this many rows.
-    Post { batch_rows: usize },
+    Post {
+        batch_rows: usize,
+        /// Of a model that appends, only the rows that the server doesn't have.
+        only_new: bool,
+    },
 }
 
 impl DestinationType for Http {
@@ -64,14 +68,22 @@ impl DestinationType for Http {
     }
 
     fn parse(&self, settings: &Settings) -> Result<Arc<dyn Destination>> {
-        let own = ["url", "method", "batch_rows", "token", "headers"];
+        let own = [
+            "url",
+            "method",
+            "batch_rows",
+            "only_new",
+            "token",
+            "headers",
+        ];
         settings.only(&[&own, &encoded_file::KEYS[..]].concat())?;
         let text = settings.text("url")?;
         let url = web::address(text).map_err(|e| anyhow!("url {e}"))?;
         let sending = match settings.optional_text("method")? {
             None | Some("put") => {
-                if settings.value("batch_rows").is_some() {
-                    bail!("batch_rows only applies to method = \"post\"");
+                let of_post = ["batch_rows", "only_new"];
+                if let Some(key) = settings.keys().find(|k| of_post.contains(k)) {
+                    bail!("{key} only applies to method = \"post\"");
                 }
                 Sending::Put(Encoding::read(settings, url.path())?)
             }
@@ -86,7 +98,15 @@ impl DestinationType for Http {
                         .filter(|rows| *rows > 0)
                         .context("batch_rows must be a whole number above zero")?,
                 };
-                Sending::Post { batch_rows }
+                let only_new = settings.get("only_new").ok().flatten();
+                let only_new = match settings.value("only_new") {
+                    None => false,
+                    Some(_) => only_new.context("only_new must be true or false")?,
+                };
+                Sending::Post {
+                    batch_rows,
+                    only_new,
+                }
             }
             Some(_) => bail!("method must be \"put\" or \"post\""),
         };
@@ -124,6 +144,10 @@ impl Destination for Endpoint {
         self.file.as_deref()
     }
 
+    fn only_new(&self) -> bool {
+        matches!(self.sending, Sending::Post { only_new: true, .. })
+    }
+
     fn write<'a>(&'a self, rows: Rows<'a>) -> BoxFuture<'a, Result<Written>> {
         Box::pin(async move {
             let requests = Requests::new(self, rows.version)?;
@@ -132,9 +156,14 @@ impl Destination for Endpoint {
                     rows: put(&requests, encoding, rows.all).await?,
                     replaced: true,
                 }),
-                Sending::Post { batch_rows } => {
-                    let replaced = rows.changed.is_none();
-                    let rows = rows.changed.unwrap_or(rows.all);
+                Sending::Post {
+                    batch_rows,
+                    only_new,
+                } => {
+                    let appended = rows.appended.filter(|_| *only_new);
+                    let fewer = rows.changed.or(appended);
+                    let replaced = fewer.is_none();
+                    let rows = fewer.unwrap_or(rows.all);
                     let rows = post(&requests, *batch_rows, rows).await?;
                     Ok(Written { rows, replaced })
                 }

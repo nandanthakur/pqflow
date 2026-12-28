@@ -85,6 +85,14 @@ impl Model {
         self.materialization != Materialization::View
     }
 
+    /// Whether a run only adds rows to the output that there is, and changes none.
+    pub(crate) fn only_appends(&self) -> bool {
+        matches!(self.materialization, Materialization::Incremental { .. })
+            && self.unique_key.is_empty()
+            && self.lookback_days.is_none()
+            && self.refresh.is_none()
+    }
+
     /// The `sort_by` keys as sort expressions: ASC puts NULLs last and DESC first,
     /// as `ORDER BY` does.
     pub(crate) fn sort_exprs(&self) -> Vec<SortExpr> {

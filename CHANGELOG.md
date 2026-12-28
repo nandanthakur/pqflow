@@ -36,6 +36,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - A model that removes deleted rows or keeps the history of a row sends a database only what changed too, with the keys of
   the rows to delete. It sent all rows. A connector of your own gets those keys in the new `Rows::deleted` once its new method
   `deletes()` returns `true` ([Publishing to Postgres](docs/outputs.md#publishing-to-postgres), [A destination](docs/connectors.md#a-destination))
+- `only_new = true` for publishing over HTTP with `method = "post"` sends only the rows that a run added to a model that
+  only appends. Without it, all rows are sent each time, as before. A destination of your own can ask for the same with the new
+  method `only_new()` ([Publishing over HTTP](docs/outputs.md#publishing-over-http))
 - Checks for a range of values, a pattern, and the columns and types that a table should have
   ([Ranges and patterns](docs/testing.md#ranges-and-patterns), [Expected columns](docs/testing.md#expected-columns)).
   In the catalog, the entry of the expected columns has `null` as its `column`
