@@ -79,9 +79,8 @@ impl<'a> Reader<'a> {
                 self.opened.insert((ctx, state))
             }
         };
-        let tables = with_registered_names(work.dag(), tables);
-        sources::open(ctx, work, &tables).await?;
-        let read = models_read(work.dag(), &tables);
+        sources::open(ctx, work, tables).await?;
+        let read = models_read(work.dag(), tables);
         for model in read.into_iter().filter(|m| m.has_output()) {
             if !ctx.table_exist(model.name.as_str())? {
                 let output = Output::saved(work, state, model)?;
@@ -97,15 +96,6 @@ impl<'a> Reader<'a> {
         }
         Ok(ctx.clone())
     }
-}
-
-/// `tables`, and the models that DataFusion registers under one of those names: `Top` is
-/// registered as `top`, which is what an unquoted `Top` in a query reads.
-fn with_registered_names(dag: &Dag, tables: &BTreeSet<String>) -> BTreeSet<String> {
-    let registered = |m: &&Model| tables.contains(TableReference::from(m.name.as_str()).table());
-    let models = dag.models().iter().filter(registered);
-    let names = models.map(|m| m.name.clone());
-    names.chain(tables.iter().cloned()).collect()
 }
 
 /// The name of a source or a model as a query has to write it: `Top` is registered as `top`,
@@ -164,7 +154,7 @@ fn outputs(dag: &Dag) -> BTreeSet<String> {
 
 /// The tables an ad-hoc query reads. `SHOW TABLES` lists what is registered, so
 /// it needs every source and output.
-pub(crate) fn tables_of_query(cfg: &Config, dag: &Dag, sql: &str) -> Result<BTreeSet<String>> {
+pub(crate) fn tables_of_query(loaded: &Loaded, sql: &str) -> Result<BTreeSet<String>> {
     // DataFusion's own parser, which knows its `COPY` and `EXPLAIN`. A query
     // that does not parse is reported by the planner.
     let statements = DFParser::parse_sql(sql).unwrap_or_default();
@@ -172,17 +162,17 @@ pub(crate) fn tables_of_query(cfg: &Config, dag: &Dag, sql: &str) -> Result<BTre
     for statement in &statements {
         let shows = matches!(statement, Statement::Statement(s) if matches!(**s, SqlStatement::ShowTables { .. }));
         if shows {
-            tables.extend(listed_sources(cfg));
-            tables.extend(outputs(dag));
+            tables.extend(listed_sources(loaded.config()));
+            tables.extend(outputs(loaded.dag()));
         }
-        tables.extend(statement_refs(statement)?);
+        tables.extend(loaded.names_read(&statement_refs(statement)?)?);
     }
     Ok(tables)
 }
 
 /// The rows of `sql` over the sources and the built outputs, not computed yet.
 pub async fn query(work: &Work<'_>, sql: &str) -> Result<DataFrame> {
-    let tables = tables_of_query(work.config(), work.dag(), sql)?;
+    let tables = tables_of_query(work, sql)?;
     let ctx = context_with_models_for(work, &tables).await?;
     vars::plan_query(&ctx, sql, work.vars()).await
 }

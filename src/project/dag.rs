@@ -13,6 +13,7 @@ use crate::project::settings::{
 };
 use crate::util::sql::placeholders;
 use anyhow::{anyhow, bail, Context, Result};
+use datafusion::common::TableReference;
 use datafusion::logical_expr::SortExpr;
 use datafusion::sql::parser::Statement;
 use datafusion::sql::resolve::resolve_table_references;
@@ -141,8 +142,10 @@ impl Dag {
             nodes.insert(name, (text, refs, header, variables));
         }
 
+        let known = nodes.keys().chain(sources).map(String::as_str).collect();
         let mut models = BTreeMap::new();
         for (name, (text, refs, header, variables)) in nodes.iter() {
+            let refs = names_read(refs, &known).with_context(|| format!("model '{name}'"))?;
             let deps = refs
                 .iter()
                 .filter(|r| nodes.contains_key(*r))
@@ -443,6 +446,30 @@ pub fn table_refs(sql: &str) -> Result<BTreeSet<String>> {
 pub(crate) fn statement_refs(statement: &Statement) -> Result<BTreeSet<String>> {
     let (tables, _ctes) = resolve_table_references(statement, true)?;
     Ok(tables.iter().map(|t| t.table().to_string()).collect())
+}
+
+/// `refs`, the names in a SQL text, as the project writes them. DataFusion registers the model
+/// `Top` as `top`, and that is what `FROM Top` asks for. A name that is in `known` as it is comes
+/// first, and one that nothing in `known` has is kept.
+pub(crate) fn names_read(
+    refs: &BTreeSet<String>,
+    known: &BTreeSet<&str>,
+) -> Result<BTreeSet<String>> {
+    let name_of = |r: &String| {
+        if known.contains(r.as_str()) {
+            return Ok(r.clone());
+        }
+        let is_registered = |name: &&&str| TableReference::from(**name).table() == r;
+        let mut same = known.iter().filter(is_registered);
+        match (same.next(), same.next()) {
+            (Some(a), Some(b)) => {
+                bail!("'{a}' and '{b}' are the same table name in SQL; rename one")
+            }
+            (Some(name), None) => Ok(name.to_string()),
+            (None, _) => Ok(r.clone()),
+        }
+    };
+    refs.iter().map(name_of).collect()
 }
 
 /// What a model reads, looking through views.

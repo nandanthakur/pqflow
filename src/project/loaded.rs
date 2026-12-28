@@ -2,9 +2,11 @@
 //! variables. Nothing changes it, so what a function gets of it belongs together.
 
 use crate::project::config::Config;
-use crate::project::dag::Dag;
+use crate::project::dag::{names_read, Dag};
 use crate::project::files::ProjectFiles;
 use crate::project::vars;
+use anyhow::Result;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 #[derive(Debug)]
@@ -51,6 +53,13 @@ impl Loaded {
 
     pub fn dag(&self) -> &Dag {
         &self.dag
+    }
+
+    /// `refs`, the names in a SQL text, as the project writes its models and sources.
+    pub(crate) fn names_read(&self, refs: &BTreeSet<String>) -> Result<BTreeSet<String>> {
+        let models = self.dag.models().iter().map(|m| m.name.as_str());
+        let sources = self.config.sources.keys().map(String::as_str);
+        names_read(refs, &models.chain(sources).collect())
     }
 
     /// The defaults of `[vars]` with `--vars` on top.

@@ -16,7 +16,6 @@ use crate::interface::report::{reported, Failed, RunReport, TestReport};
 use crate::outputs::{compact, snapshot};
 use crate::project::connector::{DestinationType, SourceType};
 use crate::project::dag::{render_dag, Dag};
-use crate::project::files::ProjectFiles;
 use crate::project::loaded::Loaded;
 use crate::project::vars;
 use crate::util::errors::{ErrorKind, ResultExt};
@@ -118,7 +117,7 @@ impl Loader {
             set.of_kind(ErrorKind::InvalidProject)?;
         }
         if let Ok(loaded) = quiet.load() {
-            let sql_tests = tests_of_run(&quiet.files, options.test)?;
+            let sql_tests = tests_of_run(&loaded, options.test)?;
             self.warn_unused_vars(loaded.dag(), &sql_tests, None);
         }
         watch::watch(&self.0, options.jobs, options.test).await
@@ -137,9 +136,9 @@ impl Loader {
 }
 
 /// The SQL tests a run needs: none unless it tests.
-fn tests_of_run(files: &ProjectFiles, test: bool) -> Result<Vec<SqlTest>> {
+fn tests_of_run(loaded: &Loaded, test: bool) -> Result<Vec<SqlTest>> {
     match test {
-        true => data_tests::load(files).of_kind(ErrorKind::InvalidProject),
+        true => data_tests::load(loaded).of_kind(ErrorKind::InvalidProject),
         false => Ok(Vec::new()),
     }
 }
@@ -178,7 +177,7 @@ impl Project {
         models: &mut Vec<ModelResult>,
         tests: &mut Vec<TestResult>,
     ) -> Result<()> {
-        let sql_tests = tests_of_run(self.loaded.files(), options.test)?;
+        let sql_tests = tests_of_run(&self.loaded, options.test)?;
         self.loader
             .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
         let selected = options.select.as_ref();
@@ -210,7 +209,7 @@ impl Project {
     }
 
     async fn run_tests(&self, options: &TestOptions, tests: &mut Vec<TestResult>) -> Result<()> {
-        let sql_tests = tests_of_run(self.loaded.files(), !options.unit)?;
+        let sql_tests = tests_of_run(&self.loaded, !options.unit)?;
         self.loader
             .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
         let selected = options.select.as_ref();
