@@ -187,6 +187,8 @@ struct Settings {
     encodings: Option<BTreeMap<String, &'static str>>,
     sort_by: Option<Vec<SortEntry>>,
     unique_key: Option<Vec<String>>,
+    delete_missing: Option<bool>,
+    delete_when: Option<String>,
     cluster: Option<&'static str>,
     publish: Option<PublishEntry>,
 }
@@ -599,6 +601,8 @@ fn settings_entry(model: &Model) -> Settings {
                 .collect()
         }),
         unique_key: (!model.unique_key.is_empty()).then(|| model.unique_key.clone()),
+        delete_missing: model.deletes.missing.then_some(true),
+        delete_when: model.deletes.when.clone(),
         cluster: model.cluster.map(ClusterRule::name),
         publish: model.publish.as_ref().map(|p| PublishEntry {
             kind: p.kind.clone(),

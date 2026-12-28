@@ -145,6 +145,14 @@ impl HeaderValue for u32 {
     }
 }
 
+impl HeaderValue for bool {
+    fn read(key: &str, text: &str) -> Result<Self> {
+        text.parse()
+            .ok()
+            .with_context(|| format!("{key} must be true or false, got '{text}'"))
+    }
+}
+
 impl HeaderValue for RawRows {
     fn read(_: &str, text: &str) -> Result<Self> {
         Ok(text

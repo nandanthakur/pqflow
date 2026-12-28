@@ -256,6 +256,39 @@ pub fn unique_key(name: &str, settings: &ModelSettings) -> Result<Vec<String>> {
     Ok(columns.clone())
 }
 
+/// Which rows a merge by `unique_key` drops from the output.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Deletes {
+    /// Those whose key the SELECT doesn't have any more.
+    pub missing: bool,
+    /// Those whose newest version meets this SQL condition.
+    pub when: Option<String>,
+}
+
+impl Deletes {
+    pub fn any(&self) -> bool {
+        self.missing || self.when.is_some()
+    }
+}
+
+pub fn deletes(name: &str, settings: &ModelSettings) -> Result<Deletes> {
+    let set = [
+        ("delete_missing", settings.delete_missing.is_some()),
+        ("delete_when", settings.delete_when.is_some()),
+    ];
+    if let (Some((key, _)), None) = (set.iter().find(|(_, is_set)| *is_set), &settings.unique_key) {
+        bail!("model '{name}' sets {key} but no unique_key, which says what row is meant");
+    }
+    let when = settings.delete_when.clone();
+    if when.as_ref().is_some_and(|when| when.trim().is_empty()) {
+        bail!("model '{name}' sets delete_when with no condition");
+    }
+    Ok(Deletes {
+        missing: settings.delete_missing.unwrap_or_default(),
+        when,
+    })
+}
+
 /// A Parquet encoding a column can be given in `encodings`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Encoding {

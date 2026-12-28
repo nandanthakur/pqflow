@@ -178,7 +178,8 @@ impl<'a> Run<'a> {
         self.register_read(model).await?;
         self.explain(model).await?;
         let job = self.cluster_job(model).await?;
-        let since = match self.options.full_refresh || restart {
+        // A destination can't be told yet which rows went away, so it gets all that are left.
+        let since = match self.options.full_refresh || restart || model.deletes.any() {
             true => None,
             false => published_watermark(&self.ctx, &output, &self.commits).await?,
         };

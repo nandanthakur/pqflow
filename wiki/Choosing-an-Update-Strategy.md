@@ -108,7 +108,7 @@ SELECT id, ts, status, CAST(ts AS DATE) AS day FROM events
 |----------|--------------|----------------|
 | table | the whole SELECT, but only when something changed | only a file changed without a new time or size |
 | incremental | adds one small file; run `pqflow compact` now and then | late rows, updates in place, deletes |
-| `unique_key` | rewrites the **whole output**, so it grows with the output | rows older than the watermark, deletes |
+| `unique_key` | rewrites the **whole output**, so it grows with the output | rows older than the watermark, and deletes unless it sets `delete_when` or `delete_missing` |
 | `lookback` | compares the newest N days, rewrites the days that differ | changes before the window |
 | `refresh` | compares the partitions that are due, rewrites those that differ | changes to frozen partitions, without `--include-frozen` |
 

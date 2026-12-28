@@ -56,6 +56,7 @@ macro_rules! transactions {
     ($module:ident, $name:literal, $needs:meta) => {
         tests!($module, $name, $needs:
             updates_only_the_changed_rows_by_key,
+            a_deleted_row_leaves_the_table_too,
             adds_a_column_and_refuses_a_removed_or_retyped_one,
             refuses_a_changed_key,
         );
@@ -732,6 +733,15 @@ async fn updates_only_the_changed_rows_by_key(kind: &'static str) {
     let o = db.run(&["--full-refresh"]);
     assert!(o.contains("published 3 rows"), "{kind}: {o}");
     assert_eq!(db.rows().await, ["1|10", "2|25", "3|30"], "{kind}");
+}
+
+async fn a_deleted_row_leaves_the_table_too(kind: &'static str) {
+    let settings = format!("{MERGE}delete_missing = true\n");
+    let db = Db::start(kind, "deleted", &settings, "SELECT * FROM t").await;
+    db.run(&[]);
+    db.p.write("data/t.csv", "id,n\n2,20\n3,30\n");
+    db.run(&[]);
+    assert_eq!(db.rows().await, ["2|20", "3|30"], "{kind}");
 }
 
 async fn keys_differ_by_case(kind: &'static str) {

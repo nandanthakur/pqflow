@@ -35,7 +35,7 @@ skips a model (printing `- name  up to date`) when all of this still holds:
 
 - its SQL, the variable values it uses and the settings that decide its output are the same:
   `partition_by`, `materialized` with `updated_at`, `lookback`, `refresh`, `target_rows_per_file`,
-  `sort_by`, `unique_key` and the [Parquet write options](outputs.md#parquet-write-options).
+  `sort_by`, `unique_key`, `delete_when`, `delete_missing` and the [Parquet write options](outputs.md#parquet-write-options).
   Changing `on_schema_change`, `memory_limit`, `keep_snapshots`, `cluster` or `publish` rebuilds nothing;
 - every source it reads has the same path in `pqflow.toml` and the same files, each
   with the same modification time and size (a remote source's objects are listed, and their

@@ -66,6 +66,7 @@ mod lost_answers;
 mod many_partitions;
 mod memory_limit;
 mod merge;
+mod merge_deletes;
 mod metrics;
 mod mixed_sources;
 mod model_settings;

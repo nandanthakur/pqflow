@@ -16,17 +16,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-const INCREMENTAL: &str = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n";
-const KEY: &str = "-- pqflow: unique_key=id\n";
-const SELECT: &str = "SELECT id, sub, ts, val FROM src";
+pub const INCREMENTAL: &str = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n";
+pub const KEY: &str = "-- pqflow: unique_key=id\n";
+pub const SELECT: &str = "SELECT id, sub, ts, val FROM src";
 
 /// One source row: `id` is SQL text so a test can pass `NULL`; the timestamp
 /// is that day of January 2026.
-fn t(id: &str, sub: &str, day: u32, val: &str) -> String {
+pub fn t(id: &str, sub: &str, day: u32, val: &str) -> String {
     format!("({id}, '{sub}', TIMESTAMP '2026-01-{day:02} 00:00:00', '{val}')")
 }
 
-async fn write_src(project: &TempProject, rows: &[String]) {
+pub async fn write_src(project: &TempProject, rows: &[String]) {
     let path = project.path().join("data/src.parquet");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let _ = std::fs::remove_file(&path);
@@ -45,7 +45,7 @@ async fn write_src(project: &TempProject, rows: &[String]) {
 }
 
 /// A project with the source `src` and a model `m` with the given text.
-async fn project(model: &str, rows: &[String]) -> TempProject {
+pub async fn project(model: &str, rows: &[String]) -> TempProject {
     let project = TempProject::new();
     project.write(
         "pqflow.toml",
@@ -60,17 +60,20 @@ fn merge_model(header: &str) -> String {
     format!("{INCREMENTAL}{KEY}{header}{SELECT}")
 }
 
-async fn run_with(project: &TempProject, options: &RunOptions<'_>) -> anyhow::Result<Vec<String>> {
+pub async fn run_with(
+    project: &TempProject,
+    options: &RunOptions<'_>,
+) -> anyhow::Result<Vec<String>> {
     let loaded = load_project(project.path())?;
     let stats = runner::run_with(&Work::on(&loaded), options).await?;
     Ok(stats.into_iter().map(|s| s.name).collect())
 }
 
-async fn run(project: &TempProject) -> anyhow::Result<Vec<String>> {
+pub async fn run(project: &TempProject) -> anyhow::Result<Vec<String>> {
     run_with(project, &RunOptions::default()).await
 }
 
-async fn run_full(project: &TempProject) -> anyhow::Result<Vec<String>> {
+pub async fn run_full(project: &TempProject) -> anyhow::Result<Vec<String>> {
     let options = RunOptions {
         full_refresh: true,
         ..RunOptions::default()
@@ -78,13 +81,13 @@ async fn run_full(project: &TempProject) -> anyhow::Result<Vec<String>> {
     run_with(project, &options).await
 }
 
-fn out(project: &TempProject) -> PathBuf {
+pub fn out(project: &TempProject) -> PathBuf {
     project.path().join("out/m")
 }
 
 /// `id|sub|val` of every row of the output, sorted. `sub` is a partition
 /// column when `partitioned`.
-async fn rows(project: &TempProject, partitioned: bool) -> Vec<String> {
+pub async fn rows(project: &TempProject, partitioned: bool) -> Vec<String> {
     let ctx = SessionContext::new();
     let mut options = ParquetReadOptions::default();
     if partitioned {
@@ -143,7 +146,7 @@ fn parquet_files(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-fn dag_error(sql: &str) -> String {
+pub fn dag_error(sql: &str) -> String {
     let models = BTreeMap::from([("m".to_string(), sql.to_string())]);
     format!("{:#}", Dag::from_sql(models, &BTreeSet::new()).unwrap_err())
 }

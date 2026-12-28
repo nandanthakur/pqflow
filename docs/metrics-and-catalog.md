@@ -80,6 +80,8 @@ pqflow catalog
         "encodings": null,
         "sort_by": null,
         "unique_key": null,
+        "delete_missing": null,
+        "delete_when": null,
         "cluster": null,
         "publish": null
       },

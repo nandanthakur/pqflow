@@ -26,6 +26,7 @@ pub(super) fn fingerprint(model: &Model) -> String {
         parquet,
         sort_by,
         unique_key,
+        deletes,
         needed_vars,
         // The key the fingerprint is saved under.
         name: _,
@@ -86,6 +87,9 @@ pub(super) fn fingerprint(model: &Model) -> String {
     }
     if !unique_key.is_empty() {
         format!("{unique_key:?}").hash(&mut hasher);
+    }
+    if deletes.any() {
+        format!("{deletes:?}").hash(&mut hasher);
     }
     if !needed_vars.is_empty() {
         format!("{:?}", canonical_vars(model)).hash(&mut hasher);
