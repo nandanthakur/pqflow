@@ -8,6 +8,8 @@
 //! model whose Substrait plan can't be written keeps the file it had.
 
 use crate::engine::query::plan_as_view;
+#[cfg(feature = "substrait")]
+use crate::engine::query::{ensure_own_name, quote_table};
 use crate::inputs::sources::{self, output_context, reads_of};
 use crate::inputs::work::Work;
 use crate::project::dag::{name_width, reads_line, Model};
@@ -54,7 +56,7 @@ pub async fn compile(work: &Work<'_>, substrait: bool) -> Result<Report> {
             Err(e) => writeln!(text, "error: {e:#}")?,
         }
         if let Some(dir) = &out_dir {
-            let status = write_substrait(&ctx, model, dir).await;
+            let status = write_substrait(&ctx, work, model, dir).await;
             ok &= status.is_ok();
             writeln!(text, "{}", substrait_line(model, dir, status))?;
         }
@@ -84,11 +86,17 @@ fn substrait_line(model: &Model, dir: &Path, status: Result<usize>) -> String {
 }
 
 #[cfg(feature = "substrait")]
-async fn write_substrait(ctx: &SessionContext, model: &Model, dir: &Path) -> Result<usize> {
+async fn write_substrait(
+    ctx: &SessionContext,
+    work: &Work<'_>,
+    model: &Model,
+    dir: &Path,
+) -> Result<usize> {
     let name = &model.name;
+    ensure_own_name(work, name)?;
     // `plan_as_view` registered the model as a view over its bound plan; `serialize_bytes`
     // takes SQL, so read that view rather than the model's unbound SQL.
-    let sql = format!("SELECT * FROM {}", crate::util::sql::quote_ident(name));
+    let sql = format!("SELECT * FROM {}", quote_table(name));
     let bytes = datafusion_substrait::serializer::serialize_bytes(&sql, ctx)
         .await
         .with_context(|| format!("converting model '{name}' to Substrait"))?;
@@ -102,6 +110,6 @@ async fn write_substrait(ctx: &SessionContext, model: &Model, dir: &Path) -> Res
 }
 
 #[cfg(not(feature = "substrait"))]
-async fn write_substrait(_: &SessionContext, _: &Model, _: &Path) -> Result<usize> {
+async fn write_substrait(_: &SessionContext, _: &Work<'_>, _: &Model, _: &Path) -> Result<usize> {
     unreachable!("compile rejects --substrait without the substrait feature")
 }
