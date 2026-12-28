@@ -144,7 +144,8 @@ couldn't be published sends both.
 - **A `Project` is its files as they were when it was loaded.** Load it again to see a change in
   `pqflow.toml` or `models/`. Data is read by each command.
 - **One command writes at a time.** Commands that write take the
-  [lock](outputs.md#output-safety) of a local output directory, and a second one fails with `LockHeld`. Projects with
+  [lock](outputs.md#output-safety) of a local output directory, and of a remote one with
+  [`remote_lock`](outputs.md#locking-a-remote-output_dir), and a second one fails with `LockHeld`. Projects with
   different output directories can run at the same time.
 - **Structs and enums grow.** Options, reports and events get new fields and variants without
   notice, so start from `default()` and end a `match` with `_`.

@@ -9,6 +9,9 @@ output_dir = "target/pqflow"   # or "${PQFLOW_OUTPUT_DIR:-target/pqflow}" (see "
 # Optional: cap the memory `pqflow run` uses, in MB or GB (see "Memory limits")
 memory_limit = "2GB"
 
+# Optional: one run at a time on a remote output_dir (see "Locking a remote output_dir")
+# remote_lock = true
+
 # Optional: compute large models on a Ballista cluster (see "Large models on a cluster")
 # [cluster]
 # scheduler = "${PQFLOW_SCHEDULER}"
@@ -72,6 +75,9 @@ a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet`
 `connection`, `table` and `freshness`, with `columns` for [MongoDB](sources.md#mongodb), and `driver` and `options` for [ADBC](sources.md#adbc). `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
 `1 day` for one). For a source with a `type` it is
 `{ column = "updated_at", within = "24h" }` ([freshness of databases, web APIs and sheets](testing.md#freshness-of-databases-web-apis-and-sheets)). A bad value fails every command that loads the project.
+
+`remote_lock` is `true` or `false`, the default: whether commands lock a remote `output_dir` while they write to it
+([locking a remote output_dir](outputs.md#locking-a-remote-output_dir)).
 
 | Model setting | Values | Default |
 |---------------|--------|---------|

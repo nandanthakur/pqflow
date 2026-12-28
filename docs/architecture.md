@@ -51,7 +51,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `event.rs` — `Event`, and `Events`, where it is sent; `outcomes.rs` — results of models and tests; `report.rs` — the line `pqflow` prints for each event; `json.rs` — the line `--events` writes
 
 `storage/` — paths and what is at them:
-- `location.rs` — local and remote paths; `web.rs` (`https://`); `lock.rs` — one writer per local `output_dir`; `parquet_footer.rs` — reading a footer; `file_schemas.rs` — the files of a folder, each with its schema
+- `location.rs` — local and remote paths; `web.rs` (`https://`); `lock.rs` — one writer per local `output_dir`; `remote_lock.rs` — the same for a remote one, with an object that expires; `parquet_footer.rs` — reading a footer; `file_schemas.rs` — the files of a folder, each with its schema
 - `object_copy.rs` — copying an object, in parts when S3 finds it too large; `azure_copy.rs` — waiting for a copy that Azure finishes later
 
 `project/` — what a project says:
@@ -76,7 +76,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 
 `outputs/` — the Parquet outputs:
 - `output.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `parquet_write.rs` — the only writer of outputs; `write_checks.rs` — column checks before a write
-- `local_output.rs` — adding to and replacing directory outputs on a local disk; `remote_output.rs` — directory outputs in remote storage, and `Commits`, the run state while a run changes it; `snapshot.rs` — keeping snapshots, rollback; `compact.rs`
+- `local_output.rs` — adding to and replacing directory outputs on a local disk; `remote_output.rs` — directory outputs in remote storage, and `Commits`, the run state while a run changes it; `snapshot.rs` — keeping snapshots, rollback; `compact.rs`; `output_lock.rs` — holding the lock while a command writes
 - `state.rs` + `state/` — the run state and what makes a model up to date: `fingerprint` (its definition, as a hash), `inputs` (what it read, measured), `file` (loading and saving the state)
 - `output_types.rs`, `partition_types.rs` — the types files are written and read with; `partition_case.rs` — partitions a disk that ignores case takes for one
 - `row_cache.rs` — rows computed once, read several times; `executed_plans.rs` — the plans `--analyze` prints

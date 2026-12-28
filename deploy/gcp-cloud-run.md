@@ -89,8 +89,9 @@ gcloud scheduler jobs create http pqflow-nightly --location <region> \
 
 ## Overlapping runs
 
-Cloud Scheduler does not check for a running execution, and pqflow takes no lock. The guard
-is the interval: `--task-timeout` (7200s above) must be shorter than the schedule interval,
+Cloud Scheduler does not check for a running execution. Set `remote_lock = true` in `pqflow.toml`, so
+that a second run fails before it changes anything
+([the lock](../docs/outputs.md#locking-a-remote-output_dir)). The other guard is the interval: `--task-timeout` (7200s above) must be shorter than the schedule interval,
 and `--max-retries 0` stops a failed task from starting again on its own.
 
 ## Logs

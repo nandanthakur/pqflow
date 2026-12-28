@@ -3,6 +3,7 @@
 How outputs are written, kept, tuned and copied elsewhere.
 
 - [Output safety](#output-safety)
+  - [Locking a remote output_dir](#locking-a-remote-output_dir)
 - [Snapshots and rollback](#snapshots-and-rollback)
 - [Compaction](#compaction)
 - [Sorted outputs: `sort_by`](#sorted-outputs-sort_by)
@@ -96,10 +97,32 @@ so a mistyped `output_dir` can't delete your raw data.
 after retrying for about 250 ms, naming the directory, with nothing changed; they never
 wait for the other command to finish. The file stays on disk and is never read, and the lock goes away when the command ends or is killed, so there is
 nothing stale to clean up. `query`, `test`, `metric`, `dag`, `catalog` and `compile` take no
-lock. A remote `output_dir` is not locked; two overlapping runs are only noticed when the
-second saves the state object (`two runs overlapped`), after its models may have written.
-On a filesystem without lock support pqflow warns
+lock. On a filesystem without lock support pqflow warns
 once and runs unlocked, and a network filesystem may not enforce the lock between machines.
+
+### Locking a remote output_dir
+Without a lock, two runs that overlap on a remote `output_dir` are only noticed when the second saves the state
+object (`two runs overlapped`), after its models may have written. Turn the lock on at the top of `pqflow.toml`:
+
+```toml
+output_dir  = "s3://warehouse/pqflow"
+remote_lock = true
+```
+
+`run` and `compact` then take the object `<output_dir>/.pqflow.lock` before they change anything, and write it again
+every 20 seconds while they work. A second command fails at once, as with a local folder. The object stays in the
+bucket and says `free` after the command.
+
+- **A command that is killed can't free the lock.** It expires two minutes after it was last written, and until then
+  every other command fails. The next one after that watches it for 45 seconds, to be sure that nobody writes it
+  anymore, and takes it over with a warning. So a scheduler that starts a killed run again needs to wait for more than two
+  minutes, or to try more than once.
+- **Every command needs the setting.** One with an older pqflow, or without `remote_lock`, takes no notice of the lock.
+- **The store has to do conditional writes.** S3, Google Cloud Storage and Azure do, unless
+  `AWS_CONDITIONAL_PUT=disabled` is set. Without them the command fails before it builds anything.
+- **A machine that sleeps for more than two minutes can lose the lock** in the middle of a run. The run warns that
+  two may overlap, and fails with `two runs overlapped` when it saves its state after the other one did.
+- It is off by default, because of the first point. A local `output_dir` always has its own lock, whatever this says.
 
 ## Snapshots and rollback
 `keep_snapshots = 3` at the top of `pqflow.toml` keeps the last 3 outputs a model

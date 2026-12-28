@@ -32,7 +32,7 @@ Yes. With `pqflow run --test`, a model that fails a column check or a SQL test i
 
 ### Can two runs happen at once?
 
-Not on one `output_dir`. A local one is locked, and the second run fails. A remote one has no lock, so keep your scheduler from overlapping runs.
+Not on one `output_dir`. A local one is locked, and the second run fails. A remote one is locked too if the project sets `remote_lock = true`; without it, keep your scheduler from overlapping runs.
 
 ### Can other tools read the outputs?
 
