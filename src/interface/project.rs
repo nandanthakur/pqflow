@@ -180,10 +180,11 @@ impl Project {
         let sql_tests = tests_of_run(&self.loaded, options.test)?;
         self.loader
             .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
-        let selected = options.select.as_ref();
-        let selected = selected.map(|s| self.loaded.dag().select(s)).transpose()?;
+        let selector = options.select.as_ref();
+        let selected = selector.map(|s| self.loaded.dag().select(s)).transpose()?;
         let options = runner::RunOptions {
             selected: selected.as_ref(),
+            selector,
             full_refresh: options.full_refresh,
             explain: options.explain,
             jobs: options.jobs,

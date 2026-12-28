@@ -12,7 +12,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 const CONFIG: &str = "pqflow.toml";
-const MODELS: &str = "models";
+pub(crate) const MODELS: &str = "models";
 /// The folder of the SQL tests.
 pub const DATA_TESTS: &str = "data_tests";
 

@@ -1,7 +1,7 @@
 //! What a run and a test run are asked to do. Later versions add fields, so start from the
 //! default and set what you need.
 
-use crate::project::dag::Selector;
+use crate::project::selector::Selector;
 
 /// The default is what a plain `pqflow run` does: every model that is not up to date.
 #[derive(Debug, Clone, Default)]

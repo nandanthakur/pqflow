@@ -6,7 +6,7 @@ Every command and flag. The [README](../README.md) has the short list.
 |---------|--------------|
 | `pqflow gen-data [--orders N] [--customers N]` | Writes sample `orders` and `customers` Parquet files to `data/` (default: 100,000 and 1,000 rows) |
 | `pqflow run` | Builds every model in dependency order |
-| `pqflow run -s <selector>` | Builds part of the graph ([selectors](running.md#run-part-of-the-graph)) |
+| `pqflow run -s <selector>` | Builds part of the graph: a model, `tag:<tag>` or `path:<folder>`, with `+` for what it reads or what reads it ([selectors](running.md#run-part-of-the-graph)) |
 | `pqflow run -j <N>` | Builds at most N models at once (default: one per CPU) |
 | `pqflow run --watch` | Rebuilds what changes until you press Ctrl-C ([watch mode](running.md#watch-mode)) |
 | `pqflow run --full` | Runs every selected model, even one that is up to date; incremental models still add to their output |

@@ -9,6 +9,9 @@ needs it.
 You selected a model whose input has never been built. Add `+` in front of the selector
 to build the inputs too.
 
+**`no model has the tag 'x'`** and **`no model is in models/x/`.** The group in `--select` has no models. Capital letters
+matter in a tag, and a path starts below `models/`: `path:staging`, not `path:models/staging`.
+
 **`cannot reach the Ballista scheduler at ...`.** Nothing answers at `[cluster]` `scheduler`. Check
 the address and that this machine may connect to it; pqflow doesn't fall back to running the
 model here. To run without the cluster, remove `[cluster]`.

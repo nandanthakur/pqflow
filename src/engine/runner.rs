@@ -38,6 +38,7 @@ use crate::outputs::state::State;
 use crate::project::dag::{Dag, Model};
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::{output_root, pending_append, replaced_output, staging_output};
+use crate::project::selector::Selector;
 use crate::project::vars;
 use crate::storage::location::Location;
 use crate::util::errors::{kind_of, ErrorKind, ResultExt};
@@ -53,6 +54,8 @@ use std::time::Duration;
 pub struct RunOptions<'a> {
     /// Models to run; all of them when `None`.
     pub selected: Option<&'a BTreeSet<String>>,
+    /// What picked them, for a message that suggests another one.
+    pub selector: Option<&'a Selector>,
     /// Rebuild incremental models from scratch instead of appending.
     pub full_refresh: bool,
     /// Report each model's physical plan before running it.
@@ -279,9 +282,9 @@ async fn check_upstream_built(
             if !built {
                 bail!(
                     "model '{}' reads '{dep}', which is not selected and has not been built; \
-                     try --select +{}",
+                     try --select {}",
                     model.name,
-                    model.name
+                    loaded.dag().with_inputs_of(&model.name, options.selector)
                 );
             }
         }

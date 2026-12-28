@@ -37,6 +37,7 @@ enum Cmd {
     Run {
         /// Run only part of the DAG: `model`, `model+` (and everything
         /// downstream), `+model` (and everything upstream) or `+model+`.
+        /// `model` can also be `tag:<tag>`, or `path:<folder>` for a folder in models/.
         /// Models outside the selection are not rebuilt; their existing outputs are read.
         #[arg(short, long, value_name = "SELECTOR")]
         select: Option<Selector>,
@@ -136,6 +137,7 @@ enum Cmd {
         unit: bool,
         /// Run only the tests of part of the DAG: `model`, `model+` (and everything
         /// downstream), `+model` (and everything upstream) or `+model+`.
+        /// `model` can also be `tag:<tag>`, or `path:<folder>` for a folder in models/.
         /// The tests of the sources those models read run too.
         #[arg(short, long, value_name = "SELECTOR")]
         select: Option<Selector>,

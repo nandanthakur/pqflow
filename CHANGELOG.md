@@ -9,9 +9,15 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+No model is built again after the upgrade. To go back to 0.4.1, first move all models and SQL tests out of their subfolders and
+remove `tags`: 0.4.1 refuses both. The outputs can stay.
+
 ### Added
 - Models and SQL tests can be in subfolders of `models/` and `data_tests/`. The folder isn't part of the name, so moving a
   file builds nothing again. The catalog has the file of each in the new `path` ([Folders](docs/models.md#folders))
+- `run` and `test` can pick a group of models: `--select tag:hourly` those with the new setting `tags`, and
+  `--select path:staging` those in a folder. `+` on either side works as for one model. A changed tag builds nothing again
+  ([Run part of the graph](docs/running.md#run-part-of-the-graph), [Tags](docs/models.md#tags))
 
 ### Changed
 - A link in `models/` or `data_tests/` to a folder with `.sql` files gives a warning, as they aren't read

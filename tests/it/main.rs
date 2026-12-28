@@ -48,6 +48,7 @@ mod flight_sources;
 mod formats;
 mod freshness;
 mod gcs;
+mod groups;
 mod guard;
 mod header_keys;
 mod http_api;

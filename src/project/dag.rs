@@ -9,7 +9,7 @@ use crate::project::connector::Connectors;
 use crate::project::files::ProjectFiles;
 use crate::project::settings::{
     cluster, deletes, keep_history, keep_snapshots, lookback_days, materialization, memory_limit,
-    merge, parse_header, partition_by, refresh_tiers, sort_by, unique_key, Deletes,
+    merge, parse_header, partition_by, refresh_tiers, sort_by, tags, unique_key, Deletes,
     Materialization, ParquetWrite, Tier,
 };
 use crate::util::sql::placeholders;
@@ -21,7 +21,6 @@ use datafusion::sql::resolve::resolve_table_references;
 use datafusion::sql::sqlparser::dialect::GenericDialect;
 use datafusion::sql::sqlparser::parser::Parser;
 use std::collections::{BTreeMap, BTreeSet};
-use std::str::FromStr;
 
 #[derive(Debug, Clone)]
 pub struct Model {
@@ -62,6 +61,8 @@ pub struct Model {
     pub deletes: Deletes,
     /// The output has every version of a row; see `project/history`. Only with a `unique_key`.
     pub keep_history: bool,
+    /// Names for groups of models, for `--select tag:<tag>`.
+    pub tags: BTreeSet<String>,
     /// Where every run copies the output; set by `with_destinations`.
     pub publish: Option<Publish>,
     /// The `$key` variables this model's own SQL uses, sorted.
@@ -115,6 +116,7 @@ impl Model {
         let unique_key = unique_key(&self.name, &settings)?;
         let deletes = deletes(&self.name, &settings)?;
         let keep_history = keep_history(&self.name, &settings)?;
+        let tags = tags(&self.name, &settings)?;
         Ok(Self {
             partition_by,
             materialization,
@@ -130,6 +132,7 @@ impl Model {
             unique_key,
             deletes,
             keep_history,
+            tags,
             ..self
         })
     }
@@ -204,6 +207,7 @@ impl Dag {
                 unique_key: Vec::new(),
                 deletes: Deletes::default(),
                 keep_history: false,
+                tags: BTreeSet::new(),
                 publish: None,
                 variables: variables.clone(),
                 vars: Values::new(),
@@ -341,78 +345,6 @@ impl Dag {
             stages[d].push(model);
         }
         stages
-    }
-}
-
-/// A `--select` value: `name`, `name+` (and downstream), `+name` (and
-/// upstream) or `+name+` (both).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Selector {
-    pub name: String,
-    pub upstream: bool,
-    pub downstream: bool,
-}
-
-impl FromStr for Selector {
-    type Err = anyhow::Error;
-
-    fn from_str(s: &str) -> Result<Self> {
-        let (upstream, rest) = match s.strip_prefix('+') {
-            Some(rest) => (true, rest),
-            None => (false, s),
-        };
-        let (downstream, name) = match rest.strip_suffix('+') {
-            Some(name) => (true, name),
-            None => (false, rest),
-        };
-        if name.is_empty() {
-            bail!("selector '{s}' names no model; use model, model+, +model or +model+");
-        }
-        Ok(Self {
-            name: name.to_string(),
-            upstream,
-            downstream,
-        })
-    }
-}
-
-impl Dag {
-    /// The models a selector picks, by name.
-    pub fn select(&self, selector: &Selector) -> Result<BTreeSet<String>> {
-        if self.get(&selector.name).is_none() {
-            bail!("unknown model '{}'", selector.name);
-        }
-        let mut picked = BTreeSet::from([selector.name.clone()]);
-        if selector.upstream {
-            picked.extend(self.reachable(&selector.name, |m| m.deps.clone()));
-        }
-        if selector.downstream {
-            picked.extend(self.reachable(&selector.name, |m| self.readers_of(&m.name)));
-        }
-        Ok(picked)
-    }
-
-    fn readers_of(&self, name: &str) -> Vec<String> {
-        self.models
-            .iter()
-            .filter(|m| m.deps.iter().any(|d| d == name))
-            .map(|m| m.name.clone())
-            .collect()
-    }
-
-    /// Every model reachable from `start` by following `next`, excluding `start`.
-    fn reachable(&self, start: &str, next: impl Fn(&Model) -> Vec<String>) -> BTreeSet<String> {
-        let mut seen = BTreeSet::new();
-        let mut todo = vec![start.to_string()];
-        while let Some(name) = todo.pop() {
-            let model = self.get(&name).expect("graph edges name known models");
-            for n in next(model) {
-                if seen.insert(n.clone()) {
-                    todo.push(n);
-                }
-            }
-        }
-        seen
     }
 }
 

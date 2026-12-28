@@ -85,6 +85,7 @@ pqflow catalog
         "delete_when": null,
         "keep_history": null,
         "cluster": null,
+        "tags": ["finance"],
         "publish": null
       },
       "output": "./target/pqflow/top_customers.parquet",

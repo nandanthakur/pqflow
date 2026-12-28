@@ -8,8 +8,8 @@
 //! tiers of rising age. A partition column's name must read back from a path. Parquet
 //! settings start from the session's options and change only what is set.
 
-pub(crate) use crate::project::config::header_lines;
 pub use crate::project::config::{header_keys, parse_header};
+pub(crate) use crate::project::config::{header_lines, without_tags};
 
 use crate::project::config::{
     bad_memory_limit, ClusterRule, Config, Materialized, MemoryLimit, ModelSettings, RawLimit,
@@ -24,7 +24,7 @@ use datafusion::common::parquet_config::{
 use datafusion::logical_expr::SortExpr;
 use datafusion::prelude::ident;
 use object_store::path::PathPart;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One `sort_by` entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -295,6 +295,24 @@ pub fn keep_history(name: &str, settings: &ModelSettings) -> Result<bool> {
         bail!("model '{name}' sets keep_history but no unique_key, which says what row is meant");
     }
     Ok(settings.keep_history.unwrap_or_default())
+}
+
+/// The model's `tags`. A `+` or a space would make `--select tag:<tag>` hard to write.
+pub fn tags(name: &str, settings: &ModelSettings) -> Result<BTreeSet<String>> {
+    let Some(tags) = &settings.tags else {
+        return Ok(BTreeSet::new());
+    };
+    if tags.is_empty() {
+        bail!("model '{name}' sets tags with no tag");
+    }
+    let allowed = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+    if let Some(tag) = tags
+        .iter()
+        .find(|t| t.is_empty() || !t.chars().all(allowed))
+    {
+        bail!("model '{name}': the tag '{tag}' may have only letters, digits, '_', '-' and '.'");
+    }
+    Ok(tags.iter().cloned().collect())
 }
 
 /// A Parquet encoding a column can be given in `encodings`.

@@ -5,11 +5,11 @@
 use crate::common::fake_store::FakeStore;
 use crate::common::{write_events, Row, TempProject};
 use pqflow::datafusion::arrow::util::display::array_value_to_string;
-use pqflow::internals::dag::Selector;
 use pqflow::internals::location::{use_store, Scheme};
 use pqflow::internals::remote_output::Stop;
 use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::{load_project, Work};
+use pqflow::Selector;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
