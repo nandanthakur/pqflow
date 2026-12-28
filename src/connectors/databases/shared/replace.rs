@@ -19,6 +19,7 @@ use std::path::Path;
 pub(crate) type LibraryError = Box<dyn std::error::Error + Send + Sync>;
 pub(crate) type Result<T, E = LibraryError> = std::result::Result<T, E>;
 
+#[derive(Clone)]
 pub(crate) struct Column {
     pub(crate) name: String,
     /// As the database prints it, to compare with an existing table.
@@ -100,6 +101,20 @@ pub(crate) trait Writer: Send + Sized {
         keys: &[String],
         rows: SendableRecordBatchStream,
     ) -> impl Future<Output = Result<u64>> + Send;
+
+    /// Delete the rows with these keys and return how many keys there were. `keys` are the
+    /// columns of the primary key, and of `rows`.
+    fn delete(
+        &mut self,
+        keys: &[Column],
+        rows: SendableRecordBatchStream,
+    ) -> impl Future<Output = Result<u64>> + Send;
+}
+
+/// The columns with the names `keys`, in their order.
+pub(crate) fn key_columns(columns: &[Column], keys: &[String]) -> Vec<Column> {
+    let column = |key: &String| columns.iter().find(|c| c.name == *key).cloned();
+    keys.iter().filter_map(column).collect()
 }
 
 pub(crate) async fn write_rows<W: Writer>(
@@ -159,14 +174,19 @@ async fn write_with<W: Writer>(
             prepare(writer, columns, keys, &mark).await?
         }
     };
-    let (rows, replaced) = match rows.changed.or(rows.appended) {
-        Some(newer) if exists => (newer, false),
-        _ => (rows.all, true),
+    let (rows, deleted, replaced) = match rows.changed.or(rows.appended) {
+        Some(newer) if exists => (newer, rows.deleted, false),
+        _ => (rows.all, None, true),
     };
     if exists && replaced {
         writer.clear().await?;
     }
-    let written = writer
+    let mut written = 0;
+    if let Some(deleted) = deleted {
+        let deleted = deleted.execute_stream().await?;
+        written += writer.delete(&key_columns(columns, keys), deleted).await?;
+    }
+    written += writer
         .insert(columns, keys, rows.execute_stream().await?)
         .await?;
     writer.commit().await?;

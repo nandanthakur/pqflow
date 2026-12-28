@@ -221,7 +221,8 @@ SELECT order_id, status, updated_at FROM orders
 
 Both can be set, and both need `unique_key`. `lookback` and `refresh` need neither: they drop what the SELECT doesn't
 have any more in the partitions that they check. A model with one of the two settings
-[publishes](outputs.md#publishing-to-postgres) all its rows each time, so the rows leave the published table too.
+[publishes](outputs.md#publishing-to-postgres) which rows went away, so they leave a table in a database too. Any other
+destination gets all the rows that are left.
 
 ### Keeping the history of a row: `keep_history`
 A model with `unique_key` replaces a row that changed. With `keep_history` it keeps the old version too, and says from when
@@ -271,7 +272,8 @@ FROM orders o JOIN customer_history c ON c.customer_id = o.customer_id
   model with `--full-refresh`, which drops the history.
 - `on_schema_change = "append_new_columns"` adds a column, which is NULL in the older versions. A removed or retyped one
   fails the model.
-- It [publishes](outputs.md#publishing-to-postgres) all rows each time, with `unique_key` and `valid_from` as the key.
+- It [publishes](outputs.md#publishing-to-postgres) the versions that a run added or ended, with `unique_key` and
+  `valid_from` as the key.
 - `unique` in `[tests]` on the key alone fails, as the key has several versions. Write an
   [SQL test](testing.md#tests-written-in-sql) on the current ones instead. [Unit tests](testing.md#unit-tests) see the SELECT, without the two columns.
 - Each run rewrites the whole output, which only grows.

@@ -6,9 +6,9 @@
 use crate::connectors::databases::clickhouse::{clean, client, described};
 use crate::connectors::databases::destination::DatabaseTable;
 use crate::connectors::databases::shared::replace::{
-    added, check_key, next_batch, strict_cast, Column, Result,
+    added, check_key, key_columns, next_batch, strict_cast, Column, Result,
 };
-use crate::connectors::databases::shared::swap::Swapper;
+use crate::connectors::databases::shared::swap::{Changes, Swapper};
 use crate::util::sql::quote_literal;
 use clickhouse::Client;
 use datafusion::arrow::array::{Array, ArrayRef, AsArray, RecordBatch};
@@ -18,7 +18,6 @@ use datafusion::arrow::datatypes::{
 };
 use datafusion::arrow::ipc::writer::StreamWriter;
 use datafusion::execution::SendableRecordBatchStream;
-use datafusion::prelude::DataFrame;
 use std::sync::Arc;
 
 /// The engines of a database that can exchange two tables.
@@ -214,15 +213,24 @@ impl Swapper for ClickHouse {
         columns: &[Column],
         keys: &[String],
         mark: &str,
-        newer: DataFrame,
+        changes: Changes,
     ) -> Result<u64> {
-        // The new rows are sent once, to a table of their own, which then says what to delete.
-        let changes = format!("{second}_new");
+        // The new rows and the keys of the deleted ones are sent once, to tables of their own,
+        // which then say what to delete.
+        let (new, gone) = (format!("{second}_new"), format!("{second}_gone"));
         let written = async {
-            self.create(&changes, columns, keys, mark, true).await?;
-            let stream = newer.execute_stream().await?;
-            let written = self.insert(&changes, columns, keys, stream).await?;
-            let (from, second) = (self.quoted(&changes), self.quoted(second));
+            self.create(&new, columns, keys, mark, true).await?;
+            let stream = changes.newer.execute_stream().await?;
+            let mut written = self.insert(&new, columns, keys, stream).await?;
+            let mut with_keys = vec![self.quoted(&new)];
+            if let Some(deleted) = changes.deleted {
+                let columns = key_columns(columns, keys);
+                self.create(&gone, &columns, keys, mark, false).await?;
+                let stream = deleted.execute_stream().await?;
+                written += self.insert(&gone, &columns, keys, stream).await?;
+                with_keys.push(self.quoted(&gone));
+            }
+            let (from, second) = (self.quoted(&new), self.quoted(second));
             let table = self.quoted(&self.table);
             // Refused when the model has a new column.
             self.run(&format!(
@@ -232,10 +240,15 @@ impl Swapper for ClickHouse {
             if !keys.is_empty() {
                 let keys: Vec<String> = keys.iter().map(|key| quoted(key)).collect();
                 let keys = keys.join(", ");
+                let changed: Vec<String> = with_keys
+                    .iter()
+                    .map(|table| format!("SELECT {keys} FROM {table}"))
+                    .collect();
                 // Waits until it is done, so the rows attached next stay.
                 self.run(&format!(
-                    "DELETE FROM {second} WHERE ({keys}) IN (SELECT {keys} FROM {from}) \
-                     SETTINGS lightweight_deletes_sync = 2"
+                    "DELETE FROM {second} WHERE ({keys}) IN ({}) \
+                     SETTINGS lightweight_deletes_sync = 2",
+                    changed.join(" UNION ALL ")
                 ))
                 .await?;
             }
@@ -246,8 +259,10 @@ impl Swapper for ClickHouse {
             Ok(written)
         }
         .await;
-        // If this fails, the next publish drops it.
-        let _ = self.drop(&changes).await;
+        // If this fails, the next publish drops them.
+        for table in [new, gone] {
+            let _ = self.drop(&table).await;
+        }
         written
     }
 

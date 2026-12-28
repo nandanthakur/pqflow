@@ -9,7 +9,7 @@
 
 use crate::engine::runner::build::Build;
 use crate::engine::runner::history::all_versions;
-use crate::engine::runner::merge::merged_rows;
+use crate::engine::runner::merge::{Merge, Merged};
 use crate::engine::runner::partitions::{
     check_no_null_days, day_text, existing_days, refresh_partitions, rewrite_window,
 };
@@ -34,7 +34,11 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) enum Written {
     Rebuilt(u64),
     /// The whole output, with the rows a `unique_key` run did not replace.
-    Merged(u64),
+    Merged {
+        rows: u64,
+        /// With `Build::finds_deleted`, the keys of the rows that it removed.
+        deleted: Option<DataFrame>,
+    },
     Appended(u64),
     /// A lookback run: rows written, partitions changed, partitions in the output.
     Rewrote {
@@ -121,6 +125,7 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
         out,
         refresh,
         replace,
+        finds_deleted,
         job,
     } = build;
     let ReplaceRun {
@@ -165,16 +170,24 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
             updated_at,
             existing,
         } => {
-            let df = merged_rows(ctx, output, df, updated_at, existing, plans).await?;
-            match replace_whole(df, &write, replace.keep, plans).await? {
-                Written::Rebuilt(rows) if existing => Ok(Written::Merged(rows)),
+            let merge = Merge {
+                updated_at,
+                existing,
+                finds_deleted: *finds_deleted,
+            };
+            let Merged { rows, deleted } = merge.rows(ctx, output, df, plans).await?;
+            match replace_whole(rows, &write, replace.keep, plans).await? {
+                Written::Rebuilt(rows) if existing => Ok(Written::Merged { rows, deleted }),
                 written => Ok(written),
             }
         }
         Strategy::History { updated_at } => {
             let df = all_versions(ctx, output, df, updated_at, has_rows, refresh).await?;
             match replace_whole(df, &write, replace.keep, plans).await? {
-                Written::Rebuilt(rows) if has_rows => Ok(Written::Merged(rows)),
+                Written::Rebuilt(rows) if has_rows => Ok(Written::Merged {
+                    rows,
+                    deleted: None,
+                }),
                 written => Ok(written),
             }
         }

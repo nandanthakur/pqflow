@@ -254,6 +254,19 @@ where
         .update("the changed rows again", &all, &changed)
         .await?;
     table.update("no changed rows", &all, &[]).await?;
+    let all = match destination.deletes() {
+        true => {
+            let (left, changed) = (
+                [changed[0], (6, Some(6), Some("six"))],
+                [(6, Some(6), Some("six"))],
+            );
+            table
+                .delete(&left, &changed, &[second[0], (5, None, None)])
+                .await?;
+            left.to_vec()
+        }
+        false => all.to_vec(),
+    };
 
     table.fail(&all, false).await?;
     table.fail(&all, true).await?;
@@ -287,6 +300,20 @@ where
         self.holds(what, all).await
     }
 
+    /// Changed rows together with the keys of `deleted`, which are gone.
+    async fn delete(&self, all: &[Row], changed: &[Row], deleted: &[Row]) -> Result<()> {
+        let keys = frame(deleted)?.select_columns(&["id"])?;
+        for what in [
+            "changed and deleted rows",
+            "the same changed and deleted rows again",
+        ] {
+            let rows = (frame(all)?, Some(frame(changed)?));
+            self.write_with(what, rows, Some(keys.clone())).await?;
+            self.holds(what, all).await?;
+        }
+        Ok(())
+    }
+
     /// Write rows that end with an error, after which the table must be as it was.
     async fn fail(&self, old: &[Row], only_changed: bool) -> Result<()> {
         let what = match only_changed {
@@ -312,11 +339,21 @@ where
         all: DataFrame,
         changed: Option<DataFrame>,
     ) -> Result<(u64, bool)> {
+        self.write_with(what, (all, changed), None).await
+    }
+
+    async fn write_with(
+        &self,
+        what: &str,
+        (all, changed): (DataFrame, Option<DataFrame>),
+        deleted: Option<DataFrame>,
+    ) -> Result<(u64, bool)> {
         let key = ["id".to_string()];
         let mut rows = Rows::new(self.project, "checked", all);
         rows.unique_key = &key;
         rows.version = Some(what);
         rows.changed = changed;
+        rows.deleted = deleted;
         let written = self.destination.write(rows).await;
         let written = written.with_context(|| format!("writing {what}"))?;
         Ok((written.rows, written.replaced))

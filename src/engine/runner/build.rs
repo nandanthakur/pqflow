@@ -59,6 +59,8 @@ pub(super) struct Build {
     pub(super) out: Location,
     pub(super) refresh: RefreshRun,
     pub(super) replace: ReplaceRun,
+    /// Whether to find out the keys of the rows that the run removes, for a publish.
+    pub(super) finds_deleted: bool,
     /// Set when the model's query runs on the cluster.
     pub(super) job: Option<Job>,
 }
@@ -72,6 +74,8 @@ pub(super) struct Built {
     pub(super) unchanged: bool,
     /// The output still holds rows this run didn't compute again.
     pub(super) keeps_rows: bool,
+    /// With `finds_deleted`, the keys of the rows that the output had and no longer has.
+    pub(super) deleted: Option<DataFrame>,
 }
 
 /// The models that are being built, each a task. Dropped, they stop.
@@ -193,6 +197,7 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
         refresh,
         replace,
         job,
+        ..
     } = build;
     let write = || write_model(ctx, build);
     let mut tries = 0;
@@ -225,9 +230,14 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
     let mut refreshed = BTreeMap::new();
     let mut unchanged = false;
     let mut keeps_rows = false;
+    let mut deleted = None;
     let (rows_written, total_rows) = match written {
         Written::Rebuilt(rows) => (rows, None),
-        Written::Merged(rows) => {
+        Written::Merged {
+            rows,
+            deleted: keys,
+        } => {
+            deleted = keys;
             // `--full-refresh` leaves a history only the rows that the source can't give again.
             keeps_rows = !refresh.full_refresh;
             (rows, None)
@@ -286,6 +296,7 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
         refreshed,
         unchanged,
         keeps_rows,
+        deleted,
     })
 }
 

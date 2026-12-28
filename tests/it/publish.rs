@@ -541,6 +541,23 @@ mod server {
         assert_eq!(db.table("appended").await, ["(1,-1)", "(2,20)", "(3,30)"]);
     }
 
+    #[tokio::test]
+    #[ignore = "needs Postgres: dev/run postgres"]
+    async fn deletes_only_the_keys_that_went_away() {
+        let settings = MERGE.replace("[\"id\"]", "[\"id\", \"d\"]") + "delete_missing = true\n";
+        let sql = "SELECT id, n, DATE '2026-01-05' AS d FROM t";
+        let (p, db) = start("deleted", &settings, sql).await;
+        p.write("data/t.csv", "id,n\n1,10\n2,20\n3,30\n");
+        run(&p, &[]);
+        // Survives only if the row is not written again.
+        db.exec("UPDATE bi.deleted SET n = -1 WHERE id = 1").await;
+        p.write("data/t.csv", "id,n\n1,10\n3,30\n");
+        let o = run(&p, &[]);
+        assert!(o.contains("updated 2 rows in bi.deleted"), "{o}");
+        let expected = ["(1,-1,2026-01-05)", "(3,30,2026-01-05)"];
+        assert_eq!(db.table("deleted").await, expected);
+    }
+
     /// Rows a failed publish missed are not lost: the next one takes them all.
     #[tokio::test]
     #[ignore = "needs Postgres: dev/run postgres"]

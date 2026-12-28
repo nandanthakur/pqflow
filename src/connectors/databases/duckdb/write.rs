@@ -60,6 +60,33 @@ impl DuckDb {
             self.schema, self.table
         )
     }
+
+    /// Run a statement for every group of rows; `sql` is given how many the group has. Returns how
+    /// many rows there were.
+    async fn send(
+        &self,
+        columns: &[Column],
+        mut rows: SendableRecordBatchStream,
+        sql: impl Fn(usize) -> String + Send,
+    ) -> Result<u64> {
+        let mut sent = 0;
+        while let Some(batch) = next_batch(&mut rows).await? {
+            sent += batch.num_rows() as u64;
+            for group in groups(texts(columns, &batch)?, MOST_VALUES) {
+                let sql = sql(group.len() / columns.len());
+                self.with(move |db| {
+                    let mut statement = db.prepare_cached(&sql)?;
+                    for (i, value) in group.iter().enumerate() {
+                        statement.raw_bind_parameter(i + 1, value.as_deref())?;
+                    }
+                    statement.raw_execute()?;
+                    Ok(())
+                })
+                .await?;
+            }
+        }
+        Ok(sent)
+    }
 }
 
 impl Writer for DuckDb {
@@ -176,37 +203,39 @@ impl Writer for DuckDb {
         &mut self,
         columns: &[Column],
         keys: &[String],
-        mut rows: SendableRecordBatchStream,
+        rows: SendableRecordBatchStream,
     ) -> Result<u64> {
-        let mut written = 0;
-        while let Some(batch) = next_batch(&mut rows).await? {
-            written += batch.num_rows() as u64;
-            for group in groups(texts(columns, &batch)?, MOST_VALUES) {
-                let sql = insert(&self.target, columns, keys, group.len() / columns.len());
-                self.with(move |db| {
-                    let mut statement = db.prepare_cached(&sql)?;
-                    for (i, value) in group.iter().enumerate() {
-                        statement.raw_bind_parameter(i + 1, value.as_deref())?;
-                    }
-                    statement.raw_execute()?;
-                    Ok(())
-                })
-                .await?;
-            }
-        }
-        Ok(written)
+        let target = self.target.clone();
+        self.send(columns, rows, |n| insert(&target, columns, keys, n))
+            .await
     }
+
+    async fn delete(&mut self, keys: &[Column], rows: SendableRecordBatchStream) -> Result<u64> {
+        let target = self.target.clone();
+        self.send(keys, rows, |n| delete(&target, keys, n)).await
+    }
+}
+fn values(columns: &[Column], rows: usize) -> String {
+    insert_values(columns, rows, |column, _| match column.arrow {
+        // Arrow prints bytes as bare hex.
+        DataType::Binary => "unhex(?::VARCHAR)".to_string(),
+        _ => format!("?::VARCHAR::{}", column.declared),
+    })
+}
+
+fn delete(target: &str, keys: &[Column], rows: usize) -> String {
+    format!(
+        "DELETE FROM {target} WHERE ({}) IN ({})",
+        quoted(keys.iter().map(|c| &c.name)),
+        values(keys, rows)
+    )
 }
 
 fn insert(target: &str, columns: &[Column], keys: &[String], rows: usize) -> String {
     let mut sql = format!(
         "INSERT INTO {target} ({}) VALUES {}",
         quoted(columns.iter().map(|c| &c.name)),
-        insert_values(columns, rows, |column, _| match column.arrow {
-            // Arrow prints bytes as bare hex.
-            DataType::Binary => "unhex(?::VARCHAR)".to_string(),
-            _ => format!("?::VARCHAR::{}", column.declared),
-        })
+        values(columns, rows)
     );
     if !keys.is_empty() {
         let set: Vec<String> = columns

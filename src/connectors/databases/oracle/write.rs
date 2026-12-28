@@ -59,6 +59,33 @@ impl Oracle {
     fn is_table(&self) -> String {
         format!("owner = {} AND table_name = '{}'", self.owner, self.table)
     }
+
+    /// Run `sql` for every row, with its values as the parameters. Returns how many rows there
+    /// were.
+    async fn send(
+        &self,
+        sql: String,
+        columns: &[Column],
+        mut rows: SendableRecordBatchStream,
+    ) -> Result<u64> {
+        let mut sent = 0;
+        while let Some(batch) = next_batch(&mut rows).await? {
+            let (sql, count) = (sql.clone(), batch.num_rows());
+            let texts = texts(columns, &batch)?;
+            self.with(move |db| {
+                let mut batch = db.batch(&sql, ROWS).build()?;
+                for row in 0..count {
+                    let cells: Vec<&dyn ToSql> =
+                        texts.iter().map(|c| &c[row] as &dyn ToSql).collect();
+                    batch.append_row(&cells)?;
+                }
+                batch.execute()
+            })
+            .await?;
+            sent += count as u64;
+        }
+        Ok(sent)
+    }
 }
 
 impl Writer for Oracle {
@@ -195,54 +222,52 @@ impl Writer for Oracle {
         &mut self,
         columns: &[Column],
         keys: &[String],
-        mut rows: SendableRecordBatchStream,
+        rows: SendableRecordBatchStream,
     ) -> Result<u64> {
         let sql = insert(&self.target, columns, keys);
-        let mut written = 0;
-        while let Some(batch) = next_batch(&mut rows).await? {
-            let (sql, count) = (sql.clone(), batch.num_rows());
-            let texts = texts(columns, &batch)?;
-            self.with(move |db| {
-                let mut batch = db.batch(&sql, ROWS).build()?;
-                for row in 0..count {
-                    let cells: Vec<&dyn ToSql> =
-                        texts.iter().map(|c| &c[row] as &dyn ToSql).collect();
-                    batch.append_row(&cells)?;
-                }
-                batch.execute()
-            })
-            .await?;
-            written += count as u64;
-        }
-        Ok(written)
+        self.send(sql, columns, rows).await
     }
+
+    async fn delete(&mut self, keys: &[Column], rows: SendableRecordBatchStream) -> Result<u64> {
+        let sql = delete(&self.target, keys);
+        self.send(sql, keys, rows).await
+    }
+}
+/// The value of the parameter of each column.
+fn values(columns: &[Column]) -> impl Iterator<Item = String> + '_ {
+    columns.iter().enumerate().map(|(i, column)| {
+        let i = i + 1;
+        match &column.arrow {
+            // Arrow prints bytes as bare hex.
+            DataType::Binary => format!("HEXTORAW(:{i})"),
+            // Oracle's formats have no `Z` for UTC.
+            DataType::Timestamp(_, Some(_)) => {
+                format!("CAST(REPLACE(:{i}, 'Z', '+00:00') AS {})", column.declared)
+            }
+            // `CAST` takes the session's formats.
+            _ => format!("CAST(:{i} AS {})", column.declared),
+        }
+    })
+}
+
+fn delete(target: &str, keys: &[Column]) -> String {
+    let same: Vec<String> = values(keys)
+        .zip(keys)
+        .map(|(value, key)| format!("{} = {value}", quote_ident(&key.name)))
+        .collect();
+    format!("DELETE FROM {target} WHERE {}", same.join(" AND "))
 }
 
 fn insert(target: &str, columns: &[Column], keys: &[String]) -> String {
-    let values = || {
-        columns.iter().enumerate().map(|(i, column)| {
-            let i = i + 1;
-            match &column.arrow {
-                // Arrow prints bytes as bare hex.
-                DataType::Binary => format!("HEXTORAW(:{i})"),
-                // Oracle's formats have no `Z` for UTC.
-                DataType::Timestamp(_, Some(_)) => {
-                    format!("CAST(REPLACE(:{i}, 'Z', '+00:00') AS {})", column.declared)
-                }
-                // `CAST` takes the session's formats.
-                _ => format!("CAST(:{i} AS {})", column.declared),
-            }
-        })
-    };
     let names = list(columns.iter().map(|c| &c.name));
     if keys.is_empty() {
-        let values: Vec<String> = values().collect();
+        let values: Vec<String> = values(columns).collect();
         return format!(
             "INSERT INTO {target} ({names}) VALUES ({})",
             values.join(", ")
         );
     }
-    let row: Vec<String> = values()
+    let row: Vec<String> = values(columns)
         .zip(columns)
         .map(|(value, column)| format!("{value} AS {}", quote_ident(&column.name)))
         .collect();

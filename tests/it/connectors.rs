@@ -255,6 +255,31 @@ async fn an_output_is_published_when_it_or_its_table_changes() {
     assert!(third["two"].contains("| 1  |"), "{third:?}");
 }
 
+/// It never says `deletes()`, so it would keep the row if it got the changed ones only.
+#[tokio::test]
+async fn a_destination_that_cannot_delete_gets_all_rows_when_one_went_away() {
+    let source = format!("type = \"count\", {TOKEN}");
+    let p = project(
+        &source,
+        "[models.keyed]\npublish = { type = \"shelf\", name = \"one\" }\n",
+    );
+    let model = |from: u32| {
+        format!(
+            "-- pqflow: materialized=incremental\n-- pqflow: updated_at=id\n\
+             -- pqflow: unique_key=id\n-- pqflow: delete_missing=true\nSELECT id FROM n WHERE id >= {from}"
+        )
+    };
+    let shelves = Shelves::default();
+    for from in [1, 2] {
+        p.write("models/keyed.sql", &model(from));
+        let project = loader(&p, &Count::default(), &shelves).load().unwrap();
+        project.run(&RunOptions::default()).await.unwrap();
+    }
+    let shelf = shelves.shelf.lock().unwrap();
+    assert!(!shelf["one"].contains("| 1  |"), "{shelf:?}");
+    assert!(shelf["one"].contains("| 2  |"), "{shelf:?}");
+}
+
 #[tokio::test]
 async fn a_destination_that_is_not_ready_stops_the_run_before_it_builds() {
     let models = "[models.a]\npublish = { type = \"shelf\", name = \"top\" }\n";

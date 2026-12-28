@@ -33,6 +33,26 @@ impl Mysql {
     async fn query(&self, sql: &str) -> Result<Vec<Vec<Option<String>>>> {
         rows_of(self.connection.query_arrow(sql, &[], None).await?).await
     }
+
+    /// Run a statement for every group of rows; `sql` is given how many the group has. Returns how
+    /// many rows there were.
+    async fn send(
+        &self,
+        columns: &[Column],
+        mut rows: SendableRecordBatchStream,
+        sql: impl Fn(usize) -> String + Send,
+    ) -> Result<u64> {
+        let mut sent = 0;
+        while let Some(batch) = next_batch(&mut rows).await? {
+            sent += batch.num_rows() as u64;
+            for group in groups(texts(columns, &batch)?, MOST_VALUES) {
+                let sql = sql(group.len() / columns.len());
+                let values: Vec<_> = group.iter().map(|v| v as _).collect();
+                self.connection.execute(&sql, &values).await?;
+            }
+        }
+        Ok(sent)
+    }
 }
 
 impl Writer for Mysql {
@@ -161,32 +181,55 @@ impl Writer for Mysql {
         &mut self,
         columns: &[Column],
         keys: &[String],
-        mut rows: SendableRecordBatchStream,
+        rows: SendableRecordBatchStream,
     ) -> Result<u64> {
-        let mut written = 0;
-        while let Some(batch) = next_batch(&mut rows).await? {
-            written += batch.num_rows() as u64;
-            for group in groups(texts(columns, &batch)?, MOST_VALUES) {
-                let sql = insert(&self.target, columns, keys, group.len() / columns.len());
-                let values: Vec<_> = group.iter().map(|v| v as _).collect();
-                self.connection.execute(&sql, &values).await?;
-            }
-        }
-        Ok(written)
+        let target = self.target.clone();
+        self.send(columns, rows, |n| insert(&target, columns, keys, n))
+            .await
     }
+
+    async fn delete(&mut self, keys: &[Column], rows: SendableRecordBatchStream) -> Result<u64> {
+        let target = self.target.clone();
+        self.send(keys, rows, |n| delete(&target, keys, n)).await
+    }
+}
+
+/// The value of a parameter for `column`.
+fn value(column: &Column) -> &'static str {
+    match &column.arrow {
+        // Arrow prints bytes as bare hex.
+        DataType::Binary => "UNHEX(?)",
+        // An older MySQL doesn't read the `Z` of UTC.
+        DataType::Timestamp(_, Some(_)) => "TRIM(TRAILING 'Z' FROM ?)",
+        _ => "?",
+    }
+}
+
+fn delete(target: &str, keys: &[Column], rows: usize) -> String {
+    // MySQL compares a number with a text as floats, which takes two large numbers for one.
+    let typed = |column: &Column, _| {
+        let to = match column.declared.as_str() {
+            "tinyint(1)" | "smallint" | "int" | "bigint" => "SIGNED",
+            "bigint unsigned" => "UNSIGNED",
+            _ if matches!(column.arrow, DataType::Utf8 | DataType::Binary) => {
+                return value(column).to_string()
+            }
+            declared => declared,
+        };
+        format!("CAST({} AS {to})", value(column))
+    };
+    format!(
+        "DELETE FROM {target} WHERE ({}) IN ({})",
+        quoted(keys.iter().map(|c| &c.name)),
+        insert_values(keys, rows, typed)
+    )
 }
 
 fn insert(target: &str, columns: &[Column], keys: &[String], rows: usize) -> String {
     let mut sql = format!(
         "INSERT INTO {target} ({}) VALUES {}",
         quoted(columns.iter().map(|c| &c.name)),
-        insert_values(columns, rows, |column, _| match &column.arrow {
-            // Arrow prints bytes as bare hex.
-            DataType::Binary => "UNHEX(?)".to_string(),
-            // An older MySQL doesn't read the `Z` of UTC.
-            DataType::Timestamp(_, Some(_)) => "TRIM(TRAILING 'Z' FROM ?)".to_string(),
-            _ => "?".to_string(),
-        })
+        insert_values(columns, rows, |column, _| value(column).to_string())
     );
     if !keys.is_empty() {
         let set: Vec<String> = columns

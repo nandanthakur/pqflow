@@ -116,6 +116,21 @@ impl Writer for Postgres {
         }
         Ok(written)
     }
+
+    async fn delete(
+        &mut self,
+        keys: &[Column],
+        mut rows: SendableRecordBatchStream,
+    ) -> Result<u64> {
+        let client = &self.connection.conn;
+        let delete = client.prepare(&delete(&self.target, keys)).await?;
+        let mut deleted = 0;
+        while let Some(batch) = next_batch(&mut rows).await? {
+            client.execute_raw(&delete, texts(keys, &batch)?).await?;
+            deleted += batch.num_rows() as u64;
+        }
+        Ok(deleted)
+    }
 }
 
 /// The value of the text column `from`.
@@ -175,6 +190,30 @@ fn insert(target: &str, columns: &[Column], keys: &[String]) -> String {
         ));
     }
     sql
+}
+
+/// Takes its keys as `insert` takes rows.
+fn delete(target: &str, keys: &[Column]) -> String {
+    let columns = || keys.iter().enumerate();
+    let arrays: Vec<String> = columns()
+        .map(|(i, _)| format!("${}::text[]", i + 1))
+        .collect();
+    let names: Vec<String> = columns().map(|(i, _)| format!("c{i}")).collect();
+    let same: Vec<String> = columns()
+        .map(|(i, key)| {
+            format!(
+                "t.{} = {}",
+                quote(&key.name),
+                value(key, &format!("r.c{i}"))
+            )
+        })
+        .collect();
+    format!(
+        "DELETE FROM {target} AS t USING unnest({}) AS r({}) WHERE {}",
+        arrays.join(", "),
+        names.join(", "),
+        same.join(" AND ")
+    )
 }
 
 fn quote(name: &str) -> String {

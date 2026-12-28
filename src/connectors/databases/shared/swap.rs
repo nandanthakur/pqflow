@@ -21,6 +21,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Between the table's name and what tells one publish from another.
 const ASIDE: &str = "__pqflow_";
 
+/// What a run did to the rows that the table holds.
+pub(crate) struct Changes {
+    /// The rows that are new or changed.
+    pub(crate) newer: DataFrame,
+    /// The keys of the rows that went away.
+    pub(crate) deleted: Option<DataFrame>,
+}
+
 /// One database, and the connection that writes to one of its tables. Tables are named without
 /// their schema.
 pub(crate) trait Swapper: Send + Sized {
@@ -64,15 +72,15 @@ pub(crate) trait Swapper: Send + Sized {
     ) -> impl Future<Output = Result<u64>> + Send;
 
     /// Fill the second table, which `create` has just made, with the rows that the table has and
-    /// then `newer`, in place of those with the same `keys` if there are any. Only `newer` is
-    /// sent. Fails when the server or the login can't do it; the second table is dropped then.
+    /// then the newer ones, in place of those with the same `keys` if there are any, and without the
+    /// deleted ones. Only the changes are sent; returns how many there are. Fails when the server or the login can't do it; the second table is dropped then.
     fn update(
         &mut self,
         second: &str,
         columns: &[Column],
         keys: &[String],
         mark: &str,
-        newer: DataFrame,
+        changes: Changes,
     ) -> impl Future<Output = Result<u64>> + Send;
 
     /// Put the second table in the place of the table, in one step, and drop the old one. Fails
@@ -128,7 +136,9 @@ async fn fill<S: Swapper>(
     let newer = rows.changed.or(rows.appended).filter(|_| replaces);
     let updated = match newer {
         Some(newer) => {
-            let updated = database.update(second, columns, keys, mark, newer).await;
+            let deleted = rows.deleted;
+            let changes = Changes { newer, deleted };
+            let updated = database.update(second, columns, keys, mark, changes).await;
             if updated.is_err() {
                 // Such as for a login that may not delete rows, which sending all rows doesn't
                 // need. If something else is wrong, that fails too, and says so.

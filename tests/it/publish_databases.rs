@@ -56,7 +56,7 @@ macro_rules! transactions {
     ($module:ident, $name:literal, $needs:meta) => {
         tests!($module, $name, $needs:
             updates_only_the_changed_rows_by_key,
-            a_deleted_row_leaves_the_table_too,
+            deletes_only_the_keys_that_went_away,
             appends_only_the_new_rows_without_a_key,
             a_history_has_all_versions_in_the_table,
             adds_a_column_and_refuses_a_removed_or_retyped_one,
@@ -82,7 +82,8 @@ tests!(clickhouse, "clickhouse", ignore = "needs ClickHouse: scripts/db-test.sh"
     sends_only_the_changed_rows_and_keeps_the_others,
     sends_only_the_new_rows_without_a_key,
     a_new_column_is_there_in_every_row,
-    a_deleted_row_leaves_the_table_too,
+    deletes_only_the_keys_that_went_away,
+    a_history_has_all_versions_in_the_table,
     keeps_what_a_user_added_to_the_table,
     drops_what_a_killed_publish_left,
     a_login_that_may_not_delete_sends_all_rows,
@@ -95,7 +96,8 @@ tests!(mongodb, "mongodb", ignore = "needs MongoDB: scripts/db-test.sh":
     sends_only_the_changed_rows_and_keeps_the_others,
     sends_only_the_new_rows_without_a_key,
     a_new_column_is_there_in_every_row,
-    a_deleted_row_leaves_the_table_too,
+    deletes_only_the_keys_that_went_away,
+    a_history_has_all_versions_in_the_table,
     keeps_what_a_user_added_to_the_table,
     drops_what_a_killed_publish_left,
     takes_other_columns_and_another_key,
@@ -756,13 +758,40 @@ async fn updates_only_the_changed_rows_by_key(kind: &'static str) {
     assert_eq!(db.rows().await, ["1|10", "2|25", "3|30"], "{kind}");
 }
 
-async fn a_deleted_row_leaves_the_table_too(kind: &'static str) {
-    let settings = format!("{MERGE}delete_missing = true\n");
-    let db = Db::start(kind, "deleted", &settings, "SELECT * FROM t").await;
+/// By a key of several types, as each has to find its row.
+async fn deletes_only_the_keys_that_went_away(kind: &'static str) {
+    let key = "[\"id\", \"name\", \"d\", \"at\", \"price\"]";
+    let settings = MERGE.replace("[\"id\"]", key)
+        + "delete_missing = true\ndelete_when = \"n BETWEEN 40 AND 49\"\n";
+    let sql = "SELECT id, n, name, DATE '2026-01-05' AS d, \
+               TIMESTAMP '2026-01-05T08:00:00.5' AS at, CAST(1.5 AS DECIMAL(9, 2)) AS price FROM t";
+    let db = Db::start(kind, "deleted", &settings, sql).await;
+    let large = i64::MAX;
+    let first = format!(
+        "id,n,name\n1,10,a\n1,10,A\n2,20,b\n{large},20,c\n{},20,c\n3,30,c\n",
+        large - 1
+    );
+    db.p.write("data/t.csv", &first);
     db.run(&[]);
-    db.p.write("data/t.csv", "id,n\n2,20\n3,30\n");
-    db.run(&[]);
-    assert_eq!(db.rows().await, ["2|20", "3|30"], "{kind}");
+    // One marked, two gone, and the row at the watermark.
+    let left = format!("id,n,name\n1,10,A\n2,41,b\n{},20,c\n3,30,c\n", large - 1);
+    db.p.write("data/t.csv", &left);
+    let o = db.run(&[]);
+    let line = format!("updated 4 rows in {}", db.table);
+    assert!(o.contains(&line), "{kind}: {o}");
+    let sorted = "SELECT id, n FROM t ORDER BY id, n";
+    let expected = ["1|10", "3|30", &format!("{}|20", large - 1)].map(str::to_string);
+    assert_eq!(db.read(sorted).await, expected, "{kind}");
+    // One gone, one that comes back.
+    db.p.write(
+        "data/t.csv",
+        &format!("id,n,name\n1,10,A\n1,50,a\n{},20,c\n", large - 1),
+    );
+    let o = db.run(&[]);
+    let line = format!("updated 2 rows in {}", db.table);
+    assert!(o.contains(&line), "{kind}: {o}");
+    let expected = ["1|10", "1|50", &format!("{}|20", large - 1)].map(str::to_string);
+    assert_eq!(db.read(sorted).await, expected, "{kind}");
 }
 
 async fn appends_only_the_new_rows_without_a_key(kind: &'static str) {
@@ -842,9 +871,31 @@ async fn a_history_has_all_versions_in_the_table(kind: &'static str) {
     let expected = ["1|10", "1|15", "2|20", "2|25", "3|30"];
     assert_eq!(db.read(sorted).await, expected, "{kind}");
     db.p.write("data/t.csv", "id,n\n3,40\n");
-    db.run(&[]);
-    let expected = ["1|10", "1|15", "2|20", "2|25", "3|30", "3|40"];
+    let o = db.run(&[]);
+    // The new version, and the one that it ends.
+    let line = format!("updated 2 rows in {}", db.table);
+    assert!(o.contains(&line), "{kind}: {o}");
+    let sorted = "SELECT id, n, valid_to FROM t ORDER BY id, n";
+    let expected = ["1|10|15", "1|15|", "2|20|25", "2|25|", "3|30|40", "3|40|"];
     assert_eq!(db.read(sorted).await, expected, "{kind}");
+}
+
+/// The run ends a version now, which is earlier than the rows of a source whose clock is ahead.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_that_ends_before_the_watermark_is_published() {
+    let settings = format!("{MERGE}keep_history = true\ndelete_missing = true\n");
+    let settings = settings.replace("\"n\"", "\"at\"");
+    let sql = "SELECT id, CAST(n AS TIMESTAMP) AS at FROM t";
+    let db = Db::start("sqlite", "ahead", &settings, sql).await;
+    let row = |id: u32| format!("{id},2200-01-0{id}T00:00:00\n");
+    db.p.write("data/t.csv", &format!("id,n\n{}{}", row(1), row(2)));
+    db.run(&[]);
+    db.p.write("data/t.csv", &format!("id,n\n{}", row(2)));
+    let o = db.run(&[]);
+    assert!(o.contains("updated 2 rows"), "{o}");
+    let ended = "SELECT id, valid_to IS NULL AS now FROM t ORDER BY id";
+    assert_eq!(db.read(ended).await, ["1|false", "2|true"]);
 }
 
 async fn keys_differ_by_case(kind: &'static str) {
