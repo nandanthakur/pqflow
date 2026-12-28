@@ -8,6 +8,7 @@
 
 use crate::events::event::Event;
 use crate::inputs::sources::source_locations;
+use crate::outputs::published_keys::PublishedKeys;
 use crate::outputs::state::Published;
 use crate::project::config::Publish;
 use crate::project::connector::{Destination, Rows};
@@ -36,6 +37,11 @@ impl Publish {
     fn target_id(&self, unique_key: &[String]) -> String {
         let mut hasher = DefaultHasher::new();
         format!("{} {unique_key:?}", self.destination.target()).hash(&mut hasher);
+        // Such a destination has to get all rows once, so that its keys are known. Where the
+        // deletes go doesn't matter.
+        if self.destination.deletes_apart().is_some() {
+            "deletes".hash(&mut hasher);
+        }
         format!("{:016x}", hasher.finish())
     }
 
@@ -61,10 +67,9 @@ pub(crate) fn validate(loaded: &Loaded) -> Result<()> {
     models.sort_by_key(|(m, _)| &m.name);
     for (i, (model, publish)) in models.iter().enumerate() {
         let target = publish.destination.target();
-        if let Some((other, _)) = models[..i]
-            .iter()
-            .find(|(_, p)| p.destination.target() == target)
-        {
+        let own = targets(publish);
+        let is_shared = |p: &Publish| targets(p).iter().any(|target| own.contains(target));
+        if let Some((other, _)) = models[..i].iter().find(|(_, p)| is_shared(p)) {
             bail!(
                 "models '{}' and '{}' both publish to {}",
                 other.name,
@@ -82,7 +87,7 @@ pub(crate) fn validate(loaded: &Loaded) -> Result<()> {
             }
         }
     }
-    check_only_new(&models)?;
+    check_appends_or_keys(&models)?;
     check_alone(loaded, &models)?;
     check_files(loaded, &models)
 }
@@ -96,8 +101,27 @@ fn named(destination: &dyn Destination) -> String {
     }
 }
 
-/// Only an append tells the new rows apart from those that a table has.
-fn check_only_new(models: &[(&Model, &Publish)]) -> Result<()> {
+/// Where a model writes, its deletes included.
+fn targets(publish: &Publish) -> Vec<String> {
+    let apart = publish.destination.deletes_apart();
+    [publish.destination.target()]
+        .into_iter()
+        .chain(apart)
+        .collect()
+}
+
+/// Only an append tells the new rows apart from those that a table has, and only a key says what
+/// row went away.
+fn check_appends_or_keys(models: &[(&Model, &Publish)]) -> Result<()> {
+    let has_no_key = |(m, p): &&(&Model, &Publish)| {
+        p.destination.deletes_apart().is_some() && m.unique_key.is_empty()
+    };
+    if let Some((model, _)) = models.iter().find(has_no_key) {
+        bail!(
+            "{}: delete_url needs a unique_key, which says what row is meant",
+            at(model)
+        );
+    }
     let has_none = |(m, p): &&(&Model, &Publish)| p.destination.only_new() && !m.only_appends();
     if let Some((model, _)) = models.iter().find(has_none) {
         bail!(
@@ -191,9 +215,9 @@ pub(crate) struct Since {
 
 /// Copies the model's output, as registered in `ctx`, into its table and
 /// returns the line to print. With `since`, only the rows that changed are written.
-/// `version` is the `output_id` of the output, `None` for a view.
+/// `version` is the `output_id` of the output, `None` for a view. `root` is the `output_dir`.
 pub(crate) async fn publish(
-    project: &Path,
+    (project, root): (&Path, &Location),
     ctx: &SessionContext,
     model: &Model,
     publish: &Publish,
@@ -220,6 +244,19 @@ pub(crate) async fn publish(
         _ => (None, None),
     };
     let key = output_key(model);
+    let published = match publish.destination.deletes_apart() {
+        Some(_) => {
+            let name = (model.name.as_str(), &*publish.target_id(&key));
+            Some(PublishedKeys::new(ctx, root, name, &all, &key).with_context(failed)?)
+        }
+        None => None,
+    };
+    let gone = match &published {
+        Some(published) => Some(published.add().await.with_context(failed)?),
+        None => None,
+    };
+    let newer = newer.filter(|_| !gone.as_ref().is_some_and(|gone| gone.has_new_type));
+    let deleted = gone.as_ref().map(|gone| gone.keys.clone()).or(deleted);
     let mut rows = Rows::new(project, &model.name, all);
     rows.unique_key = &key;
     rows.version = version;
@@ -229,6 +266,9 @@ pub(crate) async fn publish(
         false => rows.appended = newer,
     }
     let written = publish.destination.write(rows).await.with_context(failed)?;
+    if let (Some(published), Some(gone)) = (&published, &gone) {
+        published.settle(gone).await.with_context(failed)?;
+    }
     Ok(Event::Published {
         model: model.name.clone(),
         table: publish.destination.table().to_string(),

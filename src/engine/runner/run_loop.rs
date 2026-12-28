@@ -587,10 +587,10 @@ impl<'a> Run<'a> {
             return true;
         }
         let (ctx, commits) = (self.context_beside(), self.commits.clone());
-        let project = self.work.root();
+        let (project, root) = (self.work.root(), self.root.clone());
         self.is_publishing = true;
         self.others.push(Box::pin(async move {
-            Done::Published(publish_model(project, ctx, commits, publish).await)
+            Done::Published(publish_model((project, &root), ctx, commits, publish).await)
         }));
         true
     }

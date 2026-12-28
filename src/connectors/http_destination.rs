@@ -55,6 +55,8 @@ enum Sending {
         batch_rows: usize,
         /// Of a model that appends, only the rows that the server doesn't have.
         only_new: bool,
+        /// Where the keys of deleted rows go.
+        delete_url: Option<Url>,
     },
 }
 
@@ -64,7 +66,7 @@ impl DestinationType for Http {
     }
 
     fn variables(&self) -> &[&str] {
-        &["url", "token", "headers"]
+        &["url", "delete_url", "token", "headers"]
     }
 
     fn parse(&self, settings: &Settings) -> Result<Arc<dyn Destination>> {
@@ -73,6 +75,7 @@ impl DestinationType for Http {
             "method",
             "batch_rows",
             "only_new",
+            "delete_url",
             "token",
             "headers",
         ];
@@ -81,7 +84,7 @@ impl DestinationType for Http {
         let url = web::address(text).map_err(|e| anyhow!("url {e}"))?;
         let sending = match settings.optional_text("method")? {
             None | Some("put") => {
-                let of_post = ["batch_rows", "only_new"];
+                let of_post = ["batch_rows", "only_new", "delete_url"];
                 if let Some(key) = settings.keys().find(|k| of_post.contains(k)) {
                     bail!("{key} only applies to method = \"post\"");
                 }
@@ -106,6 +109,7 @@ impl DestinationType for Http {
                 Sending::Post {
                     batch_rows,
                     only_new,
+                    delete_url: delete_url(settings, &url)?,
                 }
             }
             Some(_) => bail!("method must be \"put\" or \"post\""),
@@ -121,6 +125,25 @@ impl DestinationType for Http {
     }
 }
 
+/// The token and the headers go to it as well, so it has to be on the same server.
+fn delete_url(settings: &Settings, url: &Url) -> Result<Option<Url>> {
+    let Some(text) = settings.optional_text("delete_url")? else {
+        return Ok(None);
+    };
+    let deletes = web::address(text).map_err(|e| anyhow!("delete_url {e}"))?;
+    if deletes.origin() != url.origin() {
+        bail!("delete_url must have the scheme, host and port of url");
+    }
+    if deletes == *url {
+        bail!("delete_url must be another address than url, or the server can't tell a delete");
+    }
+    Ok(Some(deletes))
+}
+
+fn post_target(url: &Url) -> String {
+    format!("http post {:016x}", hash(url.as_str()))
+}
+
 fn hash(value: impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
     value.hash(&mut hasher);
@@ -133,15 +156,28 @@ impl Destination for Endpoint {
     }
 
     fn target(&self) -> String {
-        let url = hash(self.url.as_str());
         match &self.sending {
-            Sending::Put(encoding) => format!("http put {url:016x} {}", encoding.target()),
-            Sending::Post { .. } => format!("http post {url:016x}"),
+            Sending::Put(encoding) => {
+                let url = hash(self.url.as_str());
+                format!("http put {url:016x} {}", encoding.target())
+            }
+            Sending::Post { .. } => post_target(&self.url),
         }
     }
 
     fn file(&self) -> Option<&str> {
         self.file.as_deref()
+    }
+
+    fn deletes(&self) -> bool {
+        self.deletes_apart().is_some()
+    }
+
+    fn deletes_apart(&self) -> Option<String> {
+        match &self.sending {
+            Sending::Post { delete_url, .. } => delete_url.as_ref().map(post_target),
+            Sending::Put(_) => None,
+        }
     }
 
     fn only_new(&self) -> bool {
@@ -150,7 +186,7 @@ impl Destination for Endpoint {
 
     fn write<'a>(&'a self, rows: Rows<'a>) -> BoxFuture<'a, Result<Written>> {
         Box::pin(async move {
-            let requests = Requests::new(self, rows.version)?;
+            let requests = Requests::new(self, &self.url, rows.version)?;
             match &self.sending {
                 Sending::Put(encoding) => Ok(Written {
                     rows: put(&requests, encoding, rows.all).await?,
@@ -159,7 +195,16 @@ impl Destination for Endpoint {
                 Sending::Post {
                     batch_rows,
                     only_new,
+                    delete_url,
                 } => {
+                    // First: a new row may have a value of a deleted one that has to be unique. A
+                    // server that checks this would refuse the rows on every run, and never get
+                    // the deletes.
+                    if let (Some(url), Some(deleted)) = (delete_url, rows.deleted) {
+                        let deletes = Requests::new(self, url, rows.version)?;
+                        let sent = post(&deletes, *batch_rows, deleted).await;
+                        sent.context("sending the keys of deleted rows")?;
+                    }
                     let appended = rows.appended.filter(|_| *only_new);
                     let fewer = rows.changed.or(appended);
                     let replaced = fewer.is_none();
@@ -246,6 +291,8 @@ async fn post_batches(
 /// The requests of one publish.
 struct Requests<'a> {
     endpoint: &'a Endpoint,
+    /// That of the endpoint, or its `delete_url`.
+    url: &'a Url,
     client: Client,
     /// Stands for the output and where it goes.
     version: u64,
@@ -280,7 +327,7 @@ impl Content<'_> {
 }
 
 impl<'a> Requests<'a> {
-    fn new(endpoint: &'a Endpoint, version: Option<&str>) -> Result<Self> {
+    fn new(endpoint: &'a Endpoint, url: &'a Url, version: Option<&str>) -> Result<Self> {
         // A view has no output, so each of its publishes is another one.
         let version = match version {
             Some(version) => version.to_string(),
@@ -288,8 +335,9 @@ impl<'a> Requests<'a> {
         };
         Ok(Self {
             endpoint,
+            url,
             client: http::client()?,
-            version: hash((version, endpoint.url.as_str())),
+            version: hash((version, url.as_str())),
         })
     }
 
@@ -339,7 +387,7 @@ impl<'a> Requests<'a> {
         }
         Ok(self
             .client
-            .request(request.method.clone(), self.endpoint.url.clone())
+            .request(request.method.clone(), self.url.clone())
             .headers(headers)
             .timeout(ANSWER_TIMEOUT + Duration::from_secs(length / SLOWEST))
             .body(body))

@@ -7,7 +7,7 @@ use crate::engine::query::explain_model;
 use crate::engine::runner::build::{build_view, Build};
 use crate::engine::runner::partitions::RefreshRun;
 use crate::engine::runner::publishing::{
-    is_published, needs_all_rows, published_watermark, removes_rows, ToPublish,
+    is_published, needs_all_rows, needs_deleted, published_watermark, ToPublish,
 };
 use crate::engine::runner::run_loop::Run;
 use crate::engine::runner::testing::Gate;
@@ -190,7 +190,7 @@ impl<'a> Run<'a> {
             now: self.now,
             deleted: None,
         });
-        let finds_deleted = since.is_some() && removes_rows(model);
+        let finds_deleted = since.is_some() && needs_deleted(model);
         let publish = ToPublish {
             model,
             out: Some(output.location.clone()),

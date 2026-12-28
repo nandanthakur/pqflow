@@ -68,8 +68,15 @@ pub(super) async fn published_watermark(
 
 /// Whether a run of `model` removes rows from its output, which its destination has to be told.
 /// A history only ends them.
-pub(super) fn removes_rows(model: &Model) -> bool {
+fn removes_rows(model: &Model) -> bool {
     model.deletes.any() && !model.keep_history
+}
+
+/// Whether a merge has to find the keys of the rows that it removes. For a destination that may
+/// have others too, the publish finds all of them.
+pub(super) fn needs_deleted(model: &Model) -> bool {
+    let is_apart = |publish: &Publish| publish.destination.deletes_apart().is_some();
+    removes_rows(model) && !model.publish.as_ref().is_some_and(is_apart)
 }
 
 /// Whether the model's destination has to be given every row whatever changed.
@@ -89,7 +96,7 @@ pub(super) struct Published<'a> {
 
 /// Publish a model, unless its table holds its current output.
 pub(super) async fn publish_model<'a>(
-    project: &Path,
+    (project, root): (&Path, &Location),
     ctx: SessionContext,
     commits: Commits,
     ToPublish { model, out, since }: ToPublish<'a>,
@@ -114,7 +121,7 @@ pub(super) async fn publish_model<'a>(
         return nothing;
     }
     let version = record.as_ref().map(|r| r.output.as_str());
-    let published = publish::publish(project, &ctx, model, publish, version, since);
+    let published = publish::publish((project, root), &ctx, model, publish, version, since);
     Published {
         model,
         outcome: published.await.of_kind(ErrorKind::Publish).map(Some),

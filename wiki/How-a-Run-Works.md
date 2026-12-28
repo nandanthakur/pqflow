@@ -105,6 +105,7 @@ The failing model's own Parquet output has already been replaced by then, so who
 | The process is killed while others are built | the outputs that were done, recorded in the state, so the next run skips them |
 | A `lookback` or `refresh` run fails between partitions of a local output | some partitions new, some old; the next run compares again and finishes |
 | Publishing fails | the Parquet output is in place, and a Postgres table keeps its old rows; the next run only repeats the copy. [Publishing](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md#publishing-to-postgres) says what each other destination keeps |
+| Publishing over HTTP fails between two requests | what the server took. The next run sends all rows again, and with `delete_url` the keys of all rows that are gone: pqflow keeps those that the server may have |
 | Azure gives up on a copy it had accepted | a directory output keeps its rows; a single file stays empty until the next run builds it again |
 | Two runs overlap on a remote `output_dir` | the one that saves second fails with `two runs overlapped`. With `remote_lock = true` the second one fails at its start instead |
 
