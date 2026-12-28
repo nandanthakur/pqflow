@@ -83,7 +83,8 @@ Check `--command` and `--args` quoting on your CLI version before relying on it.
 
 ## Schedule
 
-The job's cron trigger: `--cron-expression "0 3 * * *"` above (UTC). Change it with:
+[A new file or a webhook](events.md#azure) can start the job as well. Its cron
+trigger is `--cron-expression "0 3 * * *"` above (UTC). Change it with:
 
 ```bash
 az containerapp job update --name pqflow --resource-group <resource-group> --cron-expression "0 3 * * *"

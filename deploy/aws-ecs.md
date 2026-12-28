@@ -119,7 +119,8 @@ aws ecs create-cluster --cluster-name pqflow
 ## Schedule
 
 An EventBridge Scheduler schedule using the universal `ecs:runTask` target. The task
-definition already holds the entrypoint, so the target input carries no overrides.
+definition already holds the entrypoint, so the target input carries no overrides. [A new file or a webhook](events.md#aws)
+can start the job as well.
 
 ```bash
 aws scheduler create-schedule --name pqflow-nightly \

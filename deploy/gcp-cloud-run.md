@@ -69,7 +69,8 @@ not run.
 
 ## Schedule
 
-The scheduler account needs `roles/run.invoker` on the job, so bind it first:
+[A new file or a webhook](events.md#google-cloud) can start the job as well. The scheduler account
+needs `roles/run.invoker` on the job, so bind it first:
 
 ```bash
 gcloud run jobs add-iam-policy-binding pqflow --region <region> \
