@@ -224,7 +224,7 @@ A failure lists the expected rows not produced and the produced rows not expecte
 | SQL test | it reads a selected model, directly or through views |
 | column checks and `freshness` of a source | a selected model reads the source, directly or through views |
 
-`--unit --select` runs only the unit tests of the selected models. An unknown model is an error, as in `run`.
+`--unit --select` runs only the unit tests of the selected models. An unknown model and a group without models are errors, as in `run`.
 If the selected models have no tests, pqflow prints `no tests selected` and exits 0. Only the
 sources that the tests need are opened, and `--results` lists only the tests that ran.
 

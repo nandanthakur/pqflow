@@ -12,12 +12,16 @@ use super::{
 use anyhow::{bail, Context, Result};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 const PREFIX: &str = "pqflow:";
 
 /// The one setting a header can't hold: its connection belongs in `pqflow.toml`.
 const CONFIG_ONLY: &str = "publish";
+
+/// The one list that doesn't hold columns.
+const TAGS: &str = "tags";
 
 /// Every key the header accepts.
 pub fn header_keys() -> Vec<&'static str> {
@@ -52,6 +56,25 @@ pub(crate) fn header_lines(sql: &str) -> impl Iterator<Item = Result<(&str, &str
                     .with_context(|| format!("header line '{line}' is not key=value")),
             )
         })
+}
+
+/// `sql` without the header lines that set `tags`: the text that decides the output.
+pub(crate) fn without_tags(sql: &str) -> Cow<'_, str> {
+    let is_tags = |line: &str| {
+        let key = header_lines(line).next().and_then(Result::ok);
+        key.is_some_and(|(key, _)| key == TAGS)
+    };
+    let in_header = |line: &str| {
+        let line = line.trim();
+        line.is_empty() || line.starts_with("--")
+    };
+    let lines = || sql.split_inclusive('\n');
+    if !lines().take_while(|l| in_header(l)).any(is_tags) {
+        return Cow::Borrowed(sql);
+    }
+    let header = lines().take_while(|l| in_header(l));
+    let rest = lines().skip_while(|l| in_header(l));
+    header.filter(|l| !is_tags(l)).chain(rest).collect()
 }
 
 /// Read a model's `-- pqflow:` header.
@@ -121,7 +144,8 @@ impl HeaderValue for Vec<String> {
             text.split(',').map(|s| s.trim().to_string()).collect()
         };
         if items.is_empty() || items.iter().any(String::is_empty) {
-            bail!("{key} '{text}' has an empty column name");
+            let what = if key == TAGS { "tag" } else { "column name" };
+            bail!("{key} '{text}' has an empty {what}");
         }
         Ok(items)
     }

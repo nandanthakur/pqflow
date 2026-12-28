@@ -30,7 +30,7 @@ use anyhow::{Context, Result};
 use datafusion::prelude::*;
 use futures::StreamExt;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 #[derive(Serialize)]
@@ -196,6 +196,7 @@ struct Settings {
     delete_when: Option<String>,
     keep_history: Option<bool>,
     cluster: Option<&'static str>,
+    tags: Option<BTreeSet<String>>,
     publish: Option<PublishEntry>,
 }
 
@@ -611,6 +612,7 @@ fn settings_entry(model: &Model) -> Settings {
         delete_when: model.deletes.when.clone(),
         keep_history: model.keep_history.then_some(true),
         cluster: model.cluster.map(ClusterRule::name),
+        tags: (!model.tags.is_empty()).then(|| model.tags.clone()),
         publish: model.publish.as_ref().map(|p| PublishEntry {
             kind: p.kind.clone(),
             table: p.destination.table().to_string(),

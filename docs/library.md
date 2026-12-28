@@ -61,7 +61,7 @@ let project = Project::loader("/data/warehouse")
 The texts are those that `pqflow.toml`, `models/daily.sql` and `data_tests/no_empty_day.sql` would have, with
 `-- pqflow:` lines, `${NAME}` and variables, and the project does what it would do with these files. The
 folder is still needed: relative paths start there, and the outputs go there. As these texts are in no file,
-`path` in the catalog is null for them.
+`path` in the catalog is null for them, and no `path:` selector finds them. Their tags work.
 
 As soon as one of the three is called, no file of a project is read from the folder, so `config` is always
 needed. `watch` needs files, and fails for such a project.

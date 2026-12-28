@@ -3,7 +3,7 @@
 
 use pqflow::internals::settings::{header_keys, parse_header};
 
-const KEYS: [&str; 22] = [
+const KEYS: [&str; 23] = [
     "partition_by",
     "materialized",
     "updated_at",
@@ -26,9 +26,10 @@ const KEYS: [&str; 22] = [
     "writer_version",
     "encodings",
     "cluster",
+    "tags",
 ];
 
-const SAMPLES: [(&str, &str); 22] = [
+const SAMPLES: [(&str, &str); 23] = [
     ("partition_by", "partition_by=country"),
     ("materialized", "materialized=table"),
     ("updated_at", "updated_at=ts"),
@@ -57,13 +58,14 @@ const SAMPLES: [(&str, &str); 22] = [
     ("writer_version", "writer_version=2.0"),
     ("encodings", "encodings={ id = \"delta_binary_packed\" }"),
     ("cluster", "cluster=always"),
+    ("tags", "tags=hourly,finance"),
 ];
 
 const EXPECTED_LIST: &str = "partition_by, materialized, updated_at, lookback, refresh, \
     target_rows_per_file, on_schema_change, memory_limit, keep_snapshots, compression, \
     max_row_group_size, bloom_filter_columns, statistics, sort_by, unique_key, delete_missing, \
     delete_when, keep_history, max_page_rows, \
-    writer_version, encodings or cluster";
+    writer_version, encodings, cluster or tags";
 
 #[test]
 fn header_keys_are_these_keys_in_parser_order() {

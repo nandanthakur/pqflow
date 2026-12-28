@@ -145,6 +145,9 @@ model_settings! {
         /// Always or never use the cluster, whatever the model reads.
         #[serde(default)]
         pub cluster: Option<ClusterRule>,
+        /// Names for groups of models, which `--select` takes; validated in `settings`.
+        #[serde(default)]
+        pub tags: Option<Vec<String>>,
         /// Where a run copies the output; read by `Dag::with_destinations`.
         #[serde(default)]
         pub publish: Option<RawPublish>,

@@ -22,6 +22,8 @@ pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out 
 | `loaded_at_field` | `freshness = { column = "updated_at", within = "24h" }` on a database, a web API or a sheet |
 | `dbt run --select +model+` | `pqflow run --select +model+` |
 | `dbt test --select model+` | `pqflow test --select model+` |
+| `dbt run --select tag:hourly` | `pqflow run --select tag:hourly` |
+| `dbt run --select path:models/staging` | `pqflow run --select path:staging` |
 | `dbt build` | `pqflow run --test`, for column checks and SQL tests on models |
 | `dbt run --full-refresh` | `pqflow run --full-refresh` |
 | `dbt compile` | `pqflow compile`, which prints query plans |
@@ -40,7 +42,7 @@ pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out 
 - **No Jinja, macros or packages.** Model files are plain SQL. Shared logic goes in a model that others read.
 - **A setting has one home.** Setting a key in both the model header and `pqflow.toml` is an error; neither overrides the other.
 - **There is no `build` command.** `pqflow run --test` tests each model as it is built, doesn't publish one that fails, and doesn't build what reads it. It leaves out unit tests, `freshness` and checks on sources, so schedule `pqflow run --test && pqflow test`.
-- **`--select` takes one selector**: `model`, `+model`, `model+` or `+model+`. There are no tags or path selectors.
+- **`--select` takes one selector**: a model, `tag:<tag>` or `path:<folder>`, with `+` on either side. A path starts below `models/`. There is no list of selectors, no `--exclude`, and a folder can't have settings or tags of its own.
 - **The dialect is DataFusion's.** See its [SQL reference](https://datafusion.apache.org/user-guide/sql/index.html).
 
 ## Porting a model

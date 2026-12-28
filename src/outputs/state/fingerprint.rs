@@ -3,7 +3,7 @@
 //! the models that don't use it. The hashes are pinned in this module's tests.
 
 use crate::project::dag::Model;
-use crate::project::settings::{Materialization, ParquetWrite};
+use crate::project::settings::{without_tags, Materialization, ParquetWrite};
 use crate::util::sql::without_layout;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
@@ -33,6 +33,8 @@ pub(super) fn fingerprint(model: &Model) -> String {
         name: _,
         // A model that moves to another folder is the same.
         path: _,
+        // They only say what `--select` picks; `without_tags` leaves their line out of the SQL.
+        tags: _,
         // They follow from the SQL. What the tables hold is compared by `Inputs`.
         deps: _,
         sources: _,
@@ -63,7 +65,7 @@ pub(super) fn fingerprint(model: &Model) -> String {
     } = parquet;
     let mut hasher = DefaultHasher::new();
     let definition = (
-        sql,
+        without_tags(sql),
         partition_by,
         materialization,
         lookback_days,

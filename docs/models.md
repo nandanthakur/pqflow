@@ -6,6 +6,7 @@ Every `.sql` file in `models/` is a model, also in subfolders at any depth ([Fol
 
 - [Names](#names)
 - [Folders](#folders)
+- [Tags](#tags)
 - [Partitioned output](#partitioned-output)
 - [Incremental models](#incremental-models)
   - [Adding columns: `on_schema_change`](#adding-columns-on_schema_change)
@@ -34,6 +35,30 @@ command line and as an output. So a file can move to another folder, and nothing
 - **A link to a folder isn't followed.** pqflow warns when the folder has a `.sql` file.
 
 All of this holds for [`data_tests/`](testing.md#tests-written-in-sql) too.
+
+`--select path:staging` runs only the models of a folder ([selectors](running.md#run-part-of-the-graph)).
+
+## Tags
+A tag puts a model into a group that a run can pick, whatever folder it is in. Set `tags` in the header:
+
+```sql
+-- pqflow: tags=hourly,finance
+SELECT ...
+```
+
+or in `pqflow.toml` (not both):
+
+```toml
+[models.daily_revenue]
+tags = ["hourly", "finance"]
+```
+
+`pqflow run --select tag:hourly` then runs the models with that tag ([selectors](running.md#run-part-of-the-graph)).
+
+- A tag has letters, digits, `_`, `-` and `.`, and capital letters matter.
+- Every model can have tags, also a view. SQL tests have none: they run when they read a selected model.
+- Adding, changing or removing a tag builds nothing again, although another change to the text of a model does. Only
+  [watch mode](running.md#watch-mode) builds a model again when its file changes, whatever the change is.
 
 ## Partitioned output
 Set `partition_by` to write a model as Hive-style directories
