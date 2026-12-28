@@ -14,7 +14,7 @@ use crate::inputs::work::Work;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::state::{read_saved, State};
 use crate::project::config::{
-    Check, ClusterRule, Config, Connector, FileSource, Metric, Severity, Source,
+    Bound, Check, ClusterRule, Config, Connector, FileSource, Metric, Severity, Source,
 };
 use crate::project::connector::Place;
 use crate::project::dag::Model;
@@ -223,7 +223,8 @@ struct ColumnEntry {
 
 #[derive(Serialize)]
 struct TestEntry {
-    column: String,
+    /// `None` for a check of the table.
+    column: Option<String>,
     checks: Vec<CheckEntry>,
 }
 
@@ -249,6 +250,22 @@ enum CheckEntry {
         table: String,
         column: String,
     },
+    Range {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        severity: Option<&'static str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        min: Option<Bound>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max: Option<Bound>,
+    },
+    Pattern {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        severity: Option<&'static str>,
+        pattern: String,
+    },
+    Columns {
+        types: BTreeMap<String, String>,
+    },
 }
 
 /// The error chain on one line.
@@ -273,6 +290,7 @@ fn tests_for(cfg: &Config, table: &str) -> Vec<TestEntry> {
     let mut entries: Vec<TestEntry> = Vec::new();
     for case in cases(cfg).into_iter().filter(|c| c.table == table) {
         let severity = (case.severity == Severity::Warn).then_some("warn");
+        let column = (!matches!(case.check, Check::Columns(_))).then_some(case.column);
         let check = match case.check {
             Check::NotNull => CheckEntry::NotNull { severity },
             Check::Unique => CheckEntry::Unique { severity },
@@ -282,11 +300,14 @@ fn tests_for(cfg: &Config, table: &str) -> Vec<TestEntry> {
                 table,
                 column,
             },
+            Check::Range { min, max } => CheckEntry::Range { severity, min, max },
+            Check::Pattern(pattern) => CheckEntry::Pattern { severity, pattern },
+            Check::Columns(types) => CheckEntry::Columns { types },
         };
-        match entries.last_mut().filter(|e| e.column == case.column) {
+        match entries.last_mut().filter(|e| e.column == column) {
             Some(entry) => entry.checks.push(check),
             None => entries.push(TestEntry {
-                column: case.column,
+                column,
                 checks: vec![check],
             }),
         }

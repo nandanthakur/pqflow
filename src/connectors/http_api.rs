@@ -21,7 +21,9 @@ mod rows;
 mod services;
 
 use crate::connectors::http;
-use crate::project::connector::{BoxFuture, Opening, Place, Settings, Source, SourceType};
+use crate::project::connector::{
+    BoxFuture, Opening, Place, Settings, Source, SourceType, FRESHNESS_NEEDS_COLUMN,
+};
 use answer::Pointer;
 use anyhow::{bail, Context, Result};
 use datafusion::catalog::TableProvider;
@@ -83,9 +85,7 @@ impl SourceType for HttpApi {
 
     fn parse(&self, settings: &Settings) -> Result<Arc<dyn Source>> {
         if settings.value("freshness").is_some() {
-            bail!(
-                "freshness does not apply to a http_api source: a web API has no file age to check"
-            );
+            bail!(FRESHNESS_NEEDS_COLUMN);
         }
         settings.only(&KEYS)?;
         let (settings, url) = &services::with_service(settings)?;
@@ -234,10 +234,7 @@ mod tests {
                 "rows = \"data\"",
                 "rows must be a JSON pointer, such as \"/data\"",
             ),
-            (
-                "freshness = \"1h\"",
-                "freshness does not apply to a http_api source",
-            ),
+            ("freshness = \"1h\"", "freshness needs a column here"),
             (
                 "path = \"x\"",
                 "path needs a service; without one, url is the whole address",

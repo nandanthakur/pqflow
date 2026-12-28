@@ -3,6 +3,9 @@
 Checks on the data, and tests of the SQL.
 
 - [Data tests](#data-tests)
+  - [Freshness of databases, web APIs and sheets](#freshness-of-databases-web-apis-and-sheets)
+  - [Ranges and patterns](#ranges-and-patterns)
+  - [Expected columns](#expected-columns)
   - [Tests written in SQL](#tests-written-in-sql)
 - [Unit tests](#unit-tests)
 - [Test part of the graph](#test-part-of-the-graph)
@@ -24,7 +27,7 @@ query so you can run it yourself, and `pqflow test` exits non-zero so CI notices
 Write the table's name as the project does. The printed query has it in lower case, as a query reads `Top`
 as `top`. So a check of `Top` can't run in a project that also has a `top`: rename one.
 
-A source can also set a `freshness` limit (see Configuration). `pqflow test` then checks
+A source of files can also set a `freshness` limit (see Configuration). `pqflow test` then checks
 that the newest file under the source is no older than the limit, with no `[tests]` entry
 and no `pqflow run` needed. Each checked source gets a line before the column checks:
 
@@ -55,8 +58,80 @@ the default). A failing `warn` check prints `⚠ ... (warn)` with its query, and
 check that can't run (an unknown column, an unbuilt model) still fails the command.
 Freshness checks are always errors.
 
+### Freshness of databases, web APIs and sheets
+A source with a `type` has no file whose age could be checked, so its limit names a column that says when a row was
+added or changed:
+
+```toml
+[sources.orders]
+type = "postgres"
+connection = "${SHOP_DB_URL}"
+table = "public.orders"
+freshness = { column = "updated_at", within = "24h" }
+```
+
+It is fresh when at least one row has a time within the limit. Otherwise the check fails, also for an empty table:
+
+```
+✓ freshness  orders  age 3h, limit 24h
+✗ freshness  orders  no updated_at within 24h
+```
+
+- pqflow asks only for the rows within the limit, so a failure can't say how old the newest one is.
+- **The column** holds dates, times, or texts that are one, such as `2026-01-05T10:00:00Z`. A time without a zone is
+  read as UTC, and a date as the start of its day: with `24h`, yesterday's date is too old. A time up to a day in the
+  future counts as age zero. A later one is ignored, as it is usually a placeholder such as `9999-12-31`.
+- **The cost.** A server that [filters](sources.md#postgres-and-mysql) dates and times itself sends only the new rows.
+  Of a column with a time zone, such as `timestamptz`, or with texts, pqflow reads every value, and so it does where
+  filters don't run in the server. A web API or a sheet is read whole, once for all the tests of a command. For a large
+  table, a view with the newest rows is cheaper.
+- A source that can't be read, or has no such column, fails the command after the freshness of the files was printed.
+
+### Ranges and patterns
+
+```toml
+[tests.stg_orders]
+amount     = [{ range = { min = 0, max = 100000 } }]
+order_date = [{ range = { min = "2020-01-01" } }]
+country    = [{ pattern = "^[A-Z]{2}$" }]
+```
+
+- **`range`** fails for each row whose value is below `min` or above `max`. The ends belong to the range, and one of them can
+  be left out. Each is a number, or a date, a time or a text in quotes.
+- **`pattern`** fails for each row whose value, as text, doesn't match a
+  [regular expression](https://docs.rs/regex/latest/regex/#syntax). It may match any part of the value, so write `^` and `$`
+  to mean all of it. In single quotes, TOML leaves a backslash alone: `'^\d+$'`.
+
+Both ignore NULLs, so pair them with `not_null`. A range that doesn't fit the type of its column, or a pattern that isn't a
+regular expression, can't run and fails the command.
+
+### Expected columns
+`[tests.<table>.columns]` names every column that a model or a source should have, with its type:
+
+```toml
+[tests.stg_orders.columns]
+order_id   = "bigint"
+order_date = "date"
+amount     = "decimal(10, 2)"
+status     = "text"
+```
+
+A column that is missing, has another type or isn't in the list fails the check. The order doesn't matter:
+
+```
+✗ columns  stg_orders  2 wrong columns
+    amount is double, expected decimal(10, 2)
+    note is not expected, a column of type text
+```
+
+- **Types**: `text`, `boolean`, `tinyint`, `smallint`, `int`, `bigint` (and each of these four with `unsigned`), `real`, `double`,
+  `decimal(p, s)`, `date`, `time`, `timestamp`, `timestamptz`, `interval`, `binary`, `struct` and `map`. With `[]` after it, a
+  type is a list. `decimal` alone stands for any digits, and `timestamp` for a time with or without a zone.
+- It takes no `severity`: wrong columns are always an error.
+- A column that is itself called `columns` has a list of checks, as any other. Its table can't have expected columns too.
+
 ### Tests written in SQL
-A rule about several columns or tables goes in `data_tests/<name>.sql`: one SELECT that
+A rule about several columns or tables, or one that the checks above can't express, goes in `data_tests/<name>.sql`: one SELECT that
 returns the rows that break it. `pqflow test` runs every file in that folder after the column
 checks, and a test passes when it returns no rows. Subfolders aren't read: a `.sql` file in one is
 an error, so no test is left out unnoticed.

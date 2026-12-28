@@ -32,7 +32,7 @@ they need in the same way.
 
 `query "SHOW TABLES"` lists the sources and the built models, so it opens all of them but the
 Google Sheets and web APIs. A [`freshness`](testing.md#data-tests) check looks at the files of its source without
-opening it.
+opening it, but opens a source [with a `type`](testing.md#freshness-of-databases-web-apis-and-sheets).
 
 ## Sources and formats
 A source can be Parquet, CSV, JSON (one object per line), Arrow (the IPC file format) or an
@@ -190,7 +190,7 @@ What they all share:
 - **pqflow only reads.** It never writes to, creates or alters anything in a source database.
 - `table` is a name made of letters, digits and `_`, optionally `schema.table`. For anything
   else, or to pick columns or rows, read a view. Only a MongoDB collection may have any name. `type` can't be combined with `path`, `format`,
-  `compression`, `has_header`, `delimiter` or `freshness`.
+  `compression`, `has_header` or `delimiter`. [`freshness`](testing.md#freshness-of-databases-web-apis-and-sheets) names a column.
 - A database has no modification time, so a model that reads one, directly or through a view, is
   rebuilt on every `run` and never skipped. `--watch` doesn't watch it.
 - A command connects only to the database sources
@@ -608,8 +608,7 @@ budget = { type = "google_sheet", url = "https://docs.google.com/spreadsheets/d/
 `${NAME}` works in it like in a path. pqflow reads only the spreadsheet id and the `gid` from
 it (`#gid=N` or `?gid=N`) and never requests the URL itself. The tab is `sheet` (a tab title),
 else the URL's `gid`, else the first tab; an unknown title or `gid` fails and lists the tabs
-there are. `path`, `format`, `has_header`, `delimiter` and `freshness` are load errors: a sheet
-has no file age to check.
+there are. `path`, `format`, `has_header` and `delimiter` are load errors.
 
 **Set up a service account:**
 
@@ -661,7 +660,7 @@ SELECT CAST("Lease Expiration" AS DATE) AS expires FROM budget
 - A model that reads a sheet, directly or through other models, is **never skipped** as up to
   date: pqflow cannot tell that a sheet changed without fetching it. The run state holds no
   sheet URL or data.
-- `run --watch` does not watch sheets, and `freshness` is not allowed on them.
+- `run --watch` does not watch sheets, and [`freshness`](testing.md#freshness-of-databases-web-apis-and-sheets) names a column.
 - `test --unit` needs no credentials: the `given` rows of a unit test replace the sheet.
 - Without the `google-sheets` feature a project with a sheet source still loads, but a command
   that has to read it fails naming the source and the feature, and `pqflow catalog` gives that
@@ -750,7 +749,7 @@ text nor a number, the server sends the same page again, or there are more than 
   other error fails at once.
 - The login is sent to the server in `url` only. Redirects aren't followed, and the address of a next page must be on
   the same server. Messages and the catalog have the server's name, never the rest of the address or a login.
-- `run --watch` doesn't watch it, `freshness` is refused, and `test --unit` sends nothing.
+- `run --watch` doesn't watch it, [`freshness`](testing.md#freshness-of-databases-web-apis-and-sheets) names a column, and `test --unit` sends nothing.
 - It can't sign in with OAuth to get a token first, send GraphQL queries that page inside `variables`, or read XML. To
   send rows to an API, [publish](outputs.md#publishing-over-http) a model.
 

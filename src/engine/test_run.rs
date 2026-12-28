@@ -3,6 +3,7 @@
 
 use crate::engine::checks;
 use crate::engine::data_tests::{self, SqlTest};
+use crate::engine::freshness;
 use crate::engine::query::Reader;
 use crate::engine::test_select::{is_empty, narrow};
 use crate::engine::unit_tests;
@@ -58,12 +59,13 @@ async fn run_all(
         tally.add(unit_result(o), false, text);
     }
     if !unit {
-        let fresh = checks::run_freshness(work, SystemTime::now()).await?;
-        for (o, text) in fresh.iter().zip(checks::freshness_lines(&fresh)) {
-            tally.add(freshness_result(o), false, text);
-        }
+        let now = SystemTime::now();
+        let files = checks::run_freshness(work, now).await?;
+        tally.freshness(&files);
         // Shared, so that no source is opened twice.
         let mut reader = Reader::new(work);
+        // After the files, which are reported also when a server can't be reached.
+        tally.freshness(&freshness::run(&mut reader, now).await?);
         let columns = checks::run_with(&mut reader).await?;
         for (o, text) in columns.iter().zip(checks::lines(&columns)) {
             tally.add(column_result(o), o.is_warning(), text);
@@ -91,6 +93,12 @@ struct Tally<'a> {
 }
 
 impl Tally<'_> {
+    fn freshness(&mut self, outcomes: &[checks::FreshnessOutcome]) {
+        for (o, text) in outcomes.iter().zip(checks::freshness_lines(outcomes)) {
+            self.add(freshness_result(o), false, text);
+        }
+    }
+
     /// `is_warning` is for a test that found rows and has the severity `warn`.
     fn add(&mut self, result: TestResult, is_warning: bool, text: String) {
         match (result.status, is_warning) {
@@ -129,8 +137,8 @@ fn column_result(o: &checks::Outcome) -> TestResult {
         kind: "column".to_string(),
         name: o.case.name(),
         status: TestStatus::from_passed(o.passed()),
-        failing_rows: Some(o.failing_rows as u64),
-        error: None,
+        failing_rows: o.failing.rows(),
+        error: o.failing.error(),
     }
 }
 

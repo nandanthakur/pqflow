@@ -57,6 +57,8 @@ pub struct Connector {
     /// The `type`.
     pub kind: String,
     pub source: Arc<dyn connector::Source>,
+    /// How old its newest row may be.
+    pub freshness: Option<ColumnFreshness>,
 }
 
 // What it connects to can hold a password.
@@ -202,10 +204,22 @@ impl Sources {
     /// Drop the `freshness` limit of every source that `keep` refuses.
     pub(crate) fn retain_freshness(&mut self, keep: impl Fn(&str) -> bool) {
         for (name, source) in &mut self.all {
-            if let Source::File(file) = source {
-                file.freshness = file.freshness.take().filter(|_| keep(name));
+            if keep(name) {
+                continue;
+            }
+            match source {
+                Source::File(file) => file.freshness = None,
+                Source::Connector(connector) => connector.freshness = None,
             }
         }
+    }
+
+    /// Whether any source sets a `freshness` limit.
+    pub(crate) fn any_freshness(&self) -> bool {
+        self.values().any(|source| match source {
+            Source::File(file) => file.freshness.is_some(),
+            Source::Connector(connector) => connector.freshness.is_some(),
+        })
     }
 }
 
@@ -275,6 +289,14 @@ impl SourceFormat {
 pub struct Freshness {
     pub limit: Duration,
     pub text: String,
+}
+
+/// The `freshness` of a source that isn't a file: how old the newest date or time in a column
+/// may be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnFreshness {
+    pub column: String,
+    pub within: Freshness,
 }
 
 impl Freshness {

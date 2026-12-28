@@ -12,7 +12,9 @@ mod publish;
 #[cfg(feature = "google-sheets")]
 mod write;
 
-use crate::project::connector::{BoxFuture, Opening, Place, Settings, Source, SourceType};
+use crate::project::connector::{
+    BoxFuture, Opening, Place, Settings, Source, SourceType, FRESHNESS_NEEDS_COLUMN,
+};
 #[cfg(not(feature = "google-sheets"))]
 use crate::util::errors::ErrorKind;
 use anyhow::{bail, Error, Result};
@@ -34,9 +36,7 @@ impl SourceType for GoogleSheet {
 
     fn parse(&self, settings: &Settings) -> Result<Arc<dyn Source>> {
         if settings.value("freshness").is_some() {
-            bail!(
-                "freshness does not apply to a google_sheet source: a sheet has no file age to check"
-            );
+            bail!(FRESHNESS_NEEDS_COLUMN);
         }
         settings.only(&["url", "sheet"])?;
         let url = settings.text("url")?;

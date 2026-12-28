@@ -504,8 +504,8 @@ impl<'a> Run<'a> {
                 let (ctx, work) = (self.context_beside(), self.work);
                 self.is_testing = true;
                 self.others.push(Box::pin(async move {
-                    let outcome = match planned.test.failing_rows(&ctx, work).await {
-                        Ok(rows) => Outcome::Rows(rows),
+                    let outcome = match planned.test.failing(&ctx, work).await {
+                        Ok(failing) => Outcome::Ran(failing),
                         Err(e) => Outcome::CannotRun(format!("{e:#}")),
                     };
                     Done::Tested(planned, outcome)

@@ -12,10 +12,12 @@ pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out 
 | `is_incremental()` and a hand-written filter | `updated_at=<column>`; pqflow adds the filter |
 | `unique_key` with the `merge` strategy | `unique_key`; the output is rewritten with the changed rows merged in |
 | `on_schema_change` | `on_schema_change`, with `fail` (default) and `append_new_columns` |
-| generic tests: `not_null`, `unique`, `accepted_values`, `relationships` | the same four, under `[tests.<table>]` |
+| generic tests: `not_null`, `unique`, `accepted_values`, `relationships` | the same four, under `[tests.<table>]`, and `range` and `pattern` |
+| the columns of a model contract | `[tests.<table>.columns]`, checked by `test` and `run --test` after the model is built |
 | singular tests | `data_tests/<name>.sql` |
 | unit tests | `[unit_tests.<name>]` |
-| `dbt source freshness` | `freshness = "24h"` on a source, checked by `pqflow test` |
+| `dbt source freshness` | `freshness = "24h"` on a source of files, checked by `pqflow test` |
+| `loaded_at_field` | `freshness = { column = "updated_at", within = "24h" }` on a database, a web API or a sheet |
 | `dbt run --select +model+` | `pqflow run --select +model+` |
 | `dbt test --select model+` | `pqflow test --select model+` |
 | `dbt build` | `pqflow run --test`, for column checks and SQL tests on models |

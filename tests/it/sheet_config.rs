@@ -101,7 +101,7 @@ fn a_bad_url_names_the_source() {
 #[test]
 fn keys_that_do_not_apply_are_errors() {
     for (key, expected) in [
-        ("freshness = \"24h\"", "no file age"),
+        ("freshness = \"24h\"", "freshness needs a column"),
         ("path = \"data/x.parquet\"", "path"),
         ("format = \"csv\"", "format"),
         ("has_header = true", "has_header"),

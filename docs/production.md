@@ -106,10 +106,13 @@ country code, a source that stopped arriving.
 - Test the **sources** as well as the models, so bad raw data fails at the edge instead of
   quietly inside a mart.
 - Give every source a `freshness` limit a little longer than its delivery interval. It
-  checks the newest file's modification time, and needs no run.
+  checks the newest file's modification time, or a column with the time of a change in a
+  [database, web API or sheet](testing.md#freshness-of-databases-web-apis-and-sheets), and needs no run.
 - Every primary key gets `["not_null", "unique"]`.
 - `unique` and `accepted_values` ignore NULLs, so pair them with `not_null`.
 - `accepted_values` compares as text: a numeric column uses `["1", "2"]`.
+- Give a source that others change its [expected columns](testing.md#expected-columns), so a renamed column is named before
+  the models that read it fail.
 - Foreign keys get `{ relationships = { table = "customers", column = "customer_id" } }`;
   NULLs are ignored on both sides, so pair it with `not_null` too. Values compare as
   text: cast both sides to one type in the model when they differ.
@@ -405,7 +408,7 @@ Fix the cause and run again: only the copy is repeated. If a column was removed 
 drop the table first; views and grants on it go too, so recreate those.
 
 **A source is stale.** `pqflow test` fails its `freshness` check, naming the source and its
-age. Fix the delivery upstream. Don't widen the limit to make the alert go away.
+age, or the column without a new enough time. Fix the delivery upstream. Don't widen the limit to make the alert go away.
 
 **A model ran out of memory.** The error names the model and its limit. Raise that model's
 `memory_limit` (and the container's memory), lower `-j`, or reduce what the model holds: a

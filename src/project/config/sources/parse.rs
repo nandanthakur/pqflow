@@ -1,7 +1,7 @@
 //! Reads a `[sources]` entry: a file here, and a connector with the type that it names.
 
 use super::file_format::{FileFormat, FileOf};
-use super::{Connector, FileSource, Freshness, Source, Sources};
+use super::{ColumnFreshness, Connector, FileSource, Freshness, Source, Sources};
 use crate::project::connector::{quoted_list, Connectors, Settings, SourceType};
 use std::collections::BTreeMap;
 
@@ -27,7 +27,7 @@ fn parse_source(name: &str, value: toml::Value, types: &Connectors) -> Result<So
 /// A source table with a `type` key.
 fn parse_connector(
     kind: &toml::Value,
-    table: toml::Table,
+    mut table: toml::Table,
     types: &Connectors,
 ) -> Result<Connector, String> {
     let names = || types.sources().map(SourceType::name);
@@ -44,11 +44,13 @@ fn parse_connector(
             quoted_list(names(), "and")
         )
     })?;
+    let freshness = column_freshness(&mut table)?;
     let settings = Settings::new(format!("a {kind} source"), table);
     let source = source_type.parse(&settings);
     Ok(Connector {
         kind: kind.to_string(),
         source: source.map_err(|e| format!("{e:#}"))?,
+        freshness,
     })
 }
 
@@ -125,17 +127,46 @@ fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> 
 fn file_freshness(table: &toml::Table) -> Result<Option<Freshness>, String> {
     match table.get("freshness") {
         None => Ok(None),
-        Some(toml::Value::String(text)) => Freshness::parse(text).map(Some).ok_or_else(|| {
-            format!(
-                "freshness \"{text}\" is not a duration; use a whole number above zero with \
-                 h, hours, day or days, such as \"24h\" or \"3 days\""
-            )
-        }),
+        Some(toml::Value::String(text)) => limit("freshness", text).map(Some),
         Some(other) => Err(format!(
             "freshness must be a string, got {}",
             other.type_str()
         )),
     }
+}
+
+fn limit(key: &str, text: &str) -> Result<Freshness, String> {
+    Freshness::parse(text).ok_or_else(|| {
+        format!(
+            "{key} \"{text}\" is not a duration; use a whole number above zero with \
+             h, hours, day or days, such as \"24h\" or \"3 days\""
+        )
+    })
+}
+
+/// Takes `freshness = { column, within }` out of the settings of a connector. Anything else
+/// under that key stays for the type, which may have a setting of its own there.
+fn column_freshness(table: &mut toml::Table) -> Result<Option<ColumnFreshness>, String> {
+    let Some(toml::Value::Table(freshness)) = table.get("freshness") else {
+        return Ok(None);
+    };
+    if let Some(key) = freshness.keys().find(|k| *k != "column" && *k != "within") {
+        return Err(format!(
+            "unknown key \"{key}\" in freshness; expected column and within"
+        ));
+    }
+    let text = |key: &str| match freshness.get(key) {
+        Some(toml::Value::String(text)) if !text.is_empty() => Ok(text.as_str()),
+        _ => Err(format!(
+            "freshness needs a {key}, such as {{ column = \"updated_at\", within = \"24h\" }}"
+        )),
+    };
+    let freshness = ColumnFreshness {
+        column: text("column")?.to_string(),
+        within: limit("freshness within", text("within")?)?,
+    };
+    table.remove("freshness");
+    Ok(Some(freshness))
 }
 
 pub(in crate::project::config) fn sources(

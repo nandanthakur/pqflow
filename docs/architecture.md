@@ -45,7 +45,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 `lib.rs` has the public names, which `main.rs` uses alone, and `internals`, which only `tests/` may use.
 
 `util/` — knows nothing of configs, models or files:
-- `sql.rs` — quoting and placeholders; `filters.rs` — the filters of a query as conditions that a server can run; `connection_text.rs` — passwords written in a connection, and errors without a login; `expand.rs` — `${NAME}` in config values; `column_types.rs` — types as compared and as written; `units.rs` — counts, sizes and times as printed; `errors.rs` — the kind of an error (`ErrorKind`), which every layer can attach, and `ConnectionLost`, after which a model is built again; `time.rs` — times as text; `file_copy.rs` — writing a DataFrame to files with DataFusion's `COPY`; `files.rs` — times and sizes of local files, and the `.sql` files of a folder; `json_columns.rs` — the columns of JSON rows in one order; `requests.rs` — asking for several things at once and taking the answers in order
+- `sql.rs` — quoting and placeholders; `filters.rs` — the filters of a query as conditions that a server can run; `connection_text.rs` — passwords written in a connection, and errors without a login; `expand.rs` — `${NAME}` in config values; `column_types.rs` — types as compared, as written and as a project names them; `units.rs` — counts, sizes and times as printed; `errors.rs` — the kind of an error (`ErrorKind`), which every layer can attach, and `ConnectionLost`, after which a model is built again; `time.rs` — times as text; `file_copy.rs` — writing a DataFrame to files with DataFusion's `COPY`; `files.rs` — times and sizes of local files, and the `.sql` files of a folder; `json_columns.rs` — the columns of JSON rows in one order; `requests.rs` — asking for several things at once and taking the answers in order
 
 `events/` — what a command reports while it works:
 - `event.rs` — `Event`, and `Events`, where it is sent; `outcomes.rs` — results of models and tests; `report.rs` — the line `pqflow` prints for each event; `json.rs` — the line `--events` writes
@@ -87,7 +87,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `cluster.rs` + `cluster/remote.rs` — SELECTs on Ballista (feature `cluster`); `publish.rs` — copies an output to its destination
 - `test_run.rs` — what `test` runs, in order; `watch.rs` — `run --watch`; `results.rs` — the `--results` file
 - `query.rs` (and `Reader`, the context other commands read in), `as_of.rs` (`query --as-of`), `metrics.rs`, `compile.rs` (plans; Substrait with feature `substrait`), `gen.rs` — sample data
-- `checks.rs` (column checks, freshness), `data_tests.rs` (SQL tests), `unit_tests.rs`, `test_select.rs` (`test --select`)
+- `checks.rs` (column checks, freshness of files), `freshness.rs` (of a source with a `type`, from a column), `data_tests.rs` (SQL tests), `unit_tests.rs`, `test_select.rs` (`test --select`)
 
 `describe/` — describing a project without changing it:
 - `catalog.rs`, `lineage.rs`, `inspect.rs` + `inspect/` (`facts`, `suggest`)

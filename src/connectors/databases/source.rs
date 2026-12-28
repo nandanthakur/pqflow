@@ -2,7 +2,9 @@
 
 use crate::connectors::column_types;
 use crate::connectors::databases::Database;
-use crate::project::connector::{BoxFuture, Opening, Place, Settings, Source, SourceType};
+use crate::project::connector::{
+    BoxFuture, Opening, Place, Settings, Source, SourceType, FRESHNESS_NEEDS_COLUMN,
+};
 use crate::util::errors::ErrorKind;
 use crate::util::sql::is_table_name;
 use anyhow::{anyhow, bail, Result};
@@ -56,20 +58,16 @@ impl<D: Database> SourceType for ReadsFrom<D> {
             Some(_) => format!("type, {keys}, table and columns"),
             None => format!("type, {keys} and table"),
         };
-        for key in [
-            "path",
-            "format",
-            "compression",
-            "has_header",
-            "delimiter",
-            "freshness",
-        ] {
+        for key in ["path", "format", "compression", "has_header", "delimiter"] {
             if settings.value(key).is_some() {
                 bail!(
                     "{key} does not apply to a {} source; it takes only {takes}",
                     D::NAME
                 );
             }
+        }
+        if settings.value("freshness").is_some() {
+            bail!(FRESHNESS_NEEDS_COLUMN);
         }
         let at = D::place(settings)?;
         let columns = declared_columns::<D>(settings)?;

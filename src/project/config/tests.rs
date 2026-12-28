@@ -1,7 +1,8 @@
 //! What checks a project: `[tests]` and `[unit_tests]`, and `[metrics]`.
 
+use crate::util::column_types::expected_type;
 use serde::de::Error as _;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 
 /// One `[metrics.<name>]`. `table` and `expression` are `Option` so a missing
@@ -33,7 +34,7 @@ pub struct UnitTest {
     pub ordered: bool,
 }
 
-/// A column check. Each compiles to a query that must return no rows.
+/// A check of a table. All but `Columns` compile to a query that must return no rows.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Check {
@@ -46,6 +47,44 @@ pub enum Check {
         table: String,
         column: String,
     },
+    /// Every non-NULL value must be neither below `min` nor above `max`.
+    Range {
+        min: Option<Bound>,
+        max: Option<Bound>,
+    },
+    /// Every non-NULL value, as text, must match this regular expression.
+    Pattern(String),
+    /// `[tests.<table>.columns]`: exactly these columns, each with the name of its type as
+    /// `expected_type` gives it.
+    #[serde(skip)]
+    Columns(BTreeMap<String, String>),
+}
+
+/// One end of a range.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Bound {
+    Integer(i64),
+    /// Finite, as `Eq` needs.
+    Float(f64),
+    /// Text, a date or a time.
+    Text(String),
+}
+
+impl Eq for Bound {}
+
+impl<'de> Deserialize<'de> for Bound {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match toml::Value::deserialize(d)? {
+            toml::Value::Integer(n) => Ok(Self::Integer(n)),
+            toml::Value::Float(n) if n.is_finite() => Ok(Self::Float(n)),
+            toml::Value::String(text) => Ok(Self::Text(text)),
+            toml::Value::Datetime(time) => Ok(Self::Text(time.to_string())),
+            other => Err(D::Error::custom(format!(
+                "{other} is not a number, a date or a text"
+            ))),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -66,6 +105,9 @@ pub struct TestCheck {
     pub severity: Severity,
 }
 
+/// The key of a table's expected columns.
+const COLUMNS: &str = "columns";
+
 pub(super) fn tests<'de, D: Deserializer<'de>>(d: D) -> Result<Tests, D::Error> {
     BTreeMap::<String, toml::Value>::deserialize(d)?
         .into_iter()
@@ -78,10 +120,20 @@ pub(super) fn tests<'de, D: Deserializer<'de>>(d: D) -> Result<Tests, D::Error> 
             let columns = columns
                 .into_iter()
                 .map(|(column, value)| {
-                    let toml::Value::Array(entries) = value else {
-                        return Err(D::Error::custom(format!(
-                            "{table}.{column}: expected a list of checks, got {value}"
-                        )));
+                    let entries = match value {
+                        toml::Value::Array(entries) => entries,
+                        // A column that is called so has a list.
+                        toml::Value::Table(types) if column == COLUMNS => {
+                            let check = expected_columns(types)
+                                .map_err(|e| D::Error::custom(format!("{table}.{COLUMNS}: {e}")))?;
+                            let severity = Severity::Error;
+                            return Ok((column, vec![TestCheck { check, severity }]));
+                        }
+                        value => {
+                            return Err(D::Error::custom(format!(
+                                "{table}.{column}: expected a list of checks, got {value}"
+                            )))
+                        }
                     };
                     let parsed = entries
                         .into_iter()
@@ -96,11 +148,52 @@ pub(super) fn tests<'de, D: Deserializer<'de>>(d: D) -> Result<Tests, D::Error> 
         .collect()
 }
 
+fn expected_columns(types: toml::Table) -> Result<Check, String> {
+    if types.is_empty() {
+        return Err("names no column".to_string());
+    }
+    let types = types.into_iter().map(|(column, value)| {
+        let toml::Value::String(text) = &value else {
+            return Err(format!(
+                "column \"{column}\" must have a type in quotes, got {value}"
+            ));
+        };
+        let name = expected_type(text).map_err(|e| format!("column \"{column}\": {e}"))?;
+        Ok((column, name))
+    });
+    Ok(Check::Columns(types.collect::<Result<_, _>>()?))
+}
+
+/// What is wrong with a range, which would fail or pass for every row.
+fn range_mistake(min: &Option<Bound>, max: &Option<Bound>) -> Option<&'static str> {
+    let number = |bound: &Bound| match bound {
+        Bound::Integer(n) => Some(*n as f64),
+        Bound::Float(n) => Some(*n),
+        Bound::Text(_) => None,
+    };
+    let (min, max) = match (min, max) {
+        (None, None) => return Some("needs `min`, `max` or both"),
+        (Some(min), Some(max)) => (number(min), number(max)),
+        _ => return None,
+    };
+    match (min, max) {
+        (Some(min), Some(max)) if min > max => Some("`min` is above `max`"),
+        (Some(_), None) | (None, Some(_)) => Some("`min` and `max` must be of one kind"),
+        _ => None,
+    }
+}
+
 fn parse_check(value: toml::Value) -> Result<Check, String> {
     let shown = value.to_string();
-    value
+    let check = value
         .try_into::<Check>()
-        .map_err(|e| format!("invalid check {shown}: {}", e.message()))
+        .map_err(|e| format!("invalid check {shown}: {}", e.message()))?;
+    if let Check::Range { min, max } = &check {
+        if let Some(mistake) = range_mistake(min, max) {
+            return Err(format!("invalid check {shown}: {mistake}"));
+        }
+    }
+    Ok(check)
 }
 
 fn parse_test_check(value: toml::Value) -> Result<TestCheck, String> {
