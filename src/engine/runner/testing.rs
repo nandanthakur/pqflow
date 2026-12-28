@@ -64,7 +64,7 @@ impl Test {
                 for model in case.tables().iter().filter_map(|t| loaded.dag().get(t)) {
                     ensure_readable(ctx, loaded.dag(), model).await?;
                 }
-                checks::failing(ctx, case).await
+                checks::failing(ctx, loaded, case).await
             }
             Test::Sql(test) => {
                 let rows = data_tests::failing_rows(ctx, loaded, test).await?;

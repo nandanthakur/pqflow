@@ -242,3 +242,26 @@ fn the_catalog_lists_the_checks() {
         ])
     );
 }
+
+#[test]
+fn a_table_whose_name_has_a_capital_is_checked() {
+    let p = project(
+        "[tests.Top]\nid = [{ range = { min = 2 } }, { pattern = \"^1$\" }]\n\
+         [tests.Top.columns]\nid = \"bigint\"\n",
+    );
+    p.write("models/Top.sql", "SELECT 1 AS id");
+    let (ok, text, tests) = pqflow(&p, &["run", "--test"]);
+    assert!(!ok, "{text}");
+    let status = |i: usize| (tests[i]["name"].clone(), tests[i]["status"].clone());
+    assert_eq!(status(0), (json!("Top columns"), json!("passed")), "{text}");
+    assert_eq!(
+        status(1),
+        (json!("Top.id range"), json!("failed")),
+        "{text}"
+    );
+    assert_eq!(
+        status(2),
+        (json!("Top.id pattern"), json!("passed")),
+        "{text}"
+    );
+}

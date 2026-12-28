@@ -5,7 +5,7 @@
 //! Source freshness (`run_freshness`) is here too: the age of a source's newest file
 //! against its limit.
 
-use crate::engine::query::Reader;
+use crate::engine::query::{quote_table, Reader};
 use crate::inputs::sources::base_context;
 use crate::inputs::work::Work;
 use crate::project::config::{Bound, Check, Config, Freshness, Severity};
@@ -71,7 +71,7 @@ impl Case {
 
     /// The query that returns this check's failing rows. `None` for the check of the columns.
     pub fn sql(&self) -> Option<String> {
-        let t = quote_ident(&self.table);
+        let t = quote_table(&self.table);
         let c = quote_ident(&self.column);
         Some(match &self.check {
             Check::NotNull => format!("SELECT * FROM {t} WHERE {c} IS NULL"),
@@ -91,7 +91,7 @@ impl Case {
                 )
             }
             Check::Relationships { table, column } => {
-                let tt = quote_ident(table);
+                let tt = quote_table(table);
                 let tc = quote_ident(column);
                 format!(
                     "SELECT {c}, COUNT(*) FROM {t} WHERE {c} IS NOT NULL \
@@ -239,7 +239,9 @@ pub async fn run_with(reader: &mut Reader<'_>) -> Result<Vec<Outcome>> {
     }
     let mut outcomes = Vec::with_capacity(cases.len());
     for case in cases {
-        let failing = failing(&ctx, &case).await.with_context(|| case.label())?;
+        let failing = failing(&ctx, reader.work, &case)
+            .await
+            .with_context(|| case.label())?;
         outcomes.push(Outcome { case, failing });
     }
     Ok(outcomes)
@@ -254,8 +256,28 @@ pub(crate) fn known_tables(cfg: &Config, dag: &Dag) -> Result<()> {
     Ok(())
 }
 
+/// Fails when a table of `case` has the registered name of another one, as `Top` has that of
+/// `top`: the check could read the wrong one and pass. A name that is registered as it is
+/// written is left alone.
+fn ensure_own_name(loaded: &Loaded, case: &Case) -> Result<()> {
+    let models = loaded.dag().models().iter().map(|m| &m.name);
+    let names: Vec<&String> = models.chain(loaded.config().sources.keys()).collect();
+    for table in case.tables() {
+        let registered = quote_table(&table);
+        if registered == quote_ident(&table) {
+            continue;
+        }
+        let is_same = |n: &&&String| ***n != table && quote_table(n) == registered;
+        if let Some(other) = names.iter().find(is_same) {
+            bail!("'{table}' and '{other}' are the same table name in SQL; rename one");
+        }
+    }
+    Ok(())
+}
+
 /// What breaks the check.
-pub(crate) async fn failing(ctx: &SessionContext, case: &Case) -> Result<Failing> {
+pub(crate) async fn failing(ctx: &SessionContext, loaded: &Loaded, case: &Case) -> Result<Failing> {
+    ensure_own_name(loaded, case)?;
     if let Check::Columns(expected) = &case.check {
         // By the name as it was registered: `Top` is `top` there.
         let table = ctx.table(case.table.as_str()).await?;

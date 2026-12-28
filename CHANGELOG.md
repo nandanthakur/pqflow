@@ -23,6 +23,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   ([Ranges and patterns](docs/testing.md#ranges-and-patterns), [Expected columns](docs/testing.md#expected-columns)).
   In the catalog, the entry of the expected columns has `null` as its `column`
 
+### Fixed
+- A column check works on a model or source whose name has a capital letter, such as `Top`, also as the target of
+  `relationships`. It failed with `table 'datafusion.public.Top' not found` ([Data tests](docs/testing.md#data-tests))
+
 ## 0.4.0
 
 Models are not built again after the upgrade. Going back to 0.3.0 takes nothing either, unless you then change a variable

@@ -8,6 +8,7 @@ use crate::project::config::{Config, Source};
 use crate::project::dag::{models_read, statement_refs, Dag, Model};
 use crate::project::output_paths::output_root;
 use crate::project::vars;
+use crate::util::sql::quote_ident;
 use anyhow::{Context, Result};
 use datafusion::common::TableReference;
 use datafusion::physical_plan::displayable;
@@ -104,6 +105,14 @@ fn with_registered_names(dag: &Dag, tables: &BTreeSet<String>) -> BTreeSet<Strin
     let models = dag.models().iter().filter(registered);
     let names = models.map(|m| m.name.clone());
     names.chain(tables.iter().cloned()).collect()
+}
+
+/// The name of a source or a model as a query has to write it: `Top` is registered as `top`,
+/// but `My-Top`, which is no identifier, as it is.
+pub(crate) fn quote_table(name: &str) -> String {
+    let parts = TableReference::from(name).to_vec();
+    let quoted: Vec<String> = parts.iter().map(|part| quote_ident(part)).collect();
+    quoted.join(".")
 }
 
 /// A context with every source and every model output built so far. Sheets are

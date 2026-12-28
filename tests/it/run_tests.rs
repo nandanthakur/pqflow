@@ -551,3 +551,29 @@ mod publishing {
         );
     }
 }
+
+/// DataFusion registers `Top` as `top`.
+#[test]
+fn checks_read_a_model_with_a_capital_letter() {
+    let toml = "[tests.Top]\nid = [\"not_null\", \"unique\", { accepted_values = [\"1\"] }, \
+                { relationships = { table = \"Top\", column = \"n\" } }]\n";
+    for materialized in ["table", "view"] {
+        let header = format!("-- pqflow: materialized={materialized}\n");
+        let good = format!("{header}SELECT 1 AS id, 1 AS n");
+        let p = project(toml, &[("Top", &good)]);
+        let r = run(&p, &["--test"]);
+        assert!(r.ok, "{materialized}: {}", r.text);
+        for check in ["not_null", "unique", "accepted_values", "relationships"] {
+            assert_eq!(r.test(&format!("Top.id {check}")), "passed", "{}", r.text);
+        }
+
+        let bad = "SELECT * FROM (VALUES (7, 1), (7, 1), (NULL, 1)) AS t(id, n)";
+        p.write("models/Top.sql", &format!("{header}{bad}"));
+        let r = run(&p, &["--test"]);
+        assert!(!r.ok, "{materialized}: {}", r.text);
+        for check in ["not_null", "unique", "accepted_values", "relationships"] {
+            let entry = r.entry("tests", &format!("Top.id {check}"));
+            assert_eq!(entry["failing_rows"], 1, "{}", r.text);
+        }
+    }
+}
