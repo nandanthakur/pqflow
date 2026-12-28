@@ -15,13 +15,20 @@ services:
       # compile DataFusion again. tests/it/structure.rs compares it with Cargo.toml.
       FEATURES: substrait,cluster,google-sheets,sqlite,duckdb,clickhouse,postgres,mysql,mssql,flight_sql,odbc,adbc,oracle,mongodb,cassandra
       CARGO_BUILD_JOBS: ${PQFLOW_DEV_JOBS:-6}
+      # The packages are compiled once for all checkouts, in the first folder. What is built of pqflow belongs to one
+      # checkout: the wrapper gives it names of its own in there, and the finished programs go to the second folder.
+      CARGO_BUILD_BUILD_DIR: /cache/target
+      CARGO_TARGET_DIR: /cache/target${PQFLOW_DEV_DIR}
+      RUSTC_WORKSPACE_WRAPPER: ${PQFLOW_DEV_DIR}/dev/rustc.sh
+      # For dev/rustc.sh, and dev/bin/cargo-clippy, which has to be found before the image's.
+      PQFLOW_DEV_DIR: ${PQFLOW_DEV_DIR}
+      PATH: ${PQFLOW_DEV_DIR}/dev/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     # Docker names `::1` localhost and then turns IPv6 off, so a client that tries both addresses
     # would report the second error instead of the server's.
     sysctls:
       net.ipv6.conf.lo.disable_ipv6: 0
     volumes:
-      # A path of its own for each checkout: Cargo compares times, and would take one checkout's
-      # build for another's.
+      # A path of its own for each checkout, as the path of dev/rustc.sh is what keeps their builds apart.
       - .:${PQFLOW_DEV_DIR}
       - target:/cache/target
       - cargo:/cache/cargo

@@ -14,7 +14,7 @@ for name in doc_links layers structure; do
   "$out/$name"
 done
 python3 .claude/hooks/use-dev-run.py --test
-shellcheck --severity=warning dev/run dev/*.sh scripts/*.sh
+shellcheck --severity=warning dev/run dev/*.sh dev/bin/* scripts/*.sh
 
 jobs() { # file expected
   local names

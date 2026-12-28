@@ -37,7 +37,9 @@ chmod +x "$tmp/rustdoc"
 describe() { # folder result
   local made="${CARGO_TARGET_DIR:-target}/doc/pqflow.json"
   rm -f "$made"
-  RUSTDOC="$tmp/rustdoc" cargo doc --quiet --lib --no-deps --locked --manifest-path "$1/Cargo.toml"
+  # The flag, which means nothing, is another one each time. Cargo doesn't name this build after the checkout, and
+  # would take that of another one, which may run this now, for its own.
+  RUSTDOCFLAGS="--cfg=described=\"$2\"" RUSTDOC="$tmp/rustdoc" cargo doc --quiet --lib --no-deps --locked --manifest-path "$1/Cargo.toml"
   mv "$made" "$2"
 }
 describe "$tmp/last" "$tmp/last.json"
