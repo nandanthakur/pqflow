@@ -8,7 +8,8 @@
     feature = "mssql",
     feature = "oracle",
     feature = "clickhouse",
-    feature = "mongodb"
+    feature = "mongodb",
+    all(feature = "adbc", feature = "postgres")
 ))]
 // A build has some of the databases, and each runs some of the tests.
 #![allow(dead_code)]
@@ -104,6 +105,11 @@ tests!(mongodb, "mongodb", ignore = "needs MongoDB: scripts/db-test.sh":
     refuses_a_name_that_no_field_has,
 );
 
+tests!(adbc, "adbc", ignore = "needs a driver and Postgres: dev/run adbc":
+    adds_a_column_and_refuses_a_removed_or_retyped_one,
+    drops_what_a_killed_publish_left,
+);
+
 const MERGE: &str = "materialized = \"incremental\"\nupdated_at = \"n\"\nunique_key = [\"id\"]\n";
 
 /// A project whose model `m` publishes to `table`, and the database it is in.
@@ -153,11 +159,15 @@ impl Db {
 
     fn config(&self, settings: &str) {
         let Self { kind, table, .. } = self;
+        let driver = match *kind {
+            "adbc" => ", driver = \"postgresql\"",
+            _ => "",
+        };
         self.p.write(
             "pqflow.toml",
             &format!(
                 "output_dir = \"out\"\n[sources]\nt = \"data/t.csv\"\n[models.m]\n{settings}\
-                 publish = {{ type = \"{kind}\", connection = \"${{BI_DB}}\", table = \"{table}\" }}\n"
+                 publish = {{ type = \"{kind}\"{driver}, connection = \"${{BI_DB}}\", table = \"{table}\" }}\n"
             ),
         );
     }
@@ -198,7 +208,7 @@ impl Db {
             }
             _ => self.connection.clone(),
         };
-        let Self { kind, table, .. } = self;
+        let (kind, table) = (reads(self.kind), &self.table);
         reader.write(
             "pqflow.toml",
             &format!(
@@ -309,6 +319,7 @@ impl Db {
             "mongodb" => format!(r#"{{"dropIndexes": "{table}", "index": "partway_n"}}"#),
             "clickhouse" => format!("ALTER TABLE {table} DROP CONSTRAINT partway_n"),
             "mysql" | "mssql" => format!("DROP INDEX partway_n ON {table}"),
+            "adbc" => "DROP INDEX bi.partway_n".to_string(),
             _ => "DROP INDEX partway_n".to_string(),
         })
         .await;
@@ -354,8 +365,27 @@ impl Db {
             "clickhouse" => servers::clickhouse(&self.connection, sql, counts).await,
             #[cfg(feature = "mongodb")]
             "mongodb" => servers::mongodb(&self.connection, sql, counts).await,
+            #[cfg(all(feature = "adbc", feature = "postgres"))]
+            "adbc" => {
+                use crate::common::postgres::Postgres;
+                let server = Postgres::connect(&self.connection).await;
+                if !counts {
+                    server.exec(sql).await;
+                    return 0;
+                }
+                let counted = format!("SELECT n::text FROM ({sql}) AS counted");
+                server.rows(&counted).await[0].parse().unwrap()
+            }
             kind => unreachable!("{kind} is not in this build"),
         }
+    }
+}
+
+/// The type of source that reads what was published: for ADBC not the same driver.
+fn reads(kind: &str) -> &str {
+    match kind {
+        "adbc" => "postgres",
+        kind => kind,
     }
 }
 
@@ -593,8 +623,17 @@ async fn passes_the_checks_for_connectors(kind: &'static str) {
     let text = format!("connection = {:?}\ntable = {:?}", db.connection, db.table);
     let settings = Settings::from_toml("a test", &text).unwrap();
     let to = connectors.destinations().find(|to| to.name() == kind);
-    let to = to.unwrap().parse(&settings).unwrap();
-    let from = connectors.sources().find(|from| from.name() == kind);
+    let to = match kind {
+        "adbc" => {
+            let text = format!("driver = \"postgresql\"\n{text}");
+            let settings = Settings::from_toml("a test", &text).unwrap();
+            to.unwrap().parse(&settings).unwrap()
+        }
+        _ => to.unwrap().parse(&settings).unwrap(),
+    };
+    let from = connectors.sources();
+    let mut from = from.filter(|from| from.name() == reads(kind));
+    let from = from.next();
     let from = from.unwrap();
     // An empty collection has nothing to tell its columns from.
     let columns = match kind {
@@ -1123,6 +1162,12 @@ async fn drops_what_a_killed_publish_left(kind: &'static str) {
             ),
             format!(r#"{{"create": "{users}"}}"#),
         ],
+        "adbc" => [
+            format!("DROP TABLE IF EXISTS {ours}"),
+            format!("DROP TABLE IF EXISTS {users}"),
+            format!("CREATE TABLE {ours} (n int); COMMENT ON TABLE {ours} IS '{mark}'"),
+            format!("CREATE TABLE {users} (n int)"),
+        ],
         _ => [
             format!("DROP TABLE IF EXISTS {ours}"),
             format!("DROP TABLE IF EXISTS {users}"),
@@ -1141,6 +1186,11 @@ async fn drops_what_a_killed_publish_left(kind: &'static str) {
     let left = match kind {
         #[cfg(feature = "mongodb")]
         "mongodb" => servers::collections(&db.connection, "^left").await,
+        "adbc" => {
+            let sql = "SELECT count(*) AS n FROM pg_tables \
+                       WHERE schemaname = 'bi' AND starts_with(tablename, 'left')";
+            db.statement(sql, true).await
+        }
         _ => {
             let sql = "SELECT count(*) FROM system.tables \
                        WHERE database = 'bi' AND startsWith(name, 'left')";

@@ -18,6 +18,8 @@ remove `tags`: 0.4.1 refuses both. The outputs can stay.
 - `run` and `test` can pick a group of models: `--select tag:hourly` those with the new setting `tags`, and
   `--select path:staging` those in a folder. `+` on either side works as for one model. A changed tag builds nothing again
   ([Run part of the graph](docs/running.md#run-part-of-the-graph), [Tags](docs/models.md#tags))
+- `publish` can have the type `adbc`, to publish through an ADBC driver. So far only PostgreSQL's is tested, and others
+  are refused ([Publishing through ADBC](docs/outputs.md#publishing-through-adbc))
 
 ### Changed
 - A link in `models/` or `data_tests/` to a folder with `.sql` files gives a warning, as they aren't read

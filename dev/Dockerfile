@@ -67,10 +67,11 @@ FROM adbc-drivers-${TARGETARCH} AS adbc-drivers-archives
 FROM debian:${DEBIAN_RELEASE}-slim AS adbc-drivers
 RUN apt-get update && apt-get install -y --no-install-recommends unzip
 COPY --from=adbc-drivers-archives / /tmp/drivers/
-# The file that gives DuckDB's its name is the one that `dbc install` writes; PostgreSQL's is used by its path.
+# The files that give them their names are those that `dbc install` writes.
 RUN mkdir /drivers && tar -xzf /tmp/drivers/duckdb.tar.gz -C /drivers libduckdb.so \
     && unzip -qj /tmp/drivers/postgresql.zip '*.so' -d /drivers \
-    && printf 'manifest_version = 1\n[Driver]\nentrypoint = "duckdb_adbc_init"\nshared = "/opt/adbc/libduckdb.so"\n' > /drivers/duckdb.toml
+    && printf 'manifest_version = 1\n[Driver]\nentrypoint = "duckdb_adbc_init"\nshared = "/opt/adbc/libduckdb.so"\n' > /drivers/duckdb.toml \
+    && printf 'manifest_version = 1\n[Driver]\nshared = "/opt/adbc/libadbc_driver_postgresql.so"\n' > /drivers/postgresql.toml
 
 FROM toolchain AS dev
 # libaio1: Oracle's client. libsqliteodbc: the driver that scripts/odbc-test.sh reads with. shellcheck:
@@ -90,7 +91,7 @@ COPY --chmod=755 ld.sh /usr/bin/ld
 COPY --from=ballista /ballista-scheduler /ballista-executor /usr/local/bin/
 COPY --from=semver-checks /cargo-semver-checks /usr/local/bin/
 COPY --from=adbc-drivers /drivers/*.so /opt/adbc/
-COPY --from=adbc-drivers /drivers/duckdb.toml /etc/adbc/drivers/
+COPY --from=adbc-drivers /drivers/*.toml /etc/adbc/drivers/
 
 # Not root: some tests check what a user without rights gets.
 RUN useradd --uid 1000 --create-home dev \

@@ -375,7 +375,7 @@ Parquet file stays the model's real output; the copy is made from it once it is 
 
 ## Publishing to other databases
 `publish` also takes the `type`, `connection` and `table` of a MySQL, SQLite, DuckDB, SQL Server,
-Oracle, ClickHouse or MongoDB [source](sources.md#databases):
+Oracle, ClickHouse or MongoDB [source](sources.md#databases), and those of an [ADBC](#publishing-through-adbc) one:
 
 ```toml
 [models.daily_revenue]
@@ -454,6 +454,33 @@ named `<table>__pqflow_<number>`, and swaps the two in one step. So:
 - The swap ends queries that are still returning rows of the collection, with an error, and its change
   streams.
 - The login needs the role `readWrite` on the database.
+
+### Publishing through ADBC
+`type = "adbc"` publishes through an [ADBC](sources.md#adbc) driver that you install, with the same `driver`,
+`connection` and `options` as a source:
+
+```toml
+[models.daily_revenue]
+publish = { type = "adbc", driver = "postgresql", connection = "${BI_DB_URL}", table = "bi.daily_revenue" }
+```
+
+**Only drivers that pqflow was tested with can publish, and so far that is `postgresql`.** For Postgres itself
+[`postgres`](#publishing-to-postgres) is the better type, as it needs no driver and sends only the changed rows. The
+code for `snowflake` is there, but it is refused until it has been tested with an account
+([issue 127](https://github.com/nandanthakur/pqflow/issues/127)). Any other driver can only be read with.
+
+- `driver` is the name of the installed driver, not a path. `connection` must be a URL that names the host and the
+  database.
+- pqflow loads the rows into a second table, named `<table>__pqflow_<number>`, counts them, and replaces the rows of
+  the table with them in one transaction. Readers see the old rows until it commits. The rows are written twice, and need
+  the room for it.
+- Every publish sends all rows, also with `unique_key`, and the table gets no primary key.
+- The driver picks the types of the columns. pqflow's mark is the table's comment.
+- A new column is added to the table before the transaction, so if that fails, the column stays, with `NULL`s.
+- What you add to the table stays, such as an index. A publish that is killed can leave the second table; the next one
+  drops it.
+- The login needs to create, alter, read and write tables in the schema.
+- `localhost` and `127.0.0.1` count as different, and so do a table published to through `adbc` and through `postgres`.
 
 ## Publishing to a file
 `publish` can also copy a model's result into one file, on the local disk or in a bucket, for people

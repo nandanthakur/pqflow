@@ -1,17 +1,25 @@
 //! Any database that has an ADBC driver, Arrow's own interface to a database: which driver, and
-//! the texts that it takes. `read` has the code that reads a table, and `hidden` keeps those texts out of errors.
-//! It needs the feature `adbc`.
+//! the texts that it takes. `read` has the code that reads a table, `write` the code that publishes to one, and
+//! `hidden` keeps those texts out of errors. They need the feature `adbc`. `dialect` has what publishing
+//! knows about each database.
 
+mod dialect;
 #[cfg(feature = "adbc")]
 mod hidden;
 #[cfg(feature = "adbc")]
 mod read;
+#[cfg(feature = "adbc")]
+mod write;
 
+use super::destination::Writable;
+#[cfg(feature = "adbc")]
+use super::shared::swap;
 #[cfg(feature = "adbc")]
 use super::source::Open;
 use super::Database;
 use crate::project::connector::Settings;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Error, Result};
+use dialect::{dialect, Dialect, Home};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -19,6 +27,8 @@ use std::path::Path;
 const URI: &str = "uri";
 /// The option that names a file with more options, and the URL that does.
 const PROFILE: &str = "profile";
+/// The longest name of a table or a column in any of the databases: PostgreSQL silently cuts a longer one.
+const MAX_NAME: usize = 63;
 
 pub(crate) struct Adbc;
 
@@ -29,6 +39,8 @@ pub(crate) struct Driver {
     name: String,
     /// `connection` as the option `uri`, and `options`. Any of them may be a password.
     options: BTreeMap<String, String>,
+    /// `None` for a source.
+    home: Option<(&'static Dialect, Home)>,
 }
 
 impl Database for Adbc {
@@ -38,6 +50,15 @@ impl Database for Adbc {
     #[cfg(feature = "adbc")]
     const OPEN: Option<Open<Self>> =
         Some(|from, opening| Box::pin(read::open(opening.name, Self::NAME, &from.table, &from.at)));
+    const WRITE: Option<&'static Writable<Self>> = Some(&Writable {
+        max_name: MAX_NAME,
+        target,
+        alone: false,
+        #[cfg(feature = "adbc")]
+        write: Some(|to, rows| Box::pin(swap::write_rows::<write::Publisher>(to, rows))),
+        #[cfg(not(feature = "adbc"))]
+        write: None,
+    });
 
     type At = Driver;
 
@@ -68,7 +89,7 @@ impl Database for Adbc {
             options.insert(URI.into(), connection.into());
         }
         if options.is_empty() {
-            bail!("an adbc source needs a connection or options");
+            bail!("it needs a connection or options");
         }
         let profile = |uri: &String| {
             let scheme = uri.split_once("://").map(|(scheme, _)| scheme);
@@ -83,8 +104,29 @@ impl Database for Adbc {
         Ok(Driver {
             name: name.to_string(),
             options,
+            home: None,
         })
     }
+
+    fn destination(settings: &Settings) -> Result<Driver> {
+        let driver = Self::place(settings)?;
+        let dialect = dialect(&driver.name).map_err(Error::msg)?;
+        let home = (dialect.home)(&driver.options).map_err(Error::msg)?;
+        Ok(Driver {
+            home: Some((dialect, home)),
+            ..driver
+        })
+    }
+}
+
+/// The run state holds a hash of it, so another text publishes every model again.
+fn target(at: &Driver, table: &str) -> String {
+    let Some((dialect, home)) = &at.home else {
+        return String::new();
+    };
+    let (schema, table) = table.split_once('.').unwrap_or((&home.schema, table));
+    let (schema, table) = ((dialect.stored)(schema), (dialect.stored)(table));
+    format!("adbc {} {} {schema:?} {table:?}", dialect.name, home.server)
 }
 
 fn is_driver(name: &str) -> bool {
@@ -138,6 +180,22 @@ mod tests {
                 ("adbc.snowflake.sql.warehouse", "small"),
                 ("uri", "bob@shop")
             ]
+        );
+    }
+
+    #[test]
+    fn a_target_is_the_same_however_the_connection_is_written() {
+        let text = |connection: &str, table| {
+            let settings =
+                format!("driver = \"postgresql\"\nconnection = \"{connection}\"\ntable = \"t\"");
+            let settings = Settings::from_toml("a destination", &settings).unwrap();
+            target(&Adbc::destination(&settings).unwrap(), table)
+        };
+        let expected = r#"adbc postgresql "db" 5432 "shop" "public" "Orders""#;
+        assert_eq!(text("postgres://bob:pw@DB/shop", "Orders"), expected);
+        assert_eq!(
+            text("postgresql://al@db:5432/shop", "public.Orders"),
+            expected
         );
     }
 

@@ -1,4 +1,5 @@
-//! Publishing to a database that can't replace a table's rows in one transaction. The rows go in
+//! Publishing to a database that can't replace a table's rows in one transaction, or whose driver
+//! can't load them in one. The rows go in
 //! a second table next to it, which then takes its place, so readers see the old table until all
 //! the new rows are there, and a failure leaves it.
 //!
@@ -20,6 +21,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Between the table's name and what tells one publish from another.
 const ASIDE: &str = "__pqflow_";
+/// How many tell one publish from another.
+const DIGITS: usize = 16;
 
 /// What a run did to the rows that the table holds.
 pub(crate) struct Changes {
@@ -33,6 +36,13 @@ pub(crate) struct Changes {
 /// their schema.
 pub(crate) trait Swapper: Send + Sized {
     type Of: Database;
+
+    /// Whether `update` can work; otherwise it isn't tried.
+    const UPDATES: bool = true;
+
+    /// The longest name of a table, when the destination's `max_name` leaves no room for what the
+    /// second table's name has more.
+    const MAX_NAME: usize = usize::MAX;
 
     fn connect(to: &DatabaseTable<Self::Of>) -> impl Future<Output = Result<Self>> + Send;
 
@@ -106,13 +116,16 @@ async fn write<S: Swapper>(to: &DatabaseTable<S::Of>, rows: Rows<'_>) -> Result<
     let mark = mark(rows.model);
     let mut database = S::connect(to).await?;
     let replaces = is_ours(&mut database, &mark).await?;
-    let aside = format!("{}{ASIDE}", database.table());
+    // Those of two tables can start alike when they are cut. The marks tell them apart.
+    let room = S::MAX_NAME - ASIDE.len() - DIGITS;
+    let start: String = database.table().chars().take(room).collect();
+    let aside = format!("{start}{ASIDE}");
     for (left, found) in database.marks(&aside).await? {
         if found.as_deref() == Some(&mark) {
             database.drop(&left).await?;
         }
     }
-    let second = format!("{aside}{:016x}", nanoseconds());
+    let second = format!("{aside}{:0DIGITS$x}", nanoseconds());
     let written = fill(&mut database, &second, &columns, rows, &mark, replaces).await;
     if written.is_err() {
         // What failed may be the connection; then the next publish drops it.
@@ -133,7 +146,10 @@ async fn fill<S: Swapper>(
     database
         .create(second, columns, keys, mark, replaces)
         .await?;
-    let newer = rows.changed.or(rows.appended).filter(|_| replaces);
+    let newer = rows
+        .changed
+        .or(rows.appended)
+        .filter(|_| replaces && S::UPDATES);
     let updated = match newer {
         Some(newer) => {
             let deleted = rows.deleted;

@@ -310,61 +310,21 @@ fn a_failed_publish_keeps_the_output_and_hides_the_login() {
 #[cfg(feature = "postgres")]
 mod server {
     use super::*;
+    use crate::common::postgres::Postgres as Db;
     use datafusion::prelude::SessionContext;
-    use datafusion_table_providers::sql::db_connection_pool::dbconnection::postgresconn::PostgresConnection;
-    use datafusion_table_providers::sql::db_connection_pool::postgrespool::PostgresConnectionPool;
-    use datafusion_table_providers::util::secrets::to_secret_map;
     use pqflow::connector::{testing, Opening, Settings};
     use pqflow::internals::built_in;
-    use pqflow::internals::database::{postgres, Connection};
-    use std::collections::HashMap;
     use std::time::Duration;
 
     fn url() -> String {
         std::env::var("PQFLOW_POSTGRES_PUBLISH_URL").expect("set by scripts/db-test.sh")
     }
 
-    struct Db(PostgresConnection);
-
-    impl Db {
-        /// Connected as the login that publishes, so it owns the tables.
-        async fn connect() -> Self {
-            let c = Connection::parse(&postgres::URL, &url()).unwrap();
-            let params = HashMap::from([
-                ("host".to_string(), c.host),
-                ("port".to_string(), c.port.to_string()),
-                ("user".to_string(), c.user),
-                ("pass".to_string(), c.password.unwrap_or_default()),
-                ("db".to_string(), c.database),
-                ("sslmode".to_string(), c.sslmode.unwrap_or("prefer".into())),
-            ]);
-            let pool = PostgresConnectionPool::new(to_secret_map(params))
-                .await
-                .unwrap();
-            Self(pool.connect_direct().await.unwrap())
-        }
-
-        async fn exec(&self, sql: &str) {
-            self.0.conn.batch_execute(sql).await.unwrap();
-        }
-
-        /// The rows of `SELECT <one text expression>`.
-        async fn rows(&self, sql: &str) -> Vec<String> {
-            let rows = self.0.conn.query(sql, &[]).await.unwrap();
-            rows.iter().map(|r| r.get(0)).collect()
-        }
-
-        async fn table(&self, table: &str) -> Vec<String> {
-            self.rows(&format!("SELECT r::text FROM bi.{table} r ORDER BY 1"))
-                .await
-        }
-    }
-
     /// Those that `connector::testing` has for a connector of anybody.
     #[tokio::test]
     #[ignore = "needs Postgres: dev/run postgres"]
     async fn passes_the_checks_for_connectors() {
-        let db = Db::connect().await;
+        let db = Db::connect(&url()).await;
         db.exec("DROP TABLE IF EXISTS bi.checked").await;
         let connectors = built_in();
         let settings = format!("connection = {:?}\ntable = \"bi.checked\"", url());
@@ -400,7 +360,7 @@ mod server {
 
     /// A project whose model publishes to `bi.<table>`, which does not exist yet.
     async fn start(table: &str, settings: &str, sql: &str) -> (TempProject, Db) {
-        let db = Db::connect().await;
+        let db = Db::connect(&url()).await;
         db.exec(&format!("DROP TABLE IF EXISTS bi.{table}")).await;
         let p = project(
             &format!(
@@ -610,7 +570,7 @@ mod server {
         )
         .await;
         p.write("data/t.csv", "id,n\n3,30\n");
-        let reader = Db::connect().await;
+        let reader = Db::connect(&url()).await;
         let run = tokio::task::spawn_blocking(move || run(&p, &[]));
         let waiting = "SELECT 'x'::text FROM pg_locks WHERE locktype = 'advisory' \
                        AND objid = 7301 AND NOT granted";

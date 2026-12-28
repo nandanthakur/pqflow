@@ -61,4 +61,5 @@ export PQFLOW_TEST_SERVERS
 for server in postgres mysql clickhouse mssql mongodb cassandra oracle; do
   [[ " ${servers[*]} " == *" $server "* ]] || set -- "$@" --skip "$server"
 done
-cargo test --locked --features "$features" --test it -- --include-ignored "$@"
+# Those through a driver are scripts/adbc-test.sh's.
+cargo test --locked --features "$features" --test it -- --include-ignored "$@" --skip adbc
