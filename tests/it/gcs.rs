@@ -61,6 +61,12 @@ async fn rebuilds_after_a_source_object_is_added_or_removed_on_gcs() {
 
 #[tokio::test]
 #[ignore = "needs fake-gcs-server: dev/run gcs"]
+async fn locks_the_output_on_gcs() {
+    remote::locks_the_output(&gcs()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs fake-gcs-server: dev/run gcs"]
 async fn detects_overlapping_runs_on_gcs() {
     remote::detects_overlapping_runs(&gcs()).await;
 }

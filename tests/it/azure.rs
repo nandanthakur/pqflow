@@ -61,6 +61,12 @@ async fn rebuilds_after_a_source_object_is_added_or_removed_on_azure() {
 
 #[tokio::test]
 #[ignore = "needs Azurite: dev/run azure"]
+async fn locks_the_output_on_azure() {
+    remote::locks_the_output(&azure()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Azurite: dev/run azure"]
 async fn detects_overlapping_runs_on_azure() {
     remote::detects_overlapping_runs(&azure()).await;
 }

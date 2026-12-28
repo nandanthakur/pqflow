@@ -91,8 +91,8 @@ az containerapp job update --name pqflow --resource-group <resource-group> --cro
 
 ## Overlapping runs
 
-Scheduled Container Apps jobs have no `Forbid` equivalent, and pqflow takes no lock. The
-guard is the schedule interval: `--parallelism 1`, `--replica-retry-limit 0`, and a
+Scheduled Container Apps jobs have no `Forbid` equivalent. Set `remote_lock = true` in `pqflow.toml`, so that a
+second run fails before it changes anything ([the lock](../docs/outputs.md#locking-a-remote-output_dir)). The other guard is the schedule interval: `--parallelism 1`, `--replica-retry-limit 0`, and a
 `--replica-timeout` (7200 seconds above) shorter than the cron interval, so a stuck
 execution ends before the next one starts.
 

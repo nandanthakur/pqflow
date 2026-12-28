@@ -89,6 +89,7 @@ mod publish_sheet;
 mod refresh;
 mod remote_arrow;
 mod remote_folders;
+mod remote_lock;
 mod remote_outputs;
 mod remote_requests;
 mod remote_state;

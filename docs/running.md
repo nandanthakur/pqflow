@@ -76,7 +76,8 @@ Good to know:
   dropped and saved, so a run that dies mid-build rebuilds them next time. The save is a conditional put: if the object
   changed since this run read it, the run fails with `two runs overlapped` and the other
   run's state stays. The object's first line names the run that wrote it, so a put that is
-  sent again because its answer got lost is not taken for an overlap. A store that rejects
+  sent again because its answer got lost is not taken for an overlap. To stop the second run before it
+  builds anything, [lock the `output_dir`](outputs.md#locking-a-remote-output_dir). A store that rejects
   conditional puts (S3 needs `AWS_CONDITIONAL_PUT=etag`)
   gets a plain put and one warning per run; overlaps then go unnoticed. So does a Google
   Cloud Storage server that sends no object generation (the conditional update needs it; pqflow

@@ -478,6 +478,12 @@ async fn rebuilds_after_a_source_object_is_added_or_removed_on_s3() {
 
 #[tokio::test]
 #[ignore = "needs MinIO: dev/run s3"]
+async fn locks_the_output_on_s3() {
+    remote::locks_the_output(&s3_remote()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn detects_overlapping_runs_on_s3() {
     remote::detects_overlapping_runs(&s3_remote()).await;
 }
