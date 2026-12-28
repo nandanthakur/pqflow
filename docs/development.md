@@ -39,6 +39,8 @@ Ballista, and then DataFusion with every connector. Later runs compile only what
 - `container.sh` — makes each server answer on `localhost` inside the build container, at the port that
   `docker-compose.yml` publishes. That way the scripts below work in it unchanged.
 - `ld.sh` — the linker, which links one program at a time to stay within the memory.
+- `rustc.sh` and `bin/cargo-clippy` — the compiler and the lints for pqflow's own code, which
+  [keep the checkouts apart](#several-checkouts).
 
 **Nothing keeps running.** Each suite starts the server it needs, and removes it with its data at its end.
 While a suite is tested, the server of the next one starts, so at most two run at once. `mixed`, a model over
@@ -56,14 +58,31 @@ features, whose list is `FEATURES` in `dev/compose.yml`. `tests/it/structure.rs`
 
 **What stays** is the images and two volumes: `pqflow-dev-target`, the compiled code of all checkouts,
 and `pqflow-dev-cargo`, the downloaded packages. `dev/run disk` shows their sizes. When the first holds
-more than 20 GB (`PQFLOW_DEV_CACHE_GB`), the old builds of pqflow itself are removed, and all of it only if
-that isn't enough. `dev/run clean` removes everything.
+more than 20 GB (`PQFLOW_DEV_CACHE_GB`), the builds of pqflow itself are removed, and all of it only if
+that isn't enough. What a command in another checkout is using stays. `dev/run clean` removes everything.
 A command stops before it starts if less than 15 GB is free.
 
 If the compiler is killed, Docker has too little memory: set `PQFLOW_DEV_JOBS=3`, or give it more.
 
 You can still use Cargo on your own machine. A hook in `.claude/` keeps coding
 agents to `dev/run` on macOS.
+
+### Several checkouts
+
+Git worktrees and clones can use `dev/run` in turn and at the same time. They share the compiled packages, which are
+most of the work, so a new one compiles only pqflow. What is built of pqflow belongs to one checkout:
+
+- Cargo names a build after the package, its features and the path of the compiler's wrapper, but not after the
+  package's folder. It then only looks whether a source is newer than the build, so two checkouts with the same names
+  would run each other's tests. The wrapper `dev/rustc.sh` is at another path in each checkout, which gives each its
+  own names. `cargo clippy` brings a wrapper of its own, so `dev/bin/cargo-clippy` does the same for it.
+- The finished programs, such as the `pqflow` that the tests start, are in `/cache/target/work/<checkout>`.
+- Cargo lets one checkout compile at a time. The other one waits, but its tests go on.
+- Each build notes its checkout, and each checkout its folder. The next `dev/run` in any other removes the builds of
+  a folder that is gone.
+
+`dev/run checkouts` tests this with two small packages, in a minute. Start Cargo in the container only as
+`dev/run exec` does: without the variables of `dev/compose.yml`, the builds have shared names again.
 
 ### Only what changed is tested
 

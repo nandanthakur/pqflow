@@ -1,0 +1,13 @@
+#!/bin/sh
+# `cargo clippy` has Cargo call the clippy-driver that is next to its own program, instead of dev/rustc.sh. That path is
+# the same in every checkout, so the lints of one would pass for those of another. This runs a copy of the
+# program in a folder that is named after the checkout, next to a clippy-driver that is dev/rustc.sh.
+set -e
+own="/tmp$PQFLOW_DEV_DIR"
+if [ ! -x "$own/cargo-clippy" ]; then
+  mkdir -p "$own"
+  ln -sf "$PQFLOW_DEV_DIR/dev/rustc.sh" "$own/clippy-driver"
+  cp "$(rustc --print sysroot)/bin/cargo-clippy" "$own/$$"
+  mv "$own/$$" "$own/cargo-clippy"
+fi
+exec "$own/cargo-clippy" "$@"
