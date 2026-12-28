@@ -183,10 +183,12 @@ pub(crate) async fn publish(
         format!("publishing model '{}' to {to}", model.name)
     };
     let all = output_rows(ctx, model).await.with_context(failed)?;
-    let changed = match (&model.materialization, since) {
+    // Those at the watermark are read again by a merge, but not by an append.
+    let is_merged = !model.unique_key.is_empty();
+    let newer = match (&model.materialization, since) {
         (Materialization::Incremental { updated_at }, Some(since)) => Some(
             all.clone()
-                .filter(newer_than(updated_at, since.clone(), true))
+                .filter(newer_than(updated_at, since.clone(), is_merged))
                 .with_context(failed)?,
         ),
         _ => None,
@@ -195,7 +197,10 @@ pub(crate) async fn publish(
     let mut rows = Rows::new(project, &model.name, all);
     rows.unique_key = &key;
     rows.version = version;
-    rows.changed = changed;
+    match is_merged {
+        true => rows.changed = newer,
+        false => rows.appended = newer,
+    }
     let written = publish.destination.write(rows).await.with_context(failed)?;
     Ok(Event::Published {
         model: model.name.clone(),

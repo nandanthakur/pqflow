@@ -57,6 +57,7 @@ macro_rules! transactions {
         tests!($module, $name, $needs:
             updates_only_the_changed_rows_by_key,
             a_deleted_row_leaves_the_table_too,
+            appends_only_the_new_rows_without_a_key,
             a_history_has_all_versions_in_the_table,
             adds_a_column_and_refuses_a_removed_or_retyped_one,
             refuses_a_changed_key,
@@ -743,6 +744,71 @@ async fn a_deleted_row_leaves_the_table_too(kind: &'static str) {
     db.p.write("data/t.csv", "id,n\n2,20\n3,30\n");
     db.run(&[]);
     assert_eq!(db.rows().await, ["2|20", "3|30"], "{kind}");
+}
+
+async fn appends_only_the_new_rows_without_a_key(kind: &'static str) {
+    let settings = "materialized = \"incremental\"\nupdated_at = \"n\"\n";
+    let db = Db::start(kind, "appended", settings, "SELECT * FROM t").await;
+    db.run(&[]);
+    // Survives only if the row is not written again.
+    db.exec(&format!("UPDATE {} SET n = -1 WHERE id = 1", db.table))
+        .await;
+    db.p.write("data/t.csv", "id,n\n1,10\n2,20\n3,30\n4,30\n");
+    let o = db.run(&[]);
+    let line = format!("updated 2 rows in {}", db.table);
+    assert!(o.contains(&line), "{kind}: {o}");
+    let expected = ["1|-1", "2|20", "3|30", "4|30"];
+    assert_eq!(db.rows().await, expected, "{kind}");
+    db.run(&[]);
+    assert_eq!(db.rows().await, expected, "{kind}: a run without new rows");
+
+    let o = db.run(&["--full-refresh"]);
+    assert!(o.contains("published 4 rows"), "{kind}: {o}");
+    assert_eq!(db.rows().await, ["1|10", "2|20", "3|30", "4|30"], "{kind}");
+}
+
+/// A row that is appended twice would be there twice, unlike one that is updated by its key.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_killed_after_it_appended_leaves_no_row_twice() {
+    use pqflow::internals::remote_output::Stop;
+    use pqflow::internals::runner::{self, RunOptions};
+    use pqflow::internals::{load_project, Work};
+
+    let settings = "materialized = \"incremental\"\nupdated_at = \"n\"\n";
+    let db = Db::start("sqlite", "killed", settings, "SELECT * FROM t").await;
+    let config = std::fs::read_to_string(db.p.path().join("pqflow.toml")).unwrap();
+    db.p.write("pqflow.toml", &config.replace("${BI_DB}", &db.connection));
+    db.run(&[]);
+    for (stop, row) in [(Stop::AfterSave, 30), (Stop::AfterPublish, 40)] {
+        let data = std::fs::read_to_string(db.p.path().join("data/t.csv")).unwrap();
+        db.p.write("data/t.csv", &format!("{data}{},{row}\n", row / 10));
+        let loaded = load_project(db.p.path()).unwrap();
+        let options = RunOptions {
+            stop: Some(stop),
+            ..RunOptions::default()
+        };
+        let died = runner::run_with(&Work::on(&loaded), &options).await;
+        assert!(died.is_err(), "{stop:?}");
+    }
+    db.p.write("data/t.csv", "id,n\n5,50\n");
+    db.run(&[]);
+    let expected = ["1|10", "2|20", "3|30", "4|40", "5|50"];
+    assert_eq!(db.rows().await, expected);
+}
+
+/// `lookback` changes rows that the table has.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_that_rewrites_partitions_replaces_all_rows() {
+    let settings = "materialized = \"incremental\"\nupdated_at = \"n\"\n\
+                    partition_by = [\"day\"]\nlookback = \"3 days\"\n";
+    let sql = "SELECT id, n, DATE '2026-01-01' AS day FROM t";
+    let db = Db::start("sqlite", "looked_back", settings, sql).await;
+    db.run(&[]);
+    db.p.write("data/t.csv", "id,n\n1,5\n2,20\n3,30\n");
+    db.run(&[]);
+    assert_eq!(db.rows().await, ["1|5", "2|20", "3|30"]);
 }
 
 /// The key of the table has `valid_from`, or the versions of a row would replace each other.

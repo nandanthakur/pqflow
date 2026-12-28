@@ -527,6 +527,20 @@ mod server {
         assert_eq!(db.table("merged").await, ["(1,10)", "(2,25)", "(3,30)"]);
     }
 
+    #[tokio::test]
+    #[ignore = "needs Postgres: dev/run postgres"]
+    async fn appends_only_the_new_rows_without_a_key() {
+        let settings = "materialized = \"incremental\"\nupdated_at = \"n\"\n";
+        let (p, db) = start("appended", settings, "SELECT * FROM t").await;
+        run(&p, &[]);
+        // Survives only if the row is not written again.
+        db.exec("UPDATE bi.appended SET n = -1 WHERE id = 1").await;
+        p.write("data/t.csv", "id,n\n2,20\n3,30\n");
+        let o = run(&p, &[]);
+        assert!(o.contains("updated 1 rows in bi.appended"), "{o}");
+        assert_eq!(db.table("appended").await, ["(1,-1)", "(2,20)", "(3,30)"]);
+    }
+
     /// Rows a failed publish missed are not lost: the next one takes them all.
     #[tokio::test]
     #[ignore = "needs Postgres: dev/run postgres"]

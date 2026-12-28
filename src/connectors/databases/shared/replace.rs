@@ -159,8 +159,8 @@ async fn write_with<W: Writer>(
             prepare(writer, columns, keys, &mark).await?
         }
     };
-    let (rows, replaced) = match rows.changed {
-        Some(changed) if exists => (changed, false),
+    let (rows, replaced) = match rows.changed.or(rows.appended) {
+        Some(newer) if exists => (newer, false),
         _ => (rows.all, true),
     };
     if exists && replaced {
