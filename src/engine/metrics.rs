@@ -1,9 +1,12 @@
 //! `[metrics.<name>]`: a named aggregate over a source or model, run by `pqflow metric`.
 
-use crate::engine::query;
+use crate::engine::query::{
+    context_with_models_for, ensure_own_name, quote_table, tables_of_query,
+};
 use crate::inputs::work::Work;
 use crate::project::config::{Config, Metric};
 use crate::project::dag::Dag;
+use crate::project::vars;
 use crate::util::sql::quote_ident;
 use anyhow::{bail, Result};
 use datafusion::prelude::DataFrame;
@@ -78,7 +81,7 @@ pub fn sql(name: &str, metric: &Metric, by: &[String]) -> Result<String> {
         }
     }
     let expression = metric.expression.as_deref().unwrap_or_default();
-    let table = quote_ident(metric.table.as_deref().unwrap_or_default());
+    let table = quote_table(metric.table.as_deref().unwrap_or_default());
     let alias = quote_ident(name);
     if by.is_empty() {
         return Ok(format!("SELECT {expression} AS {alias} FROM {table}"));
@@ -96,15 +99,16 @@ pub fn sql(name: &str, metric: &Metric, by: &[String]) -> Result<String> {
 /// The rows of the metric `name` grouped by `by`, not computed yet.
 pub async fn run(work: &Work<'_>, name: &str, by: &[String]) -> Result<DataFrame> {
     let metric = lookup(work.config(), name)?;
+    let table = metric.table.as_deref().unwrap_or_default();
+    ensure_own_name(work, table)?;
     let query = sql(name, metric, by)?;
     // A built output is read as data, so its model's variables don't apply.
-    if let Some(model) = metric
-        .table
-        .as_deref()
-        .and_then(|t| work.dag().get(t))
-        .filter(|model| !model.has_output())
-    {
-        crate::project::vars::check(work.dag(), model)?;
+    if let Some(model) = work.dag().get(table).filter(|model| !model.has_output()) {
+        vars::check(work.dag(), model)?;
     }
-    query::query(work, &query).await
+    // The query has the registered name, `events` for the source `Events`, which opens nothing.
+    let mut tables = tables_of_query(work.config(), work.dag(), &query)?;
+    tables.insert(table.to_string());
+    let ctx = context_with_models_for(work, &tables).await?;
+    vars::plan_query(&ctx, &query, work.vars()).await
 }
