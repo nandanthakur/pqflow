@@ -42,6 +42,10 @@ Yes, they are ordinary Parquet files, with Hive-style folders when partitioned. 
 
 In environment variables, never in `pqflow.toml`: `AWS_*`, `GOOGLE_*` and `AZURE_*` for storage, and `connection = "${ORDERS_DB_URL}"` for a database. Don't pass secrets through `--vars`: those values are written to the state file.
 
+### Can I use several databases of the same type?
+
+Yes, any number. Give each a name in `[connections]`, such as `shop` and `billing`, and write `connection = "shop"` in the sources that read it. A model can join tables of all of them: see [Connections](https://github.com/nandanthakur/pqflow/blob/main/docs/configuration.md#connections).
+
 ### My database source says it needs a feature. What does that mean?
 
 Database support is compiled in by choice. Build with the feature named in the message, for example `cargo install --path . --features postgres`. The container image already has [several of them](https://github.com/nandanthakur/pqflow/blob/main/docs/sources.md#databases).

@@ -9,6 +9,14 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Breaking
+- A table `[connections]` in `pqflow.toml` has a meaning now. It was ignored, so a project that has one for something else
+  gets an error: rename it
+
+### Added
+- A database can have a name: write its `type` and `connection` once in `[connections]`, and `connection = "<name>"`
+  in the sources and the `publish` that use it. Everything that worked before still does ([Connections](docs/configuration.md#connections))
+
 ## 0.4.0
 
 Models are not built again after the upgrade. Going back to 0.3.0 takes nothing either, unless you then change a variable

@@ -139,6 +139,28 @@ fn reads_values_and_nulls() {
 
 #[test]
 #[ignore = "needs ADBC drivers and a server: dev/run adbc"]
+fn a_named_connection_has_the_driver_and_its_options() {
+    let p = duckdb(
+        "orders",
+        "SELECT t.id, s.id AS second FROM t JOIN s ON s.id = t.id",
+    );
+    let driver = variable("PQFLOW_ADBC_TEST_DUCKDB");
+    let path = p.path().join("stock.duckdb");
+    let path = path.display();
+    p.write(
+        "pqflow.toml",
+        &format!(
+            "output_dir = \"out\"\n[connections.stock]\ntype = \"adbc\"\ndriver = \"{driver}\"\n\
+             options = {{ path = \"{path}\" }}\n[sources]\n\
+             t = {{ connection = \"stock\", table = \"orders\" }}\n\
+             s = {{ connection = \"stock\", table = \"shop.many\" }}\n"
+        ),
+    );
+    assert_eq!(run(&p), ["1|1", "2|2", "3|3"]);
+}
+
+#[test]
+#[ignore = "needs ADBC drivers and a server: dev/run adbc"]
 fn filters_joins_limits_and_empty_tables_work() {
     let same = [
         ("orders", "SELECT id FROM t WHERE country = 'DE'", vec!["1"]),

@@ -43,6 +43,12 @@ budget    = { type = "google_sheet", url = "https://docs.google.com/spreadsheets
 tickets   = { type = "http_api", url = "https://api.example.com/tickets", token = "${API_TOKEN}" }
 # one database table (see "Databases"; each type needs its Cargo feature)
 sales     = { type = "postgres", connection = "${SALES_DB_URL}", table = "public.sales" }
+# the same with a connection that has a name (see "Connections")
+invoices  = { connection = "billing", table = "public.invoices" }
+
+# Optional: databases that several sources or models use
+[connections]
+billing = { type = "postgres", connection = "${BILLING_DB_URL}" }
 
 # Optional per-model settings (or put them in a `-- pqflow:` header in the model)
 [models.customer_revenue]
@@ -88,10 +94,39 @@ a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url` and `she
 | `cluster` | `always` or `never`: whether a Ballista cluster computes the model, whatever its input size ([large models](running.md#large-models-on-a-cluster)) | the size decides, when there is a `[cluster]`; not with `view` |
 | `publish` | `{ type = "postgres", connection, table }` ([publishing to Postgres](outputs.md#publishing-to-postgres)), the same for `"mysql"`, `"sqlite"`, `"duckdb"`, `"mssql"`, `"oracle"`, `"clickhouse"` and `"mongodb"` ([to other databases](outputs.md#publishing-to-other-databases)), `{ type = "file", path, format, compression, has_header, delimiter }` ([to a file](outputs.md#publishing-to-a-file)), `{ type = "google_sheet", url, sheet }` ([to a Google Sheet](outputs.md#publishing-to-a-google-sheet)), or `{ type = "http", url, method, token, headers, batch_rows }` with the format keys of a file ([over HTTP](outputs.md#publishing-over-http)); not in a model header | none |
 
+## Connections
+`[connections]` gives a database a name, so its address is written once, however many tables of it the project
+reads or publishes to:
+
+```toml
+[connections]
+shop    = { type = "postgres", connection = "${SHOP_DB_URL}" }
+billing = { type = "postgres", connection = "${BILLING_DB_URL}" }
+bi      = { type = "postgres", connection = "${BI_DB_URL}" }
+
+[sources]
+shop_orders    = { connection = "shop", table = "public.orders" }
+billing_orders = { connection = "billing", table = "public.orders" }
+
+[models.daily_revenue]
+publish = { connection = "bi", table = "bi.daily_revenue" }
+```
+
+- **Without a `type`, `connection` is a name.** With a `type` it is the address, as in a project that has no
+  `[connections]`. Both can be used in one project.
+- A connection takes the `type` and `connection` of any [database](sources.md#databases), and for
+  [ADBC](sources.md#adbc) also `driver` and `options`. `table`, and `columns` for MongoDB, stay with the source or
+  `publish`. A key that the connection sets can't be set again next to its name.
+- One connection can serve sources and `publish`, if its type can do both. Two are safer: one with a login that may
+  only read, and one for publishing.
+- Its variables are read only when a source or a model uses it, so one that nothing uses doesn't need them set.
+- Moving an address into `[connections]` builds and publishes nothing again.
+- It saves writing, not connecting: each source still opens its own connections to the database.
+
 ## Environment variables
 `output_dir`, each source `path` (short or table form), `url` and `connection`, the `token`, `user`, `password`, `headers`
 and `body` of a [web API](sources.md#web-apis), the `driver` and `options` of an [ADBC](sources.md#adbc) source, the top-level
-`memory_limit` and each `[models.<name>]` `memory_limit` and `publish` `connection`, `path`, `url`, `token` or text of `headers`, and the `[cluster]` `scheduler` expand environment variables, so one `pqflow.toml` can serve
+`memory_limit`, the `connection`, `driver` and `options` of [`[connections]`](#connections), and each `[models.<name>]` `memory_limit` and `publish` `connection`, `path`, `url`, `token` or text of `headers`, and the `[cluster]` `scheduler` expand environment variables, so one `pqflow.toml` can serve
 every environment:
 
 ```toml
