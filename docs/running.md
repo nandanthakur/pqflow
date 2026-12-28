@@ -185,6 +185,7 @@ ballista-scheduler@56.0.0 ballista-executor@56.0.0` installs both programs.
 | You change | pqflow reruns |
 |------------|---------------|
 | a model, or add a new one | that model and everything downstream |
+| only the folder of a model | nothing |
 | a local source file | the models that read it, and everything downstream |
 | `pqflow.toml`, or delete a model | everything |
 

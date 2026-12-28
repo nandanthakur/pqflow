@@ -42,10 +42,11 @@ pub struct Catalog {
     data_tests: Vec<DataTestEntry>,
 }
 
-/// A `data_tests/<name>.sql` file; `reason` says why it can't run.
+/// A `.sql` file of `data_tests/`; `reason` says why it can't run.
 #[derive(Serialize)]
 struct DataTestEntry {
     name: String,
+    path: Option<String>,
     sql: String,
     severity: &'static str,
     reads: Vec<String>,
@@ -60,6 +61,7 @@ fn data_test_entry(test: data_tests::SqlTest) -> DataTestEntry {
             Severity::Warn => "warn",
         },
         name: test.name,
+        path: test.file,
         sql: test.sql,
         reads: test.reads.into_iter().collect(),
         variables: test.variables,
@@ -136,6 +138,8 @@ enum Origin {
 #[derive(Serialize)]
 struct ModelEntry {
     name: String,
+    /// Relative to the project; `None` when the SQL was given as text.
+    path: Option<String>,
     sql: String,
     variables: Vec<String>,
     reads: Reads,
@@ -633,6 +637,7 @@ async fn model_entry(
     };
     Ok(ModelEntry {
         name: model.name.clone(),
+        path: model.path.clone(),
         sql: model.sql.clone(),
         variables: model.variables.clone(),
         reads: Reads {

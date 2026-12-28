@@ -2,10 +2,10 @@
 
 How a model is built: whole, partitioned, incrementally or as a view.
 
-Every model is a `.sql` file directly in `models/`. pqflow doesn't read subfolders, and one that
-holds a `.sql` file is an error naming the file.
+Every `.sql` file in `models/` is a model, also in subfolders at any depth ([Folders](#folders)).
 
 - [Names](#names)
+- [Folders](#folders)
 - [Partitioned output](#partitioned-output)
 - [Incremental models](#incremental-models)
   - [Adding columns: `on_schema_change`](#adding-columns-on_schema_change)
@@ -24,6 +24,16 @@ sources. In `pqflow.toml` and on the command line, write a name as it is.
 
 Don't use two names that differ only in capital letters. If one of them is all small letters, SQL reads that one;
 otherwise reading either is an error that names both.
+
+## Folders
+Subfolders are only for you: `models/staging/stg_orders.sql` is the model `stg_orders`, in SQL, in `pqflow.toml`, on the
+command line and as an output. So a file can move to another folder, and nothing is built again.
+
+- **Two files can't have the same name**, also in different folders. The error names both.
+- **A folder that starts with a dot** is an error when it holds a `.sql` file, because editors keep copies in such folders.
+- **A link to a folder isn't followed.** pqflow warns when the folder has a `.sql` file.
+
+All of this holds for [`data_tests/`](testing.md#tests-written-in-sql) too.
 
 ## Partitioned output
 Set `partition_by` to write a model as Hive-style directories

@@ -5,7 +5,7 @@
 //! A folder is read when each part is needed: a broken file in `data_tests/` stops only the
 //! commands that test.
 
-use crate::util::files::sql_files;
+use crate::util::files::{linked_sql_folders, shown_in, sql_files};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -15,6 +15,14 @@ const CONFIG: &str = "pqflow.toml";
 const MODELS: &str = "models";
 /// The folder of the SQL tests.
 pub const DATA_TESTS: &str = "data_tests";
+
+/// The text of a model or a SQL test.
+#[derive(Debug, Clone)]
+pub struct SqlFile {
+    pub sql: String,
+    /// The file relative to the project, with `/`; `None` when the text was given.
+    pub path: Option<String>,
+}
 
 #[derive(Clone)]
 pub struct ProjectFiles {
@@ -82,7 +90,7 @@ impl ProjectFiles {
     }
 
     /// The SQL of each model, by name.
-    pub(crate) fn models(&self) -> Result<BTreeMap<String, String>> {
+    pub(crate) fn models(&self) -> Result<BTreeMap<String, SqlFile>> {
         match &self.given {
             Some(given) => by_name("model", &given.models),
             None => self.read_sql(MODELS, "model"),
@@ -90,7 +98,7 @@ impl ProjectFiles {
     }
 
     /// The SQL of each data test, by name; none without the folder.
-    pub(crate) fn data_tests(&self) -> Result<BTreeMap<String, String>> {
+    pub(crate) fn data_tests(&self) -> Result<BTreeMap<String, SqlFile>> {
         match &self.given {
             Some(given) => by_name("data test", &given.data_tests),
             None if !self.root.join(DATA_TESTS).exists() => Ok(BTreeMap::new()),
@@ -98,8 +106,21 @@ impl ProjectFiles {
         }
     }
 
-    fn read_sql(&self, folder: &str, what: &str) -> Result<BTreeMap<String, String>> {
-        let mut sql = BTreeMap::new();
+    /// The links in `models/` and `data_tests/` to folders whose `.sql` files are not read.
+    pub(crate) fn unread_links(&self) -> Vec<String> {
+        if self.is_given() {
+            return Vec::new();
+        }
+        [MODELS, DATA_TESTS]
+            .into_iter()
+            .flat_map(|folder| linked_sql_folders(&self.root, folder))
+            .map(|link| shown_in(&self.root, &link))
+            .collect()
+    }
+
+    /// The files at any depth in `folder`, by the name of the file alone.
+    fn read_sql(&self, folder: &str, what: &str) -> Result<BTreeMap<String, SqlFile>> {
+        let mut files = BTreeMap::<String, SqlFile>::new();
         for path in sql_files(&self.root, folder)? {
             let name = path
                 .file_stem()
@@ -107,24 +128,36 @@ impl ProjectFiles {
                 .with_context(|| format!("{what} file name {} is not UTF-8", path.display()))?;
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("reading {}", path.display()))?;
-            sql.insert(name.to_string(), text);
+            let shown = shown_in(&self.root, &path);
+            let file = SqlFile {
+                sql: text,
+                path: Some(shown.clone()),
+            };
+            if let Some(other) = files.insert(name.to_string(), file) {
+                let other = other.path.unwrap_or_default();
+                bail!("{other} and {shown} both have the name '{name}'; rename one of them");
+            }
         }
-        Ok(sql)
+        Ok(files)
     }
 }
 
 /// `given` by name. A name must be one that a file can have, and no two can be the same.
-fn by_name(what: &str, given: &[(String, String)]) -> Result<BTreeMap<String, String>> {
-    let mut sql = BTreeMap::new();
+fn by_name(what: &str, given: &[(String, String)]) -> Result<BTreeMap<String, SqlFile>> {
+    let mut files = BTreeMap::new();
     for (name, text) in given {
         if name.is_empty() || name.contains(['/', '\\', '\0']) {
             bail!("a {what} can't be named '{name}': its output needs a file name");
         }
-        if sql.insert(name.clone(), text.clone()).is_some() {
+        let file = SqlFile {
+            sql: text.clone(),
+            path: None,
+        };
+        if files.insert(name.clone(), file).is_some() {
             bail!("{what} '{name}' was given twice");
         }
     }
-    Ok(sql)
+    Ok(files)
 }
 
 // A config can hold a password.

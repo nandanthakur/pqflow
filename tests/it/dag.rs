@@ -144,17 +144,41 @@ fn with_file(path: &str) -> TempProject {
     project
 }
 
+fn load(project: &TempProject) -> anyhow::Result<Dag> {
+    Dag::load(&ProjectFiles::of(project.path()), &sources(&[]))
+}
+
 #[test]
-fn a_model_in_a_subfolder_is_an_error_at_any_depth() {
+fn a_model_in_a_subfolder_has_the_name_of_its_file() {
     for path in [
         "models/staging/stg_orders.sql",
         "models/staging/web/stg_orders.sql",
     ] {
         let project = with_file(path);
-        let err = Dag::load(&ProjectFiles::of(project.path()), &sources(&[])).unwrap_err();
+        project.write("models/fct.sql", "SELECT * FROM a, stg_orders");
+        let dag = load(&project).unwrap();
+        assert_eq!(order(&dag), ["a", "stg_orders", "fct"]);
+        let file = |name| dag.get(name).unwrap().path.as_deref();
+        assert_eq!(file("stg_orders"), Some(path));
+        assert_eq!(file("a"), Some("models/a.sql"));
+    }
+}
+
+#[test]
+fn two_files_with_one_name_are_an_error_that_names_both() {
+    let project = with_file("models/staging/a.sql");
+    assert_eq!(
+        load(&project).unwrap_err().to_string(),
+        "models/a.sql and models/staging/a.sql both have the name 'a'; rename one of them"
+    );
+}
+
+#[test]
+fn a_model_in_a_hidden_folder_is_an_error() {
+    for path in ["models/.copies/b.sql", "models/staging/.copies/b.sql"] {
         assert_eq!(
-            err.to_string(),
-            format!("{path} is not read: move it into models/ (pqflow doesn't read subfolders)")
+            load(&with_file(path)).unwrap_err().to_string(),
+            format!("{path} is not read, because its folder starts with a dot; move or delete it")
         );
     }
 }

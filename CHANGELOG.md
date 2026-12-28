@@ -9,6 +9,18 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Added
+- Models and SQL tests can be in subfolders of `models/` and `data_tests/`. The folder isn't part of the name, so moving a
+  file builds nothing again. The catalog has the file of each in the new `path` ([Folders](docs/models.md#folders))
+
+### Changed
+- A link in `models/` or `data_tests/` to a folder with `.sql` files gives a warning, as they aren't read
+  ([Folders](docs/models.md#folders))
+
+### Fixed
+- `run --watch` printed a warning about the project, such as one about a password written in `pqflow.toml`, every second. Now
+  it does so only when it builds ([Watch mode](docs/running.md#watch-mode))
+
 ## 0.4.1
 
 Only the models that the second entry under "Breaking" names are built again after the upgrade. The first entry there can

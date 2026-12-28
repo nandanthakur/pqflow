@@ -16,7 +16,7 @@ flowchart LR
 
 **Source.** A table pqflow reads and never writes: a file, a folder of files, a sheet, what a web API answers, or a database table. Each has a name under `[sources]`, and SQL uses that name.
 
-**Model.** One `SELECT` in `models/<name>.sql`. The file name is the table name, and other models read it by that name.
+**Model.** One `SELECT` in `models/<name>.sql`, or in a subfolder. The file name, without the folder, is the table name, and other models read it by that name.
 
 **Setting.** How a model is built. It goes in a `-- pqflow: key=value` line at the top of the model file or under `[models.<name>]` in `pqflow.toml`. Setting the same key in both is an error, so there is one place to look.
 

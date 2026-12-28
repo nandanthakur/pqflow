@@ -15,6 +15,7 @@ pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out 
 | `on_schema_change` | `on_schema_change`, with `fail` (default) and `append_new_columns` |
 | generic tests: `not_null`, `unique`, `accepted_values`, `relationships` | the same four, under `[tests.<table>]`, and `range` and `pattern` |
 | the columns of a model contract | `[tests.<table>.columns]`, checked by `test` and `run --test` after the model is built |
+| subfolders of `models/` | the same. Settings for a whole folder don't exist |
 | singular tests | `data_tests/<name>.sql` |
 | unit tests | `[unit_tests.<name>]` |
 | `dbt source freshness` | `freshness = "24h"` on a source of files, checked by `pqflow test` |

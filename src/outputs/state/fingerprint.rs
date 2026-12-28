@@ -31,6 +31,8 @@ pub(super) fn fingerprint(model: &Model) -> String {
         needed_vars,
         // The key the fingerprint is saved under.
         name: _,
+        // A model that moves to another folder is the same.
+        path: _,
         // They follow from the SQL. What the tables hold is compared by `Inputs`.
         deps: _,
         sources: _,
