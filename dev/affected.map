@@ -8,6 +8,7 @@
 #   docs         scripts/docs-test.sh: links, layers and structure, in a second
 #   checkouts    whether two checkouts each run their own code: scripts/checkouts-test.sh
 #   features     lints with each feature alone; in CI, or with `dev/run features`
+#   terraform    format and tests of the Terraform module
 #   everything   the same as no line
 #   google_sheets, cached_rows
 #                those programs of tests/
@@ -30,6 +31,7 @@ docs/*                                       docs
 .claude/*                                    docs
 .github/workflows/tests.yml                  everything
 .github/*                                    docs
+deploy/terraform/*                           docs terraform
 deploy/*                                     docs
 LICENSE                                      docs
 NOTICE                                       docs

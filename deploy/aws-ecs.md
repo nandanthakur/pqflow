@@ -4,6 +4,8 @@ Runs `pqflow run && pqflow test` as a Fargate task on a schedule. The project's
 `pqflow.toml` (baked into the image) must point `[sources]` and `output_dir` at
 `s3://<bucket>/<prefix>` and set `memory_limit = "3GB"` or lower, below the task's 4 GiB.
 
+The [Terraform module](terraform/aws/README.md) makes the same without running commands by hand.
+
 The image's `ENTRYPOINT` is `tini -- pqflow`, so arguments reach pqflow, not a shell. The task
 definition below overrides the entrypoint (`entryPoint` replaces the image `ENTRYPOINT`,
 `command` replaces `CMD`) to run a shell under tini.

@@ -93,7 +93,13 @@ fn links_between_documents_resolve() {
     let mut files = ["README.md", "AGENTS.md", "CHANGELOG.md", "SECURITY.md"]
         .map(|name| root.join(name))
         .to_vec();
-    for dir in ["docs", "wiki", "deploy", "examples/production"] {
+    for dir in [
+        "docs",
+        "wiki",
+        "deploy",
+        "deploy/terraform/aws",
+        "examples/production",
+    ] {
         let entries = std::fs::read_dir(root.join(dir)).unwrap();
         let paths = entries.map(|e| e.unwrap().path());
         files.extend(paths.filter(|p: &PathBuf| p.extension().is_some_and(|e| e == "md")));
