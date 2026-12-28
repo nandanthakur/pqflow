@@ -420,13 +420,18 @@ Everything said for [Postgres](#publishing-to-postgres) holds, except:
   else.
 
 ### Publishing to ClickHouse and MongoDB
-These two can't replace a table's rows in one transaction. pqflow writes all rows to a second table,
+These two can't replace a table's rows in one transaction. pqflow fills a second table,
 named `<table>__pqflow_<number>`, and swaps the two in one step. So:
 
-- Every publish writes **all rows**, also with `unique_key`, and needs room for them twice.
+- When only some rows are sent, as said for [Postgres](#publishing-to-postgres), the server copies the others
+  from the table to the second one. If it can't, for example because the model has a new column or the login may not
+  delete rows, pqflow sends all rows instead.
+- MongoDB needs room for all rows twice. So does ClickHouse when all rows are sent; otherwise the two tables share the
+  files of the rows that didn't change.
 - What you add to the table stays: indexes, and in ClickHouse also constraints, a TTL and settings.
-  Rows you add yourself don't.
-- A publish that is killed can leave the second table. The next one drops it.
+  Rows you add yourself are gone after the next publish that sends all rows.
+- A publish that is killed can leave the second table, and in ClickHouse a third one, whose name ends in `_new`. The
+  next one drops them.
 
 **ClickHouse:**
 
@@ -435,7 +440,8 @@ named `<table>__pqflow_<number>`, and swaps the two in one step. So:
   that a key is unique; pqflow does, for the model's rows.
 - Every column but those of the key is `Nullable`. Timestamps are `DateTime64(6, 'UTC')`, binary
   is a `String`, and so is a time of day. A date outside the years 1900 to 2299 fails the publish.
-- The login needs `SELECT, INSERT, CREATE TABLE, DROP TABLE, ALTER ADD COLUMN` on the database.
+- The login needs `SELECT, INSERT, CREATE TABLE, DROP TABLE, ALTER ADD COLUMN` on the database, and `ALTER DELETE` to
+  send only the changed rows of a model with `unique_key`. Without it, every publish sends all rows.
 
 **MongoDB:**
 

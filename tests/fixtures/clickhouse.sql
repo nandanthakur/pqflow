@@ -90,6 +90,9 @@ CREATE VIEW guarded AS SELECT id, country, day, placed, id + throwIf(id = 1) AS 
 CREATE DATABASE bi;
 CREATE DATABASE bi_memory ENGINE = Memory;
 CREATE USER pqflow_writer IDENTIFIED BY 'pq/flow@writer';
-GRANT SELECT, INSERT, CREATE TABLE, DROP TABLE, ALTER ADD COLUMN ON bi.* TO pqflow_writer;
+GRANT SELECT, INSERT, CREATE TABLE, DROP TABLE, ALTER ADD COLUMN, ALTER DELETE ON bi.* TO pqflow_writer;
 GRANT ALTER CONSTRAINT, ALTER INDEX ON bi.* TO pqflow_writer;
 GRANT SELECT ON bi_memory.* TO pqflow_writer;
+-- The grants that were enough before a publish sent only the changed rows.
+CREATE USER pqflow_writer_former IDENTIFIED BY 'pq/flow@writer';
+GRANT SELECT, INSERT, CREATE TABLE, DROP TABLE, ALTER ADD COLUMN ON bi.* TO pqflow_writer_former;
