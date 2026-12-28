@@ -113,7 +113,8 @@ something process-wide, such as an environment variable, needs a file of its own
 
 Each test builds a throwaway project from small generated Parquet files, so there are no binary
 fixtures. One that needs an address where nothing answers takes a `ClosedPort` of `tests/common/`, as a port that was
-given back can answer again. Those that need a server are `#[ignore]`d, and `scripts/` has a script for each kind.
+given back can answer again. One that needs a server to hang up in the middle of an answer puts the `Proxy` of
+`tests/common/cut.rs` in front of it. Those that need a server are `#[ignore]`d, and `scripts/` has a script for each kind.
 `dev/run` calls them, and so does CI. They run without Docker around the compiler too, where the
 servers of `docker-compose.yml` answer:
 

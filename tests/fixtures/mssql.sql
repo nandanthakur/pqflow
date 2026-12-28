@@ -55,6 +55,12 @@ INSERT INTO digits VALUES
     (2, '2026-01-05T10:00:00.007', '2026-01-05T10:00:00.1234569'),
     (3, '2026-01-05T10:00:00.010', '2026-01-05T10:00:00.1234570');
 
+-- An answer long enough to be cut in the middle.
+CREATE TABLE many (id int, note varchar(100));
+INSERT INTO many
+    SELECT TOP (50000) ROW_NUMBER() OVER (ORDER BY (SELECT 1)), 'a note that makes the row longer, so that the answer has some megabytes'
+    FROM sys.all_columns a CROSS JOIN sys.all_columns b;
+
 CREATE TABLE empty_table (id int, note text);
 CREATE TABLE places (id int, spot geography);
 CREATE TABLE anything (id int, v sql_variant);

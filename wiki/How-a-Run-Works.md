@@ -99,6 +99,7 @@ The failing model's own Parquet output has already been replaced by then, so who
 | What happened | What is left |
 |---------------|--------------|
 | A model's SQL fails | its previous output. Models already running finish, and nothing new starts |
+| A database hangs up while a model reads it | the previous output, while the model is built again, up to three more times. [Databases](https://github.com/nandanthakur/pqflow/blob/main/docs/sources.md#databases) says which ones |
 | The process is killed while writing | staged files, removed the next time that model runs |
 | A model fails its tests with `--test` | its new output, but the old rows where it is published and in the models that read it |
 | The process is killed while others are built | the outputs that were done, recorded in the state, so the next run skips them |

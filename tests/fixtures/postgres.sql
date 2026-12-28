@@ -28,6 +28,10 @@ INSERT INTO kinds VALUES (
     '\x00ff', '00000000-0000-0000-0000-000000000001', '{"a": 1}', '{x,y}', 'bad', '08:30', 'ab', 'q'
 );
 
+-- An answer long enough to be cut in the middle.
+CREATE TABLE many AS
+    SELECT id, 'a note that makes the row longer, so that the answer has some megabytes'::text AS note FROM generate_series(1, 50000) AS id;
+
 CREATE TABLE empty_table (id integer, note text);
 CREATE TABLE endless (d date);
 INSERT INTO endless VALUES ('infinity');

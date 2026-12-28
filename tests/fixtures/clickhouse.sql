@@ -73,6 +73,11 @@ INSERT INTO raw SELECT unhex('ff00');
 CREATE VIEW drops AS
     SELECT number AS id, toString(number) AS note FROM numbers(200000) SETTINGS max_block_size = 100;
 
+-- An answer long enough to be cut in the middle.
+CREATE VIEW many AS
+    SELECT toInt32(number + 1) AS id, concat('a note that makes the row longer, so that the answer has some megabytes', toString(cityHash64(number))) AS note
+    FROM numbers(50000);
+
 CREATE TABLE empty_table (id Nullable(Int32), note Nullable(String)) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE places (id UInt8, spot AggregateFunction(sum, UInt64)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE shop.items (id Int32) ENGINE = MergeTree ORDER BY id;

@@ -296,7 +296,7 @@ These come from some:
 | `event` | Its other fields |
 |---|---|
 | `warning`, `waiting` | `text`; `waiting` names a step that takes long |
-| `retrying` | `model`, `why`: its build is tried once more |
+| `retrying` | `model`, `why`: its build is tried once more. A lost [database](sources.md#databases) can send it three times for a model, a lost cluster query once |
 | `tested` | `kind`, `name`, `status`, `failing_rows`, `error`, as in the results file |
 | `not_built`, `not_published` | `model`, and `why`: a [failed test](testing.md#test-during-the-run) holds it back |
 | `tests_finished` | `passed`, `warned`, `failed`, `not_run`: the end of `pqflow test` |

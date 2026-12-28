@@ -9,6 +9,11 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Added
+- A model whose database hangs up while its rows are read is built again, up to three more times after 1, 4 and 10
+  seconds, instead of failing at once. This holds for Postgres, MySQL, ClickHouse, SQL Server, Oracle and MongoDB
+  ([Databases](docs/sources.md#databases))
+
 ## 0.4.0
 
 Models are not built again after the upgrade. Going back to 0.3.0 takes nothing either, unless you then change a variable

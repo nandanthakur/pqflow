@@ -2,10 +2,12 @@
 //! `dev/run mongodb` starts it and runs them. The collections are in `tests/fixtures/mongodb.js`.
 #![cfg(feature = "mongodb")]
 
+use crate::common::cut::Proxy;
 use crate::common::{ClosedPort, TempProject};
 use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::prelude::*;
 use std::process::{Command, Output};
+use std::time::Duration;
 
 fn connection() -> String {
     std::env::var("PQFLOW_MONGODB_TEST_URL").expect("set by scripts/db-test.sh")
@@ -403,4 +405,19 @@ fn an_unreachable_server_or_a_bad_option_fails_without_the_password() {
             assert!(!e.contains("hunter2") && !e.contains("someone"), "{e}");
         }
     }
+}
+
+#[tokio::test]
+#[ignore = "needs the server: dev/run mongodb"]
+async fn a_lost_connection_builds_the_model_again() {
+    let proxy = Proxy::new(&connection(), 1, Duration::from_millis(1500));
+    // Declared, so that the rows are the only long answer.
+    let columns = "many, columns = { id = \"bigint\", note = \"text\" }";
+    let p = project(columns, "SELECT id, note FROM t");
+    let o = cli(&p, &proxy.url(&connection()), &["run"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(proxy.left(), 0);
+    assert!(text(&o).contains("trying once more"), "{}", text(&o));
+    let counted = rows(&p, "SELECT count(*), count(DISTINCT id) FROM m").await;
+    assert_eq!(counted, ["50000|50000"]);
 }

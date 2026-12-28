@@ -182,6 +182,10 @@ What they all share:
 - A command connects only to the database sources
   [it reads](#which-sources-a-command-opens). Two sources of one database are read separately,
   not in one transaction.
+- When the server hangs up while a model reads its rows, `run` builds the model again: up to three more times, after 1, 4
+  and 10 seconds. Nothing is written twice, and the previous output stays until a build succeeds. This holds for
+  Postgres, MySQL, ClickHouse, SQL Server, Oracle and MongoDB. A server that can't be reached when the command starts, a
+  query it refuses and a value it can't read fail at once, and so does a lost connection in `query`, `test` and publishing.
 - The connection never appears in output, errors, plans, the catalog or the state file. The
   catalog shows the `type` and `table`.
 

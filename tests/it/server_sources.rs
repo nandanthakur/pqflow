@@ -9,6 +9,7 @@
     feature = "oracle"
 ))]
 
+use crate::common::cut::Proxy;
 use crate::common::{ClosedPort, TempProject};
 use datafusion::arrow::array::Date32Array;
 use datafusion::arrow::compute::kernels::cast_utils::Parser;
@@ -977,4 +978,84 @@ fn an_unreachable_server_fails_without_the_password() {
         );
         assert!(!text(&o).contains("hunter2-pw"), "{}", text(&o));
     }
+}
+
+#[tokio::test]
+#[ignore = "needs the servers: dev/run databases"]
+async fn a_lost_connection_builds_the_model_again() {
+    for (kind, connection) in servers() {
+        // Refused for longer than the first pause.
+        let proxy = Proxy::new(&connection, 1, Duration::from_millis(1500));
+        let p = project(kind, "many", "SELECT * FROM t");
+        let o = cli(&p, &proxy.url(&connection), &["run"]);
+        let printed = text(&o);
+        assert!(o.status.success(), "{kind}: {printed}");
+        assert_eq!(proxy.left(), 0, "{kind}: {printed}");
+        let again = printed.matches("trying once more").count();
+        assert!((1..=3).contains(&again), "{kind}: {printed}");
+        assert!(
+            printed.contains(&format!("model 'm': source 't' ({kind} table 'many')")),
+            "{printed}"
+        );
+        assert!(!printed.contains("pqflow_reader"), "{kind}: {printed}");
+        let counted = rows(&p, "SELECT count(*), count(DISTINCT id) FROM m").await;
+        let all = if kind == "oracle" {
+            "20000|20000"
+        } else {
+            "50000|50000"
+        };
+        assert_eq!(counted, [all], "{kind}");
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+#[ignore = "needs the servers: dev/run databases"]
+fn a_lost_connection_to_postgres_appends_no_row_twice() {
+    let connection = connection("postgres");
+    let incremental =
+        "-- pqflow: materialized=incremental\n-- pqflow: updated_at=id\nSELECT * FROM t";
+    let p = project("postgres", "many", &format!("{incremental} WHERE id <= 10"));
+    let o = cli(&p, &connection, &["run"]);
+    assert!(o.status.success(), "{}", text(&o));
+    p.write("models/m.sql", incremental);
+    let proxy = Proxy::new(&connection, 1, Duration::ZERO);
+    let o = cli(&p, &proxy.url(&connection), &["run"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("trying once more"), "{}", text(&o));
+    let count = "SELECT count(*) || '|' || count(DISTINCT id) AS n FROM m";
+    let counted = text(&cli(&p, &connection, &["query", count]));
+    assert!(counted.contains("50000|50000"), "{counted}");
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[ignore = "needs the servers: dev/run databases"]
+async fn postgres_is_given_up_after_three_more_tries_and_the_old_output_stays() {
+    let connection = connection("postgres");
+    let (p, _) = build("postgres", &connection, "many", "SELECT * FROM t LIMIT 5").await;
+    p.write("models/m.sql", "SELECT * FROM t");
+    let proxy = Proxy::new(&connection, u32::MAX, Duration::ZERO);
+    let o = cli(&p, &proxy.url(&connection), &["run"]);
+    assert!(!o.status.success());
+    assert_eq!(
+        text(&o).matches("trying once more").count(),
+        3,
+        "{}",
+        text(&o)
+    );
+    assert_eq!(u32::MAX - proxy.left(), 4);
+    assert_eq!(rows(&p, "SELECT count(*) FROM m").await, ["5"]);
+}
+
+/// Another try can't help when the data is the reason.
+#[cfg(feature = "postgres")]
+#[test]
+#[ignore = "needs the servers: dev/run databases"]
+fn a_row_that_postgres_cannot_read_is_not_tried_again() {
+    let p = project("postgres", "guarded", "SELECT * FROM t");
+    let o = cli(&p, &connection("postgres"), &["run"]);
+    assert!(!o.status.success());
+    assert!(text(&o).contains("division by zero"), "{}", text(&o));
+    assert!(!text(&o).contains("trying"), "{}", text(&o));
 }

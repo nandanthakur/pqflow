@@ -120,6 +120,28 @@ pub(crate) fn kind_of(error: &anyhow::Error) -> Option<ErrorKind> {
     attached(error).or_else(|| causes(error).into_iter().find_map(planning))
 }
 
+/// A database hung up while its rows were read, so reading them again may help.
+#[derive(Debug)]
+pub(crate) struct ConnectionLost(pub(crate) String);
+
+impl fmt::Display for ConnectionLost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl StdError for ConnectionLost {}
+
+/// The lost connection behind `error`.
+pub(crate) fn connection_lost(error: &anyhow::Error) -> Option<&ConnectionLost> {
+    causes(error).into_iter().find_map(|cause| {
+        match cause.downcast_ref::<DataFusionError>()?.find_root() {
+            DataFusionError::External(e) => e.downcast_ref(),
+            _ => None,
+        }
+    })
+}
+
 /// Every cause of `error`, outermost first. Unlike `error.chain()` it has the error that a
 /// kind was attached to, so use it to look for a type.
 pub(crate) fn causes(error: &anyhow::Error) -> Vec<&(dyn StdError + 'static)> {

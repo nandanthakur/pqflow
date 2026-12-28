@@ -358,8 +358,9 @@ impl PartitionStream for Scan {
         let schema = Arc::clone(&self.schema);
         let (filter, limit) = (self.filter.clone(), self.limit);
         builder.spawn(async move {
+            let clean = |text: &str| documents.login.clean(text);
             let fail =
-                |e: LibraryError| failure(&documents.label, &documents.login.clean(&e.to_string()));
+                |e: LibraryError| scan::reading_failure(&documents.label, &e.to_string(), clean);
             let found = documents
                 .collection
                 .find(filter)
