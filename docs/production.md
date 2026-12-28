@@ -218,8 +218,8 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
   `pqflow compact` weekly, in a slot where no run is scheduled.
 
 The [`deploy/`](../deploy/) folder has a Kubernetes CronJob with identity examples for EKS,
-AKS and GKE, and recipes for AWS ECS Fargate, Azure Container Apps Jobs and Google Cloud Run
-Jobs ([deploying](deploying.md)).
+AKS and GKE, and recipes for AWS ECS Fargate, Azure Container Apps Jobs, Google Cloud Run
+Jobs and [Apache Airflow](../deploy/airflow.md) ([deploying](deploying.md)).
 
 ## 8. Choose local or remote outputs
 
@@ -337,7 +337,8 @@ takes too long on the largest machine you want to pay for. pqflow receives every
 a model that copies most of its input gains nothing.
 
 - **Start with [`deploy/kubernetes/ballista.yaml`](../deploy/kubernetes/ballista.yaml)**: a
-  scheduler, workers that scale with CPU use, and a network policy.
+  scheduler, workers that scale with CPU use, and a network policy. With
+  [Apache Airflow](../deploy/airflow.md#with-a-ballista-cluster), they run only while pqflow does.
 - **Notice lost workers sooner.** The scheduler waits 180 seconds by default. The example sets
   `--executor-timeout-seconds=30`, with `--executor-heartbeat-interval-seconds=5` on the workers.
   Lower both: at the default heartbeat of 60 seconds, a 30-second timeout drops healthy workers.

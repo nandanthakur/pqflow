@@ -1,0 +1,38 @@
+# What the two DAGs here may do in pqflow's namespace. Apply it there (`kubectl apply -n <namespace>`).
+# The subject is the ServiceAccount that Airflow's workers run as.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: airflow-pqflow
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, list, watch, patch, delete]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [list]
+  # Only for pqflow_ballista_dag.py: to start and stop the cluster.
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [ballista-scheduler, ballista-worker]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    resourceNames: [ballista-scheduler, ballista-worker]
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: airflow-pqflow
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: airflow-pqflow
+subjects:
+  - kind: ServiceAccount
+    name: <airflow-worker-service-account>
+    namespace: <airflow-namespace>

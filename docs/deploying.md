@@ -108,6 +108,7 @@ exits non-zero. Examples, each overriding the image entrypoint to run both comma
 - [AWS ECS Fargate + EventBridge Scheduler](../deploy/aws-ecs.md), or the same as a [Terraform module](../deploy/terraform/aws/README.md)
 - [Azure Container Apps Jobs](../deploy/azure-container-apps.md)
 - [Google Cloud Run Jobs + Cloud Scheduler](../deploy/gcp-cloud-run.md)
+- [Apache Airflow](../deploy/airflow.md): one task for the whole project, or with a Ballista cluster that runs only during it
 
 Plan for these:
 
@@ -125,6 +126,8 @@ Plan for these:
   they can see old and new files together ([output safety](outputs.md#output-safety)). pqflow itself doesn't.
 - **Set `memory_limit` below the container's memory** (`"3GB"` in a 4 GB task) so a large
   model spills or fails with a clear message instead of being killed.
+
+Instead of a schedule, or besides it, [a new file in a bucket or a webhook](../deploy/events.md) can start the same container.
 
 If the data fits on one machine and only pqflow reads the outputs, a VM with a local
 `output_dir` and a cron job is simpler, and keeps snapshots and atomic swaps.
