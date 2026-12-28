@@ -1,9 +1,7 @@
 use crate::common::TempProject;
 use datafusion::prelude::*;
-use pqflow::internals::{
-    dag::{Dag, Selector},
-    gen, runner, Loaded, Loading, ProjectFiles, Work,
-};
+use pqflow::internals::{dag::Dag, gen, runner, Loaded, Loading, ProjectFiles, Work};
+use pqflow::Selector;
 use std::collections::BTreeSet;
 use std::time::SystemTime;
 

@@ -2,8 +2,9 @@
 //! `test` take.
 
 use crate::common::{write_events, TempProject};
-use pqflow::internals::dag::{Dag, Selector};
+use pqflow::internals::dag::Dag;
 use pqflow::internals::{load_project, ProjectFiles};
+use pqflow::Selector;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
@@ -26,6 +27,7 @@ async fn project() -> TempProject {
     let p = TempProject::new();
     write_events(&p, &[(1, 1, "SE"), (2, 2, "DK")]).await;
     p.write("pqflow.toml", TOML);
+    std::fs::create_dir_all(p.path().join("models/staging/shop")).unwrap();
     p.write("models/staging/shop/stg.sql", "SELECT id FROM events");
     p.write(
         "models/staging/other.sql",

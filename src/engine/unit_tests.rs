@@ -10,8 +10,9 @@
 use crate::engine::query::plan_as_view;
 use crate::inputs::sources::{base_context, register_file};
 use crate::project::config::{Config, Source, UnitTest};
-use crate::project::dag::{Dag, Model, Selector};
+use crate::project::dag::{Dag, Model};
 use crate::project::loaded::Loaded;
+use crate::project::selector::Selector;
 use crate::project::session::session;
 use crate::project::vars;
 use crate::storage::location::Location;

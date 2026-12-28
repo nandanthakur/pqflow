@@ -43,7 +43,7 @@ mod interface;
 pub use interface::options::{RunOptions, TestOptions, WatchOptions};
 pub use interface::project::{Loader, Project};
 pub use interface::report::{kind, Failed, RunReport, TestReport};
-pub use project::dag::Selector;
+pub use project::selector::Selector;
 pub use storage::lock::LockHeld;
 pub use util::errors::ErrorKind;
 

@@ -1,7 +1,6 @@
 //! Model dependency graph: every `.sql` file in `models/` is a model, its dependencies
 //! are the other models its SQL reads, and models run in topological order.
 
-pub use crate::project::selector::Selector;
 pub use crate::project::settings::SortKey;
 
 use crate::project::config::vars::Values;

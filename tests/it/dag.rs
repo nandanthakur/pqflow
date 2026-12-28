@@ -192,7 +192,7 @@ fn a_subfolder_of_models_without_sql_files_is_allowed() {
 
 mod selection {
     use super::*;
-    use pqflow::internals::dag::Selector;
+    use pqflow::Selector;
 
     /// a -> b -> d, a -> c -> d, and e on its own.
     fn diamond() -> Dag {
