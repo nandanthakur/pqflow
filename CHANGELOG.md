@@ -12,8 +12,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ### Breaking
 - A table `[connections]` in `pqflow.toml` has a meaning now. It was ignored, so a project that has one for something else
   gets an error: rename it
-- A model that reads a model whose name has a capital letter, and that could be built so far, is built once more. There
-  is nothing to do ([Names](docs/models.md#names))
+- A model that reads a view whose name has a capital letter is built once more if the view reads a source or a table. It
+  wasn't built again so far when those changed. There is nothing to do ([Names](docs/models.md#names))
 
 ### Added
 - A database can have a name: write its `type` and `connection` once in `[connections]`, and `connection = "<name>"`
