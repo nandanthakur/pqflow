@@ -70,6 +70,7 @@ tests/fixtures/cassandra*                    cassandra
 tests/fixtures/oracle*                       oracle
 
 # Tests.
+tests/common/cut.rs                          databases cut_connections::
 tests/common/remote.rs                       storage
 tests/common/workbook.rs                     excel:: https:: source_config::
 tests/common/*                               tests storage cluster

@@ -6,6 +6,7 @@ use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::net::TcpSocket;
 
 /// More than the columns of a table take, and less than its rows.
 const CUT_AFTER: usize = 100_000;
@@ -17,18 +18,21 @@ pub struct Proxy {
 
 impl Proxy {
     /// In front of the server of the URL `connection`. It cuts the first `cuts` answers that are
-    /// long, and refuses connections for `gone` after each.
+    /// long, and refuses connections for `gone` after each. Without a `gone` it never stops
+    /// listening.
     pub fn new(connection: &str, cuts: u32, gone: Duration) -> Self {
         let server = place(connection).to_string();
-        let mut listener = listen("127.0.0.1:0".parse().unwrap());
-        let address = listener.local_addr().unwrap();
+        let port = reserve();
+        let address = port.local_addr().unwrap();
+        let mut listener = listen(address);
         let left = Arc::new(AtomicU32::new(cuts));
         let cuts = left.clone();
         // It ends with the process, as the threads of each connection do.
         std::thread::spawn(move || {
+            let _port = port;
             let is_cut = Arc::new(AtomicBool::new(false));
             loop {
-                if is_cut.swap(false, Ordering::SeqCst) {
+                if is_cut.swap(false, Ordering::SeqCst) && !gone.is_zero() {
                     drop(listener);
                     std::thread::sleep(gone);
                     listener = listen(address);
@@ -62,9 +66,28 @@ fn place(connection: &str) -> &str {
     after_login.split(['/', '?']).next().unwrap()
 }
 
-/// Its `accept` doesn't wait, so that it can be closed.
+/// A port that nobody else gets while this lives. It never listens, so connections are refused
+/// unless a listener shares the port, which both have to allow. A `TcpListener` does.
+fn reserve() -> TcpSocket {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_reuseaddr(true).unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    socket
+}
+
+/// Listens on a reserved port. Its `accept` doesn't wait, so that it can be closed.
 fn listen(address: SocketAddr) -> TcpListener {
-    let listener = TcpListener::bind(address).unwrap();
+    let listener = loop {
+        match TcpListener::bind(address) {
+            Ok(listener) => break listener,
+            // A process that another test is starting has a copy of the listener that was closed,
+            // until it runs its program.
+            Err(e) if e.kind() == ErrorKind::AddrInUse => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
     listener.set_nonblocking(true).unwrap();
     listener
 }
