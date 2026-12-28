@@ -58,7 +58,7 @@ pub const URL: ServerUrl = ServerUrl {
 };
 
 /// The schema of a table that is named without one.
-const DEFAULT_SCHEMA: &str = "public";
+pub(crate) const DEFAULT_SCHEMA: &str = "public";
 
 pub(crate) fn schema_and_table(name: &str) -> (&str, &str) {
     name.split_once('.').unwrap_or((DEFAULT_SCHEMA, name))

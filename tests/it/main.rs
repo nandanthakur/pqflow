@@ -89,6 +89,7 @@ mod partition_names;
 mod partition_types;
 mod portable_types;
 mod publish;
+mod publish_adbc;
 mod publish_databases;
 mod publish_file;
 mod publish_http;

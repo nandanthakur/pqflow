@@ -44,14 +44,7 @@ pub(super) async fn open(
     let quote = quote(&place.name);
     let from: Vec<_> = table.split('.').map(|part| quoted(part, quote)).collect();
     let from = from.join(".");
-    let options = place.options.iter();
-    let connect = Connect {
-        driver: place.name.clone(),
-        options: options
-            .map(|(k, v)| (OptionDatabase::from(k.as_str()), v.clone()))
-            .collect(),
-        hidden: Arc::clone(&hidden),
-    };
+    let connect = Connect::new(place, Arc::clone(&hidden));
     let sql = format!("SELECT * FROM {from} WHERE 1 = 0");
     let (adbc, columns) = blocking(move || {
         let adbc = connect.database()?;
@@ -101,14 +94,25 @@ fn driver(name: &str) -> std::result::Result<ManagedDriver, Error> {
     Ok(driver)
 }
 
-struct Connect {
+pub(super) struct Connect {
     driver: String,
     options: Vec<(OptionDatabase, String)>,
     hidden: Arc<Hidden>,
 }
 
 impl Connect {
-    fn database(self) -> Library<Adbc> {
+    pub(super) fn new(place: &Place, hidden: Arc<Hidden>) -> Self {
+        let options = place.options.iter();
+        Self {
+            driver: place.name.clone(),
+            options: options
+                .map(|(k, v)| (OptionDatabase::from(k.as_str()), v.clone()))
+                .collect(),
+            hidden,
+        }
+    }
+
+    pub(super) fn database(self) -> Library<Adbc> {
         let name = &self.driver;
         let mut driver = driver(name)
             .map_err(|e| format!("could not load the ADBC driver '{name}': {}", e.message))?;
@@ -125,8 +129,8 @@ impl Connect {
 
 /// A database that a driver has opened. Every query has a connection of its own.
 #[derive(Clone)]
-struct Adbc {
-    database: ManagedDatabase,
+pub(super) struct Adbc {
+    pub(super) database: ManagedDatabase,
     hidden: Arc<Hidden>,
 }
 

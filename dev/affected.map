@@ -73,6 +73,7 @@ tests/fixtures/oracle*                       oracle
 
 # Tests.
 tests/common/cut.rs                          databases cut_connections::
+tests/common/postgres.rs                     postgres adbc
 tests/common/remote.rs                       storage
 tests/common/workbook.rs                     excel:: https:: source_config::
 tests/common/*                               tests storage cluster
@@ -84,12 +85,13 @@ tests/it/gcs.rs                              gcs
 tests/it/azure.rs                            azure
 tests/it/odbc_sources.rs                     odbc
 tests/it/adbc_sources.rs                     adbc
+tests/it/publish_adbc.rs                     adbc publish_adbc::
 tests/it/cluster.rs                          cluster
 tests/it/upgrade.rs                          upgrade
 tests/it/cassandra_sources.rs                cassandra cassandra_sources::
 tests/it/mongodb_sources.rs                  mongodb mongodb_sources::
 tests/it/publish.rs                          postgres publish::
-tests/it/publish_databases.rs                databases publish_databases::
+tests/it/publish_databases.rs                databases adbc publish_databases::
 tests/it/server_sources.rs                   databases server_sources::
 tests/it/mixed_sources.rs                    mixed mixed_sources::
 tests/it/*.rs                                @::
@@ -114,9 +116,9 @@ src/connectors/databases/sqlite*             upgrade sqlite_sources:: db_source_
 src/connectors/databases/duckdb*             duckdb_sources:: db_source_load:: source_config:: publish_databases:: features
 src/connectors/databases/flight_sql*         flight_sources:: db_source_load:: source_config:: features
 src/connectors/databases/odbc*               odbc db_source_load:: source_config:: features
-src/connectors/databases/adbc*               adbc db_source_load:: source_config:: features
+src/connectors/databases/adbc*               adbc publish_adbc:: db_source_load:: source_config:: features
 src/connectors/databases/shared/join_keys.rs postgres mysql mixed db_source_load:: features
-src/connectors/databases/shared/swap.rs      clickhouse mongodb publish_databases:: features
+src/connectors/databases/shared/swap.rs      clickhouse mongodb adbc publish_databases:: features
 src/connectors/database*                     tests databases mixed odbc adbc upgrade features
 src/connectors/google_sheet*                 google_sheets sheet_config:: source_config:: publish_sheet:: connectors:: needed_outputs:: features
 src/connectors/http.rs                       publish_http:: publish_http_deletes:: http_api:: connectors::

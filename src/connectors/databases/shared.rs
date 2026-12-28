@@ -22,7 +22,8 @@ pub(crate) mod join_keys;
     feature = "mssql",
     feature = "oracle",
     feature = "clickhouse",
-    feature = "mongodb"
+    feature = "mongodb",
+    feature = "adbc"
 ))]
 #[cfg_attr(
     not(any(
@@ -47,5 +48,9 @@ pub(crate) mod scan;
 pub(crate) mod select;
 #[cfg(feature = "database-server")]
 pub(crate) mod server;
-#[cfg(any(feature = "clickhouse", feature = "mongodb"))]
+#[cfg(any(feature = "clickhouse", feature = "mongodb", feature = "adbc"))]
+#[cfg_attr(
+    not(any(feature = "clickhouse", feature = "mongodb")),
+    allow(dead_code)
+)]
 pub(crate) mod swap;

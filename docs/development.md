@@ -134,7 +134,7 @@ Each test builds a throwaway project from small generated Parquet files, so ther
 fixtures. One that needs an address where nothing answers takes a `ClosedPort` of `tests/common/`, as a port that was
 given back can answer again. One that needs a server to hang up in the middle of an answer puts the `Proxy` of
 `tests/common/cut.rs` in front of it. Those that need a server are `#[ignore]`d, and `scripts/` has a script for each kind.
-`dev/run` calls them, and so does CI. They run without Docker around the compiler too, where the
+`tests/common/postgres.rs` looks at what a publish left in Postgres. `dev/run` calls them, and so does CI. They run without Docker around the compiler too, where the
 servers of `docker-compose.yml` answer:
 
 | Script | Tests | Needs |
@@ -143,7 +143,7 @@ servers of `docker-compose.yml` answer:
 | `db-test.sh [name...]` | databases, all but Oracle unless you name some | their servers; for `oracle` also Oracle Instant Client |
 | `db-test.sh postgres mysql -- mixed_sources::` | one model over two servers, which is `dev/run mixed` | both servers |
 | `odbc-test.sh` | ODBC through the SQLite driver | unixODBC and `libsqliteodbc` |
-| `adbc-test.sh` | ADBC through DuckDB's and PostgreSQL's driver | both drivers and the server `postgres` |
+| `adbc-test.sh` | ADBC through DuckDB's and PostgreSQL's driver, and publishing through the second | both drivers and the server `postgres` |
 | `cluster-test.sh` | Ballista schedulers and workers that it starts itself | MinIO, and `cargo install --locked ballista-scheduler@56.0.0 ballista-executor@56.0.0` |
 | `upgrade-test.sh` | this code on a project that the last release built | that project, which `last-release` in `dev/compose.yml` makes, and `sqlite3` |
 

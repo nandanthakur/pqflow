@@ -2,6 +2,8 @@
 
 pub mod cut;
 pub mod fake_store;
+#[cfg(feature = "postgres")]
+pub mod postgres;
 pub mod remote;
 pub mod workbook;
 

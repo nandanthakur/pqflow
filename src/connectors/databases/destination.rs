@@ -7,7 +7,8 @@
 //! can't replace a table's rows in one transaction. `shared::replace` has what all of them share,
 //! such as which tables pqflow may write to.
 //!
-//! Tests: `tests/it/publish.rs` (Postgres, and what needs no database), `publish_databases.rs`.
+//! Tests: `tests/it/publish.rs` (Postgres, and what needs no database), `publish_databases.rs`,
+//! `publish_adbc.rs`.
 
 use crate::connectors::databases::shared::file::File;
 use crate::connectors::databases::{Connection, Database};
@@ -15,7 +16,7 @@ use crate::project::config::PUBLISH_SHAPE;
 use crate::project::connector::{BoxFuture, Destination, DestinationType, Rows, Settings, Written};
 use crate::util::errors::ErrorKind;
 use crate::util::sql::is_table_name;
-use anyhow::{anyhow, bail, Error, Result};
+use anyhow::{anyhow, bail, Result};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -91,19 +92,16 @@ impl<D: Database> DestinationType for PublishesTo<D> {
     }
 
     fn variables(&self) -> &[&str] {
-        &["connection"]
+        D::KEYS
     }
 
     fn parse(&self, settings: &Settings) -> Result<Arc<dyn Destination>> {
-        let known = ["connection", "table"];
-        if let Some(key) = settings.keys().find(|key| !known.contains(key)) {
+        let is_known = |key: &str| key == "table" || D::KEYS.contains(&key);
+        if let Some(key) = settings.keys().find(|key| !is_known(key)) {
             bail!("unknown key '{key}'; it {PUBLISH_SHAPE}");
         }
-        let text = |key: &str| {
-            let text = settings.optional_text(key)?;
-            text.ok_or_else(|| anyhow!("needs a {key}; it {PUBLISH_SHAPE}"))
-        };
-        let table = text("table")?;
+        let table = settings.optional_text("table")?;
+        let table = table.ok_or_else(|| anyhow!("needs a table; it {PUBLISH_SHAPE}"))?;
         let max_name = self.0.max_name;
         if !is_table_name(table) || table.split('.').any(|part| part.len() > max_name) {
             bail!(
@@ -112,7 +110,7 @@ impl<D: Database> DestinationType for PublishesTo<D> {
                  schema name and a dot"
             );
         }
-        let at = D::locate(text("connection")?).map_err(Error::msg)?;
+        let at = D::destination(settings)?;
         Ok(Arc::new(DatabaseTable::<D> {
             how: self.0,
             table: table.to_string(),

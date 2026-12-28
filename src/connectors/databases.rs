@@ -19,8 +19,8 @@
 //!
 //! Tests: `tests/it/db_source_load.rs` needs no feature, `tests/it/sqlite_sources.rs` needs
 //! `sqlite`, `tests/it/duckdb_sources.rs` needs `duckdb`, `tests/it/flight_sources.rs` needs
-//! `flight_sql`, `tests/it/odbc_sources.rs` needs `odbc` and a driver, `tests/it/adbc_sources.rs` needs `adbc`,
-//! two drivers and a server, and
+//! `flight_sql`, `tests/it/odbc_sources.rs` needs `odbc` and a driver, `tests/it/adbc_sources.rs` and `publish_adbc.rs`
+//! need `adbc`, two drivers and a server, and
 //! `tests/it/server_sources.rs`, `tests/it/mongodb_sources.rs` and
 //! `tests/it/cassandra_sources.rs` need the server `scripts/db-test.sh` is given.
 
@@ -42,8 +42,9 @@ mod sqlite;
 
 pub use shared::connection::{Connection, ServerUrl};
 
+use crate::project::config::PUBLISH_SHAPE;
 use crate::project::connector::{Connectors, Settings};
-use anyhow::{Error, Result};
+use anyhow::{anyhow, Error, Result};
 use datafusion::arrow::datatypes::DataType;
 use destination::{PublishesTo, Writable};
 use source::{Open, ReadsFrom};
@@ -99,6 +100,14 @@ pub(crate) trait Database: Sized + Send + Sync + 'static {
     /// Reads the `KEYS` of a source, for a type that has more than a `connection`.
     fn place(settings: &Settings) -> Result<Self::At> {
         Self::locate(settings.text("connection")?).map_err(Error::msg)
+    }
+
+    /// Reads the `KEYS` of a destination.
+    fn destination(settings: &Settings) -> Result<Self::At> {
+        let connection = settings.optional_text("connection")?;
+        let connection =
+            connection.ok_or_else(|| anyhow!("needs a connection; it {PUBLISH_SHAPE}"))?;
+        Self::locate(connection).map_err(Error::msg)
     }
 
     /// The path of the database's file, as written, if it is one.

@@ -460,6 +460,7 @@ table = "web.visits"
 | `options` | any other options of the driver, each a string. Put a key with dots in quotes. A source needs `connection`, `options` or both |
 | `table` | `table` or `schema.table`; the catalog or database is set in `connection` or `options` |
 
+- A model can be [published](outputs.md#publishing-through-adbc) through some drivers.
 - **The driver is yours to install**, for example with `dbc install snowflake` ([dbc](https://docs.columnar.tech/dbc/)),
   and its page says which options it takes. pqflow looks for the name in `ADBC_DRIVER_PATH`, and in the folders
   that ADBC has for them, such as `~/.config/adbc/drivers` and `/etc/adbc/drivers` on Linux. [Deploying](deploying.md#an-image-with-an-adbc-driver) has an image with one.

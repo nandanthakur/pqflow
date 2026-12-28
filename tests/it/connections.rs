@@ -130,7 +130,7 @@ fn a_model_cannot_be_published_to_what_is_only_a_source() {
          [models.m]\npublish = { connection = \"ring\", table = \"t\" }",
         "model 'm': publish: the connection 'ring' has the type \"cassandra\", which can only be a \
          source; a model can be published to \"postgres\", \"mysql\", \"sqlite\", \"duckdb\", \
-         \"clickhouse\", \"mssql\", \"oracle\" or \"mongodb\"",
+         \"clickhouse\", \"mssql\", \"oracle\", \"adbc\" or \"mongodb\"",
     );
 }
 
