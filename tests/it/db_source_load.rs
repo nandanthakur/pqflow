@@ -347,7 +347,7 @@ fn only_a_mongodb_source_takes_declared_columns_and_any_table_name() {
             "column \"id\": \"varchar\" is not a type",
         ),
         (
-            mongodb("table = \"t\", freshness = \"1h\""),
+            mongodb("table = \"t\", format = \"csv\""),
             "type, connection, table and columns",
         ),
         (

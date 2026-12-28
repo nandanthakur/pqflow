@@ -23,7 +23,8 @@ pub(crate) use publish::SHAPE as PUBLISH_SHAPE;
 pub use publish::{Publish, RawPublish};
 pub(crate) use sources::FileOf;
 pub use sources::{
-    Compression, Connector, FileFormat, FileSource, Freshness, Source, SourceFormat, Sources,
+    ColumnFreshness, Compression, Connector, FileFormat, FileSource, Freshness, Source,
+    SourceFormat, Sources,
 };
 pub use tests::{Bound, Check, Metric, Severity, TestCheck, Tests, UnitTest};
 pub use values::{bad_memory_limit, MemoryLimit, RawLimit, RawRows, RawText};

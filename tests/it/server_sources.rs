@@ -1059,3 +1059,28 @@ fn a_row_that_postgres_cannot_read_is_not_tried_again() {
     assert!(text(&o).contains("division by zero"), "{}", text(&o));
     assert!(!text(&o).contains("trying"), "{}", text(&o));
 }
+
+/// The rows of the fixture are old, but for one of 9999-12-31, which doesn't count.
+#[test]
+#[ignore = "needs the servers: dev/run databases"]
+fn freshness_is_read_from_a_column() {
+    for (kind, connection) in servers() {
+        for column in ["placed", "seen", "day"] {
+            for (within, passes) in [("24h", false), ("10000 days", true)] {
+                let p = project(kind, "orders", "SELECT 1 AS n");
+                let source = std::fs::read_to_string(p.path().join("pqflow.toml")).unwrap();
+                let freshness = format!(
+                    ", freshness = {{ column = \"{column}\", within = \"{within}\" }} }}\n"
+                );
+                p.write("pqflow.toml", &source.replace(" }\n", &freshness));
+                let o = cli(&p, &connection, &["test"]);
+                let line = match passes {
+                    true => "✓ freshness  t  age ".to_string(),
+                    false => format!("✗ freshness  t  no {column} within 24h"),
+                };
+                assert!(text(&o).contains(&line), "{kind} {column}: {}", text(&o));
+                assert_eq!(o.status.success(), passes, "{kind} {column}: {}", text(&o));
+            }
+        }
+    }
+}

@@ -22,6 +22,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - Checks for a range of values, a pattern, and the columns and types that a table should have
   ([Ranges and patterns](docs/testing.md#ranges-and-patterns), [Expected columns](docs/testing.md#expected-columns)).
   In the catalog, the entry of the expected columns has `null` as its `column`
+- `freshness` for databases, web APIs, Google Sheets and connectors of your own:
+  `freshness = { column = "updated_at", within = "24h" }` looks for a new enough row
+  ([Freshness of databases, web APIs and sheets](docs/testing.md#freshness-of-databases-web-apis-and-sheets))
 
 ### Fixed
 - A column check works on a model or source whose name has a capital letter, such as `Top`, also as the target of

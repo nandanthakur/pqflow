@@ -182,7 +182,7 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ type = "mysql", connection = "mysql://u@h/d", table = "t", freshness = "24h" }"#,
-            r#"source 's': freshness does not apply to a mysql source; it takes only type, connection and table"#,
+            r#"source 's': freshness needs a column here, as there is no file whose age it could check: { column = "updated_at", within = "24h" }"#,
         ),
         (
             r#"{ type = "google_sheet" }"#,
@@ -210,7 +210,7 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ type = "google_sheet", url = "https://docs.google.com/spreadsheets/d/abc", freshness = "1h" }"#,
-            r#"source 's': freshness does not apply to a google_sheet source: a sheet has no file age to check"#,
+            r#"source 's': freshness needs a column here, as there is no file whose age it could check: { column = "updated_at", within = "24h" }"#,
         ),
         (
             r#"{ type = "google_sheet", url = "https://docs.google.com/spreadsheets/d/abc", path = "x" }"#,
@@ -222,7 +222,7 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ type = "http_api", url = "https://h/a", freshness = "1h" }"#,
-            r#"source 's': freshness does not apply to a http_api source: a web API has no file age to check"#,
+            r#"source 's': freshness needs a column here, as there is no file whose age it could check: { column = "updated_at", within = "24h" }"#,
         ),
     ];
     for (source, expected) in cases {
