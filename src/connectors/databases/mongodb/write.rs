@@ -6,16 +6,16 @@
 use crate::connectors::databases::destination::DatabaseTable;
 use crate::connectors::databases::mongodb::{connect, explained, Login};
 use crate::connectors::databases::shared::replace::{
-    next_batch, strict_cast, Column, LibraryError, Result,
+    key_columns, next_batch, strict_cast, Column, LibraryError, Result,
 };
-use crate::connectors::databases::shared::swap::Swapper;
+use crate::connectors::databases::shared::swap::{Changes, Swapper};
 use datafusion::arrow::array::{Array, ArrayRef, AsArray};
 use datafusion::arrow::datatypes::{
     DataType, Decimal128Type, Decimal256Type, Float64Type, Int32Type, Int64Type, TimeUnit,
     TimestampMillisecondType,
 };
 use datafusion::execution::SendableRecordBatchStream;
-use datafusion::prelude::{ident, DataFrame};
+use datafusion::prelude::ident;
 use mongodb::bson::spec::BinarySubtype;
 use mongodb::bson::{doc, Binary, Bson, DateTime, Decimal128, Document};
 use mongodb::error::{Error, ErrorKind, WriteFailure};
@@ -75,14 +75,16 @@ impl Mongo {
         }
     }
 
-    /// Delete the documents of `collection` with the `keys` of `rows`.
+    /// Delete the documents of `collection` with the `keys` of `rows`, and return how many keys.
     async fn delete_keys(
         &self,
         collection: &str,
-        keys: &[&Column],
+        keys: &[Column],
         mut rows: SendableRecordBatchStream,
-    ) -> Result<()> {
+    ) -> Result<u64> {
+        let mut count = 0;
         while let Some(batch) = next_batch(&mut rows).await? {
+            count += batch.num_rows() as u64;
             for found in documents(keys, batch.columns())?.chunks(DELETES) {
                 let deletes: Vec<Document> = found
                     .iter()
@@ -97,7 +99,7 @@ impl Mongo {
                 }
             }
         }
-        Ok(())
+        Ok(count)
     }
 
     /// The indexes of the collection, but for those that pqflow makes again.
@@ -203,8 +205,7 @@ impl Swapper for Mongo {
         let collection = self.database.collection::<Document>(second);
         let mut written = 0;
         while let Some(batch) = next_batch(&mut rows).await? {
-            let columns: Vec<&Column> = columns.iter().collect();
-            let documents = documents(&columns, batch.columns())?;
+            let documents = documents(columns, batch.columns())?;
             written += documents.len() as u64;
             collection.insert_many(documents).await.map_err(failed)?;
         }
@@ -226,26 +227,30 @@ impl Swapper for Mongo {
         columns: &[Column],
         keys: &[String],
         _: &str,
-        newer: DataFrame,
+        changes: Changes,
     ) -> Result<u64> {
+        let Changes { newer, deleted } = changes;
         self.check_same_fields(columns).await?;
         let merge = doc! { "$merge": { "into": second, "whenMatched": "fail" } };
         self.run(doc! { "aggregate": &self.collection, "pipeline": [merge], "cursor": {} })
             .await?;
+        let mut written = 0;
         if !keys.is_empty() {
             // First, as each delete looks for a key. `insert` finds it there.
             self.run(doc! { "createIndexes": second, "indexes": [key_index(keys)] })
                 .await?;
-            let key_columns: Vec<&Column> = keys
-                .iter()
-                .filter_map(|key| columns.iter().find(|c| c.name == *key))
-                .collect();
+            let key_columns = key_columns(columns, keys);
             let gone = newer.clone().select(keys.iter().map(ident))?;
             let gone = gone.execute_stream().await?;
             self.delete_keys(second, &key_columns, gone).await?;
+            if let Some(deleted) = deleted {
+                let deleted = deleted.execute_stream().await?;
+                written += self.delete_keys(second, &key_columns, deleted).await?;
+            }
         }
         let stream = newer.execute_stream().await?;
-        self.insert(second, columns, keys, stream).await
+        written += self.insert(second, columns, keys, stream).await?;
+        Ok(written)
     }
 
     async fn swap(&mut self, second: &str, replaces: bool) -> Result<()> {
@@ -272,7 +277,7 @@ fn key_index(keys: &[String]) -> Document {
 }
 
 /// A document for each row.
-fn documents(columns: &[&Column], arrays: &[ArrayRef]) -> Result<Vec<Document>> {
+fn documents(columns: &[Column], arrays: &[ArrayRef]) -> Result<Vec<Document>> {
     let rows = arrays.first().map_or(0, |array| array.len());
     let mut documents = vec![Document::new(); rows];
     for (column, array) in columns.iter().zip(arrays) {

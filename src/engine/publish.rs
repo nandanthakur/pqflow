@@ -13,7 +13,7 @@ use crate::project::config::Publish;
 use crate::project::connector::{Destination, Rows};
 use crate::project::dag::Model;
 use crate::project::files::DATA_TESTS;
-use crate::project::history::{output_key, with_versions};
+use crate::project::history::{output_key, with_versions, VALID_FROM, VALID_TO};
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
 use crate::project::settings::Materialization;
@@ -23,7 +23,7 @@ use crate::storage::web;
 use crate::util::sql::newer_than;
 use anyhow::{bail, Context, Result};
 use datafusion::common::ScalarValue;
-use datafusion::prelude::{cast, ident, DataFrame, Expr, SessionContext};
+use datafusion::prelude::{cast, ident, lit, DataFrame, Expr, SessionContext};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -165,17 +165,27 @@ pub(crate) fn check<'a>(models: impl Iterator<Item = &'a Model>) -> Result<()> {
     Ok(())
 }
 
+/// What a run did to the output that the table holds.
+pub(crate) struct Since {
+    /// The watermark of that output: the new and changed rows start here.
+    pub(crate) watermark: ScalarValue,
+    /// The time of the run in seconds since 1970, at which `delete_missing` ends the rows of a
+    /// history.
+    pub(crate) now: i64,
+    /// The keys of the rows that the run removed; `None` when it can't have removed any.
+    pub(crate) deleted: Option<DataFrame>,
+}
+
 /// Copies the model's output, as registered in `ctx`, into its table and
-/// returns the line to print. With `since`, the watermark of the output the
-/// table holds, only the rows a merge added or replaced are written. `version` is the
-/// `output_id` of the output, `None` for a view.
+/// returns the line to print. With `since`, only the rows that changed are written.
+/// `version` is the `output_id` of the output, `None` for a view.
 pub(crate) async fn publish(
     project: &Path,
     ctx: &SessionContext,
     model: &Model,
     publish: &Publish,
     version: Option<&str>,
-    since: Option<&ScalarValue>,
+    since: Option<Since>,
 ) -> Result<Event> {
     let started = Instant::now();
     let failed = || {
@@ -185,18 +195,22 @@ pub(crate) async fn publish(
     let all = output_rows(ctx, model).await.with_context(failed)?;
     // Those at the watermark are read again by a merge, but not by an append.
     let is_merged = !model.unique_key.is_empty();
-    let newer = match (&model.materialization, since) {
-        (Materialization::Incremental { updated_at }, Some(since)) => Some(
-            all.clone()
-                .filter(newer_than(updated_at, since.clone(), is_merged))
-                .with_context(failed)?,
-        ),
-        _ => None,
+    let (newer, deleted) = match (&model.materialization, since) {
+        (Materialization::Incremental { updated_at }, Some(since)) => {
+            let is_newer = match model.keep_history {
+                true => changed_versions(model, &all, &since).with_context(failed)?,
+                false => newer_than(updated_at, since.watermark, is_merged),
+            };
+            let newer = all.clone().filter(is_newer).with_context(failed)?;
+            (Some(newer), since.deleted)
+        }
+        _ => (None, None),
     };
     let key = output_key(model);
     let mut rows = Rows::new(project, &model.name, all);
     rows.unique_key = &key;
     rows.version = version;
+    rows.deleted = deleted;
     match is_merged {
         true => rows.changed = newer,
         false => rows.appended = newer,
@@ -209,6 +223,22 @@ pub(crate) async fn publish(
         replaced: written.replaced,
         elapsed: started.elapsed(),
     })
+}
+
+/// The versions of a history that a run added or ended. A version ends when the next one starts or
+/// its delete says, both read from the watermark on, or, with `delete_missing`, at the time of the
+/// run, which is before the watermark if the source's clock is ahead.
+fn changed_versions(model: &Model, all: &DataFrame, since: &Since) -> Result<Expr> {
+    let watermark = || since.watermark.clone();
+    let changed =
+        newer_than(VALID_FROM, watermark(), true).or(newer_than(VALID_TO, watermark(), true));
+    if !model.deletes.missing {
+        return Ok(changed);
+    }
+    let field = all.schema().field_with_unqualified_name(VALID_TO)?;
+    let now = ScalarValue::TimestampSecond(Some(since.now), Some("+00:00".into()));
+    let now = cast(lit(now), field.data_type().clone());
+    Ok(changed.or(ident(VALID_TO).gt_eq(now)))
 }
 
 /// The output's rows in the types the model's SELECT gives them: partition

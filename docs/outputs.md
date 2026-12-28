@@ -355,12 +355,10 @@ Parquet file stays the model's real output; the copy is made from it once it is 
   the comment. It never drops a table, so removing `publish` or changing `table` leaves the old one.
 - **Rows.** Every publish is one transaction: readers see the old rows until the new ones are
   committed. All rows are replaced, except that a model with `unique_key` only updates the rows
-  its run added or changed, and any other incremental model, without `lookback` or `refresh`, only inserts the rows it
-  added. Don't change the rows of such a table yourself. pqflow replaces them all in a model that
-  [removes deleted rows](models.md#removing-deleted-rows) or
-  [keeps the history](models.md#keeping-the-history-of-a-row-keep_history), whose key has `valid_from` too, and after a
-  first build, `--full-refresh`, a rollback,
-  `compact` or a publish that failed.
+  its run added or changed and deletes those it [removed](models.md#removing-deleted-rows), and any other incremental
+  model, without `lookback` or `refresh`, only inserts the rows it added. Don't change the rows of such a table yourself.
+  pqflow replaces them all after a first build, `--full-refresh`, a rollback, `compact` or a publish that failed. The key
+  of a model that [keeps the history](models.md#keeping-the-history-of-a-row-keep_history) has `valid_from` too.
 - **Columns.** A new column is added to the table, which makes readers wait until that publish
   commits. A removed or retyped column, or a changed `unique_key`, fails and asks you to drop the
   table; the next run creates it again.
@@ -430,8 +428,8 @@ named `<table>__pqflow_<number>`, and swaps the two in one step. So:
   files of the rows that didn't change.
 - What you add to the table stays: indexes, and in ClickHouse also constraints, a TTL and settings.
   Rows you add yourself are gone after the next publish that sends all rows.
-- A publish that is killed can leave the second table, and in ClickHouse a third one, whose name ends in `_new`. The
-  next one drops them.
+- A publish that is killed can leave the second table, and in ClickHouse others whose names end in `_new` and
+  `_gone`. The next one drops them.
 
 **ClickHouse:**
 
@@ -516,7 +514,8 @@ for Postgres.
 - **`method = "post"`** sends JSON arrays of at most `batch_rows` rows (1000), one request after
   another. A row is an object with every column, `null` included, and values as in a JSON file. A model
   with `unique_key` sends only new and changed rows when pqflow knows which they are, else all; some
-  can be ones that the server has. Without rows, nothing is sent.
+  can be ones that the server has. pqflow doesn't tell the server which rows went away: a model that
+  [removes deleted rows](models.md#removing-deleted-rows) sends all that are left. Without rows, nothing is sent.
 - **`url`** is `https://`, or `http://` for `localhost` and `127.0.0.1`. It can have a query.
 - **Login.** `token` is sent as `Authorization: Bearer <token>`. `headers = { X-Api-Key = "${KEY}" }` adds
   any others, and can replace the `Content-Type`. `url`, `token` and the texts of `headers` take

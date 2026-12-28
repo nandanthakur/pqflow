@@ -106,6 +106,7 @@ A `DestinationType` reads the settings of a model's `publish`, and a `Destinatio
 | `target()` | the same text for the same table, whoever logs in; start it with the type's name |
 | `check()` | whether a run can publish at all; an error stops the run before it builds anything |
 | `write(rows)` | writes the output of one model, and returns how many rows it wrote |
+| `deletes()` | whether `write` deletes the rows in `deleted`; `false` unless you write it |
 
 Two more methods matter to a destination that writes a file: `file` names it, as a path relative to the
 project or a URL such as `s3://bucket/key`. A path that the project needs, such as a source or an
@@ -115,7 +116,13 @@ write, and refuses a source that reads it.
 `write` gets the project's directory, the model's name, its `unique_key`, a `version` that names the output (`None` for a view), `all` its rows as a DataFrame, and `changed`: only the
 rows that are new or changed since the output the table holds, or `None` when the whole table must be
 replaced. A model without `unique_key` that only appends has them in `appended` instead. A destination that ignores both
-and writes `all` is right too. Two rules keep a table right:
+and writes `all` is right too.
+
+A model can [remove rows](models.md#removing-deleted-rows). `changed` doesn't show that, so a destination then gets
+`all` only. One whose `deletes()` returns `true` gets `changed` and, in `deleted`, the keys of the rows that went away: delete
+those rows in the same write.
+
+Two rules keep a table right:
 
 - **All or nothing.** Its readers see the old rows until all the new ones are there, and a failure
   leaves the old ones. pqflow keeps the output and publishes it again on the next run.
@@ -172,7 +179,7 @@ destination.write(rows).await?;
 - `testing::source(source, folder)` reads the table in many ways, with filters on every column, limits and some of the
   columns, and compares each answer with the same query over all the rows in memory. A filter that a server
   applies in another way than DataFusion is found here. It returns the rows, to compare with what should be there.
-- `testing::destination(destination, folder, read_back)` replaces rows, updates the changed ones, sends rows twice and
+- `testing::destination(destination, folder, read_back)` replaces rows, updates the changed ones, deletes some if `deletes()` says so, sends rows twice and
   fails halfway, and reads the table back after each with your `read_back`. A destination whose server decides what
   readers see, such as `http`, can't pass it.
 

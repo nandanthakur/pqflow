@@ -2,10 +2,13 @@
 //! and what its SQL reads is registered.
 
 use crate::engine::cluster::{self, Job};
+use crate::engine::publish::Since;
 use crate::engine::query::explain_model;
 use crate::engine::runner::build::{build_view, Build};
 use crate::engine::runner::partitions::RefreshRun;
-use crate::engine::runner::publishing::{is_published, published_watermark, ToPublish};
+use crate::engine::runner::publishing::{
+    is_published, needs_all_rows, published_watermark, removes_rows, ToPublish,
+};
 use crate::engine::runner::run_loop::Run;
 use crate::engine::runner::testing::Gate;
 use crate::engine::runner::write::ReplaceRun;
@@ -178,13 +181,16 @@ impl<'a> Run<'a> {
         self.register_read(model).await?;
         self.explain(model).await?;
         let job = self.cluster_job(model).await?;
-        // A destination can't be told yet which rows went away, so it gets all that are left. In a
-        // history the rows that change, as they end, are older than the watermark.
-        let needs_all = model.deletes.any() || model.keep_history;
-        let since = match self.options.full_refresh || restart || needs_all {
+        let since = match self.options.full_refresh || restart || needs_all_rows(model) {
             true => None,
             false => published_watermark(&self.ctx, &output, &self.commits).await?,
         };
+        let since = since.map(|watermark| Since {
+            watermark,
+            now: self.now,
+            deleted: None,
+        });
+        let finds_deleted = since.is_some() && removes_rows(model);
         let publish = ToPublish {
             model,
             out: Some(output.location.clone()),
@@ -214,6 +220,7 @@ impl<'a> Run<'a> {
                 commits: self.commits.clone(),
                 stop: self.options.stop,
             },
+            finds_deleted,
             job,
         });
         Ok(())

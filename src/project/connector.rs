@@ -143,6 +143,12 @@ pub trait Destination: Send + Sync {
         None
     }
 
+    /// Whether `write` deletes the rows in `Rows::deleted`. One that doesn't is given every row,
+    /// and no `changed`, by a model that removes rows; otherwise it would keep them.
+    fn deletes(&self) -> bool {
+        false
+    }
+
     /// Whether a run can publish at all; an error stops it before anything is built.
     fn check(&self) -> Result<()> {
         Ok(())
@@ -176,6 +182,10 @@ pub struct Rows<'a> {
     /// that isn't known. Not in `changed`, whose rows are updated by a key; a destination that
     /// doesn't look here writes `all`.
     pub appended: Option<DataFrame>,
+    /// With `changed`, the keys of the rows that went away since the output that the table holds:
+    /// a row of each, with the columns of `unique_key` in that order. Delete those rows. None of
+    /// the keys is in `changed`. Only for a destination whose `deletes()` says so.
+    pub deleted: Option<DataFrame>,
 }
 
 impl<'a> Rows<'a> {
@@ -190,6 +200,7 @@ impl<'a> Rows<'a> {
             all,
             changed: None,
             appended: None,
+            deleted: None,
         }
     }
 }

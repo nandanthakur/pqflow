@@ -49,6 +49,44 @@ impl Sqlite {
             })
             .await?
     }
+
+    /// Run `sql` for every row, with its values as the parameters. Returns how many rows there
+    /// were.
+    async fn send(
+        &self,
+        sql: String,
+        columns: &[Column],
+        mut rows: SendableRecordBatchStream,
+    ) -> Result<u64> {
+        let mut sent = 0;
+        while let Some(batch) = next_batch(&mut rows).await? {
+            let (sql, cells) = (sql.clone(), cells(columns, &batch)?);
+            let count = batch.num_rows();
+            let ran = self.connection.conn.call_raw(move |db| -> Result<()> {
+                let mut statement = db.prepare_cached(&sql)?;
+                for row in 0..count {
+                    for (i, cells) in cells.iter().enumerate() {
+                        let i = i + 1;
+                        match cells {
+                            Cells::Int(values) => statement.raw_bind_parameter(i, values[row])?,
+                            Cells::Float(values) => statement.raw_bind_parameter(i, values[row])?,
+                            Cells::Bytes(values) => {
+                                statement.raw_bind_parameter(i, values[row].as_deref())?
+                            }
+                            Cells::Text(values) => {
+                                statement.raw_bind_parameter(i, values[row].as_deref())?
+                            }
+                        }
+                    }
+                    statement.raw_execute()?;
+                }
+                Ok(())
+            });
+            ran.await??;
+            sent += count as u64;
+        }
+        Ok(sent)
+    }
 }
 
 impl Writer for Sqlite {
@@ -215,40 +253,17 @@ impl Writer for Sqlite {
         &mut self,
         columns: &[Column],
         keys: &[String],
-        mut rows: SendableRecordBatchStream,
+        rows: SendableRecordBatchStream,
     ) -> Result<u64> {
         let sql = insert(&self.target, columns, keys);
-        let mut written = 0;
-        while let Some(batch) = next_batch(&mut rows).await? {
-            let (sql, cells) = (sql.clone(), cells(columns, &batch)?);
-            let count = batch.num_rows();
-            let ran = self.connection.conn.call_raw(move |db| -> Result<()> {
-                let mut statement = db.prepare_cached(&sql)?;
-                for row in 0..count {
-                    for (i, cells) in cells.iter().enumerate() {
-                        let i = i + 1;
-                        match cells {
-                            Cells::Int(values) => statement.raw_bind_parameter(i, values[row])?,
-                            Cells::Float(values) => statement.raw_bind_parameter(i, values[row])?,
-                            Cells::Bytes(values) => {
-                                statement.raw_bind_parameter(i, values[row].as_deref())?
-                            }
-                            Cells::Text(values) => {
-                                statement.raw_bind_parameter(i, values[row].as_deref())?
-                            }
-                        }
-                    }
-                    statement.raw_execute()?;
-                }
-                Ok(())
-            });
-            ran.await??;
-            written += count as u64;
-        }
-        Ok(written)
+        self.send(sql, columns, rows).await
+    }
+
+    async fn delete(&mut self, keys: &[Column], rows: SendableRecordBatchStream) -> Result<u64> {
+        let sql = delete(&self.target, keys);
+        self.send(sql, keys, rows).await
     }
 }
-
 /// The values of one column.
 enum Cells {
     Int(Vec<Option<i64>>),
@@ -282,6 +297,14 @@ fn cells(columns: &[Column], batch: &RecordBatch) -> Result<Vec<Cells>> {
         })
     });
     cells.collect()
+}
+
+fn delete(target: &str, keys: &[Column]) -> String {
+    let same: Vec<String> = keys
+        .iter()
+        .map(|key| format!("{} = ?", quote_ident(&key.name)))
+        .collect();
+    format!("DELETE FROM {target} WHERE {}", same.join(" AND "))
 }
 
 fn insert(target: &str, columns: &[Column], keys: &[String]) -> String {

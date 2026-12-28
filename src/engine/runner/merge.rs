@@ -25,51 +25,119 @@ use datafusion::prelude::*;
 /// never written.
 const RANK_COLUMN: &str = "__pqflow_rank";
 
-/// The rows of a `unique_key` model's whole new output. With an `existing`
-/// output, the SELECT's rows at or after its watermark replace the existing
-/// rows that share their key. Without one (first run, `--full-refresh`,
-/// changed variables) the whole SELECT is used. Among the SELECT's rows the
-/// newest `updated_at` of a key wins; identical rows count once.
-pub(super) async fn merged_rows(
-    ctx: &SessionContext,
-    output: &Output<'_>,
-    df: DataFrame,
-    updated_at: &str,
-    existing: bool,
+/// How a `unique_key` model is merged.
+pub(super) struct Merge<'a> {
+    pub(super) updated_at: &'a str,
+    /// Whether to merge into the output there is. Not on the first run, with `--full-refresh`
+    /// or after a variable changed: then the whole SELECT is used.
+    pub(super) existing: bool,
+    /// Whether to find out which rows of the output go away.
+    pub(super) finds_deleted: bool,
+}
+
+pub(super) struct Merged {
+    /// The rows of the whole new output.
+    pub(super) rows: DataFrame,
+    /// With `finds_deleted`, the keys that only the old output has. Read already, as the new
+    /// output replaces the old one.
+    pub(super) deleted: Option<DataFrame>,
+}
+
+impl Merge<'_> {
+    /// Merge `df`, the model's SELECT. With an existing output, the SELECT's rows at or after its
+    /// watermark replace the rows that share their key. Among the SELECT's rows the newest
+    /// `updated_at` of a key wins; identical rows count once.
+    pub(super) async fn rows(
+        self,
+        ctx: &SessionContext,
+        output: &Output<'_>,
+        df: DataFrame,
+        plans: &Plans,
+    ) -> Result<Merged> {
+        let Self {
+            updated_at,
+            existing,
+            finds_deleted,
+        } = self;
+        let model = output.model;
+        let name = &model.name;
+        if df.schema().has_column_with_unqualified_name(RANK_COLUMN) {
+            bail!("model '{name}' has a column named '{RANK_COLUMN}', which unique_key uses");
+        }
+        let select = model.deletes.missing.then(|| df.clone());
+        let df = if existing {
+            let watermark = output.max_value(ctx, updated_at).await?;
+            check_append_schema(ctx, output, &df).await?;
+            df.filter(newer_than(updated_at, watermark, true))?
+        } else {
+            df
+        };
+        let rows = cache_rows(df, plans)
+            .await
+            .with_context(|| format!("running model '{name}'"))?;
+        let latest = latest_per_key(model, rows, updated_at).await?;
+        // Deleted rows too are taken out of the existing ones, by their key.
+        let added = match &model.deletes.when {
+            Some(when) => without_deleted(model, latest.clone(), when)?,
+            None => latest.clone(),
+        };
+        if !existing {
+            let rows = whole_output(model, added)?;
+            return Ok(Merged {
+                rows,
+                deleted: None,
+            });
+        }
+        let old = existing_rows(ctx, output, &latest).await?;
+        let mut kept = rows_without(model, old.clone(), &latest)?;
+        let found = match select {
+            Some(select) => Some(select_keys(model, select, plans).await?),
+            None => None,
+        };
+        if let Some(found) = &found {
+            kept = still_there(model, kept, found.clone())?;
+        }
+        let deleted = match finds_deleted {
+            true => Some(deleted_keys(model, old, latest, found, plans).await?),
+            false => None,
+        };
+        let rows = whole_output(model, kept.union(added)?)?;
+        Ok(Merged { rows, deleted })
+    }
+}
+
+/// The keys of `old`, the rows of the existing output, that the merged output won't have: those
+/// whose `latest` row meets `delete_when`, and those that are neither in `found`, the keys of
+/// the SELECT with `delete_missing`, nor in `latest`.
+async fn deleted_keys(
+    model: &Model,
+    old: DataFrame,
+    latest: DataFrame,
+    found: Option<DataFrame>,
     plans: &Plans,
 ) -> Result<DataFrame> {
-    let model = output.model;
-    let name = &model.name;
-    if df.schema().has_column_with_unqualified_name(RANK_COLUMN) {
-        bail!("model '{name}' has a column named '{RANK_COLUMN}', which unique_key uses");
-    }
-    let select = model.deletes.missing.then(|| df.clone());
-    let df = if existing {
-        let watermark = output.max_value(ctx, updated_at).await?;
-        check_append_schema(ctx, output, &df).await?;
-        df.filter(newer_than(updated_at, watermark, true))?
-    } else {
-        df
-    };
-    let rows = cache_rows(df, plans)
-        .await
-        .with_context(|| format!("running model '{name}'"))?;
-    let latest = latest_per_key(model, rows, updated_at).await?;
-    // Deleted rows too are taken out of the existing ones, by their key.
-    let added = match &model.deletes.when {
-        Some(when) => without_deleted(model, latest.clone(), when)?,
-        None => latest.clone(),
-    };
-    let merged = if existing {
-        let mut kept = existing_rows_without(ctx, output, &latest).await?;
-        if let Some(select) = select {
-            kept = still_there(model, kept, select, plans).await?;
+    let keys: Vec<&str> = model.unique_key.iter().map(String::as_str).collect();
+    let old = old.select_columns(&keys)?;
+    // As elsewhere, the output is on the right: the left side is held in memory.
+    let of_old = |left: DataFrame, kind| left.join(old.clone(), kind, &keys, &keys, None);
+    let marked = match &model.deletes.when {
+        Some(when) => {
+            let is_deleted = deleted_condition(model, &latest, when)?.is_true();
+            let marked = latest.clone().filter(is_deleted)?.select_columns(&keys)?;
+            of_old(marked, JoinType::RightSemi)?
         }
-        kept.union(added)?
-    } else {
-        added
+        None => old.clone().limit(0, Some(0))?,
     };
-    whole_output(model, merged)
+    let deleted = match found {
+        Some(found) => {
+            let there = found.union(latest.select_columns(&keys)?)?;
+            marked.union(of_old(there, JoinType::RightAnti)?)?
+        }
+        None => marked,
+    };
+    cache_rows(deleted, plans)
+        .await
+        .with_context(|| format!("finding the deleted rows of model '{}'", model.name))
 }
 
 /// `rows`, to be written as the whole output of `model`.
@@ -168,25 +236,23 @@ pub(super) fn deleted_condition(model: &Model, rows: &DataFrame, when: &str) -> 
     Ok(deleted)
 }
 
-/// The rows of `kept` whose key `select`, the model's whole SELECT, still has.
+/// The rows of `kept` whose key is in `found`, those of the model's whole SELECT.
 ///
 /// The new rows aren't compared, as they were read at another time than the keys: one that came
 /// in between would be dropped, and never read again once a later one is in the output.
-async fn still_there(
-    model: &Model,
-    kept: DataFrame,
-    select: DataFrame,
-    plans: &Plans,
-) -> Result<DataFrame> {
+fn still_there(model: &Model, kept: DataFrame, found: DataFrame) -> Result<DataFrame> {
     let keys: Vec<&str> = model.unique_key.iter().map(String::as_str).collect();
-    let found = SelectKeys {
+    // The keys go into the join's hash table: they are smaller than the rows.
+    Ok(found.join(kept, JoinType::RightSemi, &keys, &keys, None)?)
+}
+
+async fn select_keys(model: &Model, select: DataFrame, plans: &Plans) -> Result<DataFrame> {
+    let keys = SelectKeys {
         model,
         select,
         may_be_empty: false,
     };
-    let found = found.read(plans).await?;
-    // The keys go into the join's hash table: they are smaller than the rows.
-    Ok(found.join(kept, JoinType::RightSemi, &keys, &keys, None)?)
+    keys.read(plans).await
 }
 
 /// The keys in a model's whole SELECT, for `delete_missing`.
@@ -220,14 +286,9 @@ impl SelectKeys<'_> {
     }
 }
 
-/// The rows of the existing output whose key is not in `latest`, as `existing_rows` has them.
-async fn existing_rows_without(
-    ctx: &SessionContext,
-    output: &Output<'_>,
-    latest: &DataFrame,
-) -> Result<DataFrame> {
-    let old = existing_rows(ctx, output, latest).await?;
-    let keys: Vec<&str> = output.model.unique_key.iter().map(String::as_str).collect();
+/// The rows of `old` whose key is not in `latest`.
+fn rows_without(model: &Model, old: DataFrame, latest: &DataFrame) -> Result<DataFrame> {
+    let keys: Vec<&str> = model.unique_key.iter().map(String::as_str).collect();
     // The left side goes into the join's hash table, which can't spill: the new
     // keys, not the whole output.
     Ok(latest

@@ -33,6 +33,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - Publishing to ClickHouse and MongoDB sends only the rows that a run added or changed, also for a model with `unique_key`;
   the server copies the others. In ClickHouse, a model with `unique_key` needs the grant `ALTER DELETE` for this, and
   sends all rows without it ([Publishing to ClickHouse and MongoDB](docs/outputs.md#publishing-to-clickhouse-and-mongodb))
+- A model that removes deleted rows or keeps the history of a row sends a database only what changed too, with the keys of
+  the rows to delete. It sent all rows. A connector of your own gets those keys in the new `Rows::deleted` once its new method
+  `deletes()` returns `true` ([Publishing to Postgres](docs/outputs.md#publishing-to-postgres), [A destination](docs/connectors.md#a-destination))
 - Checks for a range of values, a pattern, and the columns and types that a table should have
   ([Ranges and patterns](docs/testing.md#ranges-and-patterns), [Expected columns](docs/testing.md#expected-columns)).
   In the catalog, the entry of the expected columns has `null` as its `column`

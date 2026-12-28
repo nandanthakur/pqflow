@@ -1,11 +1,12 @@
 //! Publishing what a run built or skipped, when its table is behind.
 
-use crate::engine::publish;
+use crate::engine::publish::{self, Since};
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::{ModelResult, ModelStatus};
 use crate::outputs::output::Output;
 use crate::outputs::remote_output::Commits;
 use crate::outputs::state::{self, Published as PublishRecord};
+use crate::project::config::Publish;
 use crate::project::dag::Model;
 use crate::project::settings::Materialization;
 use crate::storage::location::Location;
@@ -20,8 +21,8 @@ pub(super) struct ToPublish<'a> {
     pub(super) model: &'a Model,
     /// `None` for a view.
     pub(super) out: Option<Location>,
-    /// The watermark the changed rows start at, when only those are needed.
-    pub(super) since: Option<ScalarValue>,
+    /// Set when only what changed is needed.
+    pub(super) since: Option<Since>,
 }
 
 /// Whether the model's table holds its current output, as far as the state knows.
@@ -65,6 +66,18 @@ pub(super) async fn published_watermark(
     output.max_value(ctx, updated_at).await.map(Some)
 }
 
+/// Whether a run of `model` removes rows from its output, which its destination has to be told.
+/// A history only ends them.
+pub(super) fn removes_rows(model: &Model) -> bool {
+    model.deletes.any() && !model.keep_history
+}
+
+/// Whether the model's destination has to be given every row whatever changed.
+pub(super) fn needs_all_rows(model: &Model) -> bool {
+    let deletes = |publish: &Publish| publish.destination.deletes();
+    removes_rows(model) && !model.publish.as_ref().is_some_and(deletes)
+}
+
 /// What came of a publish.
 pub(super) struct Published<'a> {
     pub(super) model: &'a Model,
@@ -101,7 +114,7 @@ pub(super) async fn publish_model<'a>(
         return nothing;
     }
     let version = record.as_ref().map(|r| r.output.as_str());
-    let published = publish::publish(project, &ctx, model, publish, version, since.as_ref());
+    let published = publish::publish(project, &ctx, model, publish, version, since);
     Published {
         model,
         outcome: published.await.of_kind(ErrorKind::Publish).map(Some),

@@ -37,6 +37,29 @@ impl Mssql {
             })
             .collect()
     }
+
+    /// Run a statement for every group of rows; `sql` is given how many the group has. Returns how
+    /// many rows there were.
+    async fn send(
+        &self,
+        columns: &[Column],
+        mut rows: SendableRecordBatchStream,
+        sql: impl Fn(usize) -> String + Send,
+    ) -> Result<u64> {
+        let mut sent = 0;
+        while let Some(batch) = next_batch(&mut rows).await? {
+            sent += batch.num_rows() as u64;
+            for group in groups(texts(columns, &batch)?, MOST_VALUES) {
+                let sql = sql(group.len() / columns.len());
+                let values: Vec<MsSqlParameter> = group
+                    .into_iter()
+                    .map(|value| MsSqlParameter::String(value.map(Into::into)))
+                    .collect();
+                self.connection.execute_raw(&sql, &values).await?;
+            }
+        }
+        Ok(sent)
+    }
 }
 
 impl Writer for Mssql {
@@ -196,41 +219,54 @@ impl Writer for Mssql {
         &mut self,
         columns: &[Column],
         keys: &[String],
-        mut rows: SendableRecordBatchStream,
+        rows: SendableRecordBatchStream,
     ) -> Result<u64> {
-        let mut written = 0;
-        while let Some(batch) = next_batch(&mut rows).await? {
-            written += batch.num_rows() as u64;
-            for group in groups(texts(columns, &batch)?, MOST_VALUES) {
-                let sql = insert(&self.target, columns, keys, group.len() / columns.len());
-                let values: Vec<MsSqlParameter> = group
-                    .into_iter()
-                    .map(|value| MsSqlParameter::String(value.map(Into::into)))
-                    .collect();
-                self.connection.execute_raw(&sql, &values).await?;
-            }
-        }
-        Ok(written)
+        let target = self.target.clone();
+        self.send(columns, rows, |n| insert(&target, columns, keys, n))
+            .await
     }
+
+    async fn delete(&mut self, keys: &[Column], rows: SendableRecordBatchStream) -> Result<u64> {
+        let target = self.target.clone();
+        self.send(keys, rows, |n| delete(&target, keys, n)).await
+    }
+}
+
+fn values(columns: &[Column], rows: usize) -> String {
+    insert_values(columns, rows, |column, i| match column.arrow {
+        // Arrow prints bytes as bare hex.
+        DataType::Binary => format!("CONVERT({}, @P{}, 2)", column.declared, i + 1),
+        _ => format!("CAST(@P{} AS {})", i + 1, column.declared),
+    })
+}
+
+/// The condition that the rows `t` and `s` have the same key.
+fn same_key<'a>(keys: impl Iterator<Item = &'a String>) -> String {
+    // SQL Server ignores spaces at the end when it compares. The length keeps `a` and `a `
+    // apart here, so that the primary key refuses the second instead of losing the first.
+    let on: Vec<String> = keys
+        .map(|k| quote(k))
+        .map(|k| format!("t.{k} = s.{k} AND DATALENGTH(t.{k}) = DATALENGTH(s.{k})"))
+        .collect();
+    on.join(" AND ")
+}
+
+fn delete(target: &str, keys: &[Column], rows: usize) -> String {
+    let names = || keys.iter().map(|c| &c.name);
+    format!(
+        "DELETE t FROM {target} AS t JOIN (VALUES {}) AS s ({}) ON {}",
+        values(keys, rows),
+        quoted(names()),
+        same_key(names())
+    )
 }
 
 fn insert(target: &str, columns: &[Column], keys: &[String], rows: usize) -> String {
     let names = quoted(columns.iter().map(|c| &c.name));
-    let values = insert_values(columns, rows, |column, i| match column.arrow {
-        // Arrow prints bytes as bare hex.
-        DataType::Binary => format!("CONVERT({}, @P{}, 2)", column.declared, i + 1),
-        _ => format!("CAST(@P{} AS {})", i + 1, column.declared),
-    });
+    let values = values(columns, rows);
     if keys.is_empty() {
         return format!("INSERT INTO {target} ({names}) VALUES {values}");
     }
-    // SQL Server ignores spaces at the end when it compares. The length keeps `a` and `a `
-    // apart here, so that the primary key refuses the second instead of losing the first.
-    let on: Vec<String> = keys
-        .iter()
-        .map(|k| quote(k))
-        .map(|k| format!("t.{k} = s.{k} AND DATALENGTH(t.{k}) = DATALENGTH(s.{k})"))
-        .collect();
     let set: Vec<String> = columns
         .iter()
         .filter(|c| !keys.contains(&c.name))
@@ -247,7 +283,7 @@ fn insert(target: &str, columns: &[Column], keys: &[String], rows: usize) -> Str
     format!(
         "MERGE INTO {target} WITH (HOLDLOCK) AS t USING (VALUES {values}) AS s ({names}) \
          ON {}{update} WHEN NOT MATCHED THEN INSERT ({names}) VALUES ({});",
-        on.join(" AND "),
+        same_key(keys.iter()),
         new.join(", ")
     )
 }

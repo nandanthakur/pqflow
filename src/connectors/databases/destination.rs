@@ -145,6 +145,10 @@ impl<D: Database> Destination for DatabaseTable<D> {
         D::file(&self.at).filter(|_| self.how.alone)
     }
 
+    fn deletes(&self) -> bool {
+        true
+    }
+
     fn check(&self) -> Result<()> {
         self.write().map(drop)
     }
