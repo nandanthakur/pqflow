@@ -21,6 +21,9 @@ Run them with `pqflow test` after `pqflow run`. Each check becomes a SQL query t
 returns the bad rows, and it passes when that query returns nothing. A failure prints its
 query so you can run it yourself, and `pqflow test` exits non-zero so CI notices.
 
+Write the table's name as the project does. The printed query has it in lower case, as a query reads `Top`
+as `top`. So a check of `Top` can't run in a project that also has a `top`: rename one.
+
 A source can also set a `freshness` limit (see Configuration). `pqflow test` then checks
 that the newest file under the source is no older than the limit, with no `[tests]` entry
 and no `pqflow run` needed. Each checked source gets a line before the column checks:
