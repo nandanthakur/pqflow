@@ -3,7 +3,7 @@
 # Cargo.toml. Fails when the tag isn't that version, or when the changelog says nothing about it, so
 # image.yml asks for the notes before it builds anything.
 #
-#   scripts/release-notes.sh v0.4.1
+#   scripts/release-notes.sh v<version>
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

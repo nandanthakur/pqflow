@@ -29,7 +29,7 @@ jobs src/connectors/databases/postgres.rs "tests, features, postgres mixed"
 jobs Dockerfile "features"
 jobs deploy/terraform/aws/main.tf "terraform"
 jobs src/outputs/state.rs "tests, s3 gcs azure upgrade, cluster"
-jobs Cargo.lock "tests, features, s3 gcs azure odbc adbc upgrade, postgres mysql cassandra clickhouse oracle mssql mongodb mixed, cluster, terraform"
+jobs Cargo.lock "tests, no features, features, s3 gcs azure odbc adbc upgrade mssql mongodb oracle, postgres mysql cassandra clickhouse mixed, cluster, terraform"
 
 # The key of CI's cache changes with what compiling depends on, and with nothing else: a needless new one
 # compiles every package again, and a missing one keeps a cache that lacks some.

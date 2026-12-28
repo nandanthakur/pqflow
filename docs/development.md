@@ -195,7 +195,9 @@ workflow `tests` has these jobs:
 2. **`images`** builds the images of `dev/` that `ghcr.io/nandanthakur/pqflow-ci` doesn't have yet, which is
    only after a change to one of their Dockerfiles. All the others pull them.
 3. **The tests**, side by side, each a `dev/run` command that you can run as well:
-   `dev/run changed --no-servers`, `dev/run features`, the suites in three groups, and `dev/run terraform`.
+   `dev/run changed --no-servers`, `dev/run test --no-features` when a change can affect everything, `dev/run features`,
+   the suites in three groups, and `dev/run terraform`. The groups are made to take about equally long, as the slowest
+   one decides how long a pull request waits.
 4. **`checks`** passes when all of them did. A pull request can't be merged without it, so a failing
    database or cluster suite stops one too.
 

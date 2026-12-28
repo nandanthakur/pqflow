@@ -9,6 +9,7 @@
 #   dev/run interface         whether the Rust interface still has all that the last release had
 #   dev/run checkouts         whether two checkouts that share the compiled packages each run their own code
 #   dev/run test              every test that needs no server, without and with every feature
+#   dev/run test --no-features   only those without any feature, which CI runs on a machine of its own
 #   dev/run test ARGS         `cargo test ARGS` with every feature: dev/run test --test it lookback::
 #   dev/run SUITE...          tests that need a server or a driver, for example: dev/run gcs postgres
 #                             storage: s3 gcs azure   databases: postgres mysql clickhouse mssql
@@ -361,14 +362,22 @@ features() {
 
 all_features() { inside sh -c 'cargo test --locked --features "$FEATURES" "$@"' sh "$@"; }
 
+# `cached_rows` uses no feature, and the build with all of them runs it.
+without_features() {
+  inside cargo test --locked --no-fail-fast "$@" -- --skip cached_rows_stay_out_of_memory_under_a_limit
+}
+
 run_tests() {
+  if [[ "${1:-}" == --no-features ]]; then
+    without_features "${@:2}"
+    return
+  fi
   if [[ $# -gt 0 ]]; then
     all_features "$@"
     return
   fi
   local status=0
-  # `cached_rows` uses no feature, and the second build runs it.
-  inside cargo test --locked --no-fail-fast -- --skip cached_rows_stay_out_of_memory_under_a_limit || status=$?
+  without_features || status=$?
   all_features --no-fail-fast || status=$?
   return "$status"
 }
@@ -491,8 +500,11 @@ run_all() {
   step check check
   step interface interface
   step checkouts checkouts
-  step test run_tests
-  if [[ "${1:-}" != --no-servers ]]; then
+  if [[ "${1:-}" == --no-servers ]]; then
+    # CI has a job of its own for the build without features.
+    step test all_features --no-fail-fast
+  else
+    step test run_tests
     step features features
     step terraform terraform_module
     run_suites $SUITES
@@ -550,7 +562,7 @@ print_jobs() { # [base]
     names="$(affected <<< "$names" | wanted)"
     rest="changed --no-servers $1"
   else
-    names="$(printf '%s\n' tests features terraform $SUITES)"
+    names="$(printf '%s\n' everything tests features terraform $SUITES)"
     rest="all --no-servers"
   fi
   # The check `links` runs `docs` for every change. A suite alone needs this job as well, for format and
@@ -558,7 +570,11 @@ print_jobs() { # [base]
   if grep -qvxE 'docs|features|terraform' <<< "$names"; then
     jobs+=("{\"name\":\"tests\",\"run\":\"$rest\"}")
   fi
-  for group in features "$STORAGE odbc adbc upgrade" "$DATABASES mixed" cluster terraform; do
+  # A machine for the build without features: with both builds on one, that job was the slowest.
+  ! grep -qxF everything <<< "$names" || jobs+=('{"name":"no features","run":"test --no-features"}')
+  # The suites are divided so that both groups take about as long. `mixed` is with the servers it uses.
+  for group in features "$STORAGE odbc adbc upgrade mssql mongodb oracle" \
+    "postgres mysql cassandra clickhouse mixed" cluster terraform; do
     found=""
     for name in $group; do
       ! grep -qxF "$name" <<< "$names" || found="$found $name"
@@ -657,7 +673,7 @@ run_changed() {
   fi
   ! has checkouts || step checkouts checkouts
   if has terraform && [[ "$servers" == yes ]]; then step terraform terraform_module; fi
-  if has everything; then
+  if has everything && [[ "$servers" == yes ]]; then
     step tests run_tests
   elif has tests; then
     step tests all_features --no-fail-fast

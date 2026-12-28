@@ -161,7 +161,10 @@ jobs:
         # Several words.
         run: dev/run $RUN
 
-      # Only main saves, because a pull request can't read another's.
+      # Only main saves, because a pull request can't read another's. The job `no features` reads this cache too.
+      - name: Compile what the job `no features` needs
+        if: matrix.name == 'tests' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: dev/run test --no-features --no-run
       - name: Remove pqflow's own programs, which every change compiles again
         id: prune
         if: matrix.name == env.BUILD && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
