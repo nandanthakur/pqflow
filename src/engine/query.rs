@@ -6,10 +6,11 @@ use crate::outputs::output::{register_view, Output};
 use crate::outputs::state::{self, State};
 use crate::project::config::{Config, Source};
 use crate::project::dag::{models_read, statement_refs, Dag, Model};
+use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
 use crate::project::vars;
 use crate::util::sql::quote_ident;
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use datafusion::common::TableReference;
 use datafusion::physical_plan::displayable;
 use datafusion::prelude::*;
@@ -113,6 +114,22 @@ pub(crate) fn quote_table(name: &str) -> String {
     let parts = TableReference::from(name).to_vec();
     let quoted: Vec<String> = parts.iter().map(|part| quote_ident(part)).collect();
     quoted.join(".")
+}
+
+/// Fails when `table` has the registered name of another model or source, as `Top` has that of
+/// `top`: a query could read the wrong one. A name that is registered as it is written is
+/// left alone.
+pub(crate) fn ensure_own_name(loaded: &Loaded, table: &str) -> Result<()> {
+    let registered = quote_table(table);
+    if registered == quote_ident(table) {
+        return Ok(());
+    }
+    let models = loaded.dag().models().iter().map(|m| &m.name);
+    let mut names = models.chain(loaded.config().sources.keys());
+    if let Some(other) = names.find(|n| *n != table && quote_table(n) == registered) {
+        bail!("'{table}' and '{other}' are the same table name in SQL; rename one");
+    }
+    Ok(())
 }
 
 /// A context with every source and every model output built so far. Sheets are

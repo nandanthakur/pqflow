@@ -147,3 +147,36 @@ async fn a_plan_with_variables_is_written_from_the_bound_plan() {
     // One DK row (rows() also returns the closing border; SE would give two rows).
     assert_eq!(rows(df).await.len(), 2);
 }
+
+/// DataFusion registers `Top` as `top`.
+#[tokio::test]
+async fn writes_the_plan_of_a_model_with_a_capital_letter() {
+    let view = format!("-- pqflow: materialized=view\n{BY_COUNTRY}");
+    let p = project("out", &[("Top", BY_COUNTRY), ("TopView", &view)]).await;
+
+    let report = compile(p.path(), true).await.unwrap();
+
+    assert_eq!(report.failed, 0, "{}", report.text);
+    let ctx = session(&p).await;
+    let want = rows(ctx.sql(BY_COUNTRY).await.unwrap()).await;
+    for name in ["Top", "TopView"] {
+        let file = p.path().join(format!("out/substrait/{name}.substrait"));
+        let plan = deserialize_bytes(&std::fs::read(file).unwrap()).unwrap();
+        let plan = from_substrait_plan(&ctx.state(), &plan).await.unwrap();
+        let df = DataFrame::new(ctx.state(), plan);
+        assert_eq!(rows(df).await, want, "{name}");
+    }
+}
+
+/// The source `events` has the registered name of the model `Events`.
+#[tokio::test]
+async fn does_not_write_the_plan_of_another_table_of_the_same_registered_name() {
+    let p = project("out", &[("Events", BY_COUNTRY)]).await;
+
+    let report = compile(p.path(), true).await.unwrap();
+
+    assert_eq!(report.failed, 1);
+    let why = "'Events' and 'events' are the same table name in SQL; rename one";
+    assert!(report.text.contains(why), "{}", report.text);
+    assert!(!p.path().join("out/substrait/Events.substrait").exists());
+}
