@@ -79,16 +79,23 @@ transactions!(
     ignore = "needs Oracle: scripts/db-test.sh"
 );
 tests!(clickhouse, "clickhouse", ignore = "needs ClickHouse: scripts/db-test.sh":
-    replaces_all_rows_also_with_a_key,
+    sends_only_the_changed_rows_and_keeps_the_others,
+    sends_only_the_new_rows_without_a_key,
+    a_new_column_is_there_in_every_row,
+    a_deleted_row_leaves_the_table_too,
     keeps_what_a_user_added_to_the_table,
     drops_what_a_killed_publish_left,
+    a_login_that_may_not_delete_sends_all_rows,
     adds_a_column_and_refuses_a_removed_or_retyped_one,
     refuses_a_changed_key,
     refuses_a_date_it_would_change,
     refuses_a_database_that_cannot_exchange_tables,
 );
 tests!(mongodb, "mongodb", ignore = "needs MongoDB: scripts/db-test.sh":
-    replaces_all_rows_also_with_a_key,
+    sends_only_the_changed_rows_and_keeps_the_others,
+    sends_only_the_new_rows_without_a_key,
+    a_new_column_is_there_in_every_row,
+    a_deleted_row_leaves_the_table_too,
     keeps_what_a_user_added_to_the_table,
     drops_what_a_killed_publish_left,
     takes_other_columns_and_another_key,
@@ -256,6 +263,18 @@ impl Db {
         };
         self.exec(&create).await;
         self.exec(&insert).await;
+    }
+
+    /// A row that the model doesn't have.
+    async fn add_row(&self, id: i64, n: i64) {
+        let table = &self.table;
+        self.exec(&match self.kind {
+            "mongodb" => {
+                format!(r#"{{"insert": "{table}", "documents": [{{"id": {id}, "n": {n}}}]}}"#)
+            }
+            _ => format!("INSERT INTO {table} (id, n) VALUES ({id}, {n})"),
+        })
+        .await;
     }
 
     async fn drop_table(&self) {
@@ -952,8 +971,68 @@ async fn readers_never_see_part_of_the_rows(kind: &'static str) {
     assert_eq!(db.count().await, 30_000, "{kind}");
 }
 
-async fn replaces_all_rows_also_with_a_key(kind: &'static str) {
-    let db = Db::start(kind, "swapped", MERGE, "SELECT * FROM t").await;
+async fn sends_only_the_changed_rows_and_keeps_the_others(kind: &'static str) {
+    let settings = MERGE.replace("[\"id\"]", "[\"id\", \"name\"]");
+    let sql = "SELECT id, n, name FROM t";
+    let db = Db::start(kind, "swapped", &settings, sql).await;
+    db.p.write("data/t.csv", "id,n,name\n1,10,a\n1,10,A\n2,20,b\n");
+    db.run(&[]);
+    db.add_row(9, 90).await;
+    // Rows as new as the newest one of the last publish are sent again.
+    for (n, name, sent) in [(30, "a", 2), (40, "a", 1), (50, "c", 2)] {
+        db.p.write("data/t.csv", &format!("id,n,name\n1,{n},{name}\n"));
+        let o = db.run(&[]);
+        let line = format!("updated {sent} rows in {}", db.table);
+        assert!(o.contains(&line), "{kind}: {o}");
+    }
+    // The row of the user is still there only if the others were not sent again.
+    let expected = ["1|10", "1|40", "1|50", "2|20", "9|90"];
+    let sorted = "SELECT id, n FROM t ORDER BY id, n";
+    assert_eq!(db.read(sorted).await, expected, "{kind}");
+    assert_eq!(db.count().await, 5, "{kind}");
+
+    let o = db.run(&["--full-refresh"]);
+    assert!(o.contains("published 1 rows"), "{kind}: {o}");
+    assert_eq!(db.rows().await, ["1|50"], "{kind}");
+}
+
+async fn sends_only_the_new_rows_without_a_key(kind: &'static str) {
+    let settings = "materialized = \"incremental\"\nupdated_at = \"n\"\n";
+    let db = Db::start(kind, "grown", settings, "SELECT * FROM t").await;
+    db.run(&[]);
+    db.add_row(9, 90).await;
+    db.p.write("data/t.csv", "id,n\n1,10\n2,20\n1,30\n");
+    let o = db.run(&[]);
+    let line = format!("updated 1 rows in {}", db.table);
+    assert!(o.contains(&line), "{kind}: {o}");
+    let sorted = "SELECT id, n FROM t ORDER BY id, n";
+    let expected = ["1|10", "1|30", "2|20", "9|90"];
+    assert_eq!(db.read(sorted).await, expected, "{kind}");
+}
+
+/// The rows that the server copies lack it, so all are sent.
+async fn a_new_column_is_there_in_every_row(kind: &'static str) {
+    let settings = format!("{MERGE}on_schema_change = \"append_new_columns\"\n");
+    let db = Db::start(kind, "wider", &settings, "SELECT id, n FROM t").await;
+    db.run(&[]);
+    db.p.write("models/m.sql", "SELECT id, n, 'x' AS note FROM t");
+    db.p.write("data/t.csv", "id,n\n2,25\n");
+    let o = db.run(&[]);
+    assert!(o.contains("published 2 rows"), "{kind}: {o}");
+    let all = "SELECT id, n, note FROM t ORDER BY id";
+    assert_eq!(db.read(all).await, ["1|10|", "2|25|x"], "{kind}");
+    db.p.write("data/t.csv", "id,n\n2,30\n");
+    let o = db.run(&[]);
+    assert!(o.contains("updated 1 rows"), "{kind}: {o}");
+    assert_eq!(db.read(all).await, ["1|10|", "2|30|x"], "{kind}");
+}
+
+/// As every login of a project from before only the changed rows were sent.
+async fn a_login_that_may_not_delete_sends_all_rows(kind: &'static str) {
+    let mut db = Db::start(kind, "former", MERGE, "SELECT * FROM t").await;
+    db.connection = db
+        .connection
+        .replace("pqflow_writer", "pqflow_writer_former");
     db.run(&[]);
     db.p.write("data/t.csv", "id,n\n2,25\n3,30\n");
     let o = db.run(&[]);

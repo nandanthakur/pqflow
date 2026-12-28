@@ -15,6 +15,7 @@ use datafusion::arrow::datatypes::{
     TimestampMillisecondType,
 };
 use datafusion::execution::SendableRecordBatchStream;
+use datafusion::prelude::{ident, DataFrame};
 use mongodb::bson::spec::BinarySubtype;
 use mongodb::bson::{doc, Binary, Bson, DateTime, Decimal128, Document};
 use mongodb::error::{Error, ErrorKind, WriteFailure};
@@ -22,6 +23,8 @@ use mongodb::{Client, Database};
 
 /// The unique index on a model's `unique_key`.
 const KEY_INDEX: &str = "pqflow_key";
+/// Fewer than the server takes in one command.
+const DELETES: usize = 1000;
 /// The server's code for a user who may not do this.
 const UNAUTHORIZED: i32 = 13;
 
@@ -48,6 +51,51 @@ impl Mongo {
                  changed. Publish to one that is not sharded"
                     .into(),
             );
+        }
+        Ok(())
+    }
+
+    /// Fail if the documents have other fields than the rows: those that are copied would lack a
+    /// new column, or keep one that is gone. All have the same, so one shows it.
+    async fn check_same_fields(&self, columns: &[Column]) -> Result<()> {
+        let collection = self.database.collection::<Document>(&self.collection);
+        let Some(found) = collection.find_one(doc! {}).await.map_err(failed)? else {
+            return Ok(());
+        };
+        let mut found: Vec<&str> = found.keys().map(String::as_str).collect();
+        let mut wanted: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+        if !wanted.contains(&"_id") {
+            wanted.push("_id");
+        }
+        found.sort_unstable();
+        wanted.sort_unstable();
+        match found == wanted {
+            true => Ok(()),
+            false => Err("the documents have other fields than the model".into()),
+        }
+    }
+
+    /// Delete the documents of `collection` with the `keys` of `rows`.
+    async fn delete_keys(
+        &self,
+        collection: &str,
+        keys: &[&Column],
+        mut rows: SendableRecordBatchStream,
+    ) -> Result<()> {
+        while let Some(batch) = next_batch(&mut rows).await? {
+            for found in documents(keys, batch.columns())?.chunks(DELETES) {
+                let deletes: Vec<Document> = found
+                    .iter()
+                    .map(|key| doc! { "q": key.clone(), "limit": 0 })
+                    .collect();
+                let answer = self
+                    .run(doc! { "delete": collection, "deletes": deletes })
+                    .await?;
+                // A command that fails for some of its deletes is not an error.
+                if answer.contains_key("writeErrors") || answer.contains_key("writeConcernError") {
+                    return Err("some of the documents could not be deleted".into());
+                }
+            }
         }
         Ok(())
     }
@@ -155,28 +203,49 @@ impl Swapper for Mongo {
         let collection = self.database.collection::<Document>(second);
         let mut written = 0;
         while let Some(batch) = next_batch(&mut rows).await? {
-            let mut documents = vec![Document::new(); batch.num_rows()];
-            for (column, array) in columns.iter().zip(batch.columns()) {
-                let values = strict_cast(array, &column.arrow).and_then(|a| values(&a));
-                let values = values.map_err(|e| format!("column '{}': {e}", column.name))?;
-                for (document, value) in documents.iter_mut().zip(values) {
-                    document.insert(column.name.as_str(), value);
-                }
-            }
+            let columns: Vec<&Column> = columns.iter().collect();
+            let documents = documents(&columns, batch.columns())?;
             written += documents.len() as u64;
             collection.insert_many(documents).await.map_err(failed)?;
         }
         // After the rows, which makes them faster to build.
         let mut indexes = std::mem::take(&mut self.indexes);
         if !keys.is_empty() {
-            let key: Document = keys.iter().map(|k| (k.clone(), Bson::Int32(1))).collect();
-            indexes.push(doc! { "name": KEY_INDEX, "key": key, "unique": true });
+            indexes.push(key_index(keys));
         }
         if !indexes.is_empty() {
             self.run(doc! { "createIndexes": second, "indexes": indexes })
                 .await?;
         }
         Ok(written)
+    }
+
+    async fn update(
+        &mut self,
+        second: &str,
+        columns: &[Column],
+        keys: &[String],
+        _: &str,
+        newer: DataFrame,
+    ) -> Result<u64> {
+        self.check_same_fields(columns).await?;
+        let merge = doc! { "$merge": { "into": second, "whenMatched": "fail" } };
+        self.run(doc! { "aggregate": &self.collection, "pipeline": [merge], "cursor": {} })
+            .await?;
+        if !keys.is_empty() {
+            // First, as each delete looks for a key. `insert` finds it there.
+            self.run(doc! { "createIndexes": second, "indexes": [key_index(keys)] })
+                .await?;
+            let key_columns: Vec<&Column> = keys
+                .iter()
+                .filter_map(|key| columns.iter().find(|c| c.name == *key))
+                .collect();
+            let gone = newer.clone().select(keys.iter().map(ident))?;
+            let gone = gone.execute_stream().await?;
+            self.delete_keys(second, &key_columns, gone).await?;
+        }
+        let stream = newer.execute_stream().await?;
+        self.insert(second, columns, keys, stream).await
     }
 
     async fn swap(&mut self, second: &str, replaces: bool) -> Result<()> {
@@ -195,6 +264,25 @@ impl Swapper for Mongo {
         let collection = self.database.collection::<Document>(collection);
         collection.drop().await.map_err(failed)
     }
+}
+
+fn key_index(keys: &[String]) -> Document {
+    let key: Document = keys.iter().map(|k| (k.clone(), Bson::Int32(1))).collect();
+    doc! { "name": KEY_INDEX, "key": key, "unique": true }
+}
+
+/// A document for each row.
+fn documents(columns: &[&Column], arrays: &[ArrayRef]) -> Result<Vec<Document>> {
+    let rows = arrays.first().map_or(0, |array| array.len());
+    let mut documents = vec![Document::new(); rows];
+    for (column, array) in columns.iter().zip(arrays) {
+        let values = strict_cast(array, &column.arrow).and_then(|a| values(&a));
+        let values = values.map_err(|e| format!("column '{}': {e}", column.name))?;
+        for (document, value) in documents.iter_mut().zip(values) {
+            document.insert(column.name.as_str(), value);
+        }
+    }
+    Ok(documents)
 }
 
 fn failed(error: Error) -> LibraryError {

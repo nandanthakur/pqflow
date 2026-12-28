@@ -2,8 +2,11 @@
 //! a second table next to it, which then takes its place, so readers see the old table until all
 //! the new rows are there, and a failure leaves it.
 //!
-//! Every publish writes all rows, also with a `unique_key`. The second table has pqflow's mark
-//! too: the next publish finds the one that a killed publish left, and drops it.
+//! When the rows that a run added or changed are known, only they are sent: the server copies the
+//! others itself (`Swapper::update`). One that can't gets all rows.
+//!
+//! The second table has pqflow's mark too: the next publish finds the one that a killed publish
+//! left, and drops it.
 
 use super::replace::{check_mark, columns, mark, message, Column, Result};
 use crate::connectors::databases::destination::DatabaseTable;
@@ -11,6 +14,7 @@ use crate::connectors::databases::Database;
 use crate::project::connector::{Rows, Written};
 use datafusion::arrow::datatypes::DataType;
 use datafusion::execution::SendableRecordBatchStream;
+use datafusion::prelude::DataFrame;
 use std::future::Future;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -59,6 +63,18 @@ pub(crate) trait Swapper: Send + Sized {
         rows: SendableRecordBatchStream,
     ) -> impl Future<Output = Result<u64>> + Send;
 
+    /// Fill the second table, which `create` has just made, with the rows that the table has and
+    /// then `newer`, in place of those with the same `keys` if there are any. Only `newer` is
+    /// sent. Fails when the server or the login can't do it; the second table is dropped then.
+    fn update(
+        &mut self,
+        second: &str,
+        columns: &[Column],
+        keys: &[String],
+        mark: &str,
+        newer: DataFrame,
+    ) -> impl Future<Output = Result<u64>> + Send;
+
     /// Put the second table in the place of the table, in one step, and drop the old one. Fails
     /// when there is a table that it doesn't replace.
     fn swap(&mut self, second: &str, replaces: bool) -> impl Future<Output = Result<()>> + Send;
@@ -94,10 +110,7 @@ async fn write<S: Swapper>(to: &DatabaseTable<S::Of>, rows: Rows<'_>) -> Result<
         // What failed may be the connection; then the next publish drops it.
         let _ = database.drop(&second).await;
     }
-    Ok(Written {
-        rows: written?,
-        replaced: true,
-    })
+    written
 }
 
 async fn fill<S: Swapper>(
@@ -107,13 +120,40 @@ async fn fill<S: Swapper>(
     rows: Rows<'_>,
     mark: &str,
     replaces: bool,
-) -> Result<u64> {
+) -> Result<Written> {
     let keys = rows.unique_key;
     database
         .create(second, columns, keys, mark, replaces)
         .await?;
-    let stream = rows.all.execute_stream().await?;
-    let written = database.insert(second, columns, keys, stream).await?;
+    let newer = rows.changed.or(rows.appended).filter(|_| replaces);
+    let updated = match newer {
+        Some(newer) => {
+            let updated = database.update(second, columns, keys, mark, newer).await;
+            if updated.is_err() {
+                // Such as for a login that may not delete rows, which sending all rows doesn't
+                // need. If something else is wrong, that fails too, and says so.
+                database.drop(second).await?;
+                database
+                    .create(second, columns, keys, mark, replaces)
+                    .await?;
+            }
+            updated.ok()
+        }
+        None => None,
+    };
+    let written = match updated {
+        Some(rows) => Written {
+            rows,
+            replaced: false,
+        },
+        None => {
+            let stream = rows.all.execute_stream().await?;
+            Written {
+                rows: database.insert(second, columns, keys, stream).await?,
+                replaced: true,
+            }
+        }
+    };
     // Asked again: the swap drops what is there now.
     if is_ours(database, mark).await? != replaces {
         return Err("the table was created or dropped meanwhile".into());

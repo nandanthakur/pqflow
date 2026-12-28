@@ -1,6 +1,7 @@
 //! Publishing to ClickHouse.
 //!
-//! The rows go over HTTP in Arrow's own format, and `EXCHANGE TABLES` puts them in place.
+//! The rows go over HTTP in Arrow's own format, and `EXCHANGE TABLES` puts them in place. A table
+//! gets the rows of another with `ATTACH PARTITION`, which copies no data: both share the files.
 
 use crate::connectors::databases::clickhouse::{clean, client, described};
 use crate::connectors::databases::destination::DatabaseTable;
@@ -17,6 +18,7 @@ use datafusion::arrow::datatypes::{
 };
 use datafusion::arrow::ipc::writer::StreamWriter;
 use datafusion::execution::SendableRecordBatchStream;
+use datafusion::prelude::DataFrame;
 use std::sync::Arc;
 
 /// The engines of a database that can exchange two tables.
@@ -204,6 +206,49 @@ impl Swapper for ClickHouse {
         request.send(rest.into()).await.map_err(described)?;
         request.end().await.map_err(described)?;
         Ok(written)
+    }
+
+    async fn update(
+        &mut self,
+        second: &str,
+        columns: &[Column],
+        keys: &[String],
+        mark: &str,
+        newer: DataFrame,
+    ) -> Result<u64> {
+        // The new rows are sent once, to a table of their own, which then says what to delete.
+        let changes = format!("{second}_new");
+        let written = async {
+            self.create(&changes, columns, keys, mark, true).await?;
+            let stream = newer.execute_stream().await?;
+            let written = self.insert(&changes, columns, keys, stream).await?;
+            let (from, second) = (self.quoted(&changes), self.quoted(second));
+            let table = self.quoted(&self.table);
+            // Refused when the model has a new column.
+            self.run(&format!(
+                "ALTER TABLE {second} ATTACH PARTITION ALL FROM {table}"
+            ))
+            .await?;
+            if !keys.is_empty() {
+                let keys: Vec<String> = keys.iter().map(|key| quoted(key)).collect();
+                let keys = keys.join(", ");
+                // Waits until it is done, so the rows attached next stay.
+                self.run(&format!(
+                    "DELETE FROM {second} WHERE ({keys}) IN (SELECT {keys} FROM {from}) \
+                     SETTINGS lightweight_deletes_sync = 2"
+                ))
+                .await?;
+            }
+            self.run(&format!(
+                "ALTER TABLE {second} ATTACH PARTITION ALL FROM {from}"
+            ))
+            .await?;
+            Ok(written)
+        }
+        .await;
+        // If this fails, the next publish drops it.
+        let _ = self.drop(&changes).await;
+        written
     }
 
     async fn swap(&mut self, second: &str, replaces: bool) -> Result<()> {
