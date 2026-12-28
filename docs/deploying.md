@@ -108,6 +108,7 @@ exits non-zero. Examples, each overriding the image entrypoint to run both comma
 - [AWS ECS Fargate + EventBridge Scheduler](../deploy/aws-ecs.md)
 - [Azure Container Apps Jobs](../deploy/azure-container-apps.md)
 - [Google Cloud Run Jobs + Cloud Scheduler](../deploy/gcp-cloud-run.md)
+- [Apache Airflow](../deploy/airflow.md): one task for the whole project, or with a Ballista cluster that runs only during it
 
 Plan for these:
 
