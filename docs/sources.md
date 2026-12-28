@@ -151,6 +151,20 @@ carts = { type = "mongodb", connection = "${MONGODB_URL}", table = "carts" }
 events = { type = "cassandra", connection = "${CASSANDRA_URL}", table = "shop.events" }
 ```
 
+With several tables of one database, or several databases of one type, give each database a name in
+[`[connections]`](configuration.md#connections):
+
+```toml
+[connections]
+shop = { type = "postgres", connection = "${SHOP_DB_URL}" }
+billing = { type = "postgres", connection = "${BILLING_DB_URL}" }
+
+[sources]
+shop_orders = { connection = "shop", table = "public.orders" }
+shop_customers = { connection = "shop", table = "public.customers" }
+billing_orders = { connection = "billing", table = "public.orders" }
+```
+
 | `type` | Reads | In the release image |
 |---|---|---|
 | [`postgres`](#postgres-and-mysql) | a server | yes |

@@ -322,7 +322,8 @@ publish = { type = "postgres", connection = "${BI_DB_URL}", table = "bi.daily_re
 ```
 
 It is set in `pqflow.toml` only, needs the `postgres` Cargo feature (on in the release image), and
-takes the same `connection` and TLS options as a [Postgres source](sources.md#postgres-and-mysql). The
+takes the same `connection` and TLS options as a [Postgres source](sources.md#postgres-and-mysql). When several models
+publish to one database, name it once in [`[connections]`](configuration.md#connections). The
 Parquet file stays the model's real output; the copy is made from it once it is in place.
 
 - **The table.** pqflow creates it on the first publish, with a primary key on `unique_key` if the

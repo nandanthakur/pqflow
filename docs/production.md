@@ -357,7 +357,8 @@ a model that copies most of its input gains nothing.
   address and nobody else, with view access, or as an editor for one that a model is published to.
 - **A database URL is a secret.** Write `connection = "${ORDERS_DB_URL}"` and set the variable
   from a secret store; pqflow warns about a password written in `pqflow.toml` and never prints
-  one. Give pqflow its own login that may only `SELECT` the tables or views it reads. TLS with
+  one. Give pqflow its own login that may only `SELECT` the tables or views it reads, and another for publishing:
+  two entries of [`[connections]`](configuration.md#connections). TLS with
   certificate checking is the default; add `sslrootcert` for a private authority rather than
   turning the check off ([databases](sources.md#databases)).
 - **An ADBC or ODBC driver is code that you trust.** It runs inside pqflow, with its rights and its environment

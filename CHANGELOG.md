@@ -9,7 +9,13 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Breaking
+- A table `[connections]` in `pqflow.toml` has a meaning now. It was ignored, so a project that has one for something else
+  gets an error: rename it
+
 ### Added
+- A database can have a name: write its `type` and `connection` once in `[connections]`, and `connection = "<name>"`
+  in the sources and the `publish` that use it. Everything that worked before still does ([Connections](docs/configuration.md#connections))
 - A model whose database hangs up while its rows are read is built again, up to three more times after 1, 4 and 10
   seconds, instead of failing at once. This holds for Postgres, MySQL, ClickHouse, SQL Server, Oracle and MongoDB
   ([Databases](docs/sources.md#databases))

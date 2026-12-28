@@ -1,5 +1,6 @@
 //! Expands `${NAME}` in the keys of `pqflow.toml` that allow it.
 
+use super::connections::Named;
 use crate::project::connector::Connectors;
 use crate::util::expand::expand;
 use anyhow::{bail, Result};
@@ -91,6 +92,7 @@ fn expand_keys(
 pub(super) fn expand_table(
     table: &mut toml::Table,
     connectors: &Connectors,
+    named: &Named,
     lookup: &impl Fn(&str) -> Result<Option<String>, VarError>,
 ) -> Result<()> {
     if let Some(value) = table.get_mut("output_dir") {
@@ -114,7 +116,7 @@ pub(super) fn expand_table(
                     let kind = source.get("type").and_then(toml::Value::as_str);
                     let kind = kind.and_then(|kind| connectors.source(kind));
                     let keys = kind.map_or(&["path"][..], |kind| kind.variables());
-                    expand_keys(source, keys, &format!("source '{name}'"), lookup)?;
+                    expand_keys(source, keys, &named.source(name), lookup)?;
                 }
                 path => expand_value(path, &format!("source '{name}' path"), true, lookup)?,
             }
@@ -131,7 +133,7 @@ pub(super) fn expand_table(
                 let kind = publish.get("type").and_then(toml::Value::as_str);
                 let keys = kind.and_then(|kind| connectors.destination(kind));
                 let keys = keys.map_or(&[][..], |kind| kind.variables());
-                expand_keys(publish, keys, &format!("model '{name}' publish"), lookup)?;
+                expand_keys(publish, keys, &named.publish(name), lookup)?;
             }
         }
     }
