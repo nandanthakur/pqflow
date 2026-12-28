@@ -252,9 +252,9 @@ A selection that matches nothing writes `models: []`, or `tests: []` for `pqflow
 
 A `tests` entry has `kind` (`unit`, `freshness`, `column` or `sql`), `name`, `status` (`passed`,
 `failed` or, in `run --test` only, `not_run` when a model it reads isn't built), `failing_rows` and `error`. The name is the unit test's name, the source's name,
-`<table>.<column> <check>` for a column check, or the file name without `.sql` for a SQL test.
-`failing_rows` is set for column checks and SQL tests that ran; `error` holds a failed unit
-test's detail, a failed freshness check's detail (`missing at <path>`) or why a SQL test
+`<table>.<column> <check>` for a column check, `<table> columns` for the [expected columns](testing.md#expected-columns), or the file name without `.sql` for a SQL test.
+`failing_rows` is set for SQL tests and column checks that ran, but not for the expected columns; `error` holds a failed unit
+test's detail, the columns that are wrong, a failed freshness check's detail (`missing at <path>`) or why a SQL test
 couldn't run. When a source that a column check reads is missing, the column checks
 can't run, so the file ends after the freshness entries and `error` says why. A warn-severity
 check that finds rows is recorded as `failed`; it doesn't make the command fail.

@@ -113,6 +113,7 @@ mod substrait;
 mod test_select;
 mod unit_tests;
 mod upgrade;
+mod value_checks;
 mod vars;
 mod views;
 mod watch;

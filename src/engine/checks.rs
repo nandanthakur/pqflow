@@ -1,6 +1,6 @@
 //! dbt-style column checks from `[tests.<table>]` in pqflow.toml. Each check
 //! compiles to a SQL query that returns the offending rows; it passes when
-//! that query returns none.
+//! that query returns none. The check of a table's `columns` looks at its schema instead.
 //!
 //! Source freshness (`run_freshness`) is here too: the age of a source's newest file
 //! against its limit.
@@ -8,15 +8,17 @@
 use crate::engine::query::{ensure_own_name, quote_table, Reader};
 use crate::inputs::sources::base_context;
 use crate::inputs::work::Work;
-use crate::project::config::{Check, Config, Freshness, Severity};
+use crate::project::config::{Bound, Check, Config, Freshness, Severity};
 use crate::project::dag::{Dag, Model};
 use crate::project::loaded::Loaded;
 use crate::storage::location::Location;
+use crate::util::column_types::{is_type, type_name};
 use crate::util::errors::{ErrorKind, ResultExt};
 use crate::util::sql::{quote_ident, quote_literal};
 use anyhow::{bail, Context, Result};
+use datafusion::arrow::datatypes::Schema;
 use datafusion::prelude::SessionContext;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,17 +36,28 @@ impl Case {
             Check::Unique => "unique",
             Check::AcceptedValues(_) => "accepted_values",
             Check::Relationships { .. } => "relationships",
+            Check::Range { .. } => "range",
+            Check::Pattern(_) => "pattern",
+            Check::Columns(_) => "columns",
+        }
+    }
+
+    /// What it checks: a column, or the table.
+    fn target(&self) -> String {
+        match self.check {
+            Check::Columns(_) => self.table.clone(),
+            _ => format!("{}.{}", self.table, self.column),
         }
     }
 
     /// `orders.id unique`, its name in a results file.
     pub fn name(&self) -> String {
-        format!("{}.{} {}", self.table, self.column, self.kind())
+        format!("{} {}", self.target(), self.kind())
     }
 
     /// What an error calls it.
     pub(crate) fn label(&self) -> String {
-        format!("{} test on {}.{}", self.kind(), self.table, self.column)
+        format!("{} test on {}", self.kind(), self.target())
     }
 
     /// The tables its query reads.
@@ -56,11 +69,11 @@ impl Case {
         target.into_iter().chain([&self.table]).cloned().collect()
     }
 
-    /// The query that returns this check's failing rows.
-    pub fn sql(&self) -> String {
+    /// The query that returns this check's failing rows. `None` for the check of the columns.
+    pub fn sql(&self) -> Option<String> {
         let t = quote_table(&self.table);
         let c = quote_ident(&self.column);
-        match &self.check {
+        Some(match &self.check {
             Check::NotNull => format!("SELECT * FROM {t} WHERE {c} IS NULL"),
             Check::Unique => format!(
                 "SELECT {c}, COUNT(*) FROM {t} WHERE {c} IS NOT NULL \
@@ -86,6 +99,71 @@ impl Case {
                      (SELECT CAST({tc} AS VARCHAR) FROM {tt} WHERE {tc} IS NOT NULL) GROUP BY {c}"
                 )
             }
+            Check::Range { min, max } => {
+                let outside = |sign: &str, bound: &Option<Bound>| {
+                    Some(format!("{c} {sign} {}", literal(bound.as_ref()?)))
+                };
+                let outside = [outside("<", min), outside(">", max)];
+                let outside: Vec<_> = outside.into_iter().flatten().collect();
+                format!("SELECT * FROM {t} WHERE {}", outside.join(" OR "))
+            }
+            Check::Pattern(pattern) => format!(
+                "SELECT * FROM {t} WHERE CAST({c} AS VARCHAR) !~ {}",
+                quote_literal(pattern)
+            ),
+            Check::Columns(_) => return None,
+        })
+    }
+}
+
+fn literal(bound: &Bound) -> String {
+    match bound {
+        Bound::Integer(n) => n.to_string(),
+        // With its point or exponent, so that SQL reads a float too.
+        Bound::Float(n) => format!("{n:?}"),
+        Bound::Text(text) => quote_literal(text),
+    }
+}
+
+/// What a check found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Failing {
+    Rows(usize),
+    /// What is wrong with the columns, one text for each.
+    Columns(Vec<String>),
+}
+
+impl Failing {
+    pub fn count(&self) -> usize {
+        match self {
+            Self::Rows(rows) => *rows,
+            Self::Columns(wrong) => wrong.len(),
+        }
+    }
+
+    /// `2 failing rows`.
+    pub(crate) fn summary(&self) -> String {
+        let (one, many) = match self {
+            Self::Rows(_) => ("failing row", "failing rows"),
+            Self::Columns(_) => ("wrong column", "wrong columns"),
+        };
+        let count = self.count();
+        format!("{count} {}", if count == 1 { one } else { many })
+    }
+
+    /// Its `failing_rows` in a results file.
+    pub(crate) fn rows(&self) -> Option<u64> {
+        match self {
+            Self::Rows(rows) => Some(*rows as u64),
+            Self::Columns(_) => None,
+        }
+    }
+
+    /// Its `error` in a results file: rows have none.
+    pub(crate) fn error(&self) -> Option<String> {
+        match self {
+            Self::Columns(wrong) if !wrong.is_empty() => Some(wrong.join("; ")),
+            _ => None,
         }
     }
 }
@@ -93,12 +171,12 @@ impl Case {
 #[derive(Debug)]
 pub struct Outcome {
     pub case: Case,
-    pub failing_rows: usize,
+    pub failing: Failing,
 }
 
 impl Outcome {
     pub fn passed(&self) -> bool {
-        self.failing_rows == 0
+        self.failing.count() == 0
     }
 
     /// Failed, but its severity is `warn`.
@@ -161,10 +239,10 @@ pub async fn run_with(reader: &mut Reader<'_>) -> Result<Vec<Outcome>> {
     }
     let mut outcomes = Vec::with_capacity(cases.len());
     for case in cases {
-        let failing_rows = failing_rows(&ctx, reader.work, &case)
+        let failing = failing(&ctx, reader.work, &case)
             .await
             .with_context(|| case.label())?;
-        outcomes.push(Outcome { case, failing_rows });
+        outcomes.push(Outcome { case, failing });
     }
     Ok(outcomes)
 }
@@ -178,16 +256,39 @@ pub(crate) fn known_tables(cfg: &Config, dag: &Dag) -> Result<()> {
     Ok(())
 }
 
-/// How many rows break the check.
-pub(crate) async fn failing_rows(
-    ctx: &SessionContext,
-    loaded: &Loaded,
-    case: &Case,
-) -> Result<usize> {
+/// What breaks the check.
+pub(crate) async fn failing(ctx: &SessionContext, loaded: &Loaded, case: &Case) -> Result<Failing> {
     for table in case.tables() {
         ensure_own_name(loaded, &table)?;
     }
-    Ok(ctx.sql(&case.sql()).await?.count().await?)
+    if let Check::Columns(expected) = &case.check {
+        // By the name as it was registered: `Top` is `top` there.
+        let table = ctx.table(case.table.as_str()).await?;
+        return Ok(Failing::Columns(wrong_columns(
+            expected,
+            table.schema().as_arrow(),
+        )));
+    }
+    let sql = case.sql().context("the check has no query")?;
+    Ok(Failing::Rows(ctx.sql(&sql).await?.count().await?))
+}
+
+/// How the columns of `schema` differ from `expected`, in any order.
+fn wrong_columns(expected: &BTreeMap<String, String>, schema: &Schema) -> Vec<String> {
+    let declared = expected.iter().filter_map(|(name, expected)| {
+        let Ok(field) = schema.field_with_name(name) else {
+            return Some(format!("{name} is missing, expected {expected}"));
+        };
+        let actual = type_name(field.data_type());
+        (!is_type(expected, &actual)).then(|| format!("{name} is {actual}, expected {expected}"))
+    });
+    let fields = schema.fields().iter();
+    let added = fields.filter(|f| !expected.contains_key(f.name()));
+    let added = added.map(|f| {
+        let actual = type_name(f.data_type());
+        format!("{} is not expected, a column of type {actual}", f.name())
+    });
+    declared.chain(added).collect()
 }
 
 /// Fail unless a test can read `model`: a table must be built, so registered on
@@ -210,15 +311,19 @@ pub(crate) async fn ensure_readable(ctx: &SessionContext, dag: &Dag, model: &Mod
     Ok(())
 }
 
-/// The text of each check, aligned with the others: a line, and the query under a failure.
+/// The text of each check, aligned with the others: a line, and under a failure the query or
+/// the columns.
 pub fn lines(outcomes: &[Outcome]) -> Vec<String> {
     let kind_w = outcomes
         .iter()
         .map(|o| o.case.kind().len())
         .max()
         .unwrap_or(0);
-    let target = |o: &Outcome| format!("{}.{}", o.case.table, o.case.column);
-    let target_w = outcomes.iter().map(|o| target(o).len()).max().unwrap_or(0);
+    let target_w = outcomes
+        .iter()
+        .map(|o| o.case.target().len())
+        .max()
+        .unwrap_or(0);
     let line = |o: &Outcome| {
         let mark = match (o.passed(), o.is_warning()) {
             (true, _) => '✓',
@@ -228,15 +333,17 @@ pub fn lines(outcomes: &[Outcome]) -> Vec<String> {
         let line = format!(
             "{mark} {:<kind_w$}  {:<target_w$}",
             o.case.kind(),
-            target(o)
+            o.case.target()
         );
         if o.passed() {
             return line.trim_end().to_string();
         }
-        let rows = if o.failing_rows == 1 { "row" } else { "rows" };
         let warn = if o.is_warning() { " (warn)" } else { "" };
-        let (failing, sql) = (o.failing_rows, o.case.sql());
-        format!("{line}  {failing} failing {rows}{warn}\n    {sql}")
+        let below = match &o.failing {
+            Failing::Columns(wrong) => wrong.join("\n    "),
+            Failing::Rows(_) => o.case.sql().unwrap_or_default(),
+        };
+        format!("{line}  {}{warn}\n    {below}", o.failing.summary())
     };
     outcomes.iter().map(line).collect()
 }

@@ -3,6 +3,8 @@
 Checks on the data, and tests of the SQL.
 
 - [Data tests](#data-tests)
+  - [Ranges and patterns](#ranges-and-patterns)
+  - [Expected columns](#expected-columns)
   - [Tests written in SQL](#tests-written-in-sql)
 - [Unit tests](#unit-tests)
 - [Test part of the graph](#test-part-of-the-graph)
@@ -55,8 +57,51 @@ the default). A failing `warn` check prints `⚠ ... (warn)` with its query, and
 check that can't run (an unknown column, an unbuilt model) still fails the command.
 Freshness checks are always errors.
 
+### Ranges and patterns
+
+```toml
+[tests.stg_orders]
+amount     = [{ range = { min = 0, max = 100000 } }]
+order_date = [{ range = { min = "2020-01-01" } }]
+country    = [{ pattern = "^[A-Z]{2}$" }]
+```
+
+- **`range`** fails for each row whose value is below `min` or above `max`. The ends belong to the range, and one of them can
+  be left out. Each is a number, or a date, a time or a text in quotes.
+- **`pattern`** fails for each row whose value, as text, doesn't match a
+  [regular expression](https://docs.rs/regex/latest/regex/#syntax). It may match any part of the value, so write `^` and `$`
+  to mean all of it. In single quotes, TOML leaves a backslash alone: `'^\d+$'`.
+
+Both ignore NULLs, so pair them with `not_null`. A range that doesn't fit the type of its column, or a pattern that isn't a
+regular expression, can't run and fails the command.
+
+### Expected columns
+`[tests.<table>.columns]` names every column that a model or a source should have, with its type:
+
+```toml
+[tests.stg_orders.columns]
+order_id   = "bigint"
+order_date = "date"
+amount     = "decimal(10, 2)"
+status     = "text"
+```
+
+A column that is missing, has another type or isn't in the list fails the check. The order doesn't matter:
+
+```
+✗ columns  stg_orders  2 wrong columns
+    amount is double, expected decimal(10, 2)
+    note is not expected, a column of type text
+```
+
+- **Types**: `text`, `boolean`, `tinyint`, `smallint`, `int`, `bigint` (and each of these four with `unsigned`), `real`, `double`,
+  `decimal(p, s)`, `date`, `time`, `timestamp`, `timestamptz`, `interval`, `binary`, `struct` and `map`. With `[]` after it, a
+  type is a list. `decimal` alone stands for any digits, and `timestamp` for a time with or without a zone.
+- It takes no `severity`: wrong columns are always an error.
+- A column that is itself called `columns` has a list of checks, as any other. Its table can't have expected columns too.
+
 ### Tests written in SQL
-A rule about several columns or tables goes in `data_tests/<name>.sql`: one SELECT that
+A rule about several columns or tables, or one that the checks above can't express, goes in `data_tests/<name>.sql`: one SELECT that
 returns the rows that break it. `pqflow test` runs every file in that folder after the column
 checks, and a test passes when it returns no rows. Subfolders aren't read: a `.sql` file in one is
 an error, so no test is left out unnoticed.
