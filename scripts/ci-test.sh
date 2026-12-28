@@ -130,6 +130,10 @@ builds yes "a feature" 's/^ARG FEATURES=.*/ARG FEATURES="sqlite"/' Dockerfile
 builds yes "the compiler" 's/^ARG RUST_VERSION=.*/ARG RUST_VERSION=1.0.0/' dev/Dockerfile
 builds yes "the profile" 's/^strip = .*/strip = false/' Cargo.toml
 builds yes "a step of the Dockerfile" 's/^CMD .*/CMD ["test"]/' Dockerfile
+# A release sets the version wherever it is named, so in these files it would start a build.
+version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$scripts/../Cargo.toml" | head -1)"
+! grep -nF "$version" "$scripts"/release-*.sh "$scripts/program-test.sh" "$scripts/../.github/workflows/image.yml" >&2 \
+  || fail "a file that decides how a release is built names pqflow's version"
 "$scripts/release-needed.sh" 0123456789012345678901234567890123456789 > /dev/null 2>&1 \
   || fail "release-needed.sh says no for a commit it can't read"
 
