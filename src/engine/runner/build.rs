@@ -13,6 +13,7 @@ use crate::project::dag::Model;
 use crate::project::output_paths::{pending_append, replaced_output, staging_output};
 use crate::project::session::{model_context, name_limit};
 use crate::storage::location::Location;
+use crate::util::errors::connection_lost;
 use anyhow::{bail, Result};
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
 use datafusion::prelude::*;
@@ -167,6 +168,22 @@ pub(super) fn report_built(events: &Events, build: &Build, built: &Built) {
     }
 }
 
+/// The pauses before a model whose database hung up is built again. Long enough together for a
+/// server that restarts.
+const PAUSES: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(4),
+    Duration::from_secs(10),
+];
+
+/// Why building a model again may help, and the pause before each further try.
+fn worth_another_try(e: &anyhow::Error) -> Option<(String, &'static [Duration])> {
+    match connection_lost(e) {
+        Some(lost) => Some((lost.to_string(), &PAUSES)),
+        None => Some((query_failure(e)?.to_string(), &[Duration::ZERO])),
+    }
+}
+
 /// Write one model and measure it.
 async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
     let t = Instant::now();
@@ -178,23 +195,30 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
         job,
     } = build;
     let write = || write_model(ctx, build);
-    // The failure alone: its context repeats it.
-    let lost = |e: &anyhow::Error| Some(format!("model '{}': {}", model.name, query_failure(e)?));
-    let mut written = write().await;
+    let mut tries = 0;
     // Nothing is swapped in before the last row has arrived, and a write
     // starts by clearing its staging, so it can start over.
-    if let Some(why) = written.as_ref().err().and_then(lost) {
+    let written = loop {
+        let e = match write().await {
+            Ok(written) => break written,
+            Err(e) => e,
+        };
+        let Some((why, pauses)) = worth_another_try(&e) else {
+            return Err(e);
+        };
+        // The failure alone: its context repeats it.
+        let why = format!("model '{}': {why}", model.name);
+        let Some(pause) = pauses.get(tries) else {
+            bail!(why);
+        };
+        tries += 1;
         Events::of(ctx).send(Event::Retrying {
             model: model.name.clone(),
             why,
         });
         refresh.plans.take();
-        written = write().await;
-    }
-    let written = written.map_err(|e| match lost(&e) {
-        Some(why) => anyhow::anyhow!(why),
-        None => e,
-    })?;
+        tokio::time::sleep(*pause).await;
+    };
     let output = Output::recorded(model, out, &replace.commits);
     let mut partitions_rewritten = None;
     let mut refresh_counts = None;

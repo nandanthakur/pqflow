@@ -2,6 +2,7 @@
 //! in: the table DataFusion sees, and which filters are safe to push down.
 
 use super::join_keys::JoinKeyScan;
+use crate::util::errors::ConnectionLost;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::datasource::TableType;
@@ -28,6 +29,48 @@ pub(crate) fn label(name: &str, kind: &str, table: &str) -> String {
 /// `cleaned` is an error with nothing of the connection in it.
 pub(crate) fn failure(label: &str, cleaned: &str) -> DataFusionError {
     DataFusionError::Execution(format!("{label}: {cleaned}"))
+}
+
+/// What the client libraries say when a server hung up or is gone. Most of them keep only the
+/// text of an error that comes after the first rows, so there is no type to look for.
+/// The tests cut a connection to each of these servers (`tests/common/cut.rs`), and so find a
+/// text that an upgrade of a library changed.
+const LOST: &[&str] = &[
+    // Postgres, and MySQL while it connects.
+    "connection closed",
+    "error communicating with the server",
+    "error connecting to server",
+    "terminating connection due to administrator command",
+    "the database system is",
+    // MySQL.
+    "Input/output error",
+    // ClickHouse: pqflow's own words for any failure of the request.
+    "Cannot connect to the server",
+    // SQL Server.
+    "during the attempt of performing I/O",
+    // Oracle: the connection ended, or nobody listens.
+    "DPI-1080",
+    "ORA-03113",
+    "ORA-03135",
+    "ORA-12541",
+    // MongoDB: the client's words, and pqflow's own when it finds no server.
+    "I/O error",
+    "could not connect to the server",
+    // What the MongoDB driver makes of an answer that ends too early.
+    "document length incorrect",
+];
+
+/// The error of a query for rows. `raw` is the library's text, before `clean` hides the login.
+pub(crate) fn reading_failure(
+    label: &str,
+    raw: &str,
+    clean: impl Fn(&str) -> String,
+) -> DataFusionError {
+    let cleaned = clean(raw);
+    if !LOST.iter().any(|text| raw.contains(text)) {
+        return failure(label, &cleaned);
+    }
+    DataFusionError::External(Box::new(ConnectionLost(format!("{label}: {cleaned}"))))
 }
 
 /// One table of a database.

@@ -1,0 +1,104 @@
+//! A server whose connection breaks: a proxy in front of it, which hangs up in the middle of an
+//! answer and is then gone for a while.
+
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// More than the columns of a table take, and less than its rows.
+const CUT_AFTER: usize = 100_000;
+
+pub struct Proxy {
+    address: SocketAddr,
+    left: Arc<AtomicU32>,
+}
+
+impl Proxy {
+    /// In front of the server of the URL `connection`. It cuts the first `cuts` answers that are
+    /// long, and refuses connections for `gone` after each.
+    pub fn new(connection: &str, cuts: u32, gone: Duration) -> Self {
+        let server = place(connection).to_string();
+        let mut listener = listen("127.0.0.1:0".parse().unwrap());
+        let address = listener.local_addr().unwrap();
+        let left = Arc::new(AtomicU32::new(cuts));
+        let cuts = left.clone();
+        // It ends with the process, as the threads of each connection do.
+        std::thread::spawn(move || {
+            let is_cut = Arc::new(AtomicBool::new(false));
+            loop {
+                if is_cut.swap(false, Ordering::SeqCst) {
+                    drop(listener);
+                    std::thread::sleep(gone);
+                    listener = listen(address);
+                }
+                match listener.accept() {
+                    Ok((client, _)) => connect(client, &server, &cuts, &is_cut),
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            }
+        });
+        Self { address, left }
+    }
+
+    /// `connection` with the address of the proxy.
+    pub fn url(&self, connection: &str) -> String {
+        connection.replace(place(connection), &self.address.to_string())
+    }
+
+    /// How many answers it would still cut.
+    pub fn left(&self) -> u32 {
+        self.left.load(Ordering::SeqCst)
+    }
+}
+
+/// `host:port` of `type://user:password@host:port/database`.
+fn place(connection: &str) -> &str {
+    let after_login = connection.rsplit_once('@').unwrap().1;
+    after_login.split(['/', '?']).next().unwrap()
+}
+
+/// Its `accept` doesn't wait, so that it can be closed.
+fn listen(address: SocketAddr) -> TcpListener {
+    let listener = TcpListener::bind(address).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    listener
+}
+
+fn connect(client: TcpStream, server: &str, left: &Arc<AtomicU32>, is_cut: &Arc<AtomicBool>) {
+    client.set_nonblocking(false).unwrap();
+    let server = TcpStream::connect(server).unwrap();
+    let (from, to) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+    std::thread::spawn(move || pass(from, to, |_| false));
+    let (left, is_cut) = (left.clone(), is_cut.clone());
+    std::thread::spawn(move || {
+        pass(server, client, |passed| {
+            let one_less = |left: u32| left.checked_sub(1);
+            let cut = passed > CUT_AFTER
+                && left
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, one_less)
+                    .is_ok();
+            if cut {
+                is_cut.store(true, Ordering::SeqCst);
+            }
+            cut
+        });
+    });
+}
+
+fn pass(mut from: TcpStream, mut to: TcpStream, cut: impl Fn(usize) -> bool) {
+    let (mut buffer, mut passed) = ([0; 16 * 1024], 0);
+    while let Ok(read @ 1..) = from.read(&mut buffer) {
+        passed += read;
+        if cut(passed) || to.write_all(&buffer[..read]).is_err() {
+            break;
+        }
+    }
+    // Either may be closed already.
+    let _ = from.shutdown(Shutdown::Both);
+    let _ = to.shutdown(Shutdown::Both);
+}

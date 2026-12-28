@@ -83,6 +83,10 @@ db.mixed.insertMany([
 // Dates without a time.
 db.days.insertMany([{ day: ISODate("2026-01-05") }, { day: ISODate("2026-01-06") }]);
 
+// An answer long enough to be cut in the middle.
+const note = "a note that makes the row longer, so that the answer has some megabytes";
+db.many.insertMany(Array.from({ length: 50000 }, (_, i) => ({ id: i + 1, note })));
+
 db.createCollection("empty_table");
 db.getCollection("order-items").insertMany([{ id: 1 }, { id: 2 }]);
 db.getCollection("shop.items").insertMany([{ id: 1 }, { id: 2 }, { id: 3 }]);
