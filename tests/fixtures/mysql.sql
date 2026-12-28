@@ -32,6 +32,13 @@ INSERT INTO kinds VALUES (
 );
 UPDATE kinds SET latin = CONVERT(x'636166c3a9' USING utf8mb4);
 
+-- An answer long enough to be cut in the middle.
+CREATE TABLE many (id int, note text);
+SET SESSION cte_max_recursion_depth = 50000;
+INSERT INTO many
+    WITH RECURSIVE n (id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 50000)
+    SELECT id, 'a note that makes the row longer, so that the answer has some megabytes' FROM n;
+
 CREATE TABLE empty_table (id int, note text);
 CREATE TABLE places (id int, spot point);
 CREATE TABLE shop.items (id int);

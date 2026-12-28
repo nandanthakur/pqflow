@@ -357,13 +357,14 @@ impl PartitionStream for Scan {
         let (sql, schema) = (self.sql.clone(), Arc::clone(&self.schema));
         builder.spawn(async move {
             let fail = |e: String| failure(&table.label, &(table.clean)(&e));
+            let unread = |e: String| scan::reading_failure(&table.label, &e, &table.clean);
             let mut rows = table
                 .pool
                 .query(&sql)
                 .await
-                .map_err(|e| fail(e.to_string()))?;
+                .map_err(|e| unread(e.to_string()))?;
             while let Some(batch) = poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
-                let batch = batch.map_err(|e| fail(e.to_string()))?;
+                let batch = batch.map_err(|e| unread(e.to_string()))?;
                 let batch = typed(&batch, &schema).map_err(|e| fail(e.to_string()))?;
                 if tx.send(Ok(batch)).await.is_err() {
                     // The query was dropped, or has all the rows it needs.
