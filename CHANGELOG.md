@@ -28,6 +28,9 @@ remove `tags`: 0.4.1 refuses both. The outputs can stay.
 ### Fixed
 - `run --watch` printed a warning about the project, such as one about a password written in `pqflow.toml`, every second. Now
   it does so only when it builds ([Watch mode](docs/running.md#watch-mode))
+- A model whose SELECT ends with `ORDER BY` was often written with its rows out of order when it had a column of text,
+  binary or timestamps in seconds. Build such a model again with `run --full` to correct its file
+  ([Sorted outputs](docs/outputs.md#sorted-outputs-sort_by))
 
 ## 0.4.1
 
