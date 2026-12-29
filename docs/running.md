@@ -174,7 +174,8 @@ rule decided. `query`, `test`, `metric` and `compile` always work on this machin
 output itself, so a worker that dies can't leave files or duplicates behind. The scheduler
 plans lost work again; if the query still fails, pqflow runs the model once more, then fails
 the run and keeps the previous output. A scheduler that can't be reached fails the run and
-names the address: pqflow never falls back to this machine.
+names the address: pqflow never falls back to this machine. A table whose SELECT ends
+with `ORDER BY` is written in that order, [as without a cluster](outputs.md#sorted-outputs-sort_by).
 
 Before you set one up:
 

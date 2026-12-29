@@ -4,7 +4,8 @@
 #![cfg(feature = "cluster")]
 
 use crate::common::TempProject;
-use datafusion::arrow::array::{ArrayRef, Int64Array, RecordBatch};
+use datafusion::arrow::array::{ArrayRef, AsArray, Int64Array, RecordBatch};
+use datafusion::arrow::datatypes::Int64Type;
 use datafusion::arrow::ipc::writer::{FileWriter, IpcWriteOptions};
 use datafusion::arrow::ipc::MetadataVersion;
 use datafusion::arrow::row::{RowConverter, SortField};
@@ -729,4 +730,50 @@ async fn kill_workers_at(moments: &[u32]) {
     }
     println!("{right} runs were right, {kept} kept the old output");
     assert!(right > 0);
+}
+
+/// The text and the times are converted when they are written, which must not lose the order.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_table_keeps_the_order_of_its_select() {
+    let cluster = Cluster::start();
+    let (folder, project) = (folder(), TempProject::new());
+    let file = project.path().join("numbers.parquet");
+    let sql = format!(
+        "COPY (SELECT (value * 7919) % 100000 AS n FROM range(0, 100000)) TO '{}' STORED AS PARQUET",
+        file.display()
+    );
+    let ctx = SessionContext::new();
+    ctx.sql(&sql).await.unwrap().collect().await.unwrap();
+    upload(&folder, "numbers.parquet", std::fs::read(file).unwrap()).await;
+    project.write(
+        "pqflow.toml",
+        &format!(
+            "output_dir = \"s3://{}/{folder}/out\"\n[sources]\n{}{}",
+            env(BUCKET),
+            sources(&folder, &[("numbers", "numbers.parquet")]),
+            cluster.config()
+        ),
+    );
+    let select = "SELECT n, arrow_cast(CAST(n AS VARCHAR), 'Utf8View') AS text, \
+                  to_timestamp_seconds(n) AS at FROM numbers ORDER BY n";
+    write_models(&project, ALWAYS, &[("sorted", select)]);
+    let stats = run(&project).await.unwrap();
+    assert!(stats[0].cluster, "{stats:?}");
+
+    let loaded = load_project(project.path()).unwrap();
+    let ctx = context_with_models(&Work::on(&loaded)).await.unwrap();
+    // One reader takes the rows as the file has them.
+    ctx.sql("SET datafusion.execution.target_partitions = 1")
+        .await
+        .unwrap();
+    let rows = ctx.sql("SELECT n FROM sorted").await.unwrap();
+    let written: Vec<i64> = rows
+        .collect()
+        .await
+        .unwrap()
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
+        .collect();
+    assert!(written.iter().copied().eq(0..100_000), "not in order");
 }

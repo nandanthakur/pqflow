@@ -136,7 +136,7 @@ impl Job {
             .with_context(|| format!("planning model '{name}'"))?
             .build()?;
         Ok(Arc::new(Rows {
-            schema: Arc::new(plan.schema().as_arrow().clone()),
+            schema: Arc::new(written_schema(plan.schema().as_arrow())),
             select: DataFrame::new(state, plan),
             scheduler: self.scheduler.clone(),
         }))
@@ -151,6 +151,16 @@ fn plain_text(provider: Arc<dyn TableProvider>) -> Result<Arc<dyn TableProvider>
     };
     let schema = file_schema(table);
     listing(table.table_paths().clone(), table.options().clone(), schema)
+}
+
+/// `schema` in the types an output is written with. `typed` converts each batch as it arrives; a
+/// cast in the plan that writes the rows would lose the order of a SELECT with `ORDER BY`.
+fn written_schema(schema: &Schema) -> Schema {
+    let fields = schema.fields().iter().map(|f| {
+        let portable = portable_type(f.data_type());
+        f.as_ref().clone().with_data_type(portable)
+    });
+    Schema::new_with_metadata(fields.collect::<Vec<_>>(), schema.metadata().clone())
 }
 
 /// The columns stored in the files, without those read from the path.

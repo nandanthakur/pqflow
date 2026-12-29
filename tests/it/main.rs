@@ -80,6 +80,7 @@ mod needed_outputs;
 mod needed_sources;
 mod observability;
 mod odbc_sources;
+mod order_by;
 mod parallel;
 mod parallel_sources;
 mod parquet_options;

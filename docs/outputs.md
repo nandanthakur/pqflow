@@ -206,6 +206,11 @@ A column the SELECT doesn't produce fails the run before anything is written.
   are still sorted.
 - `sort_by` is part of the run state, so changing it rebuilds the model. A view can't set it.
 
+Without `sort_by`, a table whose SELECT ends with `ORDER BY` is written in that order, and so is
+each file of a directory output. Nothing else relies on that order or keeps it: `pqflow compact`,
+`target_rows_per_file`, `lookback`, `refresh` and `unique_key` can write the rows in another one.
+Use `sort_by` when the order matters.
+
 ## Parquet write options
 `compression`, `max_row_group_size`, `bloom_filter_columns`, `statistics`, `max_page_rows`,
 `writer_version` and `encodings` control how every Parquet file a model writes is built: whole,
