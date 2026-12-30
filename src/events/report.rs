@@ -154,6 +154,7 @@ impl Lines {
             Event::NoTests { why } => why.clone(),
             // The command's error says how many failed.
             Event::TestsFinished(counts) if counts.failed > 0 => return None,
+            Event::TestsFinished(counts) if counts.ran() == 0 => "no tests defined".to_string(),
             Event::TestsFinished(counts) => {
                 format!("all {} tests passed{}", counts.ran(), counts.warnings())
             }
@@ -318,5 +319,7 @@ mod tests {
         let passed = Line::Out("all 3 tests passed, 1 warning".to_string());
         assert_eq!(finished(counts(2, 1, 0, 0)), Some(passed));
         assert_eq!(finished(counts(2, 0, 1, 0)), None);
+        let none = Line::Out("no tests defined".to_string());
+        assert_eq!(finished(counts(0, 0, 0, 0)), Some(none));
     }
 }
