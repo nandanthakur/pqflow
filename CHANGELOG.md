@@ -9,7 +9,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
-No model is built again after the upgrade. To go back to 0.4.1, first move all models and SQL tests out of their subfolders and
+No model is built again after the upgrade, except once those with a source folder that also has files that aren't read
+(the second entry under "Fixed"). To go back to 0.4.1, first move all models and SQL tests out of their subfolders and
 remove `tags`: 0.4.1 refuses both. The outputs can stay.
 
 ### Added
@@ -31,6 +32,9 @@ remove `tags`: 0.4.1 refuses both. The outputs can stay.
   changes; to have them at once, run `pqflow run --full`. An incremental model needs `--full-refresh`, which drops rows that
   the source no longer has. Subfolders whose name starts with `.` or `_` are left out, now also for Excel
   ([Subfolders](docs/sources.md#subfolders))
+- A file that a source folder doesn't read, such as `.DS_Store` or `notes.txt`, made the source fresh and its models build
+  again, also in watch mode. Now only the files that are read count. **`freshness` can fail where it passed**, also where a
+  program touches a marker such as `_SUCCESS` each time it ran, as that isn't read ([Data tests](docs/testing.md#data-tests))
 - `run --watch` printed a warning about the project, such as one about a password written in `pqflow.toml`, every second. Now
   it does so only when it builds ([Watch mode](docs/running.md#watch-mode))
 - A model whose SELECT ends with `ORDER BY` was often written with its rows out of order when it had a column of text,

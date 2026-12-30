@@ -350,7 +350,7 @@ pub fn lines(outcomes: &[Outcome]) -> Vec<String> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum FreshnessStatus {
-    /// Age of the newest file, within the limit.
+    /// Age of the newest file that is read, within the limit.
     Fresh(Duration),
     Stale(Duration),
     Missing(String),
@@ -408,7 +408,8 @@ pub async fn run_freshness(loaded: &Loaded, now: SystemTime) -> Result<Vec<Fresh
         let status = if !loc.exists(&ctx).await.with_context(label)? {
             FreshnessStatus::Missing(loc.to_string())
         } else {
-            match loc.newest_modified(&ctx).await.with_context(label)? {
+            let newest = loc.newest_modified(&ctx, |below| file.reads(below)).await;
+            match newest.with_context(label)? {
                 None if loc.is_web() => FreshnessStatus::NoDate(loc.to_string()),
                 None => FreshnessStatus::NoFiles(loc.to_string()),
                 Some(newest) => {

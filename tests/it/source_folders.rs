@@ -1,13 +1,17 @@
 //! A source that is a folder reads its subfolders too, by the same rule in every format,
-//! whether the columns of its files differ or not.
+//! whether the columns of its files differ or not. What isn't read counts for nothing else.
 
 use crate::common::workbook::{xlsx, Cell};
 use crate::common::{ids, TempProject};
 use datafusion::arrow::array::{ArrayRef, Int64Array, RecordBatch};
 use datafusion::arrow::ipc::writer::FileWriter;
 use datafusion::parquet::arrow::ArrowWriter;
+use pqflow::internals::watch::{self, Changes};
+use pqflow::internals::{checks, load_project, runner, Loaded, Work};
 use pqflow::{Project, RunOptions};
+use std::fs::File;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 const FORMATS: [&str; 5] = ["csv", "json", "parquet", "arrow", "xlsx"];
 
@@ -173,4 +177,125 @@ async fn compressed_files_in_a_folder_that_is_left_out_dont_count() {
     save(&p, "a.csv", b"id\n1\n");
     save(&p, "_old/a.csv.gz", b"never read");
     assert_eq!(run(&p).await, [1]);
+}
+
+/// A project whose source has files that are nine days old, one at each of `paths`, and
+/// should have one of the last 24 hours.
+fn old_project(format: &str, options: &str, paths: &[&str]) -> TempProject {
+    let p = project(format, &format!(", freshness = \"24h\"{options}"));
+    for path in paths {
+        save(&p, path, &file(format, "1", false));
+        let saved = File::options()
+            .write(true)
+            .open(p.path().join("data").join(path));
+        let nine_days = Duration::from_secs(9 * 24 * 60 * 60);
+        let modified = SystemTime::now() - nine_days;
+        saved.unwrap().set_modified(modified).unwrap();
+    }
+    p
+}
+
+/// Whether a run builds the model `m`, which it doesn't while that is up to date.
+async fn builds(loaded: &Loaded) -> bool {
+    let options = runner::RunOptions {
+        skip_up_to_date: true,
+        ..Default::default()
+    };
+    let stats = runner::run_with(&Work::on(loaded), &options).await.unwrap();
+    !stats.is_empty()
+}
+
+async fn is_fresh(loaded: &Loaded) -> bool {
+    let outcomes = checks::run_freshness(loaded, SystemTime::now()).await;
+    outcomes.unwrap()[0].passed()
+}
+
+/// Whether a run, the freshness check and watch mode notice a new file at `path`.
+async fn noticed(p: &TempProject, path: &str, bytes: &[u8]) -> [bool; 3] {
+    let loaded = load_project(p.path()).unwrap();
+    assert!(builds(&loaded).await);
+    assert!(!builds(&loaded).await);
+    assert!(!is_fresh(&loaded).await);
+    let before = watch::snapshot(p.path(), Some(&loaded));
+
+    save(p, path, bytes);
+    let after = watch::snapshot(p.path(), Some(&loaded));
+    let changes = watch::changes(&loaded, &before, &after);
+    [
+        builds(&loaded).await,
+        is_fresh(&loaded).await,
+        changes != Changes::Nothing,
+    ]
+}
+
+#[tokio::test]
+async fn a_file_that_is_read_is_noticed() {
+    for format in FORMATS {
+        for name in ["b", "_b", "x/b", "x/_day=1/b"] {
+            let p = old_project(format, "", &[&format!("a.{format}")]);
+            let path = format!("{name}.{format}");
+            let new = noticed(&p, &path, &file(format, "2", false)).await;
+            assert_eq!(new, [true; 3], "{path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_read_is_not_noticed() {
+    for format in FORMATS {
+        let other = if format == "csv" { "b.json" } else { "b.csv" };
+        for path in [
+            ".DS_Store".to_string(),
+            "_SUCCESS".to_string(),
+            "x/notes.txt".to_string(),
+            other.to_string(),
+            format!("b.{format}.tmp"),
+            format!("_old/b.{format}"),
+            format!("x/.copies/y/b.{format}"),
+        ] {
+            let p = old_project(format, "", &[&format!("a.{format}")]);
+            let new = noticed(&p, &path, &file(format, "2", false)).await;
+            assert_eq!(new, [false; 3], "{path} beside a.{format}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_lock_of_an_open_workbook_is_not_noticed() {
+    let p = old_project("xlsx", "", &["a.xlsx"]);
+    assert_eq!(noticed(&p, "~$a.xlsx", b"lock").await, [false; 3]);
+}
+
+#[tokio::test]
+async fn only_files_of_the_compression_that_is_set_are_noticed() {
+    let p = old_project("csv", ", compression = \"none\"", &["a.csv"]);
+    assert_eq!(noticed(&p, "b.csv.gz", b"never read").await, [false; 3]);
+    let p = old_project("csv", ", compression = \"none\"", &["a.csv"]);
+    assert_eq!(noticed(&p, "b.csv", b"id\n2\n").await, [true; 3]);
+}
+
+/// An empty file is one that was delivered, with no rows in it.
+#[tokio::test]
+async fn an_empty_file_is_noticed() {
+    let p = old_project("csv", "", &["a.csv"]);
+    assert_eq!(noticed(&p, "b.csv", b"").await, [true; 3]);
+}
+
+#[tokio::test]
+async fn a_source_that_is_one_file_is_noticed_whatever_it_is_called() {
+    let p = old_project("csv", "", &["_x/export.txt"]);
+    let config = std::fs::read_to_string(p.path().join("pqflow.toml")).unwrap();
+    let config = config.replace("\"data\"", "\"data/_x/export.txt\"");
+    p.write("pqflow.toml", &config);
+    assert_eq!(noticed(&p, "_x/export.txt", b"id\n2\n3\n").await, [true; 3]);
+}
+
+#[tokio::test]
+async fn a_folder_without_a_file_that_is_read_is_not_fresh() {
+    let p = project("csv", ", freshness = \"24h\"");
+    save(&p, ".DS_Store", b"x");
+    let loaded = load_project(p.path()).unwrap();
+    let outcomes = checks::run_freshness(&loaded, SystemTime::now()).await;
+    let detail = outcomes.unwrap()[0].detail();
+    assert!(detail.starts_with("no files at"), "{detail}");
 }

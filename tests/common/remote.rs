@@ -490,6 +490,9 @@ pub async fn rebuilds_after_a_source_object_is_added_or_removed(remote: &Remote)
     assert_eq!(built(&project).await, ["m"]);
     assert!(built(&project).await.is_empty());
 
+    remote.upload_text("not read", "data/sales/notes.txt").await;
+    assert!(built(&project).await.is_empty());
+
     remote
         .store
         .delete(&remote.key("data/sales/v3.csv"))

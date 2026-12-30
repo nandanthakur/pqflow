@@ -41,7 +41,7 @@ A model starts as soon as every model it reads is built or skipped, so a slow on
 
 A model is up to date when its fingerprint matches the run state, its source files and upstream outputs are the same as last time, nothing it reads was changed by this run, and its output still exists. An incremental model that ran but added no rows, or a `lookback` or `refresh` model that rewrote no partition, changed nothing, so its readers are still skipped.
 
-Files are compared by **modification time and size**, plus the ETag in object storage. Contents aren't read. That makes the check quick, and it is why a file changed without a new time or size goes unnoticed. `--full` is the way around it. The state keeps one hash per source or model read, not the list of files, so a source of thousands of files doesn't make it large.
+Of a source that is a folder, only the files that it reads count, so a `.DS_Store` or a marker file builds nothing again. Files are compared by **modification time and size**, plus the ETag in object storage. Contents aren't read. That makes the check quick, and it is why a file changed without a new time or size goes unnoticed. `--full` is the way around it. The state keeps one hash per source or model read, not the list of files, so a source of thousands of files doesn't make it large.
 
 Some models can't be judged from outside, so they are never skipped: those that read a database, a Google Sheet, a web API or an `https://` file, and `refresh` models, whose partitions come due with time.
 

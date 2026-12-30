@@ -154,7 +154,8 @@ async fn schemas(loaded: &Loaded) -> Result<HashMap<String, Known>> {
             if loc.is_web() {
                 return Ok(None);
             }
-            if !loc.exists(&ctx).await? || loc.newest_modified(&ctx).await?.is_none() {
+            let newest = loc.newest_modified(&ctx, |below| file.reads(below));
+            if !loc.exists(&ctx).await? || newest.await?.is_none() {
                 return Ok(None);
             }
             let single_file = loc.is_file(&ctx).await?;

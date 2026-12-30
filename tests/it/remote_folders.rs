@@ -5,8 +5,10 @@ use crate::common::{arrow_file, ids, TempProject};
 use object_store::path::Path as ObjectPath;
 use object_store::ObjectStoreExt;
 use pqflow::internals::location::{use_store, Scheme};
+use pqflow::internals::{checks, load_project, runner, Loaded, Work};
 use pqflow::{Project, RunOptions};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 /// The ids that a model reads from a bucket with `files` in the folder `data`.
 async fn read(format: &str, files: &[(&str, Vec<u8>)]) -> Vec<i64> {
@@ -78,4 +80,45 @@ async fn files_in_subfolders() {
         ("_old/3.arrow", arrow_file(8, 3..4)),
     ];
     assert_eq!(read("arrow", &arrow).await, [1, 2]);
+}
+
+/// Whether a run builds the model, and whether the source is fresh.
+async fn state_of(loaded: &Loaded) -> (bool, bool) {
+    let outcomes = checks::run_freshness(loaded, SystemTime::now()).await;
+    let options = runner::RunOptions {
+        skip_up_to_date: true,
+        ..Default::default()
+    };
+    let stats = runner::run_with(&Work::on(loaded), &options).await;
+    // Without a file to read, the run fails.
+    let is_built = stats.is_ok_and(|stats| !stats.is_empty());
+    (is_built, outcomes.unwrap()[0].passed())
+}
+
+#[tokio::test]
+async fn objects_that_are_not_read_count_for_nothing() {
+    let store = Arc::new(FakeStore::default());
+    use_store(Scheme::S3, "folder-others", store.clone());
+    let put = |name: &str, text: &'static str| {
+        let (store, path) = (Arc::clone(&store), ObjectPath::from(name));
+        async move { store.put(&path, text.into()).await.unwrap() }
+    };
+    let p = TempProject::new();
+    p.write(
+        "pqflow.toml",
+        "output_dir = \"out\"\n[sources]\n\
+         t = { path = \"s3://folder-others/data\", format = \"csv\", freshness = \"24h\" }\n",
+    );
+    p.write("models/m.sql", "SELECT id FROM t");
+    let loaded = load_project(p.path()).unwrap();
+
+    put("data/notes.txt", "x").await;
+    assert_eq!(state_of(&loaded).await, (false, false));
+    put("data/a.csv", "id\n1\n").await;
+    assert_eq!(state_of(&loaded).await, (true, true));
+    put("data/notes.txt", "longer").await;
+    put("data/_old/a.csv", "id\n2\n").await;
+    assert_eq!(state_of(&loaded).await, (false, true));
+    put("data/x/a.csv", "id\n3\n").await;
+    assert_eq!(state_of(&loaded).await, (true, true));
 }

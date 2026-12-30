@@ -8,6 +8,7 @@ use crate::events::event::Events;
 use crate::storage::azure_copy::AzureConnector;
 use crate::storage::object_copy;
 use crate::storage::web;
+use crate::util::files::shown_in;
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::execution::object_store::ObjectStoreUrl;
 use datafusion::prelude::SessionContext;
@@ -259,15 +260,21 @@ impl Location {
         }
     }
 
-    /// The newest modification time of the file/object here, or of any file
-    /// under a directory/prefix; `None` when there are no files.
-    pub async fn newest_modified(&self, ctx: &SessionContext) -> Result<Option<SystemTime>> {
+    /// The newest modification time of the file/object here, or of the files under a
+    /// directory/prefix that `is_read` takes, given their path from there; `None` when
+    /// there are none.
+    pub async fn newest_modified(
+        &self,
+        ctx: &SessionContext,
+        is_read: impl Fn(&str) -> bool,
+    ) -> Result<Option<SystemTime>> {
         match self {
             Self::Local(path) if path.is_file() => Ok(Some(modified(path)?)),
-            Self::Local(_) => {
+            Self::Local(folder) => {
                 let mut newest = None;
                 for file in self.files(ctx).await? {
-                    if let Self::Local(path) = file {
+                    let Self::Local(path) = file else { continue };
+                    if is_read(&shown_in(folder, &path)) {
                         newest = newest.max(Some(modified(&path)?));
                     }
                 }
@@ -289,6 +296,7 @@ impl Location {
                 Ok(list_meta(&store, &key)
                     .await?
                     .into_iter()
+                    .filter(|m| is_read(&below(&m.location, &key)))
                     .map(|m| SystemTime::from(m.last_modified))
                     .max())
             }
@@ -588,6 +596,13 @@ pub(crate) async fn list_meta(
         .try_collect()
         .await
         .with_context(|| format!("listing {prefix}"))
+}
+
+/// The path of `object` from `folder` down, such as `x/a.csv`; empty for `folder` itself.
+pub(crate) fn below(object: &ObjectPath, folder: &ObjectPath) -> String {
+    let parts: Vec<_> = object.prefix_match(folder).into_iter().flatten().collect();
+    let names: Vec<&str> = parts.iter().map(|part| part.as_ref()).collect();
+    names.join("/")
 }
 
 fn modified(path: &Path) -> Result<SystemTime> {
