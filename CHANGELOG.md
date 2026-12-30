@@ -23,6 +23,8 @@ ignores `exact_decimals` without a warning, so cast the numbers first. The outpu
 - A CSV source can declare the types of its columns: `columns = { postcode = "text" }` keeps the zeros of `00123`, which was
   always read as `123`. Columns that aren't named are guessed as before
   ([The types of CSV columns](docs/sources.md#the-types-of-csv-columns))
+- `publish = { type = "http" }` can log in with `oauth`, as a web API source can: pqflow gets a token when it publishes, and a
+  new one when it runs out ([Publishing over HTTP](docs/outputs.md#publishing-over-http))
 - Models and SQL tests can be in subfolders of `models/` and `data_tests/`. The folder isn't part of the name, so moving a
   file builds nothing again. The catalog has the file of each in the new `path` ([Folders](docs/models.md#folders))
 - `run` and `test` can pick a group of models: `--select tag:hourly` those with the new setting `tags`, and
@@ -43,6 +45,9 @@ ignores `exact_decimals` without a warning, so cast the numbers first. The outpu
   what the source still has. Rows that are gone there are dropped ([Incremental models](docs/models.md#incremental-models))
 
 ### Fixed
+- A mistake in the syntax of a line of `pqflow.toml` with a `client_secret`, a `refresh_token` or a `password` showed the line,
+  and so the secret. Now the error has only its number, as it had for tokens. One of `oauth` that is written in the file, not
+  in an environment variable, gives a warning ([Configuration](docs/configuration.md#environment-variables))
 - A model that uses `now()` or `current_date` was skipped while its sources stayed the same, so an invoice that became
   overdue overnight was missing. Now one with `now()` is built on **every run**, with what reads it, and one with
   `current_date` on the first run of each day. A column that is just `now()`, such as `now() AS loaded_at`, builds nothing

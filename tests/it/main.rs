@@ -98,6 +98,7 @@ mod publish_databases;
 mod publish_file;
 mod publish_http;
 mod publish_http_deletes;
+mod publish_http_oauth;
 mod publish_sheet;
 mod refresh;
 mod remote_arrow;

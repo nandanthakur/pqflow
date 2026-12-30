@@ -148,7 +148,7 @@ publish = { connection = "bi", table = "bi.daily_revenue" }
 ## Environment variables
 `output_dir`, each source `path` (short or table form), `url` and `connection`, the `token`, `user`, `password`, `headers`,
 `oauth` and `body` of a [web API](sources.md#web-apis), the `driver` and `options` of an [ADBC](sources.md#adbc) source, the top-level
-`memory_limit`, the `connection`, `driver` and `options` of [`[connections]`](#connections), and each `[models.<name>]` `memory_limit` and `publish` `connection`, `driver`, `options`, `path`, `url`, `token` or text of `headers`, and the `[cluster]` `scheduler` expand environment variables, so one `pqflow.toml` can serve
+`memory_limit`, the `connection`, `driver` and `options` of [`[connections]`](#connections), and each `[models.<name>]` `memory_limit` and `publish` `connection`, `driver`, `options`, `path`, `url`, `token` or text of `headers` or `oauth`, and the `[cluster]` `scheduler` expand environment variables, so one `pqflow.toml` can serve
 every environment:
 
 ```toml
