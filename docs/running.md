@@ -6,6 +6,7 @@ What `pqflow run` builds, in what order, with how much memory, and what it repor
 - [Skipping up-to-date models](#skipping-up-to-date-models)
 - [Models that ask for the time](#models-that-ask-for-the-time)
 - [Parallel runs](#parallel-runs)
+- [When something fails](#when-something-fails)
 - [Memory limits](#memory-limits)
 - [Large models on a cluster](#large-models-on-a-cluster)
 - [Watch mode](#watch-mode)
@@ -135,8 +136,31 @@ the functions that ask for the time decide too whether a model is skipped:
 ## Parallel runs
 A model starts as soon as the models it reads are done, and up to `--jobs` run at the same
 time (`-j`, default one per CPU). A test and a publish count as one each. Their lines can
-print in any order. If a model fails, the models already running finish, nothing new starts,
-and you get the first error. Use `-j 1` to run one model at a time. To cap their memory, see [Memory limits](#memory-limits).
+print in any order. Use `-j 1` to run one model at a time. To cap their memory, see [Memory limits](#memory-limits).
+
+## When something fails
+If a model fails, the models already running finish, nothing new starts, and you get the first error. A source that can't
+be opened stops the run before the first model. Every model that wasn't built keeps its output.
+
+With `--keep-going` a failure holds back only the models that read it, through others too:
+
+```console
+$ pqflow run --keep-going
+✓ stg_orders     1000 rows    24.0 KB     12ms  -> target/pqflow/stg_orders.parquet
+- finance        not built: reads 'stg_invoices', which failed
+✓ sales            31 rows     2.1 KB      8ms  -> target/pqflow/sales.parquet
+Error: 1 model failed; not built because of that: finance
+stg_invoices: registering source 'invoices': could not connect to the server
+```
+
+- **The run still ends with an error**, with one line for each model that failed, so a scheduler notices. The
+  [results file](#results-file) has `failed` for those, and `not_run` with the reason for the ones that read them.
+- The other models are tested and published as usual. The next run builds what is missing and skips the rest.
+- **The outputs can be of different days**: `sales` is of today, and `finance` of the last run that built it. Without the
+  flag that happens too, but only for models that were done before the failure. If a report compares two models that
+  don't read each other, add a [test](testing.md#data-tests) for their dates.
+- What isn't about one model still stops the run: a wrong setting, a lock, or a run state that can't be saved.
+- `--watch` doesn't take it.
 
 ## Memory limits
 `memory_limit = "2GB"` at the top of `pqflow.toml` caps the memory `pqflow run` gives
@@ -341,7 +365,7 @@ These come from some:
 | `warning`, `waiting` | `text`; `waiting` names a step that takes long |
 | `retrying` | `model`, `why`: its build is tried once more. A lost [database](sources.md#databases) can send it three times for a model, a lost cluster query once |
 | `tested` | `kind`, `name`, `status`, `failing_rows`, `error`, as in the results file |
-| `not_built`, `not_published` | `model`, and `why`: a [failed test](testing.md#test-during-the-run) holds it back |
+| `not_built`, `not_published` | `model`, and `why`: a [failed test](testing.md#test-during-the-run) or, with `--keep-going`, a model that failed holds it back |
 | `tests_finished` | `passed`, `warned`, `failed`, `not_run`: the end of `pqflow test`. All are 0 in a project without tests |
 | `no_tests` | `why` |
 | `snapshot_kept` | `model`, `path` below the output directory |

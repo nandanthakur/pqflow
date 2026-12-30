@@ -24,6 +24,7 @@
 
 use crate::engine::publish::Since;
 use crate::engine::runner::build::{report_built, Build, Builds, Built, Ended};
+use crate::engine::runner::failures::Failures;
 use crate::engine::runner::prepare::Starting;
 use crate::engine::runner::publishing::{publish_failed, publish_model, Published, ToPublish};
 use crate::engine::runner::schedule::Schedule;
@@ -42,7 +43,7 @@ use crate::project::output_paths::output_root;
 use crate::project::session::sharing_context;
 use crate::storage::location::Location;
 use crate::util::clock::Clock;
-use crate::util::errors::{ErrorKind, ResultExt};
+use crate::util::errors::{kind_of, ErrorKind, ResultExt};
 use crate::util::time::date;
 use anyhow::{anyhow, Context, Result};
 use datafusion::prelude::*;
@@ -93,8 +94,10 @@ pub(super) struct Run<'a> {
     is_publishing: bool,
     /// The saved state doesn't have the latest result.
     has_unsaved_build: bool,
-    /// The first failure. Nothing starts after it but the tests and publishes of what is
-    /// built.
+    /// What failed so far with `--keep-going`.
+    pub(super) failures: Failures<'a>,
+    /// The first failure that stops the run. Nothing starts after it but the tests and
+    /// publishes of what is built.
     failure: Option<anyhow::Error>,
     /// The state could not be saved. Nothing at all starts after it.
     save_failure: Option<anyhow::Error>,
@@ -138,7 +141,15 @@ impl<'a> Run<'a> {
         options.events.attach(&ctx);
         // A view that is neither selected nor read by a selected model may not plan
         // without its sources; it is then one of `broken_views`.
-        sources::open(&ctx, work, &reads_of(selected())).await?;
+        let mut failures = Failures::default();
+        let tables = reads_of(selected());
+        if options.keep_going {
+            for (name, e) in sources::open_each(&ctx, work, &tables).await {
+                failures.add_source(&name, &e);
+            }
+        } else {
+            sources::open(&ctx, work, &tables).await?;
+        }
 
         let root = output_root(work)?;
         // A reset starts empty, but a remote state's version is still read, so the
@@ -181,6 +192,7 @@ impl<'a> Run<'a> {
             is_testing: false,
             is_publishing: false,
             has_unsaved_build: false,
+            failures,
             failure: None,
             save_failure: None,
             waiting: Vec::new(),
@@ -401,7 +413,10 @@ impl<'a> Run<'a> {
         };
         if let Some(e) = failure {
             record_failure(self.records, &self.options.events, &name, &e, Some(took));
-            self.failed(e);
+            match self.options.keep_going {
+                true => self.failures.add_model(model, &e),
+                false => self.failed(e),
+            }
         }
         if !is_built {
             return self.not_built(model);
@@ -645,7 +660,9 @@ impl<'a> Run<'a> {
             self.not_published(left.model, why);
         }
         let tests = self.gate.as_ref().and_then(Gate::failure);
-        let earlier: Vec<String> = tests.into_iter().chain(self.unpublished).collect();
+        let models = self.failures.error().map(|e| e.to_string());
+        let earlier = models.into_iter().chain(tests).chain(self.unpublished);
+        let earlier: Vec<String> = earlier.collect();
         match earlier.is_empty() {
             true => e,
             false => e.context(earlier.join("\n")),
@@ -671,6 +688,11 @@ impl<'a> Run<'a> {
         if !self.unpublished.is_empty() {
             problems.append(&mut self.unpublished);
             problems.push("the models are built; the next run publishes them again".to_string());
+        }
+        if let Some(e) = self.failures.error() {
+            problems.insert(0, e.to_string());
+            let kind = kind_of(&e).unwrap_or(ErrorKind::Other);
+            return Err(kind.error(anyhow!(problems.join("\n"))));
         }
         if !problems.is_empty() {
             return Err(kind.error(anyhow!(problems.join("\n"))));

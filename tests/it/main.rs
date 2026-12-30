@@ -62,6 +62,7 @@ mod http_server;
 mod https;
 mod incremental;
 mod inspect;
+mod keep_going;
 mod large_copies;
 mod layers;
 mod library;

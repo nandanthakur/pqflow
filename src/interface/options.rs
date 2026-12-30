@@ -18,6 +18,8 @@ pub struct RunOptions {
     /// Run the tests of the selected models, and neither publish nor build on a model that
     /// fails one.
     pub test: bool,
+    /// After a failure, still build the models that don't read what failed.
+    pub keep_going: bool,
     /// Most models to build at the same time; 0 means one per CPU.
     pub jobs: usize,
     /// Send each model's physical plan (`Event::Planned`) before it is built.

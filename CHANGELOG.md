@@ -23,6 +23,9 @@ ignores `exact_decimals` without a warning, so cast the numbers first. The outpu
 - A CSV source can declare the types of its columns: `columns = { postcode = "text" }` keeps the zeros of `00123`, which was
   always read as `123`. Columns that aren't named are guessed as before
   ([The types of CSV columns](docs/sources.md#the-types-of-csv-columns))
+- `run --keep-going` builds all it can after a failure: a source that is down or a model that fails holds back only the models
+  that read it. The run still ends with an error, which names all that failed
+  ([When something fails](docs/running.md#when-something-fails))
 - Models and SQL tests can be in subfolders of `models/` and `data_tests/`. The folder isn't part of the name, so moving a
   file builds nothing again. The catalog has the file of each in the new `path` ([Folders](docs/models.md#folders))
 - `run` and `test` can pick a group of models: `--select tag:hourly` those with the new setting `tags`, and
