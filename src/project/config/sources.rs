@@ -11,6 +11,7 @@ pub(crate) use file_format::FileOf;
 pub(super) use parse::sources;
 
 use crate::project::connector;
+use crate::storage::folder_files::subfolders_are_read;
 use datafusion::datasource::file_format::file_compression_type::FileCompressionType;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -96,6 +97,32 @@ impl FileSource {
             None if single_file => Compression::guess(&self.path),
             None => Compression::None,
         }
+    }
+
+    /// Whether the source reads the file at `below`, its path from the source's folder down,
+    /// such as `x/a.csv`. A source that is itself a file is at "", whatever it is called.
+    ///
+    /// Without `compression`, a folder with files of two kinds is an error. A run has to find
+    /// it, so each kind counts.
+    pub(crate) fn reads(&self, below: &str) -> bool {
+        if below.is_empty() {
+            return true;
+        }
+        let name = below.rsplit('/').next().unwrap_or(below);
+        // `~$budget.xlsx` is the lock Excel keeps next to an open workbook.
+        let is_lock = self.format == SourceFormat::Excel && name.starts_with("~$");
+        let is_kind = |kind: &Compression| match self.format {
+            SourceFormat::Csv | SourceFormat::Json => self.compression.is_none_or(|c| c == *kind),
+            _ => *kind == Compression::None,
+        };
+        let mut names = Compression::ALL
+            .into_iter()
+            .filter(is_kind)
+            .filter_map(|kind| name.strip_suffix(kind.extension()));
+        let extensions = self.format.extensions();
+        !is_lock
+            && subfolders_are_read(below)
+            && names.any(|name| extensions.iter().any(|e| name.ends_with(e)))
     }
 }
 
@@ -260,6 +287,18 @@ impl SourceFormat {
         }
     }
 
+    /// How the names of the files that a folder source reads end, before a compression's
+    /// extension. Unlike `named`, which only guesses, this is exact.
+    pub(crate) fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Parquet => &[".parquet"],
+            Self::Csv => &[".csv"],
+            Self::Json => &[".json"],
+            Self::Arrow => &[".arrow"],
+            Self::Excel => &[".xlsx", ".xls", ".xlsb", ".ods"],
+        }
+    }
+
     /// The format a path's last component names, Parquet when it names none.
     pub fn guess(path: &str) -> Self {
         Self::named(path).unwrap_or(Self::Parquet)
@@ -321,5 +360,71 @@ impl Freshness {
             limit: Duration::from_secs(n.checked_mul(unit_secs)?),
             text: text.to_string(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reads(format: SourceFormat, compression: Option<Compression>, below: &str) -> bool {
+        let source = FileSource {
+            path: "in".to_string(),
+            freshness: None,
+            format,
+            has_header: true,
+            sheet: None,
+            delimiter: b',',
+            compression,
+        };
+        source.reads(below)
+    }
+
+    #[test]
+    fn a_folder_reads_the_files_of_its_format() {
+        use SourceFormat::*;
+        for (format, extension) in [
+            (Parquet, "parquet"),
+            (Csv, "csv"),
+            (Json, "json"),
+            (Arrow, "arrow"),
+            (Excel, "xlsx"),
+            (Excel, "ods"),
+        ] {
+            for (file, expected) in [
+                (format!("a.{extension}"), true),
+                (format!("_a.{extension}"), true),
+                (format!("x/_d=1/a.{extension}"), true),
+                (format!("x/_tmp/a.{extension}"), false),
+                (format!("a.{extension}.tmp"), false),
+                (format!("a.{}", extension.to_uppercase()), false),
+                (format!("~$a.{extension}"), format != Excel),
+                (".DS_Store".to_string(), false),
+                ("a.txt".to_string(), false),
+                (String::new(), true),
+            ] {
+                assert_eq!(reads(format, None, &file), expected, "{format:?} '{file}'");
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_reads_the_compression_that_is_set_or_any() {
+        use SourceFormat::*;
+        let gzip = Some(Compression::Gzip);
+        for (format, compression, file, expected) in [
+            (Csv, None, "a.csv.gz", true),
+            (Json, None, "a.json.zst", true),
+            (Csv, gzip, "a.csv.gz", true),
+            (Csv, gzip, "a.csv", false),
+            (Csv, gzip, "a.csv.zst", false),
+            (Csv, Some(Compression::None), "a.csv", true),
+            (Csv, Some(Compression::None), "a.csv.gz", false),
+            (Csv, None, "a.json.gz", false),
+            (Parquet, None, "a.parquet.gz", false),
+        ] {
+            let read = reads(format, compression, file);
+            assert_eq!(read, expected, "{format:?} {compression:?} {file}");
+        }
     }
 }

@@ -2,16 +2,16 @@
 //! any depth, except in one whose name starts with `.` or `_`. Other tools keep there what
 //! isn't data, such as `.ipynb_checkpoints`, `_delta_log` or `_temporary`, often as a copy
 //! with the same extension. A name with a `=` is a partition, whatever it starts with.
+//! Which of these files are the source's, by their names, is up to `FileSource::reads`.
 //!
 //! DataFusion leaves out subfolders, but lets those with a `=` through. Its setting for that
 //! has no exceptions and also counts for pqflow's own outputs, so it stays as it is, and a
 //! table gets the address of each folder that has files (`folders`).
 
-use crate::storage::location::list_meta;
+use crate::storage::location::{below, list_meta};
 use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::prelude::SessionContext;
-use object_store::path::Path as ObjectPath;
 use object_store::ObjectMeta;
 use std::collections::BTreeSet;
 
@@ -24,7 +24,7 @@ pub(crate) async fn list(
     let mut files = list_meta(&store, folder.prefix())
         .await
         .map_err(|e| DataFusionError::External(e.into()))?;
-    files.retain(|file| is_read(&file.location, folder.prefix()));
+    files.retain(|file| may_be_read(&below(&file.location, folder.prefix())));
     files.sort_by(|a, b| a.location.as_ref().cmp(b.location.as_ref()));
     Ok(files)
 }
@@ -40,13 +40,17 @@ pub(crate) async fn read_files(
     Ok(files)
 }
 
-fn is_read(file: &ObjectPath, folder: &ObjectPath) -> bool {
-    let below: Vec<_> = file.prefix_match(folder).into_iter().flatten().collect();
-    let subfolders = below.split_last().map_or(&[][..], |(_, folders)| folders);
-    subfolders.iter().all(|name| {
-        let name = name.as_ref();
-        name.contains('=') || !name.starts_with(['.', '_'])
-    })
+/// Not `folder` itself, for which S3's console makes an empty object.
+fn may_be_read(below: &str) -> bool {
+    !below.is_empty() && subfolders_are_read(below)
+}
+
+/// Whether no subfolder leaves out the file at `below`, its path from the source down.
+pub(crate) fn subfolders_are_read(below: &str) -> bool {
+    let (subfolders, _) = below.rsplit_once('/').unwrap_or(("", below));
+    subfolders
+        .split('/')
+        .all(|name| name.contains('=') || !name.starts_with(['.', '_']))
 }
 
 /// The addresses that together read each of `files` once, each being a folder of which
@@ -142,8 +146,9 @@ mod tests {
             ("in/x/.y/z/a.csv", "in", false),
             ("in/_d=1/a.csv", "in", true),
             (".x/a.csv", "", false),
+            ("in", "in", false),
         ] {
-            let read = is_read(&ObjectPath::from(file), &ObjectPath::from(folder));
+            let read = may_be_read(&below(&file.into(), &folder.into()));
             assert_eq!(read, expected, "{file} in '{folder}'");
         }
     }

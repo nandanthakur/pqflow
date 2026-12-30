@@ -20,6 +20,7 @@
 use crate::inputs::source_columns::combine;
 use crate::project::config::FileSource;
 use crate::storage::folder_files;
+use crate::storage::location::below;
 use calamine::{
     open_workbook_auto_from_rs, Data as ExcelData, DataType as CalamineDataType, Range, Reader,
     SheetType,
@@ -37,9 +38,6 @@ use datafusion::prelude::SessionContext;
 use object_store::ObjectStoreExt;
 use std::io::Cursor;
 use std::sync::Arc;
-
-/// What a folder source reads, and what names the format of a single file.
-pub(crate) const EXTENSIONS: [&str; 4] = [".xlsx", ".xls", ".xlsb", ".ods"];
 
 /// Larger workbooks are refused: in memory they take many times their size.
 const MAX_BYTES: u64 = 500 * 1024 * 1024;
@@ -61,14 +59,13 @@ pub(crate) async fn register(
         folder_files::list(ctx, &table_url).await?
     };
     if !single_file {
-        metas.retain(|meta| {
-            let file = meta.location.filename().unwrap_or_default();
-            // `~$budget.xlsx` is the lock Excel keeps next to an open workbook.
-            !file.starts_with("~$") && EXTENSIONS.iter().any(|e| file.ends_with(e))
-        });
+        metas.retain(|meta| source.reads(&below(&meta.location, table_url.prefix())));
     }
     if metas.is_empty() {
-        return plan_err!("{url} holds no workbook ({})", EXTENSIONS.join(", "));
+        return plan_err!(
+            "{url} holds no workbook ({})",
+            source.format.extensions().join(", ")
+        );
     }
     let store_url = table_url.object_store();
     let root = store_url.as_str().trim_end_matches('/');

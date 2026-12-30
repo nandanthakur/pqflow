@@ -590,6 +590,13 @@ pub(crate) async fn list_meta(
         .with_context(|| format!("listing {prefix}"))
 }
 
+/// The path of `object` from `folder` down, such as `x/a.csv`; empty for `folder` itself.
+pub(crate) fn below(object: &ObjectPath, folder: &ObjectPath) -> String {
+    let parts: Vec<_> = object.prefix_match(folder).into_iter().flatten().collect();
+    let names: Vec<&str> = parts.iter().map(|part| part.as_ref()).collect();
+    names.join("/")
+}
+
 fn modified(path: &Path) -> Result<SystemTime> {
     std::fs::metadata(path)
         .and_then(|m| m.modified())
