@@ -195,6 +195,7 @@ struct Settings {
     delete_missing: Option<bool>,
     delete_when: Option<String>,
     keep_history: Option<bool>,
+    late: Option<u32>,
     cluster: Option<&'static str>,
     tags: Option<BTreeSet<String>>,
     publish: Option<PublishEntry>,
@@ -611,6 +612,7 @@ fn settings_entry(model: &Model) -> Settings {
         delete_missing: model.deletes.missing.then_some(true),
         delete_when: model.deletes.when.clone(),
         keep_history: model.keep_history.then_some(true),
+        late: model.late_days,
         cluster: model.cluster.map(ClusterRule::name),
         tags: (!model.tags.is_empty()).then(|| model.tags.clone()),
         publish: model.publish.as_ref().map(|p| PublishEntry {

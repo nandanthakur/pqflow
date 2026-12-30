@@ -937,6 +937,39 @@ async fn a_version_that_ends_before_the_watermark_is_published() {
     assert_eq!(db.read(ended).await, ["1|false", "2|true"]);
 }
 
+/// `late` changes rows from before the newest one, in the table too.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_row_reaches_the_table() {
+    let sql = "SELECT id, CAST(n AS TIMESTAMP) AS at FROM t";
+    let csv = |rows: &[(u32, u32)]| {
+        let row = |(id, day): &(u32, u32)| format!("{id},2026-01-{day}T00:00:00\n");
+        format!("id,n\n{}", rows.iter().map(row).collect::<String>())
+    };
+    for (name, history, updated, expected) in [
+        ("late_rows", "", 1, vec!["1|10", "2|25"]),
+        (
+            "late_versions",
+            "keep_history = true\n",
+            3,
+            vec!["1|10", "2|15", "2|20", "2|25"],
+        ),
+    ] {
+        let settings = format!("{MERGE}{history}late = \"7 days\"\n").replace("\"n\"", "\"at\"");
+        let db = Db::start("sqlite", name, &settings, sql).await;
+        db.p.write("data/t.csv", &csv(&[(1, 10), (2, 15), (2, 25)]));
+        db.run(&[]);
+        db.p.write("data/t.csv", &csv(&[(2, 20)]));
+        let o = db.run(&[]);
+        assert!(
+            o.contains(&format!("updated {updated} rows")),
+            "{name}: {o}"
+        );
+        let days = "SELECT id, substr(at, 9, 2) AS day FROM t ORDER BY id, at";
+        assert_eq!(db.read(days).await, expected, "{name}");
+    }
+}
+
 async fn keys_differ_by_case(kind: &'static str) {
     let settings = MERGE.replace("[\"id\"]", "[\"id\", \"name\"]");
     let sql = "SELECT id, n, name FROM t";

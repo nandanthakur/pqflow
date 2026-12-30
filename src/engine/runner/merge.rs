@@ -5,6 +5,7 @@
 //! out: those that say so (`delete_when`) and those whose key is gone (`delete_missing`).
 //! With `keep_history` the replaced rows stay too: see `history`, which shares the parts here.
 
+use crate::engine::runner::late;
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::Output;
 use crate::outputs::parquet_write::one_writer;
@@ -68,27 +69,32 @@ impl Merge<'_> {
         let df = if existing {
             let watermark = output.max_value(ctx, updated_at).await?;
             check_append_schema(ctx, output, &df).await?;
-            df.filter(newer_than(updated_at, watermark, true))?
+            df.filter(newer_than(updated_at, late::start(model, watermark)?, true))?
         } else {
             df
         };
         let rows = cache_rows(df, plans)
             .await
             .with_context(|| format!("running model '{name}'"))?;
-        let latest = latest_per_key(model, rows, updated_at).await?;
+        let mut latest = latest_per_key(model, rows, updated_at).await?;
+        let mut old = None;
+        if existing {
+            let rows = existing_rows(ctx, output, &latest).await?;
+            latest = late::not_older(model, latest, &rows, updated_at)?;
+            old = Some(rows);
+        }
         // Deleted rows too are taken out of the existing ones, by their key.
         let added = match &model.deletes.when {
             Some(when) => without_deleted(model, latest.clone(), when)?,
             None => latest.clone(),
         };
-        if !existing {
+        let Some(old) = old else {
             let rows = whole_output(model, added)?;
             return Ok(Merged {
                 rows,
                 deleted: None,
             });
-        }
-        let old = existing_rows(ctx, output, &latest).await?;
+        };
         let mut kept = rows_without(model, old.clone(), &latest)?;
         let found = match select {
             Some(select) => Some(select_keys(model, select, plans).await?),

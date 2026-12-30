@@ -9,6 +9,7 @@
 
 use crate::engine::runner::build::Build;
 use crate::engine::runner::history::all_versions;
+use crate::engine::runner::late;
 use crate::engine::runner::merge::{Merge, Merged};
 use crate::engine::runner::partitions::{
     check_no_null_days, day_text, existing_days, refresh_partitions, rewrite_window,
@@ -144,6 +145,9 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
     check_columns(model, &df)?;
     check_bloom_columns(model, &df)?;
     check_parquet_columns(model, &df)?;
+    if let Materialization::Incremental { updated_at } = &model.materialization {
+        late::check(model, &df, updated_at)?;
+    }
 
     let incremental = matches!(model.materialization, Materialization::Incremental { .. });
     let has_rows = incremental && output.has_rows(ctx).await?;

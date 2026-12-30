@@ -8,9 +8,9 @@ use crate::project::config::{ClusterRule, MemoryLimit, ModelSettings, OnSchemaCh
 use crate::project::connector::Connectors;
 use crate::project::files::ProjectFiles;
 use crate::project::settings::{
-    cluster, deletes, keep_history, keep_snapshots, lookback_days, materialization, memory_limit,
-    merge, parse_header, partition_by, refresh_tiers, sort_by, tags, unique_key, Deletes,
-    Materialization, ParquetWrite, Tier,
+    cluster, deletes, keep_history, keep_snapshots, late_days, lookback_days, materialization,
+    memory_limit, merge, parse_header, partition_by, refresh_tiers, sort_by, tags, unique_key,
+    Deletes, Materialization, ParquetWrite, Tier,
 };
 use crate::util::clock::{clocks, Clock, Clocks};
 use crate::util::sql::placeholders;
@@ -62,6 +62,8 @@ pub struct Model {
     pub deletes: Deletes,
     /// The output has every version of a row; see `project/history`. Only with a `unique_key`.
     pub keep_history: bool,
+    /// Days before its watermark that a merge reads again. Only with a `unique_key`.
+    pub late_days: Option<u32>,
     /// Names for groups of models, for `--select tag:<tag>`.
     pub tags: BTreeSet<String>,
     /// Where every run copies the output; set by `with_destinations`.
@@ -121,6 +123,7 @@ impl Model {
         let unique_key = unique_key(&self.name, &settings)?;
         let deletes = deletes(&self.name, &settings)?;
         let keep_history = keep_history(&self.name, &settings)?;
+        let late_days = late_days(&self.name, &settings)?;
         let tags = tags(&self.name, &settings)?;
         Ok(Self {
             partition_by,
@@ -137,6 +140,7 @@ impl Model {
             unique_key,
             deletes,
             keep_history,
+            late_days,
             tags,
             ..self
         })
@@ -212,6 +216,7 @@ impl Dag {
                 unique_key: Vec::new(),
                 deletes: Deletes::default(),
                 keep_history: false,
+                late_days: None,
                 tags: BTreeSet::new(),
                 publish: None,
                 variables: variables.clone(),

@@ -46,6 +46,7 @@ src/engine/publish.rs                  docs/outputs.md
 src/engine/runner/publishing.rs        docs/outputs.md
 src/engine/runner/testing.rs           docs/testing.md wiki/How-a-Run-Works.md
 src/engine/runner/merge.rs             docs/models.md wiki/Choosing-an-Update-Strategy.md
+src/engine/runner/late.rs              docs/models.md wiki/Choosing-an-Update-Strategy.md
 src/engine/runner/partitions.rs        docs/models.md wiki/Choosing-an-Update-Strategy.md
 src/engine/runner*                     docs/running.md docs/models.md wiki/How-a-Run-Works.md
 src/engine/watch.rs                    docs/running.md

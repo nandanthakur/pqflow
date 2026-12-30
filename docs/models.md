@@ -13,6 +13,7 @@ Every `.sql` file in `models/` is a model, also in subfolders at any depth ([Fol
   - [Merging changed rows: `unique_key`](#merging-changed-rows-unique_key)
   - [Removing deleted rows](#removing-deleted-rows)
   - [Keeping the history of a row: `keep_history`](#keeping-the-history-of-a-row-keep_history)
+  - [Rows that arrive late: `late`](#rows-that-arrive-late-late)
 - [Late-arriving data: `lookback`](#late-arriving-data-lookback)
 - [Tiered refresh: `refresh`](#tiered-refresh-refresh)
 - [Views](#views)
@@ -216,8 +217,8 @@ Limits:
   already in the output stay for keys that are not read again, until
   `pqflow run --full-refresh`.
 - A correction whose `updated_at` is older than the watermark is missed: only rows at or
-  after the newest `updated_at` already in the output are read. Use `lookback` or
-  `refresh` for late corrections, or `--full-refresh`.
+  after the newest `updated_at` already in the output are read, whichever key has it. Set
+  [`late`](#rows-that-arrive-late-late), or run with `--full-refresh`.
 
 ### Removing deleted rows
 A model with `unique_key` can also drop the rows that were deleted in the source. How depends on what the source does
@@ -324,6 +325,8 @@ JOIN (
   `updated_at` has to be a timestamp or a date. A row that comes back with a newer `updated_at` starts a new version.
 - **Only what a run reads is kept.** A table with the newest row of each key shows one of several changes between two runs.
   A log with all of them gives all versions, also on the first run.
+- **A change that arrives after a newer one is missed**, also when the newer one is of another key: the history then lacks that
+  version, and stays wrong. Set [`late`](#rows-that-arrive-late-late) if the source can deliver rows late.
 - A row with a new `updated_at` is a new version, even if nothing else in it changed.
 - Two different rows with the same key and the same `updated_at` fail the model. If they come in different runs, the later
   one replaces the version. A NULL in `updated_at` fails it too.
@@ -336,6 +339,42 @@ JOIN (
 - `unique` in `[tests]` on the key alone fails, as the key has several versions. Write an
   [SQL test](testing.md#tests-written-in-sql) on the current ones instead. [Unit tests](testing.md#unit-tests) see the SELECT, without the two columns.
 - Each run rewrites the whole output, which only grows.
+
+### Rows that arrive late: `late`
+A model with `unique_key` reads the rows from the newest `updated_at` of its output on. A row that arrives after a newer one,
+such as the change of a shop that was offline, is older than that and never read. `late` says how many days before the newest
+one a run starts to read:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=updated_at
+-- pqflow: unique_key=customer_id
+-- pqflow: keep_history=true
+-- pqflow: late="7 days"
+SELECT customer_id, city, updated_at FROM customers
+```
+
+The history has Berlin from January and Hamburg from March 1. On March 3 the move to Munich on February 26 arrives:
+
+| city | valid_from | valid_to |
+|---|---|---|
+| Berlin | 2026-01-01 | 2026-02-26 |
+| Munich | 2026-02-26 | 2026-03-01 |
+| Hamburg | 2026-03-01 | |
+
+- **Without `keep_history`**, a late row replaces an older one, and never a newer one. The same goes for a late row that meets
+  `delete_when`.
+- The days count from the newest `updated_at` in the output, not from today. A row that is later than that is still missed;
+  `--full-refresh` reads it, if the source still has it.
+- `updated_at` has to be a timestamp or a date.
+- **A deleted key stays deleted** when an older row of it arrives. In a history, that version ends when the key was deleted.
+  Without one nothing remembers the delete, so the source must still have the row that meets `delete_when`. With
+  `delete_missing` a key that the SELECT has again is there again.
+- Rows that are read again and haven't changed change nothing. In a history, one that now has another value under the same
+  `updated_at` replaces that version, for as many days back as `late` says.
+- The rows of those days are held in memory, or in temporary files with a `memory_limit`.
+- Adding the setting builds nothing from the start: the next run reads from that many days back.
+- It needs `unique_key`. For a model that is partitioned by a date, use [`lookback`](#late-arriving-data-lookback).
 
 ## Late-arriving data: `lookback`
 Add `lookback` to an incremental model partitioned by one date column and each run

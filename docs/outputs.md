@@ -364,6 +364,7 @@ Parquet file stays the model's real output; the copy is made from it once it is 
   model, without `lookback` or `refresh`, only inserts the rows it added. Don't change the rows of such a table yourself.
   pqflow replaces them all after a first build, `--full-refresh`, a rollback, `compact` or a publish that failed. The key
   of a model that [keeps the history](models.md#keeping-the-history-of-a-row-keep_history) has `valid_from` too.
+  With [`late`](models.md#rows-that-arrive-late-late), a run writes the rows of those days again.
 - **Columns.** A new column is added to the table, which makes readers wait until that publish
   commits. A removed or retyped column, or a changed `unique_key`, fails and asks you to drop the
   table; the next run creates it again.

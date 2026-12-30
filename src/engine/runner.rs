@@ -9,6 +9,7 @@
 
 mod build;
 mod history;
+mod late;
 mod merge;
 mod partitions;
 mod prepare;

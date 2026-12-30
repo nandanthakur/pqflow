@@ -11,8 +11,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 No model is built again after the upgrade, except once those with a source folder that also has files that aren't read, and
 those that use the time (the third and the first entry under "Fixed"). To go back to 0.4.1, first move all models and SQL
-tests out of their subfolders and remove `tags`: 0.4.1 refuses both. It ignores `exact_decimals` without a warning, so cast
-the numbers first. The outputs can stay.
+tests out of their subfolders and remove `tags` and `late`: 0.4.1 refuses all of them. It ignores `exact_decimals` without a
+warning, so cast the numbers first. The outputs can stay.
 
 ### Deprecated
 - A key or a table at the top level of `pqflow.toml` that pqflow doesn't know, such as `[test.orders]` instead of
@@ -30,6 +30,9 @@ the numbers first. The outputs can stay.
 - `exact_decimals = true` in `pqflow.toml` calculates a `DECIMAL` with a number such as `1.19` exactly. Without it the result
   is a `DOUBLE`, as before, and some amounts get another cent when they are rounded. Turning it on builds every table once
   ([Exact amounts](docs/models.md#exact-amounts))
+- `late = "7 days"` on a model with `unique_key` also reads the rows from a week before its newest one. Without it, a change
+  that arrives after a newer one is missed, and a history with `keep_history` stays wrong. Models that don't set it work as
+  before ([Rows that arrive late](docs/models.md#rows-that-arrive-late-late))
 
 ### Changed
 - A link in `models/` or `data_tests/` to a folder with `.sql` files gives a warning, as they aren't read
