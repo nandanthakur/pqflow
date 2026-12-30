@@ -16,7 +16,7 @@ use fingerprint::{canonical_vars, fingerprint, sql_hash};
 pub(crate) use inputs::output_id;
 pub use inputs::{Inputs, Measured};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Entry {
@@ -110,6 +110,21 @@ impl State {
         self.vars
             .get(&model.name)
             .is_some_and(|vars| *vars != canonical_vars(model))
+    }
+
+    /// The variables that make `vars_changed` true. Empty when only a model it reads has new
+    /// values.
+    pub(crate) fn changed_vars(&self, model: &Model) -> Vec<String> {
+        let now = canonical_vars(model);
+        let Some(then) = self.vars.get(&model.name) else {
+            return Vec::new();
+        };
+        let names: BTreeSet<&String> = now.keys().chain(then.keys()).collect();
+        let changed = names.into_iter().filter(|name| !name.is_empty());
+        changed
+            .filter(|name| now.get(*name) != then.get(*name))
+            .cloned()
+            .collect()
     }
 
     /// Remember that the output of `model` is built with the values it has now.

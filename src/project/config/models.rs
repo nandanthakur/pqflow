@@ -98,6 +98,9 @@ model_settings! {
         /// What an incremental append does when its SELECT adds columns.
         #[serde(default)]
         pub on_schema_change: Option<OnSchemaChange>,
+        /// What a new value of a variable does to the output of an incremental model.
+        #[serde(default)]
+        pub on_vars_change: Option<OnVarsChange>,
         /// Memory limit for this model's own pool; validated in `settings`.
         #[serde(default)]
         pub memory_limit: Option<RawLimit>,
@@ -223,4 +226,16 @@ pub enum OnSchemaChange {
     Fail,
     /// An added column is written; older rows read it as NULL.
     AppendNewColumns,
+}
+
+/// What an incremental model does when a variable that it uses has another value than in its
+/// last run, or a table that it reads was rebuilt for that reason.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnVarsChange {
+    /// It is built whole, from the rows that the source has now.
+    #[default]
+    Rebuild,
+    /// It keeps its rows and adds the new ones, as with the same value.
+    Append,
 }

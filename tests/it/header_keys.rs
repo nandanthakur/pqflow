@@ -3,7 +3,7 @@
 
 use pqflow::internals::settings::{header_keys, parse_header};
 
-const KEYS: [&str; 25] = [
+const KEYS: [&str; 26] = [
     "partition_by",
     "materialized",
     "updated_at",
@@ -11,6 +11,7 @@ const KEYS: [&str; 25] = [
     "refresh",
     "target_rows_per_file",
     "on_schema_change",
+    "on_vars_change",
     "memory_limit",
     "keep_snapshots",
     "compression",
@@ -31,7 +32,7 @@ const KEYS: [&str; 25] = [
     "tags",
 ];
 
-const SAMPLES: [(&str, &str); 25] = [
+const SAMPLES: [(&str, &str); 26] = [
     ("partition_by", "partition_by=country"),
     ("materialized", "materialized=table"),
     ("updated_at", "updated_at=ts"),
@@ -42,6 +43,7 @@ const SAMPLES: [(&str, &str); 25] = [
     ),
     ("target_rows_per_file", "target_rows_per_file=1000"),
     ("on_schema_change", "on_schema_change=fail"),
+    ("on_vars_change", "on_vars_change=append"),
     ("memory_limit", "memory_limit=\"512MB\""),
     ("keep_snapshots", "keep_snapshots=1"),
     ("compression", "compression=zstd(6)"),
@@ -66,7 +68,7 @@ const SAMPLES: [(&str, &str); 25] = [
 ];
 
 const EXPECTED_LIST: &str = "partition_by, materialized, updated_at, lookback, refresh, \
-    target_rows_per_file, on_schema_change, memory_limit, keep_snapshots, compression, \
+    target_rows_per_file, on_schema_change, on_vars_change, memory_limit, keep_snapshots, compression, \
     max_row_group_size, bloom_filter_columns, statistics, sort_by, unique_key, delete_missing, \
     delete_when, erase_when, keep_history, late, max_page_rows, \
     writer_version, encodings, cluster or tags";

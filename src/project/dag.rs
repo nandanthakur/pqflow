@@ -4,13 +4,15 @@
 pub use crate::project::settings::SortKey;
 
 use crate::project::config::vars::Values;
-use crate::project::config::{ClusterRule, MemoryLimit, ModelSettings, OnSchemaChange, Publish};
+use crate::project::config::{
+    ClusterRule, MemoryLimit, ModelSettings, OnSchemaChange, OnVarsChange, Publish,
+};
 use crate::project::connector::Connectors;
 use crate::project::files::ProjectFiles;
 use crate::project::settings::{
     cluster, deletes, erase_when, keep_history, keep_snapshots, late_days, lookback_days,
-    materialization, memory_limit, merge, parse_header, partition_by, refresh_tiers, sort_by, tags,
-    unique_key, Deletes, Materialization, ParquetWrite, Tier,
+    materialization, memory_limit, merge, on_vars_change, parse_header, partition_by,
+    refresh_tiers, sort_by, tags, unique_key, Deletes, Materialization, ParquetWrite, Tier,
 };
 use crate::util::clock::{clocks, Clock, Clocks};
 use crate::util::sql::placeholders;
@@ -44,6 +46,7 @@ pub struct Model {
     pub target_rows_per_file: Option<usize>,
     /// Whether an incremental append may add columns to the output.
     pub on_schema_change: OnSchemaChange,
+    pub on_vars_change: OnVarsChange,
     /// The model's own memory pool; `None` uses the run-wide one.
     pub memory_limit: Option<MemoryLimit>,
     /// Whether the model must or must not use the cluster; `None` lets its size decide.
@@ -117,6 +120,7 @@ impl Model {
         let partition_by = partition_by(&self.name, &settings)?;
         let lookback_days = lookback_days(&self.name, &settings)?;
         let refresh = refresh_tiers(&self.name, &settings)?;
+        let on_vars_change = on_vars_change(&self.name, &settings)?;
         let memory_limit = memory_limit(&self.name, &settings)?;
         let cluster = cluster(&self.name, &settings)?;
         let keep_snapshots = keep_snapshots(&self.name, &settings)?;
@@ -135,6 +139,7 @@ impl Model {
             refresh,
             target_rows_per_file: settings.target_rows_per_file,
             on_schema_change: settings.on_schema_change.unwrap_or_default(),
+            on_vars_change,
             memory_limit,
             cluster,
             keep_snapshots,
@@ -212,6 +217,7 @@ impl Dag {
                 refresh: None,
                 target_rows_per_file: None,
                 on_schema_change: OnSchemaChange::Fail,
+                on_vars_change: OnVarsChange::Rebuild,
                 memory_limit: None,
                 cluster: None,
                 keep_snapshots: None,

@@ -10,6 +10,7 @@ Every `.sql` file in `models/` is a model, also in subfolders at any depth ([Fol
 - [Partitioned output](#partitioned-output)
 - [Incremental models](#incremental-models)
   - [Adding columns: `on_schema_change`](#adding-columns-on_schema_change)
+  - [A day per run: `on_vars_change`](#a-day-per-run-on_vars_change)
   - [Merging changed rows: `unique_key`](#merging-changed-rows-unique_key)
   - [Removing deleted rows](#removing-deleted-rows)
   - [Keeping the history of a row: `keep_history`](#keeping-the-history-of-a-row-keep_history)
@@ -177,6 +178,39 @@ Limits:
 - On a model that is not incremental the setting has no effect, and `--full-refresh`
   rebuilds with the new columns under either value.
 
+### A day per run: `on_vars_change`
+A source often has only today's state, such as the stock of a warehouse, and each run should add a day. The scheduler
+passes the date as a [variable](#variables):
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=day
+-- pqflow: on_vars_change=append
+SELECT CAST($today AS DATE) AS day, sku, pieces FROM stock
+```
+
+```bash
+pqflow run --vars today=2026-01-02
+```
+
+A new value rebuilds an incremental model whole by default (`on_vars_change = "rebuild"`), which is right for a
+`$start_date` but would drop all days before this one. With `append` the model keeps its rows and adds those that are newer.
+
+- It also keeps them when a table that it reads was rebuilt for a new value, such as one that reads `stock` for `$today`. An
+  incremental model that reads this one doesn't start again either.
+- Only rows with an `updated_at` after the newest one are added, so the same day twice adds nothing, and neither does a day
+  that was missed. Add [`unique_key`](#merging-changed-rows-unique_key)`="day, sku"` to replace a day that is run again, and
+  [`late`](#rows-that-arrive-late-late)`="30 days"` to also add a missed one under its own date.
+- Rows that an older value wrote stay as they are. `pqflow run --full-refresh` rebuilds the model from what the source has now.
+- It needs `materialized = "incremental"`, and can't be combined with `refresh`, whose tiers say which partitions get a new
+  value.
+
+Without it, a run in which a new value drops rows says so, also in the [results file](running.md#results-file):
+
+```
+warning: variable 'today' of model 'stock_days' has changed, so its output was rebuilt from what the source still has; to keep the rows and add the new ones, set on_vars_change = "append"
+```
+
 ### Merging changed rows: `unique_key`
 Set `unique_key` (header, or `[models.<name>]`; not both) to the columns that identify a
 row, and an incremental run merges instead of appending, like dbt's `merge` strategy:
@@ -200,7 +234,8 @@ A composite key (`unique_key=["a", "b"]`) matches only when every column does.
   wins. A NULL in a key column of a row the run reads fails it too. Both checks also
   apply to the first run and to `--full-refresh`, which build the whole output from the
   SELECT. A failed model keeps its previous output.
-- A changed `[vars]` value rebuilds the whole output, as for other incremental models.
+- A changed `[vars]` value rebuilds the whole output, as for other incremental models, unless
+  [`on_vars_change`](#a-day-per-run-on_vars_change) says otherwise.
 - With `partition_by`, the whole output is rewritten, so a key that moves to another
   partition ends up once, in the new one. `sort_by`, the Parquet write options and
   `target_rows_per_file` apply as for a table. `on_schema_change` works as for appends.
@@ -577,7 +612,8 @@ other commands use the `[vars]` defaults only.
   is rebuilt whole, as `--full-refresh` would, which [drops the rows that the source no longer has](#incremental-models).
   So `--vars start=2026-01-01` backfills
   instead of appending after the old watermark, also when the first run with them failed; the same goes for an incremental model
-  that reads a table rebuilt for that reason. Values are written to `.pqflow-state.toml` and shown in errors, so
+  that reads a table rebuilt for that reason. The run warns when an output is rebuilt so, and
+  [`on_vars_change = "append"`](#a-day-per-run-on_vars_change) adds to it instead. Values are written to `.pqflow-state.toml` and shown in errors, so
   don't pass secrets through `--vars`. A `refresh` model is never rebuilt whole:
   a changed value reaches the partitions its tiers rebuild, and older frozen partitions
   keep the old value until `--include-frozen` rebuilds them.

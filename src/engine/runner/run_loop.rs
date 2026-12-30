@@ -31,7 +31,7 @@ use crate::engine::runner::publishing::{
 use crate::engine::runner::schedule::Schedule;
 use crate::engine::runner::testing::{Gate, Outcome, Planned};
 use crate::engine::runner::{check_upstream_built, record_built, record_failure, RunOptions};
-use crate::events::event::{Event, Events};
+use crate::events::event::Event;
 use crate::events::outcomes::{ModelResult, ModelStats};
 use crate::inputs::sources::{self, output_context, reads_of};
 use crate::inputs::work::Work;
@@ -428,8 +428,15 @@ impl<'a> Run<'a> {
         state.record_vars(model);
         drop(state);
         self.has_unsaved_build = true;
-        if has_old_rows {
-            warn_of_old_rows(&self.options.events, self.records, model);
+        let warning = match has_old_rows {
+            true => Some(old_rows(model)),
+            false => starting.restarted.clone(),
+        };
+        if let Some(warning) = warning {
+            self.options.events.warn(&warning);
+            if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
+                r.warning = Some(warning);
+            }
         }
         if self.values_changed.contains(&model.name) {
             self.mark_readers(&model.name);
@@ -682,8 +689,8 @@ impl<'a> Run<'a> {
     }
 }
 
-/// Say that `model` still has rows its SQL as it was before wrote.
-fn warn_of_old_rows(events: &Events, records: &mut [ModelResult], model: &Model) {
+/// The warning that `model` still has rows its SQL as it was before wrote.
+fn old_rows(model: &Model) -> String {
     // `--full-refresh` leaves the frozen partitions of a `refresh` model alone.
     let (rows, flag) = match model.refresh {
         Some(_) => ("frozen partitions", "--include-frozen"),
@@ -694,14 +701,10 @@ fn warn_of_old_rows(events: &Events, records: &mut [ModelResult], model: &Model)
         true => "write those again that the source still has",
         false => "rebuild them from what the source still has",
     };
-    let warning = format!(
+    format!(
         "the SQL of model '{name}' has changed, but its {rows} were written by the old SQL; \
          run `pqflow run --select {name} {flag}` to {effect}"
-    );
-    events.warn(&warning);
-    if let Some(r) = records.iter_mut().find(|r| r.name == *name) {
-        r.warning = Some(warning);
-    }
+    )
 }
 
 fn unix_now() -> i64 {

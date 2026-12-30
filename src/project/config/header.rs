@@ -6,8 +6,8 @@
 //! `tests/it/model_settings.rs`.
 
 use super::{
-    ClusterRule, Materialized, ModelSettings, OnSchemaChange, RawLimit, RawPublish, RawRows,
-    RawText, RefreshTier,
+    ClusterRule, Materialized, ModelSettings, OnSchemaChange, OnVarsChange, RawLimit, RawPublish,
+    RawRows, RawText, RefreshTier,
 };
 use anyhow::{bail, Context, Result};
 use serde::de::DeserializeOwned;
@@ -225,6 +225,16 @@ impl HeaderValue for OnSchemaChange {
                 ("fail", Self::Fail),
                 ("append_new_columns", Self::AppendNewColumns),
             ],
+        )
+    }
+}
+
+impl HeaderValue for OnVarsChange {
+    fn read(key: &str, text: &str) -> Result<Self> {
+        choice(
+            key,
+            text,
+            &[("rebuild", Self::Rebuild), ("append", Self::Append)],
         )
     }
 }

@@ -12,8 +12,8 @@ pub use crate::project::config::{header_keys, parse_header};
 pub(crate) use crate::project::config::{header_lines, without_tags};
 
 use crate::project::config::{
-    bad_memory_limit, ClusterRule, Config, Materialized, MemoryLimit, ModelSettings, RawLimit,
-    RawRows, RawText,
+    bad_memory_limit, ClusterRule, Config, Materialized, MemoryLimit, ModelSettings, OnVarsChange,
+    RawLimit, RawRows, RawText,
 };
 use crate::util::sql::quote_ident;
 use anyhow::{bail, Context, Result};
@@ -309,6 +309,24 @@ pub fn keep_history(name: &str, settings: &ModelSettings) -> Result<bool> {
         bail!("model '{name}' sets keep_history but no unique_key, which says what row is meant");
     }
     Ok(settings.keep_history.unwrap_or_default())
+}
+
+/// What a new value of a variable does. Only an incremental model has rows to keep, and one
+/// with `refresh` keeps them anyway.
+pub fn on_vars_change(name: &str, settings: &ModelSettings) -> Result<OnVarsChange> {
+    let Some(does) = settings.on_vars_change else {
+        return Ok(OnVarsChange::default());
+    };
+    if settings.materialized != Some(Materialized::Incremental) {
+        bail!("model '{name}' sets on_vars_change but is not materialized = incremental");
+    }
+    if settings.refresh.is_some() {
+        bail!(
+            "model '{name}' sets on_vars_change and refresh, whose tiers say which partitions \
+             get a new value"
+        );
+    }
+    Ok(does)
 }
 
 /// The days before the watermark that a merge by `unique_key` reads again.

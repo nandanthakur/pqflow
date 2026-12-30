@@ -62,6 +62,7 @@ const SAME: &[(&str, &str)] = &[
         r#"on_schema_change="append_new_columns""#,
         r#"on_schema_change = "append_new_columns""#,
     ),
+    ("on_vars_change=append", r#"on_vars_change = "append""#),
     ("memory_limit=512MB", r#"memory_limit = "512MB""#),
     (r#"memory_limit="2 GB""#, r#"memory_limit = "2 GB""#),
     ("keep_snapshots=0", "keep_snapshots = 0"),
@@ -128,6 +129,7 @@ const HEADER_ERRORS: &[(&str, &str)] = &[
     ("target_rows_per_file=many", "target_rows_per_file must be a positive whole number, got 'many'"),
     (r#"target_rows_per_file="5""#, r#"target_rows_per_file must be a positive whole number, got '"5"'"#),
     ("on_schema_change=ignore", "on_schema_change must be fail or append_new_columns, got 'ignore'"),
+    ("on_vars_change=add", "on_vars_change must be rebuild or append, got 'add'"),
     ("memory_limit=", "empty value"),
     ("keep_snapshots=", "keep_snapshots must be a whole number of 0 or more, got ''"),
     ("keep_snapshots=-1", "keep_snapshots must be a whole number of 0 or more, got '-1'"),
@@ -149,9 +151,9 @@ const HEADER_ERRORS: &[(&str, &str)] = &[
     ("tags=[1]", "tags entries must be strings, got 1"),
     ("cluster=maybe", "cluster must be always or never, got 'maybe'"),
     ("publish=orders", "publish can be set only in pqflow.toml, under [models.<name>]"),
-    ("Partition_by=a", "unknown setting 'Partition_by' in header (expected partition_by, materialized, updated_at, lookback, refresh, target_rows_per_file, on_schema_change, memory_limit, keep_snapshots, compression, max_row_group_size, bloom_filter_columns, statistics, sort_by, unique_key, delete_missing, delete_when, erase_when, keep_history, late, max_page_rows, writer_version, encodings, cluster or tags)"),
+    ("Partition_by=a", "unknown setting 'Partition_by' in header (expected partition_by, materialized, updated_at, lookback, refresh, target_rows_per_file, on_schema_change, on_vars_change, memory_limit, keep_snapshots, compression, max_row_group_size, bloom_filter_columns, statistics, sort_by, unique_key, delete_missing, delete_when, erase_when, keep_history, late, max_page_rows, writer_version, encodings, cluster or tags)"),
     ("delete_missing=yes", "delete_missing must be true or false, got 'yes'"),
-    ("no_such_key=id", "unknown setting 'no_such_key' in header (expected partition_by, materialized, updated_at, lookback, refresh, target_rows_per_file, on_schema_change, memory_limit, keep_snapshots, compression, max_row_group_size, bloom_filter_columns, statistics, sort_by, unique_key, delete_missing, delete_when, erase_when, keep_history, late, max_page_rows, writer_version, encodings, cluster or tags)"),
+    ("no_such_key=id", "unknown setting 'no_such_key' in header (expected partition_by, materialized, updated_at, lookback, refresh, target_rows_per_file, on_schema_change, on_vars_change, memory_limit, keep_snapshots, compression, max_row_group_size, bloom_filter_columns, statistics, sort_by, unique_key, delete_missing, delete_when, erase_when, keep_history, late, max_page_rows, writer_version, encodings, cluster or tags)"),
 ];
 
 #[test]
@@ -186,7 +188,7 @@ const CONFIG_ERRORS: &[(&str, &str)] = &[
     (r#"encodings = "plain""#, r#"invalid type: string "plain", expected a map"#),
     (r#"cluster = "maybe""#, "unknown variant `maybe`, expected `always` or `never`"),
     ("cluster = true", "invalid type: boolean `true`, expected string or map"),
-    (r#"partition = ["c"]"#, "unknown field `partition`, expected one of `partition_by`, `materialized`, `updated_at`, `lookback`, `refresh`, `target_rows_per_file`, `on_schema_change`, `memory_limit`, `keep_snapshots`, `compression`, `max_row_group_size`, `bloom_filter_columns`, `statistics`, `sort_by`, `unique_key`, `delete_missing`, `delete_when`, `erase_when`, `keep_history`, `late`, `max_page_rows`, `writer_version`, `encodings`, `cluster`, `tags`, `publish`"),
+    (r#"partition = ["c"]"#, "unknown field `partition`, expected one of `partition_by`, `materialized`, `updated_at`, `lookback`, `refresh`, `target_rows_per_file`, `on_schema_change`, `on_vars_change`, `memory_limit`, `keep_snapshots`, `compression`, `max_row_group_size`, `bloom_filter_columns`, `statistics`, `sort_by`, `unique_key`, `delete_missing`, `delete_when`, `erase_when`, `keep_history`, `late`, `max_page_rows`, `writer_version`, `encodings`, `cluster`, `tags`, `publish`"),
 ];
 
 #[test]
