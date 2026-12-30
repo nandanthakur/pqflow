@@ -5,6 +5,7 @@ use crate::outputs::output::{register_view, Output};
 use crate::outputs::remote_output::objects;
 use crate::outputs::state::State;
 use crate::project::dag::{reads, Model};
+use crate::project::exact_decimals;
 use crate::project::loaded::Loaded;
 use crate::project::vars;
 use crate::util::column_types::portable_type;
@@ -114,9 +115,12 @@ impl Job {
             .with_default_features()
             .with_config(config)
             .build();
-        let cluster = SessionContext::remote_with_state(&self.scheduler, state)
+        let mut cluster = SessionContext::remote_with_state(&self.scheduler, state)
             .await
             .with_context(|| format!("using the cluster at {}", self.scheduler))?;
+        if self.model.exact_decimals {
+            exact_decimals::turn_on(&mut cluster)?;
+        }
         for (table, provider) in &self.tables {
             cluster.register_table(table.as_str(), Arc::clone(provider))?;
         }

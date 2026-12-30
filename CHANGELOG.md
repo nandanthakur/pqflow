@@ -11,7 +11,7 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 No model is built again after the upgrade, except once those with a source folder that also has files that aren't read
 (the second entry under "Fixed"). To go back to 0.4.1, first move all models and SQL tests out of their subfolders and
-remove `tags`: 0.4.1 refuses both. The outputs can stay.
+remove `tags`: 0.4.1 refuses both. It ignores `exact_decimals` without a warning, so cast the numbers first. The outputs can stay.
 
 ### Added
 - Models and SQL tests can be in subfolders of `models/` and `data_tests/`. The folder isn't part of the name, so moving a
@@ -21,6 +21,9 @@ remove `tags`: 0.4.1 refuses both. The outputs can stay.
   ([Run part of the graph](docs/running.md#run-part-of-the-graph), [Tags](docs/models.md#tags))
 - `publish` can have the type `adbc`, to publish through an ADBC driver. So far only PostgreSQL's is tested, and others
   are refused ([Publishing through ADBC](docs/outputs.md#publishing-through-adbc))
+- `exact_decimals = true` in `pqflow.toml` calculates a `DECIMAL` with a number such as `1.19` exactly. Without it the result
+  is a `DOUBLE`, as before, and some amounts get another cent when they are rounded. Turning it on builds every table once
+  ([Exact amounts](docs/models.md#exact-amounts))
 
 ### Changed
 - A link in `models/` or `data_tests/` to a folder with `.sql` files gives a warning, as they aren't read

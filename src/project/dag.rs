@@ -72,6 +72,8 @@ pub struct Model {
     /// `vars` of this model and of every view it reads, transitively: what
     /// decides its output besides its SQL.
     pub needed_vars: Values,
+    /// Whether numbers with a point are read as `exact_decimals` says.
+    pub exact_decimals: bool,
     /// Settings from the model's `-- pqflow:` header, kept so config
     /// settings can be merged in later.
     pub(crate) header: ModelSettings,
@@ -212,6 +214,7 @@ impl Dag {
                 variables: variables.clone(),
                 vars: Values::new(),
                 needed_vars: Values::new(),
+                exact_decimals: false,
                 header: header.clone(),
             }
             .resolve(&ModelSettings::default())?;
@@ -289,6 +292,14 @@ impl Dag {
             parquet: model.parquet.or(defaults),
             ..model
         }
+    }
+
+    /// Whether `pqflow.toml` sets `exact_decimals`: it is for the whole project.
+    pub fn with_exact_decimals(mut self, on: bool) -> Self {
+        for model in &mut self.models {
+            model.exact_decimals = on;
+        }
+        self
     }
 
     /// Give each model the values of its variables, and the values it

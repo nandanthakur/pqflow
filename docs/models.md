@@ -17,6 +17,8 @@ Every `.sql` file in `models/` is a model, also in subfolders at any depth ([Fol
 - [Tiered refresh: `refresh`](#tiered-refresh-refresh)
 - [Views](#views)
 - [Variables](#variables)
+- [Exact amounts](#exact-amounts)
+  - [For the whole project: `exact_decimals`](#for-the-whole-project-exact_decimals)
 
 ## Names
 A model has the name of its file, and SQL reads it by that name: `FROM Top` reads `models/Top.sql`. Without quotes,
@@ -480,3 +482,32 @@ other commands use the `[vars]` defaults only.
   `pqflow.toml`.
 - **Compile.** `compile` prints each plan with the values bound; `--substrait` writes
   the bound plan.
+
+## Exact amounts
+A number with a point in SQL, such as `1.19`, is a `DOUBLE`, and a `DECIMAL` calculated with a `DOUBLE` is one too. A
+`DOUBLE` can't hold most amounts exactly, so some get another cent when they are rounded:
+
+```sql
+SELECT CAST(2.50 AS DECIMAL(10, 2)) * 1.19                         -- 2.9749999999999996, rounded 2.97
+SELECT CAST(2.50 AS DECIMAL(10, 2)) * CAST(1.19 AS DECIMAL(4, 2))  -- 2.9750, rounded 2.98
+```
+
+So cast each number that an amount is calculated with. A whole number needs no cast: `amount * 2` and `amount / 3` are
+`DECIMAL` already. A [variable](#variables) with a point is a `DOUBLE` as well: write `CAST($rate AS DECIMAL(4, 2))`.
+
+### For the whole project: `exact_decimals`
+With `exact_decimals = true` at the top of `pqflow.toml`, a number with a point is a `DECIMAL` where it is added to,
+subtracted from, multiplied with or divided by one, or the other way round. Then `amount * 1.19` is 2.9750 without a cast.
+It holds for models, checks, metrics, unit tests and `pqflow query`.
+
+- **What stays a `DOUBLE`.** A number anywhere else: beside a `DOUBLE` or a whole number, in a comparison, or in a function
+  such as `coalesce(price, 0.0)`. So does a rate from a column, a variable, or a function or division of numbers, as in
+  `amount * (19 / 100.0)`. Cast those. To keep a `DOUBLE`, write `amount * CAST(1.19 AS DOUBLE)`.
+- **Digits.** A product has the decimals of both sides, and a quotient four more than the amount: `amount / 1.19` is
+  2.100840. A `DECIMAL` has 38 digits. A result that needs more fails the model with `Arithmetic overflow` or
+  `would exceed max scale`, where a `DOUBLE` lost digits without a word. A Postgres `numeric` without a precision is
+  `DECIMAL(38, 20)`: times 1.19 it has 16 digits left before the point, and times 0.3333333333333333 only two. Cast it to
+  the digits that it needs, such as `DECIMAL(18, 2)`. Dividing by `0.0` fails too, as by `0`, and isn't infinite.
+- **Turning it on or off** builds every table once, as the numbers of any can change. An incremental model keeps the rows it
+  has. If the type of a column changes, it fails and asks for `--full-refresh`, which needs all rows to be in the source
+  still; to keep the type instead, cast the column to `DOUBLE`.

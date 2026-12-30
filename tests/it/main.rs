@@ -41,6 +41,7 @@ mod docs;
 mod duckdb_sources;
 mod empty_outputs;
 mod events;
+mod exact_decimals;
 mod examples;
 mod excel;
 mod expand;

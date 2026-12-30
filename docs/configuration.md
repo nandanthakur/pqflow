@@ -12,6 +12,9 @@ memory_limit = "2GB"
 # Optional: one run at a time on a remote output_dir (see "Locking a remote output_dir")
 # remote_lock = true
 
+# Optional: calculate amounts with numbers such as 1.19 exactly (see "Exact amounts")
+# exact_decimals = true
+
 # Optional: compute large models on a Ballista cluster (see "Large models on a cluster")
 # [cluster]
 # scheduler = "${PQFLOW_SCHEDULER}"
@@ -78,6 +81,9 @@ a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet`
 
 `remote_lock` is `true` or `false`, the default: whether commands lock a remote `output_dir` while they write to it
 ([locking a remote output_dir](outputs.md#locking-a-remote-output_dir)).
+
+`exact_decimals` is `true` or `false`, the default: whether a number with a point is a `DECIMAL` where it is calculated with
+one ([exact amounts](models.md#for-the-whole-project-exact_decimals)). Changing it builds every table once.
 
 | Model setting | Values | Default |
 |---------------|--------|---------|
