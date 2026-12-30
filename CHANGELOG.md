@@ -26,6 +26,11 @@ remove `tags`: 0.4.1 refuses both. The outputs can stay.
   ([Folders](docs/models.md#folders))
 
 ### Fixed
+- A source that is a folder left out the files in its subfolders without a word, except where the columns of CSV files
+  differed. Now it reads them, in every format. **This can add rows.** A model that is up to date gets them when its source
+  changes; to have them at once, run `pqflow run --full`. An incremental model needs `--full-refresh`, which drops rows that
+  the source no longer has. Subfolders whose name starts with `.` or `_` are left out, now also for Excel
+  ([Subfolders](docs/sources.md#subfolders))
 - `run --watch` printed a warning about the project, such as one about a password written in `pqflow.toml`, every second. Now
   it does so only when it builds ([Watch mode](docs/running.md#watch-mode))
 - A model whose SELECT ends with `ORDER BY` was often written with its rows out of order when it had a column of text,

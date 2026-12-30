@@ -58,6 +58,20 @@ The columns of a JSON source are in the order of their names, as are the fields 
 `{"zebra": 1, "apple": 2}` has the columns `apple`, `zebra`. A column that the first row lacks comes
 after those of the rows before it.
 
+### Subfolders
+A source that is a folder reads the files of its subfolders too, at any depth, in every format:
+
+| In the folder of the source | |
+|---|---|
+| `monday.csv`, `_monday.csv` | read |
+| `hamburg/monday.csv`, `hamburg/2026/monday.csv` | read |
+| `day=2026-07-01/a.csv` | read. The name of the folder gives no column |
+| `.ipynb_checkpoints/monday.csv`, `_old/monday.csv` | left out, with everything below |
+
+A subfolder whose name starts with `.` or `_` is left out, unless it has a `=` in its name. Other tools keep there what
+isn't data, such as the `_delta_log` of a Delta table. In object storage, each subfolder with files costs one more request
+to list it.
+
 ### Files whose columns differ
 The files of one source folder may add, drop, reorder and widen columns, in every format:
 
