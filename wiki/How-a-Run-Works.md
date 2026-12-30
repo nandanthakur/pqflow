@@ -21,7 +21,7 @@ flowchart TD
 
 ## Before anything is written
 
-Loading a project checks all of it: every setting, the rules between settings, the graph, the tests and metrics. A typo in one model fails before another is built.
+Loading a project checks all of it: every setting, the rules between settings, the graph, the tests and metrics. A typo in one model fails before another is built. Only a key at the top level of `pqflow.toml` that pqflow doesn't know gets by, with a warning.
 
 Then, in this order, `run`:
 
