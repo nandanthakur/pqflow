@@ -389,6 +389,44 @@ async fn the_production_example_gives_the_same_rows() {
     assert_same(&remote, &local).await;
 }
 
+/// The model's SQL is planned in a session of the cluster's, apart from pqflow's own.
+#[tokio::test]
+#[ignore]
+async fn exact_decimals_gives_the_same_rows() {
+    let folder = folder();
+    upload(
+        &folder,
+        "orders.csv",
+        b"id,amount\n1,2.50\n2,7.50\n".to_vec(),
+    )
+    .await;
+    let cluster = Cluster::start();
+    let project = TempProject::new();
+    let sources = sources(&folder, &[("orders", "orders.csv")]);
+    let config = cluster.config();
+    project.write(
+        "pqflow.toml",
+        &format!("output_dir = \"out\"\nexact_decimals = true\n[sources]\n{sources}{config}"),
+    );
+    let gross = "SELECT id, CAST(amount AS DECIMAL(10, 2)) * 1.19 AS gross FROM orders";
+    let view = format!("-- pqflow: materialized=view\n{gross}");
+    write_models(&project, "", &[("local", gross), ("rates", &view)]);
+    write_models(
+        &project,
+        ALWAYS,
+        &[("big", gross), ("read", "SELECT * FROM rates")],
+    );
+
+    let stats = run(&project).await.unwrap();
+
+    assert_eq!(stats.iter().filter(|s| s.cluster).count(), 2, "{stats:?}");
+    let loaded = load_project(project.path()).unwrap();
+    let ctx = context_with_models(&Work::on(&loaded)).await.unwrap();
+    let expected = summary(&ctx, "local").await;
+    assert_eq!(summary(&ctx, "big").await, expected);
+    assert_eq!(summary(&ctx, "read").await, expected);
+}
+
 /// 40 days of orders; `changed` corrects recent ones and adds a day.
 async fn write_orders(dir: &Path, changed: bool) -> Vec<u8> {
     let (days, bump) = if changed { (41, 1) } else { (40, 0) };
