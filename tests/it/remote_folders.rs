@@ -57,3 +57,25 @@ async fn files_that_differ() {
     ];
     assert_eq!(read("json", &json).await, [1, 2]);
 }
+
+#[tokio::test]
+async fn files_in_subfolders() {
+    let csv = [
+        ("top.csv", "id\n1\n".into()),
+        ("x y/2.csv", "id\n2\n".into()),
+        ("_old/3.csv", "id\n3\n".into()),
+    ];
+    assert_eq!(read("csv", &csv).await, [1, 2]);
+    let json = [
+        ("top.json", "{\"id\": 1}\n".into()),
+        ("x/2.json", "{\"id\": 2, \"n\": 1}\n".into()),
+        ("_old/3.json", "{\"id\": 3}\n".into()),
+    ];
+    assert_eq!(read("json", &json).await, [1, 2]);
+    let arrow = [
+        ("top.arrow", arrow_file(8, 1..2)),
+        ("x/2.arrow", arrow_file(8, 2..3)),
+        ("_old/3.arrow", arrow_file(8, 3..4)),
+    ];
+    assert_eq!(read("arrow", &arrow).await, [1, 2]);
+}
