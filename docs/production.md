@@ -289,8 +289,8 @@ that share a table overwrite each other's rows.
 | You need to… | Run | What happens |
 |--------------|-----|--------------|
 | rebuild one model and what depends on it | `pqflow run --select model+ --full` | only those models, ignoring the run state; incremental ones still add to their output |
-| restart incremental models after changing their SQL | `pqflow run --full-refresh` | each incremental model is rebuilt whole (a `refresh` model refreshes every partition that isn't frozen, and a `keep_history` model keeps its history) |
-| reprocess a different date range | `pqflow run --vars start_date=2026-06-01` | an incremental model whose values changed is rebuilt whole |
+| restart incremental models after changing their SQL | `pqflow run --full-refresh` | each incremental model is rebuilt whole, [without the rows that the source no longer has](models.md#incremental-models) (a `refresh` model refreshes every partition that isn't frozen, and a `keep_history` model keeps its history) |
+| reprocess a different date range | `pqflow run --vars start_date=2026-06-01` | an incremental model whose values changed is rebuilt whole, as with `--full-refresh` |
 | … on a `refresh` model | add `--include-frozen` | without it, only partitions due under the tiers see the new value; frozen ones keep the old rows |
 | pick up corrections to old partitions of a `refresh` model | `pqflow run --include-frozen` | frozen partitions are compared and rewritten if they changed |
 
@@ -421,7 +421,7 @@ open partition buffers a row group, and the files get only slightly larger.
 
 **An incremental append failed a schema check.** The SELECT's columns no longer match the
 existing output. Nothing was written. Either run `pqflow run --select <model> --full-refresh`
-to rebuild it, or, if the change only adds columns, set
+to rebuild it, which drops the rows that the source no longer has, or, if the change only adds columns, set
 `on_schema_change = "append_new_columns"` ([adding columns](models.md#adding-columns-on_schema_change)).
 
 **The state file is unreadable.** `pqflow run` stops before building anything. Run

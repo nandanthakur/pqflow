@@ -36,6 +36,8 @@ the numbers first. The outputs can stay.
   ([Folders](docs/models.md#folders))
 - `pqflow test` prints `no tests defined` instead of `all 0 tests passed` when a project has none. It still exits with 0
   ([Data tests](docs/testing.md#data-tests))
+- The warning about an incremental model whose SQL changed says that `--full-refresh` and `--include-frozen` rebuild it from
+  what the source still has. Rows that are gone there are dropped ([Incremental models](docs/models.md#incremental-models))
 
 ### Fixed
 - A model that uses `now()` or `current_date` was skipped while its sources stayed the same, so an invoice that became
