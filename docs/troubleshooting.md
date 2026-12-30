@@ -140,3 +140,7 @@ by `pqflow run`; old ones are pruned once more than `keep_snapshots` exist.
 
 **`warning: [models].order is ignored`.** Run order is now worked out from the SQL.
 Delete the old `[models] order = [...]` line.
+
+**`warning: pqflow.toml: the unknown key 'x' is ignored`.** Nothing reads that key or table at the top level, so what is
+under it has no effect: checks under `[test.orders]` never run. Correct the name, or remove it if it is yours. A later
+version will refuse it ([Configuration](configuration.md)).

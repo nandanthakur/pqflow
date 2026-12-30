@@ -14,6 +14,11 @@ those that use the time (the third and the first entry under "Fixed"). To go bac
 tests out of their subfolders and remove `tags`: 0.4.1 refuses both. It ignores `exact_decimals` without a warning, so cast
 the numbers first. The outputs can stay.
 
+### Deprecated
+- A key or a table at the top level of `pqflow.toml` that pqflow doesn't know, such as `[test.orders]` instead of
+  `[tests.orders]`, was ignored without a word, so its checks never ran. Now a warning names it and the nearest known one.
+  **A later version will refuse it**: correct it, or remove it if it is yours ([Configuration](docs/configuration.md))
+
 ### Added
 - Models and SQL tests can be in subfolders of `models/` and `data_tests/`. The folder isn't part of the name, so moving a
   file builds nothing again. The catalog has the file of each in the new `path` ([Folders](docs/models.md#folders))
@@ -29,6 +34,8 @@ the numbers first. The outputs can stay.
 ### Changed
 - A link in `models/` or `data_tests/` to a folder with `.sql` files gives a warning, as they aren't read
   ([Folders](docs/models.md#folders))
+- `pqflow test` prints `no tests defined` instead of `all 0 tests passed` when a project has none. It still exits with 0
+  ([Data tests](docs/testing.md#data-tests))
 
 ### Fixed
 - A model that uses `now()` or `current_date` was skipped while its sources stayed the same, so an invoice that became

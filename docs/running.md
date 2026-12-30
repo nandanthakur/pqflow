@@ -342,7 +342,7 @@ These come from some:
 | `retrying` | `model`, `why`: its build is tried once more. A lost [database](sources.md#databases) can send it three times for a model, a lost cluster query once |
 | `tested` | `kind`, `name`, `status`, `failing_rows`, `error`, as in the results file |
 | `not_built`, `not_published` | `model`, and `why`: a [failed test](testing.md#test-during-the-run) holds it back |
-| `tests_finished` | `passed`, `warned`, `failed`, `not_run`: the end of `pqflow test` |
+| `tests_finished` | `passed`, `warned`, `failed`, `not_run`: the end of `pqflow test`. All are 0 in a project without tests |
 | `no_tests` | `why` |
 | `snapshot_kept` | `model`, `path` below the output directory |
 | `planned`, `placed`, `analyzed` | `model`, and what `--explain` and `--analyze` print: `plan`; `on_cluster` and `why`; `label` and `plan` |

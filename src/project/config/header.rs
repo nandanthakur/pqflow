@@ -33,7 +33,7 @@ pub fn header_keys() -> Vec<&'static str> {
 }
 
 /// `a, b, c or d`
-fn one_of(names: &[&str]) -> String {
+pub(super) fn one_of(names: &[&str]) -> String {
     match names.split_last() {
         Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
         None => String::new(),

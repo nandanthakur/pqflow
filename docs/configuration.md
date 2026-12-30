@@ -85,6 +85,10 @@ a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet`
 `exact_decimals` is `true` or `false`, the default: whether a number with a point is a `DECIMAL` where it is calculated with
 one ([exact amounts](models.md#for-the-whole-project-exact_decimals)). Changing it builds every table once.
 
+A key or a table at the top level that pqflow doesn't know is ignored with a warning, which names the known one that is
+nearest: `[test.stg_orders]` instead of `[tests.stg_orders]` would otherwise pass for a project whose checks run. A later
+version will refuse it, so don't keep settings of your own there. Further down, an unknown key is an error already.
+
 | Model setting | Values | Default |
 |---------------|--------|---------|
 | `partition_by` | column names ([some characters](models.md#partitioned-output) can't be in them) | none: one `.parquet` file |
