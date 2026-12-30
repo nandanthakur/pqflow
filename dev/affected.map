@@ -154,6 +154,7 @@ src/events/*                                 tests
 src/project/config*                          tests
 src/project/dag.rs                           tests upgrade
 src/project/exact_decimals.rs                tests cluster upgrade
+src/project/json_text.rs                     json_text:: cluster_rules:: cluster
 src/project/selector.rs                      tests
 src/project/vars.rs                          tests upgrade
 src/project/history.rs                       tests cluster databases upgrade
