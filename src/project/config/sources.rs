@@ -89,6 +89,8 @@ pub struct FileSource {
     pub compression: Option<Compression>,
     /// CSV only: the types that aren't guessed, by the name of their column.
     pub columns: BTreeMap<String, DataType>,
+    /// The name of a column with the file that each row comes from.
+    pub file_name: Option<String>,
 }
 
 impl FileSource {
@@ -380,6 +382,7 @@ mod tests {
             delimiter: b',',
             compression,
             columns: BTreeMap::new(),
+            file_name: None,
         };
         source.reads(below)
     }

@@ -17,6 +17,7 @@
 //! folder one schema for the in-memory table. Errors name the sheet and cell. The
 //! tests make their workbooks with `tests/common/workbook.rs`.
 
+use crate::inputs::file_names::{add_to_batches, Files};
 use crate::inputs::source_columns::combine;
 use crate::project::config::FileSource;
 use crate::storage::folder_files;
@@ -69,6 +70,11 @@ pub(crate) async fn register(
     }
     let store_url = table_url.object_store();
     let root = store_url.as_str().trim_end_matches('/');
+    let called = Files::new(&table_url, single_file);
+    let names: Vec<String> = metas
+        .iter()
+        .map(|meta| called.name(&meta.location))
+        .collect();
     let mut files = Vec::with_capacity(metas.len());
     for meta in metas {
         let path = format!("{root}/{}", meta.location);
@@ -83,7 +89,10 @@ pub(crate) async fn register(
             .or_else(|e| plan_err!("{path} {e}"))?;
         files.push((path, batch));
     }
-    let (schema, batches) = combine(name, files, source.has_header)?;
+    let (mut schema, mut batches) = combine(name, files, source.has_header)?;
+    if let Some(column) = &source.file_name {
+        (schema, batches) = add_to_batches(name, column, &names, &schema, batches)?;
+    }
     ctx.register_table(name, Arc::new(MemTable::try_new(schema, vec![batches])?))?;
     Ok(())
 }

@@ -87,6 +87,8 @@ struct SourceInput {
     /// The declared types, by the names that `type_name` gives them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     columns: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file_name: Option<String>,
     files: FilesHash,
 }
 
@@ -227,6 +229,7 @@ async fn source_input(
         columns: (file.columns.iter())
             .map(|(name, data_type)| (name.clone(), type_name(data_type)))
             .collect(),
+        file_name: file.file_name.clone(),
         files: FilesHash::of(&files),
     }))
 }
@@ -328,6 +331,7 @@ pub(super) mod tests {
                     has_header: None,
                     delimiter: None,
                     columns: Map::new(),
+                    file_name: None,
                     files: FilesHash::of(&files),
                 },
             )]),

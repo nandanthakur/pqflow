@@ -11,7 +11,7 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 No model is built again after the upgrade, except once those with a source folder that also has files that aren't read,
 and those that use the time (the third and the first entry under "Fixed"). To go back to 0.4.1, first move all models
-and SQL tests out of their subfolders and remove `tags` and the `columns` of CSV sources: 0.4.1 refuses all of them. It
+and SQL tests out of their subfolders and remove `tags`, the `columns` of CSV sources and `file_name`: 0.4.1 refuses all of them. It
 ignores `exact_decimals` without a warning, so cast the numbers first. The outputs can stay.
 
 ### Deprecated
@@ -20,6 +20,8 @@ ignores `exact_decimals` without a warning, so cast the numbers first. The outpu
   **A later version will refuse it**: correct it, or remove it if it is yours ([Configuration](docs/configuration.md))
 
 ### Added
+- A source can have a column with the file that each row comes from: `file_name = "file"` gives `berlin.csv`, or
+  `hamburg/monday.csv` for a file in a subfolder ([The file of each row](docs/sources.md#the-file-of-each-row))
 - A CSV source can declare the types of its columns: `columns = { postcode = "text" }` keeps the zeros of `00123`, which was
   always read as `123`. Columns that aren't named are guessed as before
   ([The types of CSV columns](docs/sources.md#the-types-of-csv-columns))

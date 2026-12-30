@@ -104,6 +104,7 @@ src/util/filters.rs                          tests databases odbc adbc features
 src/util/json_columns.rs                     formats:: source_columns:: https:: compressed_sources:: http_api:: storage
 src/inputs/json_source.rs                    formats:: source_columns:: https:: compressed_sources:: storage
 src/inputs/source*.rs                        tests storage cluster
+src/inputs/file_names.rs                     file_names:: excel:: source_config:: cluster
 
 # Connectors: one database, then what several share.
 src/connectors/databases/postgres*           postgres mixed db_source_load:: source_config:: publish:: run_tests:: features

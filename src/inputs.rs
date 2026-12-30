@@ -3,6 +3,7 @@
 
 mod arrow_source;
 mod excel;
+pub(crate) mod file_names;
 mod json_source;
 mod source_columns;
 pub mod sources;

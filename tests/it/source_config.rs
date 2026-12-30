@@ -30,7 +30,7 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ path = "a.parquet", colour = "red" }"#,
-            r#"source 's': unknown key "colour"; expected path, freshness, format, compression, has_header, delimiter, columns, sheet, type, connection or table"#,
+            r#"source 's': unknown key "colour"; expected path, freshness, format, compression, has_header, delimiter, columns, file_name, sheet, type, connection or table"#,
         ),
         (
             r#"{ path = "a.parquet", table = "t" }"#,
@@ -167,6 +167,14 @@ fn every_mistake_in_a_source_has_its_own_message() {
         (
             r#"{ path = "a.csv", columns = { a = "text[]" } }"#,
             r#"source 's': column "a": "text[]" is not a type of a CSV column; use text, bigint, double, decimal, decimal(p, s), boolean, date or timestamp"#,
+        ),
+        (
+            r#"{ path = "a.csv", file_name = "" }"#,
+            r#"source 's': file_name must be the name for a column"#,
+        ),
+        (
+            r#"{ path = "a.csv", file_name = true }"#,
+            r#"source 's': file_name must be the name for a column"#,
         ),
         (
             r#"{ type = 5 }"#,

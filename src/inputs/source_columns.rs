@@ -6,6 +6,7 @@
 //! readers take columns by position, so `register_by_name` reads each file on its own
 //! and registers a view over them all.
 
+use crate::inputs::file_names::{self, Files};
 use crate::inputs::{arrow_source, json_source};
 use crate::project::config::{Compression, FileSource, SourceFormat};
 use crate::storage::file_schemas::{
@@ -20,6 +21,7 @@ use datafusion::arrow::datatypes::{
 use datafusion::common::{plan_err, Column, ScalarValue};
 use datafusion::datasource::file_format::csv::CsvFormat;
 use datafusion::datasource::file_format::options::ArrowReadOptions;
+use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::error::Result;
 use datafusion::logical_expr::Expr;
 use datafusion::prelude::*;
@@ -72,9 +74,13 @@ pub(crate) async fn register_by_name(
     }
     let union = union_columns(name, &files)?;
     check_declared(name, source, &union)?;
+    if let Some(column) = &source.file_name {
+        file_names::check_is_new(name, column, union.iter().map(|f| f.name()))?;
+    }
+    let called = Files::new(&ListingTableUrl::parse(url)?, false);
     let mut parts = Vec::with_capacity(files.len());
     for file in &files {
-        let exprs = union
+        let mut exprs = union
             .iter()
             .map(|field| {
                 let (column, data_type) = (field.name(), field.data_type());
@@ -91,6 +97,10 @@ pub(crate) async fn register_by_name(
                 .alias(column))
             })
             .collect::<Result<Vec<_>>>()?;
+        if let Some(column) = &source.file_name {
+            let path = ListingTableUrl::parse(&file.url)?;
+            exprs.push(lit(called.name(path.prefix())).alias(column));
+        }
         let frame = read_file(ctx, source, file, compression).await?;
         parts.push(frame.select(exprs)?);
     }
