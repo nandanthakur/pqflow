@@ -74,6 +74,18 @@ async fn passes_and_reports_two_cases_for_one_model() {
     assert!(!p.path().join("out").exists());
 }
 
+/// The types come from the TOML values, as they do for a source that isn't there.
+#[tokio::test]
+async fn a_source_folder_with_nothing_to_read_needs_no_files() {
+    let p = project(&format!(
+        "[unit_tests.a]\nmodel = \"stg\"\n{GIVEN}expect = [{{ id = 1, amount = \"12.50\", day = 2026-01-05 }}, {{ id = 2, amount = 3, day = 2026-01-06 }}]\n"
+    ));
+    std::fs::create_dir_all(p.path().join("data/orders.parquet")).unwrap();
+    p.write("data/orders.parquet/.DS_Store", "x");
+    let outcomes = run(&p).await;
+    assert!(outcomes[0].passed(), "{outcomes:?}");
+}
+
 #[tokio::test]
 async fn failing_case_shows_differing_rows() {
     let p = project(&format!(

@@ -8,15 +8,16 @@ use crate::engine::runner::{self, RunOptions};
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::ModelStats;
 use crate::inputs::work::Work;
+use crate::project::config::FileSource;
 use crate::project::dag::Dag;
 use crate::project::loaded::Loaded;
 use crate::project::selector::Selector;
 use crate::storage::location::Location;
 use crate::storage::lock::LockHeld;
 pub use crate::util::files::Snapshot;
-use crate::util::files::{in_hidden_folder, record, sql_files_below};
+use crate::util::files::{in_hidden_folder, record, shown_in, sql_files_below};
 use anyhow::Result;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -42,15 +43,15 @@ fn models_dir(project: &Path) -> PathBuf {
     project.join("models")
 }
 
-/// The local file or directory each source reads; remote sources are not watched.
-fn source_paths(loaded: &Loaded) -> BTreeMap<String, PathBuf> {
+/// Each source with its local file or directory; remote sources are not watched.
+fn local_sources(loaded: &Loaded) -> Vec<(&String, &FileSource, PathBuf)> {
     loaded
         .config()
         .sources
         .files()
         .filter_map(|(name, file)| {
             let loc = Location::parse(loaded.root(), &file.path).ok()?;
-            Some((name.clone(), loc.local_path()?.to_path_buf()))
+            Some((name, file, loc.local_path()?.to_path_buf()))
         })
         .collect()
 }
@@ -62,8 +63,8 @@ pub fn snapshot(project: &Path, loaded: Option<&Loaded>) -> Snapshot {
     for path in sql_files_below(&models_dir(project)).unwrap_or_default() {
         record(&path, &mut snapshot);
     }
-    for path in loaded.map(source_paths).unwrap_or_default().values() {
-        record(path, &mut snapshot);
+    for (_, _, path) in loaded.map(local_sources).unwrap_or_default() {
+        record(&path, &mut snapshot);
     }
     snapshot
 }
@@ -134,13 +135,14 @@ pub fn changes(loaded: &Loaded, before: &Snapshot, after: &Snapshot) -> Changes 
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         picked.insert(name.into_owned());
     }
-    for (source, root) in source_paths(loaded) {
-        if changed.iter().any(|p| p.starts_with(&root)) {
+    for (source, file, root) in local_sources(loaded) {
+        let mut below = changed.iter().filter(|path| path.starts_with(&root));
+        if below.any(|path| file.reads(&shown_in(&root, path))) {
             let readers = loaded
                 .dag()
                 .models()
                 .iter()
-                .filter(|m| m.sources.contains(&source));
+                .filter(|m| m.sources.contains(source));
             picked.extend(readers.map(|m| m.name.clone()));
         }
     }

@@ -7,8 +7,8 @@ use crate::project::config::{Compression, FileSource, Source, SourceFormat};
 use crate::project::dag::{reads, Model, Reads};
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::model_output;
-use crate::storage::location::Location;
-use crate::util::files::{record, Snapshot};
+use crate::storage::location::{below, Location};
+use crate::util::files::{record, shown_in, Snapshot};
 use crate::util::requests::in_order;
 use anyhow::{Context, Result};
 use datafusion::prelude::SessionContext;
@@ -31,7 +31,7 @@ struct Stamp {
     etag: Option<String>,
 }
 
-/// Every file under a path, by path text.
+/// The files under a path, by path text.
 type Files = BTreeMap<String, Stamp>;
 
 /// A hash of `Files`: another one means that a file was added, changed or removed.
@@ -185,7 +185,7 @@ async fn output_files(
     loaded: &Loaded,
     table: &Model,
 ) -> Result<Option<FilesHash>> {
-    let files = stamps_of(ctx, &model_output(loaded, table)?).await;
+    let files = stamps_of(ctx, &model_output(loaded, table)?, |_| true).await;
     Ok(files.as_ref().map(FilesHash::of))
 }
 
@@ -212,7 +212,7 @@ async fn source_input(
     let Some(compression) = configured_compression(ctx, file, &location).await else {
         return Ok(None);
     };
-    let files = stamps_of(ctx, &location).await;
+    let files = stamps_of(ctx, &location, |below| file.reads(below)).await;
     Ok(files.map(|files| SourceInput {
         path: file.path.clone(),
         format: file.format,
@@ -242,22 +242,32 @@ async fn configured_compression(
 /// Identifies an output's files as they are now: it changes with any rebuild,
 /// rollback or compaction. `None` when they cannot be listed.
 pub(crate) async fn output_id(ctx: &SessionContext, output: &Location) -> Option<String> {
-    Some(FilesHash::of(&stamps_of(ctx, output).await?).0)
+    Some(FilesHash::of(&stamps_of(ctx, output, |_| true).await?).0)
 }
 
-/// The stamp of every file under `location`; `None` when a remote listing
-/// fails, which must never read as "no files".
-async fn stamps_of(ctx: &SessionContext, location: &Location) -> Option<Files> {
+/// The stamp of every file under `location` that `is_read` takes, given its path from there;
+/// `None` when a remote listing fails, which must never read as "no files".
+async fn stamps_of(
+    ctx: &SessionContext,
+    location: &Location,
+    is_read: impl Fn(&str) -> bool,
+) -> Option<Files> {
     match location.local_path() {
-        Some(path) => Some(stamps(path)),
-        None => remote_stamps(ctx, location).await.ok(),
+        Some(path) => Some(stamps(path, is_read)),
+        None => remote_stamps(ctx, location, is_read).await.ok(),
     }
 }
 
-async fn remote_stamps(ctx: &SessionContext, location: &Location) -> Result<Files> {
+async fn remote_stamps(
+    ctx: &SessionContext,
+    location: &Location,
+    is_read: impl Fn(&str) -> bool,
+) -> Result<Files> {
+    let (_, root) = location.store(ctx)?;
     let objects = location.object_metas(ctx).await?;
     Ok(objects
         .into_iter()
+        .filter(|(_, meta)| is_read(&below(&meta.location, &root)))
         .map(|(object, meta)| {
             let since = SystemTime::from(meta.last_modified)
                 .duration_since(UNIX_EPOCH)
@@ -273,11 +283,12 @@ async fn remote_stamps(ctx: &SessionContext, location: &Location) -> Result<File
         .collect())
 }
 
-fn stamps(path: &Path) -> Files {
+fn stamps(root: &Path, is_read: impl Fn(&str) -> bool) -> Files {
     let mut snapshot = Snapshot::new();
-    record(path, &mut snapshot);
+    record(root, &mut snapshot);
     snapshot
         .into_iter()
+        .filter(|(path, _)| is_read(&shown_in(root, path)))
         .map(|(path, (modified, size))| {
             let since = modified.duration_since(UNIX_EPOCH).unwrap_or_default();
             let stamp = Stamp {
