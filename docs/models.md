@@ -17,6 +17,7 @@ Every `.sql` file in `models/` is a model, also in subfolders at any depth ([Fol
 - [Tiered refresh: `refresh`](#tiered-refresh-refresh)
 - [Views](#views)
 - [Variables](#variables)
+- [Exact amounts](#exact-amounts)
 
 ## Names
 A model has the name of its file, and SQL reads it by that name: `FROM Top` reads `models/Top.sql`. Without quotes,
@@ -480,3 +481,15 @@ other commands use the `[vars]` defaults only.
   `pqflow.toml`.
 - **Compile.** `compile` prints each plan with the values bound; `--substrait` writes
   the bound plan.
+
+## Exact amounts
+A number with a point in SQL, such as `1.19`, is a `DOUBLE`, and a `DECIMAL` calculated with a `DOUBLE` is one too. A
+`DOUBLE` can't hold most amounts exactly, so some get another cent when they are rounded:
+
+```sql
+SELECT CAST(2.50 AS DECIMAL(10, 2)) * 1.19                         -- 2.9749999999999996, rounded 2.97
+SELECT CAST(2.50 AS DECIMAL(10, 2)) * CAST(1.19 AS DECIMAL(4, 2))  -- 2.9750, rounded 2.98
+```
+
+So cast each number that an amount is calculated with. A whole number needs no cast: `amount * 2` and `amount / 3` are
+`DECIMAL` already. A [variable](#variables) with a point is a `DOUBLE` as well: write `CAST($rate AS DECIMAL(4, 2))`.
