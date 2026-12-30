@@ -19,6 +19,7 @@ Every `.sql` file in `models/` is a model, also in subfolders at any depth ([Fol
 - [Variables](#variables)
 - [Exact amounts](#exact-amounts)
   - [For the whole project: `exact_decimals`](#for-the-whole-project-exact_decimals)
+- [Names in a UNION](#names-in-a-union)
 
 ## Names
 A model has the name of its file, and SQL reads it by that name: `FROM Top` reads `models/Top.sql`. Without quotes,
@@ -131,11 +132,16 @@ By default this is append-only, like dbt's basic incremental mode:
   fails before writing anything, naming the column, if they don't. To let a model grow
   new columns instead, see `on_schema_change` below.
 
+**`--full-refresh` drops the rows that the source no longer has.** The output then has only what the SELECT returns today. If
+the source keeps only the newest rows, as a log that is rotated does, the older ones are gone. Set
+[`keep_snapshots`](outputs.md#snapshots-and-rollback) first, so that you can go back, or keep them for good with
+[`keep_history`](#keeping-the-history-of-a-row-keep_history), which needs a `unique_key`.
+
 When the SQL has changed since the model's last run and older rows stay, the run says so once and
 goes on:
 
 ```
-warning: the SQL of model 'fct' has changed, but its existing rows were written by the old SQL; run `pqflow run --select fct --full-refresh` to rebuild them
+warning: the SQL of model 'fct' has changed, but its existing rows were written by the old SQL; run `pqflow run --select fct --full-refresh` to rebuild them from what the source still has
 ```
 
 It is also in the [results file](running.md#results-file). `lookback` models warn when they have
@@ -293,10 +299,26 @@ FROM orders o JOIN customer_history c ON c.customer_id = o.customer_id
   AND o.ordered_at >= c.valid_from AND (o.ordered_at < c.valid_to OR c.valid_to IS NULL)
 ```
 
+**This leaves out an order from before the customer's first version**, which begins at the `updated_at` that the row had on
+the first run. A customer who last changed in March has no version for an order of February. Nobody knows where they lived
+then, so choose: a `LEFT JOIN` keeps the order with an empty city, and this counts the first version for the time before it:
+
+```sql
+SELECT o.order_id, c.city
+FROM orders o
+JOIN (
+  SELECT *, valid_from = min(valid_from) OVER (PARTITION BY customer_id) AS is_first FROM customer_history
+) c ON c.customer_id = o.customer_id
+  AND (o.ordered_at >= c.valid_from OR c.is_first) AND (o.ordered_at < c.valid_to OR c.valid_to IS NULL)
+```
+
 - **The output is never rebuilt**, as the source doesn't have the old versions any more. `--full-refresh` and a changed
   `[vars]` value read the whole SELECT, write the versions that it has again, add those that are missing, and keep all
   others. To start a new history, delete the output, or move it away. **It is the only copy**, so have a backup or set
   [`keep_snapshots`](outputs.md#snapshots-and-rollback).
+- **`--full-refresh` can change the past.** If the source now has another value under the `updated_at` of an old version, it
+  replaces what the version had. So does a changed `[vars]` value. A normal run reads only rows from the newest `updated_at`
+  on, so it leaves older versions alone.
 - **Deleted rows** end instead of leaving the output. With `delete_when`, the last version ends at the `updated_at` of the row
   that meets the condition, and that row isn't kept. With `delete_missing`, it ends at the time of the run, in UTC, for which
   `updated_at` has to be a timestamp or a date. A row that comes back with a newer `updated_at` starts a new version.
@@ -403,7 +425,8 @@ whole days (`"1 day"` works); `every` can also be `"run"`. The `within` values m
 - **`--full-refresh`** refreshes every partition that is not frozen, due or not, and
   never rebuilds the whole output or removes frozen partitions (the first run is the only
   full build). **`--include-frozen`** makes frozen partitions due too, so one that
-  changed is rewritten and one that did not keeps its files; it can be combined with
+  changed is rewritten, one that did not keeps its files, and one that the source no longer
+  has is removed; it can be combined with
   `--full-refresh`, and has no effect on models without `refresh`.
 
 The run line reports `checked 9, rewrote 2, 7 unchanged`: due partitions (including new
@@ -472,7 +495,8 @@ other commands use the `[vars]` defaults only.
 - **State.** The values a model uses (its own, and those of the views it reads) are part
   of its fingerprint, so changing one rebuilds that model and everything downstream; a
   model that doesn't use it stays skipped. An *incremental* model whose values changed
-  is rebuilt whole, as `--full-refresh` would, so `--vars start=2026-01-01` backfills
+  is rebuilt whole, as `--full-refresh` would, which [drops the rows that the source no longer has](#incremental-models).
+  So `--vars start=2026-01-01` backfills
   instead of appending after the old watermark, also when the first run with them failed; the same goes for an incremental model
   that reads a table rebuilt for that reason. Values are written to `.pqflow-state.toml` and shown in errors, so
   don't pass secrets through `--vars`. A `refresh` model is never rebuilt whole:
@@ -511,3 +535,16 @@ It holds for models, checks, metrics, unit tests and `pqflow query`.
 - **Turning it on or off** builds every table once, as the numbers of any can change. An incremental model keeps the rows it
   has. If the type of a column changes, it fails and asks for `--full-refresh`, which needs all rows to be in the source
   still; to keep the type instead, cast the column to `DOUBLE`.
+
+## Names in a UNION
+In a `UNION`, name the columns of every part, not only of the first:
+
+```sql
+SELECT day, euros, 0 AS earned FROM paid
+UNION ALL
+SELECT day, 0 AS euros, euros AS earned FROM earned
+```
+
+Without the names, `SELECT day, 0, euros FROM earned` fails with `Schema contains qualified field name earned.euros and
+unqualified field name euros which would be ambiguous`: DataFusion gives the `0` the name that the first part has at that
+place, and `earned` has a column `euros` already. `EXCEPT` does the same.

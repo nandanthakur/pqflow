@@ -68,7 +68,8 @@ fn run(project: &TempProject, args: &[&str]) -> (bool, Vec<String>, String) {
 fn old_rows() -> Vec<String> {
     vec![
         "the SQL of model 'fct' has changed, but its existing rows were written by the old \
-         SQL; run `pqflow run --select fct --full-refresh` to rebuild them"
+         SQL; run `pqflow run --select fct --full-refresh` to rebuild them from \
+         what the source still has"
             .to_string(),
     ]
 }
@@ -76,7 +77,8 @@ fn old_rows() -> Vec<String> {
 fn frozen_partitions() -> Vec<String> {
     vec![
         "the SQL of model 'fct' has changed, but its frozen partitions were written by the \
-         old SQL; run `pqflow run --select fct --include-frozen` to rebuild them"
+         old SQL; run `pqflow run --select fct --include-frozen` to rebuild them \
+         from what the source still has"
             .to_string(),
     ]
 }

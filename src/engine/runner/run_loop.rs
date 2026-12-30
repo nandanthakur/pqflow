@@ -689,7 +689,7 @@ fn warn_of_old_rows(events: &Events, records: &mut [ModelResult], model: &Model)
     let name = &model.name;
     let effect = match model.keep_history {
         true => "write those again that the source still has",
-        false => "rebuild them",
+        false => "rebuild them from what the source still has",
     };
     let warning = format!(
         "the SQL of model '{name}' has changed, but its {rows} were written by the old SQL; \

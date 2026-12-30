@@ -144,3 +144,7 @@ Delete the old `[models] order = [...]` line.
 **`warning: pqflow.toml: the unknown key 'x' is ignored`.** Nothing reads that key or table at the top level, so what is
 under it has no effect: checks under `[test.orders]` never run. Correct the name, or remove it if it is yours. A later
 version will refuse it ([Configuration](configuration.md)).
+
+**`Schema contains qualified field name x.y and unqualified field name y which would be ambiguous`.** Often from a `UNION`
+whose second part has a value without a name, such as `0`. Name the columns of every part
+([Names in a UNION](models.md#names-in-a-union)).

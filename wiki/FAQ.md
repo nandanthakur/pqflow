@@ -20,7 +20,7 @@ A plain incremental model appends. A changed row with a newer `updated_at` is ad
 
 ### I changed an incremental model's SQL. What now?
 
-Run `pqflow run --select <model> --full-refresh`. Existing rows aren't recomputed otherwise, and `--full` doesn't do it either. The run after the change warns when rows written by the old SQL stay.
+Run `pqflow run --select <model> --full-refresh`. Existing rows aren't recomputed otherwise, and `--full` doesn't do it either. The run after the change warns when rows written by the old SQL stay. The rebuilt output has only what the source still has: if older rows are gone there, set `keep_snapshots` first, or don't rebuild.
 
 ### Can I undo a run?
 
