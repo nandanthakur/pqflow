@@ -12,6 +12,7 @@ pub(super) use parse::sources;
 
 use crate::project::connector;
 use crate::storage::folder_files::subfolders_are_read;
+use datafusion::arrow::datatypes::DataType;
 use datafusion::datasource::file_format::file_compression_type::FileCompressionType;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -86,6 +87,8 @@ pub struct FileSource {
     /// CSV and JSON only: as written in `compression`. Unset, a single file's
     /// compression is guessed from its name (`FileSource::configured`).
     pub compression: Option<Compression>,
+    /// CSV only: the types that aren't guessed, by the name of their column.
+    pub columns: BTreeMap<String, DataType>,
 }
 
 impl FileSource {
@@ -376,6 +379,7 @@ mod tests {
             sheet: None,
             delimiter: b',',
             compression,
+            columns: BTreeMap::new(),
         };
         source.reads(below)
     }
