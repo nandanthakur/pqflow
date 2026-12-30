@@ -19,6 +19,24 @@ pub(crate) struct FileSchema {
     pub(crate) path: String,
     pub(crate) url: String,
     pub(crate) schema: SchemaRef,
+    pub(crate) size: u64,
+    /// JSON only: one array, not a line for each row.
+    pub(crate) is_array: bool,
+}
+
+/// What `file_schemas` is told about a file.
+pub(crate) struct Found {
+    pub(crate) schema: SchemaRef,
+    pub(crate) is_array: bool,
+}
+
+impl From<SchemaRef> for Found {
+    fn from(schema: SchemaRef) -> Self {
+        Self {
+            schema,
+            is_array: false,
+        }
+    }
 }
 
 /// `format_schemas` of a Parquet folder, with the session's read options.
@@ -48,14 +66,15 @@ pub(crate) async fn format_schemas(
 
 /// The files of the folder `url` that a source reads and that end in `suffix`, in path
 /// order, each with the schema `read` finds in it alone.
-pub(crate) async fn file_schemas<F>(
+pub(crate) async fn file_schemas<F, T>(
     ctx: &SessionContext,
     url: &str,
     suffix: &str,
     read: impl Fn(Arc<dyn ObjectStore>, ObjectMeta) -> F,
 ) -> Result<Vec<FileSchema>>
 where
-    F: Future<Output = Result<SchemaRef>>,
+    F: Future<Output = Result<T>>,
+    T: Into<Found>,
 {
     let table_url = ListingTableUrl::parse(url)?;
     let store = ctx.runtime_env().object_store(&table_url)?;
@@ -65,10 +84,17 @@ where
     let files = metas.into_iter().map(|meta| {
         let path = format!("{root}/{}", meta.location);
         let url = url_of(&table_url, meta.location.as_ref());
-        let schema = read(Arc::clone(&store), meta);
+        let size = meta.size;
+        let found = read(Arc::clone(&store), meta);
         async move {
-            let schema = schema.await?;
-            Ok(FileSchema { path, url, schema })
+            let Found { schema, is_array } = found.await?.into();
+            Ok(FileSchema {
+                path,
+                url,
+                schema,
+                size,
+                is_array,
+            })
         }
     });
     in_order(files.collect()).try_collect().await

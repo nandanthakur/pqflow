@@ -687,6 +687,17 @@ async fn every_file_format_gives_the_same_rows() {
         ));
         models.push((format!("m_{name}"), format!("SELECT * FROM {name}")));
     }
+    // An array of more than 10 MB, which a worker must not split.
+    let text = "x".repeat(60);
+    let rows = (0..160_000).map(|id| format!("{{\"id\": {id}, \"text\": \"{text}\"}}"));
+    let array = format!("[{}]", rows.collect::<Vec<_>>().join(","));
+    local.write("array.json", &array);
+    upload(&folder, "array.json", array.into()).await;
+    lists[0].push_str("array = \"array.json\"\n");
+    let bucket = env(BUCKET);
+    lists[1].push_str(&format!("array = \"s3://{bucket}/{folder}/array.json\"\n"));
+    let sql = "SELECT id % 10 AS id, count(*) AS n FROM array GROUP BY 1";
+    models.push(("m_array".into(), sql.into()));
 
     let cluster = Cluster::start();
     let toml = |sources: &str| format!("output_dir = \"out\"\n[sources]\n{sources}");

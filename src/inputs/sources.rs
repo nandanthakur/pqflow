@@ -17,6 +17,7 @@ use crate::project::dag::{reads, Dag, Model};
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
 use crate::project::session::project_session;
+use crate::storage::file_schemas::Found;
 use crate::storage::folder_files::{folders, list, read_files};
 use crate::storage::location::{register_object_stores, Location, Scheme};
 use crate::util::errors::{ErrorKind, ResultExt};
@@ -328,7 +329,7 @@ async fn register_files(
                 return Err(error);
             }
             match source_columns::folder_schema(ctx, name, source, url, compression).await? {
-                Some(schema) => {
+                Some(Found { schema, .. }) => {
                     register_table(ctx, name, url, single_file, options, Some(&schema)).await?
                 }
                 None => return Err(error),
@@ -363,17 +364,17 @@ async fn register_files(
         }
         SourceFormat::Json => {
             let extension = suffix_for(".json");
-            let options = JsonReadOptions::default()
-                .file_compression_type(compression.to_file_compression())
-                .file_extension(&extension);
             // Always: DataFusion infers from the first 1,000 rows of the whole
             // folder, so it can miss a later file's types and columns.
-            let schema = match single_file {
-                true => json_source::of_file(ctx, url, compression)
-                    .await?
-                    .map(Arc::unwrap_or_clone),
+            let found = match single_file {
+                true => json_source::of_file(ctx, url, compression).await?,
                 false => source_columns::folder_schema(ctx, name, source, url, compression).await?,
             };
+            let options = JsonReadOptions::default()
+                .file_compression_type(compression.to_file_compression())
+                .file_extension(&extension)
+                .newline_delimited(!found.as_ref().is_some_and(|found| found.is_array));
+            let schema = found.map(|found| Arc::unwrap_or_clone(found.schema));
             register_table(ctx, name, url, single_file, options, schema.as_ref()).await?
         }
         SourceFormat::Arrow => {

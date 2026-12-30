@@ -10,7 +10,7 @@ use crate::inputs::file_names::{self, Files};
 use crate::inputs::{arrow_source, json_source};
 use crate::project::config::{Compression, FileSource, SourceFormat};
 use crate::storage::file_schemas::{
-    file_schemas, format_schemas, parquet_file_schemas, FileSchema,
+    file_schemas, format_schemas, parquet_file_schemas, FileSchema, Found,
 };
 use crate::util::column_types::comparable;
 use datafusion::arrow::array::{new_null_array, RecordBatch};
@@ -181,15 +181,15 @@ async fn read_file(
     ctx.read_csv(&file.url, options).await
 }
 
-/// The schema that reads every file of the Parquet or JSON folder `url`. Both
-/// readers match columns by name and convert each file's values to it.
+/// What reads every file of the Parquet or JSON folder `url` as one table. Both readers match
+/// columns by name and convert each file's values to the schema.
 pub(crate) async fn folder_schema(
     ctx: &SessionContext,
     name: &str,
     source: &FileSource,
     url: &str,
     compression: Compression,
-) -> Result<Option<Schema>> {
+) -> Result<Option<Found>> {
     let files = source_files(ctx, source, url, compression).await?;
     // DataFusion infers one Parquet file as well as this does, but not the order
     // of a JSON file's columns: see `json_source`.
@@ -197,7 +197,10 @@ pub(crate) async fn folder_schema(
     if files.is_empty() || is_own {
         return Ok(None);
     }
-    Ok(Some(Schema::new(union_columns(name, &files)?)))
+    Ok(Some(Found {
+        is_array: json_source::are_arrays(ctx, name, &files)?,
+        schema: Arc::new(Schema::new(union_columns(name, &files)?)),
+    }))
 }
 
 /// The rows of a folder's files, read already, as batches of one schema.
@@ -214,6 +217,8 @@ pub(crate) fn combine(
                 url: path.clone(),
                 path,
                 schema: batch.schema(),
+                size: 0,
+                is_array: false,
             };
             (file, batch)
         })

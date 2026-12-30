@@ -49,6 +49,8 @@ pub(crate) struct Job {
     model: Model,
     tables: Vec<(String, Arc<dyn TableProvider>)>,
     views: Vec<Model>,
+    /// Off for files that can't be read in parts (`read_files_whole`).
+    splits_files: bool,
 }
 
 impl Job {
@@ -100,6 +102,11 @@ impl Job {
             model: model.clone(),
             tables,
             views: views.cloned().collect(),
+            splits_files: ctx
+                .copied_config()
+                .options()
+                .optimizer
+                .repartition_file_scans,
         })
     }
 
@@ -112,6 +119,10 @@ impl Job {
         let config = SessionConfig::new_with_ballista()
             // The adaptive planner recovers from fewer lost workers.
             .set_bool("ballista.planner.adaptive.enabled", false)
+            .set_bool(
+                "datafusion.optimizer.repartition_file_scans",
+                self.splits_files,
+            )
             .set_str("ballista.job.name", name);
         let state = SessionStateBuilder::new()
             .with_default_features()
