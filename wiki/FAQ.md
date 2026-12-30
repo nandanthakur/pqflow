@@ -8,11 +8,11 @@ One machine does the work, and sorts and aggregates [spill to disk](https://gith
 
 ### Why was my model skipped?
 
-Its SQL, settings and inputs are the same as in the last run, going by file times and sizes. `pqflow run --full` runs it regardless. [[How a Run Works]] has the exact rule.
+Its SQL, settings and inputs are the same as in the last run, going by file times and sizes, and it doesn't ask for the time with `now()`. `pqflow run --full` runs it regardless. [[How a Run Works]] has the exact rule.
 
 ### Why is my model never skipped?
 
-It reads something pqflow can't check from outside (a database, a Google Sheet, a web API, an `https://` file), it uses `refresh`, or it is a view.
+It reads something pqflow can't check from outside (a database, a Google Sheet, a web API, an `https://` file), it uses `refresh`, it asks for the time with `now()`, or it is a view.
 
 ### My incremental model has the same row twice. Why?
 

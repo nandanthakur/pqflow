@@ -4,6 +4,7 @@ What `pqflow run` builds, in what order, with how much memory, and what it repor
 
 - [Run part of the graph](#run-part-of-the-graph)
 - [Skipping up-to-date models](#skipping-up-to-date-models)
+- [Models that ask for the time](#models-that-ask-for-the-time)
 - [Parallel runs](#parallel-runs)
 - [Memory limits](#memory-limits)
 - [Large models on a cluster](#large-models-on-a-cluster)
@@ -68,7 +69,8 @@ A view is never skipped: it is planned on every run, and the models that read it
 skipped or rebuilt by what is under it. A `refresh` model is never skipped either: its
 partitions come due as time passes. A model downstream of an incremental model is skipped
 when a run of that model changed nothing, and rebuilt when it added rows or changed a
-partition. A `unique_key` model rewrites its whole output, so its readers are always rebuilt
+partition. A model that [asks for the time](#models-that-ask-for-the-time) isn't skipped either, or only on the same day.
+A `unique_key` model rewrites its whole output, so its readers are always rebuilt
 after it runs. The file also keeps, for each `refresh` model, when
 each of its partitions was last refreshed (a `refreshed` table of date to unix seconds), and a
 hash of the SQL each model was last built with, for the
@@ -110,6 +112,25 @@ Good to know:
   put back to an older value with the same size (`cp -p`, `rsync -t`) is not noticed; use
   `--full` after that.
 - `--full` is separate from `--full-refresh`, which only restarts incremental models.
+
+## Models that ask for the time
+A model such as `SELECT id, due < now() AS late FROM invoices` has another result later, although no file has changed. So
+the functions that ask for the time decide too whether a model is skipped:
+
+| In the model's SQL, or in a view that it reads | The model is built |
+|---|---|
+| `now()`, `current_timestamp`, `current_time` | on every run |
+| `current_date`, `today()`, `CAST(now() AS DATE)`, `date_trunc('month', now())` (also `day`, `week`, `quarter`, `year`) | on the first run of each day |
+| a column that is just `now()`, as in `SELECT *, now() AS loaded_at FROM orders` | as any other: it says when the table was built, which stays true |
+
+- A table that is built again also builds the models that read it, and is [published](outputs.md) again. If a day is exact
+  enough, ask for `current_date` and not for `now()`.
+- `now() AS loaded_at` counts as such a column only in the outermost `SELECT` of a table. In a `WITH`, a subquery or a view,
+  the rest of the SQL can compare it, so the model is built on every run. Move it to the outermost `SELECT`.
+- The day changes at midnight UTC, as `current_date` does.
+- An incremental model looks for new rows on such a run. If it adds none, what reads it is skipped.
+- `random()` and `uuid()` don't count. Nor does a time in `delete_when`, which is only compared with new rows.
+- `run --watch` waits for files, not for the time.
 
 ## Parallel runs
 A model starts as soon as the models it reads are done, and up to `--jobs` run at the same

@@ -112,7 +112,8 @@ expires two minutes later, and the next command takes it over. There is nothing 
 or the server can't do them. It then can't have the lock: remove `remote_lock` and keep runs apart with the scheduler.
 
 **A model says `up to date` but you expected a rebuild.** Only file times and sizes are
-compared. Run `pqflow run --full`, or `--select` the model with `--full`.
+compared, and whether the SQL [asks for the time](running.md#models-that-ask-for-the-time). Run `pqflow run --full`, or
+`--select` the model with `--full`.
 
 **``model 'x' has not been built; run `pqflow run` first``** (from `pqflow compact`). There
 is nothing to compact yet. Build the model first.
