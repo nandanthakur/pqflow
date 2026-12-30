@@ -39,6 +39,7 @@ pub(super) fn fingerprint(model: &Model) -> String {
         // They follow from the SQL. What the tables hold is compared by `Inputs`.
         deps: _,
         sources: _,
+        clocks: _,
         // This model's part of `needed_vars`.
         variables: _,
         vars: _,

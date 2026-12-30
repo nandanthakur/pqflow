@@ -26,6 +26,9 @@ struct Entry {
     /// refresh. Empty for every other model.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     refreshed: BTreeMap<String, i64>,
+    /// The day it was built on, in UTC, for a model that is another one on the next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    day: Option<String>,
     /// Where version 0.2 had what `State::vars` has now.
     #[serde(default, skip_serializing)]
     vars: BTreeMap<String, String>,
@@ -160,9 +163,21 @@ impl State {
             fingerprint: fingerprint(model),
             inputs,
             refreshed,
+            day: None,
             vars: BTreeMap::new(),
         };
         self.models.insert(model.name.clone(), entry);
+    }
+
+    /// Remember the day that `model` was built on, if it has an entry.
+    pub(crate) fn record_day(&mut self, name: &str, day: String) {
+        if let Some(entry) = self.models.get_mut(name) {
+            entry.day = Some(day);
+        }
+    }
+
+    pub(crate) fn built_on(&self, name: &str) -> Option<&str> {
+        self.models.get(name)?.day.as_deref()
     }
 
     /// Forget a model, so it is rebuilt next time.
@@ -301,6 +316,7 @@ mod tests {
                 fingerprint: fingerprint(&m),
                 inputs: remote.clone(),
                 refreshed: Map::new(),
+                day: None,
                 vars: Map::new(),
             },
         );

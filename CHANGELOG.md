@@ -9,9 +9,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
-No model is built again after the upgrade, except once those with a source folder that also has files that aren't read
-(the second entry under "Fixed"). To go back to 0.4.1, first move all models and SQL tests out of their subfolders and
-remove `tags`: 0.4.1 refuses both. It ignores `exact_decimals` without a warning, so cast the numbers first. The outputs can stay.
+No model is built again after the upgrade, except once those with a source folder that also has files that aren't read, and
+those that use the time (the third and the first entry under "Fixed"). To go back to 0.4.1, first move all models and SQL
+tests out of their subfolders and remove `tags`: 0.4.1 refuses both. It ignores `exact_decimals` without a warning, so cast
+the numbers first. The outputs can stay.
 
 ### Added
 - Models and SQL tests can be in subfolders of `models/` and `data_tests/`. The folder isn't part of the name, so moving a
@@ -30,6 +31,11 @@ remove `tags`: 0.4.1 refuses both. It ignores `exact_decimals` without a warning
   ([Folders](docs/models.md#folders))
 
 ### Fixed
+- A model that uses `now()` or `current_date` was skipped while its sources stayed the same, so an invoice that became
+  overdue overnight was missing. Now one with `now()` is built on **every run**, with what reads it, and one with
+  `current_date` on the first run of each day. A column that is just `now()`, such as `now() AS loaded_at`, builds nothing
+  again in the outermost `SELECT` of a table, but does in a view or a `WITH`: move it out if such a model needn't be built
+  each time ([Models that ask for the time](docs/running.md#models-that-ask-for-the-time))
 - A source that is a folder left out the files in its subfolders without a word, except where the columns of CSV files
   differed. Now it reads them, in every format. **This can add rows.** A model that is up to date gets them when its source
   changes; to have them at once, run `pqflow run --full`. An incremental model needs `--full-refresh`, which drops rows that
