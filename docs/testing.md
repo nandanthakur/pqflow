@@ -28,15 +28,16 @@ Write the table's name as the project does. The printed query has it in lower ca
 as `top`. So a check of `Top` can't run in a project that also has a `top`: rename one.
 
 A source of files can also set a `freshness` limit (see Configuration). `pqflow test` then checks
-that the newest file under the source is no older than the limit, with no `[tests]` entry
-and no `pqflow run` needed. Each checked source gets a line before the column checks:
+that the newest file that the source reads is no older than the limit, with no `[tests]` entry
+and no `pqflow run` needed. Other files in its folder don't count, such as a `_SUCCESS` marker; an empty file with the
+right extension does. Each checked source gets a line before the column checks:
 
 ```
 ✓ freshness  orders  age 3h, limit 24h
 ✗ freshness  customers  age 48h, limit 24h
 ```
 
-A missing source or one with no files fails too. A file dated in the future counts as age
+A missing source or one with no files to read fails too. A file dated in the future counts as age
 zero. Freshness checks count in the `N of M tests failed` total.
 
 `relationships` checks that every non-NULL value of a column exists in a column of

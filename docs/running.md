@@ -55,9 +55,9 @@ skips a model (printing `- name  up to date`) when all of this still holds:
   `partition_by`, `materialized` with `updated_at`, `lookback`, `refresh`, `target_rows_per_file`,
   `sort_by`, `unique_key`, `delete_when`, `delete_missing`, `keep_history` and the [Parquet write options](outputs.md#parquet-write-options).
   Changing `on_schema_change`, `memory_limit`, `keep_snapshots`, `cluster`, `tags` or `publish` rebuilds nothing;
-- every source it reads has the same path in `pqflow.toml` and the same files, each
-  with the same modification time and size (a remote source's objects are listed, and their
-  ETags are compared too);
+- every source has the same path in `pqflow.toml`, and [the files that it reads](sources.md#subfolders)
+  are the same, each with the same modification time and size (a remote source's objects are
+  listed, and their ETags are compared too);
 - the outputs of the models it reads have the same files, modification times and sizes,
   and none of them was rebuilt in this run (an incremental model that added no rows, or a
   `lookback` or `refresh` model that rewrote no partition, does not count as rebuilt);
@@ -205,7 +205,7 @@ ballista-scheduler@56.0.0 ballista-executor@56.0.0` installs both programs.
 |------------|---------------|
 | a model, or add a new one | that model and everything downstream |
 | only the folder of a model | nothing |
-| a local source file | the models that read it, and everything downstream |
+| a local file that a source reads | the models that read the source, and everything downstream |
 | `pqflow.toml`, or delete a model | everything |
 
 Watch mode never skips a model, but it records what it builds in `.pqflow-state.toml`,

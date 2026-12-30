@@ -100,7 +100,9 @@ still read in parallel.
 A directory source reads only the files that end in the format's extension: `.parquet`,
 `.csv`, `.json` or `.arrow` (any of the four for Excel). A single file is read whatever it is called. Local and remote
 sources work the same way. Freshness, `pqflow catalog` (which shows each source's `format`),
-watch mode and the output guard treat every format like Parquet. Changing a source's `format`,
+watch mode and the output guard treat every format like Parquet. **What a source doesn't read counts for nothing**:
+a `.DS_Store`, a `notes.txt`, a `_SUCCESS` marker or a [subfolder that is left out](#subfolders) makes it no fresher and
+builds no model again. Changing a source's `format`,
 `has_header`, `delimiter` or `sheet` rebuilds the models that read it. Outputs are always Parquet.
 
 **Web sources.** A source can be one file at an `https://` address, in any format:
@@ -608,7 +610,7 @@ all of them must be of one kind. A folder that holds several kinds (`orders.csv`
 `orders.csv.gz`) fails when it is read, naming a file of each kind; set `compression` to read
 one kind and ignore the rest. Folder matching still covers `.json` only, not `.ndjson` or
 `.jsonl`. `has_header`, `delimiter` and the by-name column matching work on compressed CSV.
-Freshness reads the newest file under the path. `pqflow catalog` shows each source's
+Freshness takes the newest of the files that the source reads. `pqflow catalog` shows each source's
 `compression`. Changing a source's `compression` rebuilds the models that read it.
 
 ## Google Sheets
