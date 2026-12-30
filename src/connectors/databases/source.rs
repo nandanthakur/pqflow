@@ -1,10 +1,10 @@
 //! A type of database as a type of source: what `[sources]` sets for a table of one.
 
-use crate::connectors::column_types;
 use crate::connectors::databases::Database;
 use crate::project::connector::{
     BoxFuture, Opening, Place, Settings, Source, SourceType, FRESHNESS_NEEDS_COLUMN,
 };
+use crate::util::declared_types;
 use crate::util::errors::ErrorKind;
 use crate::util::sql::is_table_name;
 use anyhow::{anyhow, bail, Result};
@@ -130,10 +130,10 @@ fn declared_columns<D: Database>(settings: &Settings) -> Result<Vec<(String, Dat
             D::NAME
         )
     })?;
-    let columns = column_types::table_of(columns)?.iter();
+    let columns = declared_types::table_of(columns)?.iter();
     columns
         .map(|(name, declared)| {
-            let data_type = column_types::declared(name, declared, column_type)?;
+            let data_type = declared_types::declared(name, declared, column_type)?;
             Ok((name.clone(), data_type))
         })
         .collect()

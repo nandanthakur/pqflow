@@ -6,11 +6,11 @@
 //! that comes from the first ones changes with the data.
 
 use crate::connectors::column_builder::{AnyError, Builder, Value};
-use crate::connectors::column_types::{column_type, table_of};
 use crate::connectors::http::PrivateFolder;
 use crate::connectors::http_api::answer::{
     compact, fields, find, is_number, items, kind, text, Pointer,
 };
+use crate::util::declared_types::{column_type, table_of};
 use crate::util::json_columns;
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::arrow::array::timezone::Tz;

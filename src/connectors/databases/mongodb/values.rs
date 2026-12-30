@@ -5,7 +5,7 @@
 //! value: a string as it is, everything else as `text` writes it.
 
 use crate::connectors::column_builder::{AnyError, Value};
-use crate::connectors::column_types::column_type;
+use crate::util::declared_types::column_type;
 use datafusion::arrow::compute::kernels::cast_utils::parse_decimal;
 use datafusion::arrow::datatypes::{DataType, Decimal128Type};
 use datafusion::common::ScalarValue;
