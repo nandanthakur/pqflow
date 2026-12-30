@@ -35,20 +35,31 @@ use std::sync::Arc;
 #[derive(Debug, Clone)]
 pub(crate) struct Files {
     root: Path,
-    is_one: bool,
+    /// What the only file is called.
+    one: Option<String>,
+    /// What the names had before the files were decoded (`decoded`).
+    ending: &'static str,
 }
 
 impl Files {
     pub(crate) fn new(root: &ListingTableUrl, is_one: bool) -> Self {
         let root = root.prefix().clone();
-        Self { root, is_one }
+        let one = is_one.then(|| root.filename().unwrap_or_default().to_string());
+        let ending = "";
+        Self { root, one, ending }
+    }
+
+    /// Of a folder whose files have lost the `ending` of their names.
+    pub(crate) fn without(ending: &'static str, root: Path) -> Self {
+        let one = None;
+        Self { root, one, ending }
     }
 
     /// What `file` is called in the column.
     pub(crate) fn name(&self, file: &Path) -> String {
-        match self.is_one {
-            true => file.filename().unwrap_or_default().to_string(),
-            false => below(file, &self.root),
+        match &self.one {
+            Some(name) => name.clone(),
+            None => below(file, &self.root) + self.ending,
         }
     }
 }

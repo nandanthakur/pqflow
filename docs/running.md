@@ -186,7 +186,7 @@ It needs a pqflow built with `--features cluster` (the release image isn't) and 
 
 **Which models run there.** Those whose input files add up to `min_input` or more, counted
 through views. Everything the model reads must be on `s3://`: a local file, `gs://`, `az://`,
-`https://`, a database, a Google Sheet, a web API or an Excel workbook keeps it on this machine.
+`https://`, a database, a Google Sheet, a web API, an Excel workbook or a source with an `encoding` keeps it on this machine.
 `cluster = "always"` skips the size check and fails when workers can't read an input;
 `"never"` keeps the model here. A view has no setting: it is computed where the model reading
 it runs. `run` ends a cluster model's line with `(cluster)`, and `run --explain` says which

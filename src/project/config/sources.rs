@@ -3,9 +3,11 @@
 //! The messages for a bad entry are pinned in `tests/it/source_config.rs`, with the text
 //! the run state saves for each file format.
 
+mod encoding;
 mod file_format;
 mod parse;
 
+pub use encoding::Encoding;
 pub use file_format::FileFormat;
 pub(crate) use file_format::FileOf;
 pub(super) use parse::sources;
@@ -91,6 +93,8 @@ pub struct FileSource {
     pub columns: BTreeMap<String, DataType>,
     /// The name of a column with the file that each row comes from.
     pub file_name: Option<String>,
+    /// CSV and JSON only: `None` for UTF-8.
+    pub encoding: Option<Encoding>,
 }
 
 impl FileSource {
@@ -383,6 +387,7 @@ mod tests {
             compression,
             columns: BTreeMap::new(),
             file_name: None,
+            encoding: None,
         };
         source.reads(below)
     }
