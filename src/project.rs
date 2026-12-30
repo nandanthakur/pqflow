@@ -4,6 +4,7 @@
 pub mod config;
 pub mod connector;
 pub mod dag;
+pub(crate) mod exact_decimals;
 pub mod files;
 pub(crate) mod history;
 pub mod loaded;

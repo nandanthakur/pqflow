@@ -29,6 +29,7 @@ pub(super) fn fingerprint(model: &Model) -> String {
         deletes,
         keep_history,
         needed_vars,
+        exact_decimals,
         // The key the fingerprint is saved under.
         name: _,
         // A model that moves to another folder is the same.
@@ -101,6 +102,10 @@ pub(super) fn fingerprint(model: &Model) -> String {
     }
     if !needed_vars.is_empty() {
         format!("{:?}", canonical_vars(model)).hash(&mut hasher);
+    }
+    // It can change any model's numbers, and those of the views it reads. Every model has it.
+    if *exact_decimals {
+        "exact decimals".hash(&mut hasher);
     }
     format!("{:016x}", hasher.finish())
 }

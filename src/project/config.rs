@@ -76,6 +76,9 @@ pub struct Config {
     /// Lock a remote `output_dir` while a command writes to it. A local one always is.
     #[serde(default)]
     pub remote_lock: bool,
+    /// Whether a number with a point is a `DECIMAL` where it is calculated with one.
+    #[serde(default)]
+    pub exact_decimals: bool,
     /// Parquet write defaults for every model that doesn't set its own.
     #[serde(default)]
     pub compression: Option<String>,

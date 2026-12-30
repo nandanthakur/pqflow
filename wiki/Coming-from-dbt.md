@@ -44,6 +44,7 @@ pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out 
 - **There is no `build` command.** `pqflow run --test` tests each model as it is built, doesn't publish one that fails, and doesn't build what reads it. It leaves out unit tests, `freshness` and checks on sources, so schedule `pqflow run --test && pqflow test`.
 - **`--select` takes one selector**: a model, `tag:<tag>` or `path:<folder>`, with `+` on either side. A path starts below `models/`. There is no list of selectors, no `--exclude`, and a folder can't have settings or tags of its own.
 - **The dialect is DataFusion's.** See its [SQL reference](https://datafusion.apache.org/user-guide/sql/index.html).
+- **A number with a point is a `DOUBLE`**, not an exact number as in most warehouses, so `amount * 1.19` can be a cent off. Set `exact_decimals = true`, or cast the number: see [Exact amounts](https://github.com/nandanthakur/pqflow/blob/main/docs/models.md#exact-amounts).
 
 ## Porting a model
 

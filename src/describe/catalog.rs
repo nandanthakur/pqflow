@@ -21,7 +21,7 @@ use crate::project::dag::Model;
 use crate::project::history::with_versions;
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
-use crate::project::session::session;
+use crate::project::session::project_session;
 use crate::project::settings::{Every, Materialization};
 use crate::project::vars;
 use crate::storage::location::{register_object_stores, Location};
@@ -487,7 +487,7 @@ async fn plan_lineage(
     work: &Work<'_>,
     locations: &[Location],
 ) -> Result<BTreeMap<String, ModelLineage>> {
-    let ctx = session()?;
+    let ctx = project_session(work.config(), None)?;
     register_object_stores(&ctx, locations.iter())?;
     let ctx = &ctx;
     let sources = work
@@ -683,7 +683,7 @@ pub async fn catalog(work: &Work<'_>) -> Result<Catalog> {
         .filter_map(|(name, file)| file_location(work.root(), name, file).ok())
         .chain([root.clone()])
         .collect();
-    let ctx = session()?;
+    let ctx = project_session(work.config(), None)?;
     register_object_stores(&ctx, locations.iter())?;
     let state = read_saved(&ctx, &root).await?;
 

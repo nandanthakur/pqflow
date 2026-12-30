@@ -94,7 +94,8 @@ delete its output).
 pqflow that wrote `amount` as a float. Run `pqflow gen-data` again.
 
 **An amount is one cent off, or prints like `2.9749999999999996`.** It was multiplied with a number such as `1.19`,
-which is a `DOUBLE`. Cast the number: `amount * CAST(1.19 AS DECIMAL(4, 2))` ([Exact amounts](models.md#exact-amounts)).
+which is a `DOUBLE`. Cast the number: `amount * CAST(1.19 AS DECIMAL(4, 2))`, or set `exact_decimals = true`
+([Exact amounts](models.md#exact-amounts)).
 
 **`source 'orders' (...) overlaps output_dir (...)`.** `output_dir` or a model's output
 would land on (or inside) a source, so pqflow refused to start and wrote nothing. Point

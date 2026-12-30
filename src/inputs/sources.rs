@@ -15,7 +15,7 @@ use crate::project::config::{
 use crate::project::dag::{reads, Dag, Model};
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
-use crate::project::session::session_with;
+use crate::project::session::project_session;
 use crate::storage::folder_files::{folders, list, read_files};
 use crate::storage::location::{register_object_stores, Location, Scheme};
 use crate::util::errors::{ErrorKind, ResultExt};
@@ -45,7 +45,7 @@ pub(crate) fn output_context(
     loaded: &Loaded,
     limit: Option<&MemoryLimit>,
 ) -> Result<SessionContext> {
-    let ctx = session_with(limit)?;
+    let ctx = project_session(loaded.config(), limit)?;
     register_object_stores(&ctx, [&output_root(loaded)?])?;
     Ok(ctx)
 }
