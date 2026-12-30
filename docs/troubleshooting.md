@@ -58,8 +58,15 @@ one file.
 **`source 'x' column 'c' is Int64 in <folder>/a.csv but Utf8 in <folder>/b.csv`.** Files in one
 source folder give a column types that can't be combined
 ([files whose columns differ](sources.md#files-whose-columns-differ)). Fix the value that made the second
-file's column text, or cast the column where that file is made. A repeated CSV header name, or a
+file's column text, or, for CSV, [declare the column](sources.md#the-types-of-csv-columns) as `text`. A repeated CSV header name, or a
 `has_header = false` file with a different column count, also fails naming the file.
+
+**`Error while parsing value 'N/A' as type 'Int64' for column 1 at line 1201`.** A value of a CSV file doesn't fit the type of
+its column, which is guessed from the first 1,000 rows if you don't declare it. Columns count from 0. Declare the column as `text`
+and use `TRY_CAST` in the model ([the types of CSV columns](sources.md#the-types-of-csv-columns)).
+
+**`source 'x' has no column 'c' to give a type to; its columns are ...`.** `columns` names a column that no file has. Write it as
+the header does, with its capital letters.
 
 **A CSV source's columns are `column_1`, `column_2`.** The first line was read as data. Either
 the file has no header line (set `has_header = false` to say so), or the header is missing.
