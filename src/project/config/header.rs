@@ -7,7 +7,7 @@
 
 use super::{
     ClusterRule, Materialized, ModelSettings, OnSchemaChange, OnVarsChange, RawLimit, RawPublish,
-    RawRows, RawText, RefreshTier,
+    RawRows, RawText, RefreshTier, Replace,
 };
 use anyhow::{bail, Context, Result};
 use serde::de::DeserializeOwned;
@@ -235,6 +235,19 @@ impl HeaderValue for OnVarsChange {
             key,
             text,
             &[("rebuild", Self::Rebuild), ("append", Self::Append)],
+        )
+    }
+}
+
+impl HeaderValue for Replace {
+    fn read(key: &str, text: &str) -> Result<Self> {
+        choice(
+            key,
+            text,
+            &[
+                ("before_tests", Self::BeforeTests),
+                ("after_tests", Self::AfterTests),
+            ],
         )
     }
 }

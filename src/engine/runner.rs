@@ -8,6 +8,7 @@
 //! from their own modules.
 
 mod build;
+mod deciding;
 mod erase;
 mod history;
 mod late;

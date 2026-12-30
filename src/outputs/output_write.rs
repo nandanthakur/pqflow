@@ -101,6 +101,11 @@ impl<'a> OutputWrite<'a> {
         Ok(rows)
     }
 
+    /// What is staged, as an output. Only right for a whole one.
+    pub(crate) fn staged(&self) -> Output<'a> {
+        Output::new(self.output.model, self.stage_in.clone(), None)
+    }
+
     pub(crate) async fn has_staged(&self) -> Result<bool> {
         self.stage_in.exists(self.ctx).await
     }

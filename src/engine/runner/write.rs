@@ -131,6 +131,7 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
         replace,
         finds_deleted,
         job,
+        ..
     } = build;
     let ReplaceRun {
         root,
@@ -215,6 +216,7 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
                 check_no_null_days(&df, model, setting).await?;
             }
             let rows = staged(&write, write.stage_whole(df, plans).await).await?;
+            decide(ctx, &write, build).await?;
             put_in_place(&write, replace.keep).await?;
             match &model.refresh {
                 Some(_) => first_refresh(ctx, rows, &write.current().await, refresh.now).await,
@@ -256,6 +258,7 @@ async fn replace_erased(
         _ => Some(0),
     };
     let rows = staged(write, write.stage_whole(df, &refresh.plans).await).await?;
+    decide(ctx, write, build).await?;
     let Some(marks) = marks else {
         put_in_place(write, replace.keep).await?;
         return Ok((rows, false));
@@ -273,6 +276,17 @@ async fn replace_erased(
         });
     }
     Ok((rows, erased))
+}
+
+/// Test what is staged, if the model asks for it before anything is replaced.
+async fn decide(ctx: &SessionContext, write: &OutputWrite<'_>, build: &Build) -> Result<()> {
+    let Some(deciding) = &build.deciding else {
+        return Ok(());
+    };
+    match deciding.check(ctx, write, build.replace.stop).await {
+        Ok(()) => Ok(()),
+        Err(e) => Err(write.discard(e).await),
+    }
 }
 
 async fn put_in_place(write: &OutputWrite<'_>, keep: u32) -> Result<()> {

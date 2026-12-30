@@ -144,6 +144,9 @@ model_settings! {
         /// after newer ones; validated in `settings`.
         #[serde(default)]
         pub late: Option<String>,
+        /// Whether the output is replaced before or after its tests in a run with `--test`.
+        #[serde(default)]
+        pub replace: Option<Replace>,
         /// Most rows in one Parquet data page; validated in `settings`.
         #[serde(default)]
         pub max_page_rows: Option<RawRows>,
@@ -226,6 +229,17 @@ pub enum OnSchemaChange {
     Fail,
     /// An added column is written; older rows read it as NULL.
     AppendNewColumns,
+}
+
+/// When `run --test` puts the new output of a model in place of the old one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Replace {
+    /// Once it is built. The tests keep it from other models and from being published.
+    #[default]
+    BeforeTests,
+    /// Once it has passed the tests that need no later model.
+    AfterTests,
 }
 
 /// What an incremental model does when a variable that it uses has another value than in its

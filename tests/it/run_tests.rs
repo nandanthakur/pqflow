@@ -13,7 +13,7 @@ const WITH_NULL: &str = "id,n\n1,10\n,20\n";
 const WITHOUT_NULL: &str = "id,n\n1,10\n2,20\n";
 
 /// A project with the CSV source `t`, which has one NULL `id`.
-fn project(toml: &str, models: &[(&str, &str)]) -> TempProject {
+pub(crate) fn project(toml: &str, models: &[(&str, &str)]) -> TempProject {
     let p = TempProject::new();
     std::fs::create_dir_all(p.path().join("data")).unwrap();
     std::fs::create_dir_all(p.path().join("data_tests")).unwrap();
@@ -25,9 +25,9 @@ fn project(toml: &str, models: &[(&str, &str)]) -> TempProject {
     p
 }
 
-struct Run {
-    ok: bool,
-    text: String,
+pub(crate) struct Run {
+    pub(crate) ok: bool,
+    pub(crate) text: String,
     doc: Value,
 }
 
@@ -40,22 +40,22 @@ impl Run {
             .unwrap_or_else(|| panic!("no {name} in {list}: {}", self.doc))
     }
 
-    fn model(&self, name: &str) -> &str {
+    pub(crate) fn model(&self, name: &str) -> &str {
         self.entry("models", name)["status"].as_str().unwrap()
     }
 
-    fn model_error(&self, name: &str) -> &str {
+    pub(crate) fn model_error(&self, name: &str) -> &str {
         self.entry("models", name)["error"]
             .as_str()
             .unwrap_or_default()
     }
 
-    fn test(&self, name: &str) -> &str {
+    pub(crate) fn test(&self, name: &str) -> &str {
         self.entry("tests", name)["status"].as_str().unwrap()
     }
 }
 
-fn run(p: &TempProject, args: &[&str]) -> Run {
+pub(crate) fn run(p: &TempProject, args: &[&str]) -> Run {
     let results = p.path().join("results.json");
     let out = Command::new(env!("CARGO_BIN_EXE_pqflow"))
         .env("BI_DB_URL", "postgres://bob:hunter2@127.0.0.1:1/shop")
@@ -78,7 +78,7 @@ fn run(p: &TempProject, args: &[&str]) -> Run {
     }
 }
 
-fn is_built(p: &TempProject, name: &str) -> bool {
+pub(crate) fn is_built(p: &TempProject, name: &str) -> bool {
     p.path().join(format!("out/{name}.parquet")).exists()
 }
 

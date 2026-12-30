@@ -206,6 +206,8 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
   the longest run.
 - **Run `test` after every `run`**, even when the run succeeded: the tests are what catch
   wrong data in a source.
+- **Set [`replace = "after_tests"`](testing.md#test-before-replacing-replace) on the models whose Parquet files others read**,
+  so that a new output is in place only once it has passed. It needs `run --test`.
 - **Schedule `pqflow run --test && pqflow test` when you publish to Postgres.** The first stops bad rows
   before they are published. The second adds what `--test` leaves out: `freshness`, checks on sources and
   unit tests. It runs the model tests a second time.
@@ -396,7 +398,8 @@ time.
 
 **A model failed its tests in `run --test`.** The output names the test and prints its query. The model's
 table still has its old rows, and the models that read it still have their old output. Its own
-Parquet output is the new, bad one: `pqflow query "<the printed query>"` shows the rows. Fix the source, the SQL or the
+Parquet output is the new, bad one: `pqflow query "<the printed query>"` shows the rows. With
+[`replace = "after_tests"`](testing.md#test-before-replacing-replace) it is the old one too. Fix the source, the SQL or the
 test, and run again with `--test`: only what changed is rebuilt, and what was held back is built and
 published once the tests pass. If the rows are right after all, `pqflow run` without `--test`
 publishes them.

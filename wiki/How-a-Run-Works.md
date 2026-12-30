@@ -92,7 +92,7 @@ A run that dies before the save leaves the old rows. One that dies after it leav
 tests: 4 passed, 1 failed
 ```
 
-The failing model's own Parquet output has already been replaced by then, so whoever reads the files directly sees the bad rows. The run state knows nothing of tests: a model that is up to date is tested again on the next `run --test`, and stays held back until it passes. [Test during the run](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md#test-during-the-run) has the details.
+The failing model's own Parquet output has already been replaced by then, so whoever reads the files directly sees the bad rows. A model with [`replace = "after_tests"`](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md#test-before-replacing-replace) is tested between its last staged row and the first change to its output, so a failure leaves the old one in place. The run state knows nothing of tests: a model that is up to date is tested again on the next `run --test`, and stays held back until it passes. [Test during the run](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md#test-during-the-run) has the details.
 
 ## If something stops halfway
 
@@ -102,6 +102,7 @@ The failing model's own Parquet output has already been replaced by then, so who
 | A database hangs up while a model reads it | the previous output, while the model is built again, up to three more times. [Databases](https://github.com/nandanthakur/pqflow/blob/main/docs/sources.md#databases) says which ones |
 | The process is killed while writing | staged files, removed the next time that model runs |
 | A model fails its tests with `--test` | its new output, but the old rows where it is published and in the models that read it |
+| The same, with `replace = "after_tests"` | its old output, everywhere. The next run builds and tests it again |
 | The process is killed while others are built | the outputs that were done, recorded in the state, so the next run skips them |
 | A `lookback` or `refresh` run fails between partitions of a local output | some partitions new, some old; the next run compares again and finishes |
 | The process is killed while `erase_when` erases a key | the old output, perhaps without its snapshots, or the new one. The next run finishes, the published copy included |
