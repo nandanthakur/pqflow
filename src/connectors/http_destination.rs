@@ -173,6 +173,10 @@ impl Destination for Endpoint {
         self.deletes_apart().is_some()
     }
 
+    fn keeps_old_rows(&self) -> bool {
+        matches!(self.sending, Sending::Post { .. }) && !self.deletes()
+    }
+
     fn deletes_apart(&self) -> Option<String> {
         match &self.sending {
             Sending::Post { delete_url, .. } => delete_url.as_ref().map(post_target),

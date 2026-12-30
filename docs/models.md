@@ -14,6 +14,7 @@ Every `.sql` file in `models/` is a model, also in subfolders at any depth ([Fol
   - [Removing deleted rows](#removing-deleted-rows)
   - [Keeping the history of a row: `keep_history`](#keeping-the-history-of-a-row-keep_history)
   - [Rows that arrive late: `late`](#rows-that-arrive-late-late)
+  - [Erasing a person: `erase_when`](#erasing-a-person-erase_when)
 - [Late-arriving data: `lookback`](#late-arriving-data-lookback)
 - [Tiered refresh: `refresh`](#tiered-refresh-refresh)
 - [Views](#views)
@@ -323,6 +324,7 @@ JOIN (
 - **Deleted rows** end instead of leaving the output. With `delete_when`, the last version ends at the `updated_at` of the row
   that meets the condition, and that row isn't kept. With `delete_missing`, it ends at the time of the run, in UTC, for which
   `updated_at` has to be a timestamp or a date. A row that comes back with a newer `updated_at` starts a new version.
+  To remove the versions too, use [`erase_when`](#erasing-a-person-erase_when).
 - **Only what a run reads is kept.** A table with the newest row of each key shows one of several changes between two runs.
   A log with all of them gives all versions, also on the first run.
 - **A change that arrives after a newer one is missed**, also when the newer one is of another key: the history then lacks that
@@ -375,6 +377,44 @@ The history has Berlin from January and Hamburg from March 1. On March 3 the mov
 - The rows of those days are held in memory, or in temporary files with a `memory_limit`.
 - Adding the setting builds nothing from the start: the next run reads from that many days back.
 - It needs `unique_key`. For a model that is partitioned by a date, use [`lookback`](#late-arriving-data-lookback).
+
+### Erasing a person: `erase_when`
+A person can ask to be forgotten, as the GDPR allows. `delete_when` isn't enough for that: a history keeps the old versions,
+and [snapshots](outputs.md#snapshots-and-rollback) keep the old outputs. `erase_when` is a condition on the columns of the
+model, like `delete_when`. When a run reads a row that meets it, everything about its key goes:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=updated_at
+-- pqflow: unique_key=customer_id
+-- pqflow: keep_history=true
+-- pqflow: erase_when="is_erased"
+SELECT customer_id, name, is_erased, updated_at FROM customers
+```
+
+```
+⌫ customer_history  erased 1 key, deleted 2 snapshots with them
+```
+
+- **From the output**: all rows of the key up to the `updated_at` of the row that meets the condition, and that row itself. A
+  newer row of the key is kept.
+- **The snapshots of the model** that have the key are deleted, with everything else in them. The output that the run replaces
+  isn't kept as a snapshot either, so `pqflow rollback` has nothing from before that run to go back to.
+- **From where the model is [published](outputs.md#publishing-to-postgres)**: a table or a file is written whole again. A web
+  server needs a [`delete_url`](outputs.md#telling-the-server-what-was-deleted), and `method = "post"` without one is an error.
+  If the publish fails, or a [test](testing.md#test-during-the-run) holds it back, the old rows stay there until a run gets
+  through.
+- **Not from anywhere else.** A model that reads this one is built again, but its own snapshots, and the rows of an incremental
+  one, still have the person: it needs `erase_when` too, so pass the column on. Backups, the source files, the log of a
+  database and copies made by others aren't reached.
+- The mark must come with a new `updated_at`, as only new rows are read. After adding the setting, run the model once with
+  `--full-refresh` to erase what was marked before.
+- **Keep the mark in the source, or remove all rows of the key there.** If an old row is left without it, `--full-refresh` reads
+  the person again.
+- A run that is stopped halfway is finished by the next one. The snapshots go before the output is replaced.
+- A condition that would erase every key of an output with several fails the model and changes nothing, as it is more often
+  wrong than right. With `--full-refresh` it does so.
+- A snapshot from before the model had these column names is deleted too, as it can't be compared.
 
 ## Late-arriving data: `lookback`
 Add `lookback` to an incremental model partitioned by one date column and each run

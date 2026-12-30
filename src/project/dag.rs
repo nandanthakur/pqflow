@@ -8,9 +8,9 @@ use crate::project::config::{ClusterRule, MemoryLimit, ModelSettings, OnSchemaCh
 use crate::project::connector::Connectors;
 use crate::project::files::ProjectFiles;
 use crate::project::settings::{
-    cluster, deletes, keep_history, keep_snapshots, late_days, lookback_days, materialization,
-    memory_limit, merge, parse_header, partition_by, refresh_tiers, sort_by, tags, unique_key,
-    Deletes, Materialization, ParquetWrite, Tier,
+    cluster, deletes, erase_when, keep_history, keep_snapshots, late_days, lookback_days,
+    materialization, memory_limit, merge, parse_header, partition_by, refresh_tiers, sort_by, tags,
+    unique_key, Deletes, Materialization, ParquetWrite, Tier,
 };
 use crate::util::clock::{clocks, Clock, Clocks};
 use crate::util::sql::placeholders;
@@ -60,6 +60,8 @@ pub struct Model {
     pub unique_key: Vec<String>,
     /// Only with a `unique_key`.
     pub deletes: Deletes,
+    /// The condition of a row whose key is erased, from the snapshots too. Only with a `unique_key`.
+    pub erase_when: Option<String>,
     /// The output has every version of a row; see `project/history`. Only with a `unique_key`.
     pub keep_history: bool,
     /// Days before its watermark that a merge reads again. Only with a `unique_key`.
@@ -122,6 +124,7 @@ impl Model {
         let sort_by = sort_by(&self.name, &settings)?;
         let unique_key = unique_key(&self.name, &settings)?;
         let deletes = deletes(&self.name, &settings)?;
+        let erase_when = erase_when(&self.name, &settings)?;
         let keep_history = keep_history(&self.name, &settings)?;
         let late_days = late_days(&self.name, &settings)?;
         let tags = tags(&self.name, &settings)?;
@@ -139,6 +142,7 @@ impl Model {
             sort_by,
             unique_key,
             deletes,
+            erase_when,
             keep_history,
             late_days,
             tags,
@@ -215,6 +219,7 @@ impl Dag {
                 sort_by: Vec::new(),
                 unique_key: Vec::new(),
                 deletes: Deletes::default(),
+                erase_when: None,
                 keep_history: false,
                 late_days: None,
                 tags: BTreeSet::new(),

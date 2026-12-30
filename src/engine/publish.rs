@@ -122,6 +122,14 @@ fn check_appends_or_keys(models: &[(&Model, &Publish)]) -> Result<()> {
             at(model)
         );
     }
+    let keeps_erased =
+        |(m, p): &&(&Model, &Publish)| m.erase_when.is_some() && p.destination.keeps_old_rows();
+    if let Some((model, _)) = models.iter().find(keeps_erased) {
+        bail!(
+            "{}: a model with erase_when needs a delete_url, or the server keeps what is erased",
+            at(model)
+        );
+    }
     let has_none = |(m, p): &&(&Model, &Publish)| p.destination.only_new() && !m.only_appends();
     if let Some((model, _)) = models.iter().find(has_none) {
         bail!(

@@ -62,6 +62,8 @@ pub enum Stop {
     BeforeBuild,
     /// The saved state no longer has those models, if it is a remote one.
     AfterForget,
+    /// The snapshots with erased keys are deleted; the output still has these keys.
+    AfterErase,
     /// A model is built; the state doesn't say so yet.
     AfterBuild,
     /// The state says that a model is built; its tests and its publish are still to come.

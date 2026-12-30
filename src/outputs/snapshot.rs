@@ -150,7 +150,7 @@ fn local_path(loc: &Location) -> Result<&Path> {
 }
 
 /// The run ids of a model's snapshots, oldest first.
-fn list(root: &Location, name: &str) -> Result<Vec<String>> {
+pub(crate) fn snapshot_ids(root: &Location, name: &str) -> Result<Vec<String>> {
     let dir = local_path(&model_snapshots(root, name))?.to_path_buf();
     if !dir.is_dir() {
         return Ok(Vec::new());
@@ -254,7 +254,7 @@ async fn undo(
 
 /// Delete all but the newest `keep` snapshots of a model.
 async fn prune(ctx: &SessionContext, root: &Location, name: &str, keep: u32) -> Result<()> {
-    let ids = list(root, name)?;
+    let ids = snapshot_ids(root, name)?;
     let excess = ids
         .len()
         .saturating_sub(usize::try_from(keep).unwrap_or(usize::MAX));
@@ -280,7 +280,7 @@ pub async fn rollback(loaded: &Loaded, name: &str, events: &Events) -> Result<St
     let root = output_root(loaded)?;
     require_local(&root, "roll back")?;
     let _lock = lock::acquire(&root, events).await?;
-    let ids = list(&root, name)?;
+    let ids = snapshot_ids(&root, name)?;
     let Some(restored) = ids.last() else {
         bail!("model '{name}' has no snapshots to roll back to");
     };

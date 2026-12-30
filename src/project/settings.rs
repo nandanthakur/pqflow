@@ -280,13 +280,27 @@ pub fn deletes(name: &str, settings: &ModelSettings) -> Result<Deletes> {
         bail!("model '{name}' sets {key} but no unique_key, which says what row is meant");
     }
     let when = settings.delete_when.clone();
-    if when.as_ref().is_some_and(|when| when.trim().is_empty()) {
-        bail!("model '{name}' sets delete_when with no condition");
-    }
+    check_condition(name, "delete_when", when.as_deref())?;
     Ok(Deletes {
         missing: settings.delete_missing.unwrap_or_default(),
         when,
     })
+}
+
+fn check_condition(name: &str, key: &str, when: Option<&str>) -> Result<()> {
+    if when.is_some_and(|when| when.trim().is_empty()) {
+        bail!("model '{name}' sets {key} with no condition");
+    }
+    Ok(())
+}
+
+/// The SQL condition of a row whose key a merge by `unique_key` erases.
+pub fn erase_when(name: &str, settings: &ModelSettings) -> Result<Option<String>> {
+    if settings.erase_when.is_some() && settings.unique_key.is_none() {
+        bail!("model '{name}' sets erase_when but no unique_key, which says what row is meant");
+    }
+    check_condition(name, "erase_when", settings.erase_when.as_deref())?;
+    Ok(settings.erase_when.clone())
 }
 
 /// Whether a merge by `unique_key` keeps the versions that it replaces (`project/history`).

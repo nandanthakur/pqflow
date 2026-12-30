@@ -54,6 +54,14 @@ pub fn to_json(event: &Event, time: SystemTime) -> String {
         Event::SnapshotKept { model, path } => line("snapshot_kept")
             .put("model", model.as_str())
             .put("path", path.as_str()),
+        Event::Erased {
+            model,
+            keys,
+            snapshots,
+        } => line("erased")
+            .put("model", model.as_str())
+            .put("keys", *keys)
+            .put("snapshots", *snapshots),
         Event::Published {
             model,
             table,

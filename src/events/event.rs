@@ -55,6 +55,13 @@ pub enum Event {
     },
     /// A model's old output was kept as a snapshot, at `path` below the output directory.
     SnapshotKept { model: String, path: String },
+    /// A run erased keys from a model's output (`erase_when`) and deleted the snapshots that had
+    /// them. `keys` is `None` when the output doesn't say, as it had other columns.
+    Erased {
+        model: String,
+        keys: Option<usize>,
+        snapshots: usize,
+    },
     /// A model's output was copied to its database table.
     Published {
         model: String,

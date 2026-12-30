@@ -5,6 +5,7 @@
 //! out: those that say so (`delete_when`) and those whose key is gone (`delete_missing`).
 //! With `keep_history` the replaced rows stay too: see `history`, which shares the parts here.
 
+use crate::engine::runner::erase::{take_marks, Marks};
 use crate::engine::runner::late;
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::Output;
@@ -36,25 +37,26 @@ pub(super) struct Merge<'a> {
     pub(super) finds_deleted: bool,
 }
 
-pub(super) struct Merged {
+pub(super) struct Merged<'a> {
     /// The rows of the whole new output.
     pub(super) rows: DataFrame,
+    pub(super) marks: Option<Marks<'a>>,
     /// With `finds_deleted`, the keys that only the old output has. Read already, as the new
     /// output replaces the old one.
     pub(super) deleted: Option<DataFrame>,
 }
 
-impl Merge<'_> {
+impl<'a> Merge<'a> {
     /// Merge `df`, the model's SELECT. With an existing output, the SELECT's rows at or after its
     /// watermark replace the rows that share their key. Among the SELECT's rows the newest
     /// `updated_at` of a key wins; identical rows count once.
     pub(super) async fn rows(
         self,
         ctx: &SessionContext,
-        output: &Output<'_>,
+        output: &Output<'a>,
         df: DataFrame,
         plans: &Plans,
-    ) -> Result<Merged> {
+    ) -> Result<Merged<'a>> {
         let Self {
             updated_at,
             existing,
@@ -76,10 +78,14 @@ impl Merge<'_> {
         let rows = cache_rows(df, plans)
             .await
             .with_context(|| format!("running model '{name}'"))?;
+        let (rows, marks) = take_marks(model, rows, updated_at, plans).await?;
         let mut latest = latest_per_key(model, rows, updated_at).await?;
         let mut old = None;
         if existing {
-            let rows = existing_rows(ctx, output, &latest).await?;
+            let mut rows = existing_rows(ctx, output, &latest).await?;
+            if let Some(marks) = &marks {
+                rows = marks.without(rows)?;
+            }
             latest = late::not_older(model, latest, &rows, updated_at)?;
             old = Some(rows);
         }
@@ -92,6 +98,7 @@ impl Merge<'_> {
             let rows = whole_output(model, added)?;
             return Ok(Merged {
                 rows,
+                marks,
                 deleted: None,
             });
         };
@@ -108,7 +115,11 @@ impl Merge<'_> {
             false => None,
         };
         let rows = whole_output(model, kept.union(added)?)?;
-        Ok(Merged { rows, deleted })
+        Ok(Merged {
+            rows,
+            marks,
+            deleted,
+        })
     }
 }
 
@@ -171,6 +182,17 @@ pub(super) async fn check_no_null(
     Ok(())
 }
 
+pub(super) async fn check_keys(model: &Model, rows: &DataFrame) -> Result<()> {
+    check_no_null(rows, &model.unique_key, || {
+        format!(
+            "model '{}' has rows with a NULL in unique_key ({}); keys cannot be NULL",
+            model.name,
+            model.unique_key.join(", ")
+        )
+    })
+    .await
+}
+
 /// `rows` with one row per key: the newest `updated_at` wins and identical
 /// rows count once. Fails on a NULL key, or on different rows that share a
 /// key and its newest `updated_at`.
@@ -178,12 +200,7 @@ async fn latest_per_key(model: &Model, rows: DataFrame, updated_at: &str) -> Res
     let name = &model.name;
     let keys = &model.unique_key;
     let key_list = keys.join(", ");
-    check_no_null(&rows, keys, || {
-        format!(
-            "model '{name}' has rows with a NULL in unique_key ({key_list}); keys cannot be NULL"
-        )
-    })
-    .await?;
+    check_keys(model, &rows).await?;
 
     let rank = rows.parse_sql_expr(&format!(
         "RANK() OVER (PARTITION BY {} ORDER BY {} DESC NULLS LAST)",
@@ -224,22 +241,27 @@ fn without_deleted(model: &Model, rows: DataFrame, when: &str) -> Result<DataFra
 
 /// The condition `when` of `delete_when` on the columns of `rows`.
 pub(super) fn deleted_condition(model: &Model, rows: &DataFrame, when: &str) -> Result<Expr> {
+    condition(model, rows, "delete_when", when)
+}
+
+/// The condition `when` that the setting `key` has, on the columns of `rows`.
+pub(super) fn condition(model: &Model, rows: &DataFrame, key: &str, when: &str) -> Result<Expr> {
     let failed = || {
         format!(
-            "model '{}' has a delete_when that is not a condition on its columns",
+            "model '{}' has a {key} that is not a condition on its columns",
             model.name
         )
     };
-    let deleted = rows.parse_sql_expr(when).with_context(failed)?;
+    let met = rows.parse_sql_expr(when).with_context(failed)?;
     // DataFusion refuses these too, but only when the rows are written.
-    if !find_aggregate_exprs([&deleted]).is_empty() || !find_window_exprs([&deleted]).is_empty() {
+    if !find_aggregate_exprs([&met]).is_empty() || !find_window_exprs([&met]).is_empty() {
         bail!("{}: it is about several rows", failed());
     }
-    let data_type = deleted.get_type(rows.schema()).with_context(failed)?;
+    let data_type = met.get_type(rows.schema()).with_context(failed)?;
     if data_type != DataType::Boolean {
         bail!("{}: it is {}", failed(), type_name(&data_type));
     }
-    Ok(deleted)
+    Ok(met)
 }
 
 /// The rows of `kept` whose key is in `found`, those of the model's whole SELECT.

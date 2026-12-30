@@ -137,7 +137,7 @@ incremental model, or a change of layout such as adding `partition_by`), the old
 directory it was. Only the newest N snapshots of a model are kept. These make no snapshot:
 incremental appends, `lookback` and `refresh` partition rewrites (they change an output
 rather than replace it), views (a table that becomes a view just loses its output),
-`pqflow compact`, a model's first build, and a build that fails (it keeps its output and
+`pqflow compact`, a model's first build, a run that [erases a key](models.md#erasing-a-person-erase_when), which also deletes the snapshots with it, and a build that fails (it keeps its output and
 every snapshot).
 
 Every run prints `run id: <id>` (a UTC timestamp with microseconds, such as
@@ -362,7 +362,7 @@ Parquet file stays the model's real output; the copy is made from it once it is 
   committed. All rows are replaced, except that a model with `unique_key` only updates the rows
   its run added or changed and deletes those it [removed](models.md#removing-deleted-rows), and any other incremental
   model, without `lookback` or `refresh`, only inserts the rows it added. Don't change the rows of such a table yourself.
-  pqflow replaces them all after a first build, `--full-refresh`, a rollback, `compact` or a publish that failed. The key
+  pqflow replaces them all after a first build, `--full-refresh`, an [erased key](models.md#erasing-a-person-erase_when), a rollback, `compact` or a publish that failed. The key
   of a model that [keeps the history](models.md#keeping-the-history-of-a-row-keep_history) has `valid_from` too.
   With [`late`](models.md#rows-that-arrive-late-late), a run writes the rows of those days again.
 - **Columns.** A new column is added to the table, which makes readers wait until that publish

@@ -25,7 +25,9 @@
 use crate::engine::publish::Since;
 use crate::engine::runner::build::{report_built, Build, Builds, Built, Ended};
 use crate::engine::runner::prepare::Starting;
-use crate::engine::runner::publishing::{publish_failed, publish_model, Published, ToPublish};
+use crate::engine::runner::publishing::{
+    needs_all_after_erasing, publish_failed, publish_model, Published, ToPublish,
+};
 use crate::engine::runner::schedule::Schedule;
 use crate::engine::runner::testing::{Gate, Outcome, Planned};
 use crate::engine::runner::{check_upstream_built, record_built, record_failure, RunOptions};
@@ -383,7 +385,8 @@ impl<'a> Run<'a> {
             Ok((build, mut built)) => {
                 // Without the keys that it asked for, a publish would keep their rows.
                 let deleted = built.deleted.take();
-                let is_known = deleted.is_some() || !build.finds_deleted;
+                let is_known = (deleted.is_some() || !build.finds_deleted)
+                    && !(built.erased && needs_all_after_erasing(model));
                 let since = starting.publish.since.take().filter(|_| is_known);
                 starting.publish.since = since.map(|since| Since { deleted, ..since });
                 report_built(&self.options.events, &build, &built);

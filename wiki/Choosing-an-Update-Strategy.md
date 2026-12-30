@@ -113,7 +113,7 @@ SELECT id, ts, status, CAST(ts AS DATE) AS day FROM events
 | `lookback` | compares the newest N days, rewrites the days that differ | changes before the window |
 | `refresh` | compares the partitions that are due, rewrites those that differ | changes to frozen partitions, without `--include-frozen` |
 
-`keep_history` is for questions about the past, such as where a customer lived when they ordered: a changed row then ends its old version instead of replacing it. If changes can arrive after newer ones, set `late`, or the history lacks them for good. Its output can't be rebuilt from the source, so back it up.
+`keep_history` is for questions about the past, such as where a customer lived when they ordered: a changed row then ends its old version instead of replacing it. If changes can arrive after newer ones, set `late`, or the history lacks them for good. If people can ask to be forgotten, set `erase_when`: it takes them out of the history and the snapshots. Its output can't be rebuilt from the source, so back it up.
 
 `unique_key`, `lookback` and `refresh` exclude each other. The last two need exactly one `DATE` partition column, and count age from the newest partition in the output, not from today.
 

@@ -54,7 +54,7 @@ skips a model (printing `- name  up to date`) when all of this still holds:
 
 - its SQL, the variable values it uses and the settings that decide its output are the same:
   `partition_by`, `materialized` with `updated_at`, `lookback`, `refresh`, `target_rows_per_file`,
-  `sort_by`, `unique_key`, `delete_when`, `delete_missing`, `keep_history`, `late` and the [Parquet write options](outputs.md#parquet-write-options).
+  `sort_by`, `unique_key`, `delete_when`, `delete_missing`, `erase_when`, `keep_history`, `late` and the [Parquet write options](outputs.md#parquet-write-options).
   [`exact_decimals`](models.md#for-the-whole-project-exact_decimals) is one for all models.
   Changing `on_schema_change`, `memory_limit`, `keep_snapshots`, `cluster`, `tags` or `publish` rebuilds nothing;
 - every source has the same path in `pqflow.toml`, and [the files that it reads](sources.md#subfolders)
@@ -345,6 +345,7 @@ These come from some:
 | `tests_finished` | `passed`, `warned`, `failed`, `not_run`: the end of `pqflow test`. All are 0 in a project without tests |
 | `no_tests` | `why` |
 | `snapshot_kept` | `model`, `path` below the output directory |
+| `erased` | `model`, `keys` that [`erase_when`](models.md#erasing-a-person-erase_when) erased from its output, or null if the output has other columns, and `snapshots`, the number deleted |
 | `planned`, `placed`, `analyzed` | `model`, and what `--explain` and `--analyze` print: `plan`; `on_cluster` and `why`; `label` and `plan` |
 | `compacted`, `not_compacted` | `model`, with `files_before`, `files_after` and `rows`, or `why` |
 | `run_failed`, `watching` | `--watch` only: `error`, after which it goes on; it waits for the next change |
