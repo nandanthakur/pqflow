@@ -51,6 +51,10 @@ Timestamp(ms)`.** The output was written before pqflow stored timestamps in mill
 extension (`.parquet`, `.csv`, `.json` or `.arrow`). Rename the files, or point the source at
 one file.
 
+**A directory source misses some files.** Files in a subfolder whose name starts with `.` or `_` are left out
+([Subfolders](sources.md#subfolders)). Up to version 0.4.1, so were most files in other subfolders: run
+`pqflow run --full` once. An incremental model needs `--full-refresh`, which drops rows that the source no longer has.
+
 **`source 'x' column 'c' is Int64 in <folder>/a.csv but Utf8 in <folder>/b.csv`.** Files in one
 source folder give a column types that can't be combined
 ([files whose columns differ](sources.md#files-whose-columns-differ)). Fix the value that made the second

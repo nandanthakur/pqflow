@@ -1,0 +1,150 @@
+//! Which files of a folder a source reads: those at the top, and those of its subfolders at
+//! any depth, except in one whose name starts with `.` or `_`. Other tools keep there what
+//! isn't data, such as `.ipynb_checkpoints`, `_delta_log` or `_temporary`, often as a copy
+//! with the same extension. A name with a `=` is a partition, whatever it starts with.
+//!
+//! DataFusion leaves out subfolders, but lets those with a `=` through. Its setting for that
+//! has no exceptions and also counts for pqflow's own outputs, so it stays as it is, and a
+//! table gets the address of each folder that has files (`folders`).
+
+use crate::storage::location::list_meta;
+use datafusion::datasource::listing::ListingTableUrl;
+use datafusion::error::{DataFusionError, Result};
+use datafusion::prelude::SessionContext;
+use object_store::path::Path as ObjectPath;
+use object_store::ObjectMeta;
+use std::collections::BTreeSet;
+
+/// The files under `folder` that may be read, in path order.
+pub(crate) async fn list(
+    ctx: &SessionContext,
+    folder: &ListingTableUrl,
+) -> Result<Vec<ObjectMeta>> {
+    let store = ctx.runtime_env().object_store(folder)?;
+    let mut files = list_meta(&store, folder.prefix())
+        .await
+        .map_err(|e| DataFusionError::External(e.into()))?;
+    files.retain(|file| is_read(&file.location, folder.prefix()));
+    files.sort_by(|a, b| a.location.as_ref().cmp(b.location.as_ref()));
+    Ok(files)
+}
+
+/// Those of `list` that end in `suffix` and aren't empty: an empty file has no columns.
+pub(crate) async fn read_files(
+    ctx: &SessionContext,
+    folder: &ListingTableUrl,
+    suffix: &str,
+) -> Result<Vec<ObjectMeta>> {
+    let mut files = list(ctx, folder).await?;
+    files.retain(|file| file.size > 0 && file.location.as_ref().ends_with(suffix));
+    Ok(files)
+}
+
+fn is_read(file: &ObjectPath, folder: &ObjectPath) -> bool {
+    let below: Vec<_> = file.prefix_match(folder).into_iter().flatten().collect();
+    let subfolders = below.split_last().map_or(&[][..], |(_, folders)| folders);
+    subfolders.iter().all(|name| {
+        let name = name.as_ref();
+        name.contains('=') || !name.starts_with(['.', '_'])
+    })
+}
+
+/// The addresses that together read each of `files` once, each being a folder of which
+/// DataFusion reads the files at the top. `folder` itself is one only if it has some.
+pub(crate) fn folders(
+    folder: &ListingTableUrl,
+    files: &[ObjectMeta],
+) -> Result<Vec<ListingTableUrl>> {
+    let top = folder.prefix().as_ref();
+    let paths: BTreeSet<&str> = files
+        .iter()
+        .map(|file| read_from(file.location.as_ref(), top))
+        .collect();
+    paths
+        .into_iter()
+        .map(|path| match path == top {
+            true => Ok(folder.clone()),
+            false => ListingTableUrl::parse(format!("{}/", url_of(folder, path))),
+        })
+        .collect()
+}
+
+/// The folder whose listing has `file`: its own, or the one above its partitions.
+fn read_from<'a>(file: &'a str, top: &str) -> &'a str {
+    let split = |path: &'a str| path.rsplit_once('/').unwrap_or(("", path));
+    let (mut folder, _) = split(file);
+    while folder.len() > top.len() {
+        let (above, name) = split(folder);
+        if !name.contains('=') {
+            break;
+        }
+        folder = above;
+    }
+    folder
+}
+
+/// The address of `path`, an object in the store of `folder`.
+pub(crate) fn url_of(folder: &ListingTableUrl, path: &str) -> String {
+    let store = folder.object_store();
+    format!(
+        "{}/{}",
+        store.as_str().trim_end_matches('/'),
+        encode_path(path)
+    )
+}
+
+/// `path` as the path of a URL: each segment percent-encoded, so a `#`, `?`,
+/// space or `%` in a file name stays part of the name.
+fn encode_path(path: &str) -> String {
+    path.split('/')
+        .map(|segment| {
+            segment
+                .bytes()
+                .map(|b| match b {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                        (b as char).to_string()
+                    }
+                    _ => format!("%{b:02X}"),
+                })
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_is_read_from_the_folder_above_its_partitions() {
+        for (file, top, from) in [
+            ("in/a.csv", "in", "in"),
+            ("in/d=1/a.csv", "in", "in"),
+            ("in/x/d=1/e=2/a.csv", "in", "in/x"),
+            ("in/d=1/x/a.csv", "in", "in/d=1/x"),
+            ("in/d=1/a.csv", "in/d=1", "in/d=1"),
+            ("a.csv", "", ""),
+            ("d=1/a.csv", "", ""),
+            ("x/a.csv", "", "x"),
+        ] {
+            assert_eq!(read_from(file, top), from, "{file} in '{top}'");
+        }
+    }
+
+    #[test]
+    fn only_names_below_the_folder_leave_a_file_out() {
+        for (file, folder, expected) in [
+            ("_in/a.csv", "_in", true),
+            ("in/_a.csv", "in", true),
+            ("in/x/a.csv", "in", true),
+            ("in/_x/a.csv", "in", false),
+            ("in/x/.y/z/a.csv", "in", false),
+            ("in/_d=1/a.csv", "in", true),
+            (".x/a.csv", "", false),
+        ] {
+            let read = is_read(&ObjectPath::from(file), &ObjectPath::from(folder));
+            assert_eq!(read, expected, "{file} in '{folder}'");
+        }
+    }
+}

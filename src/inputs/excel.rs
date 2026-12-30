@@ -19,7 +19,7 @@
 
 use crate::inputs::source_columns::combine;
 use crate::project::config::FileSource;
-use crate::storage::location::list_meta;
+use crate::storage::folder_files;
 use calamine::{
     open_workbook_auto_from_rs, Data as ExcelData, DataType as CalamineDataType, Range, Reader,
     SheetType,
@@ -32,7 +32,7 @@ use datafusion::arrow::datatypes::{DataType, Field, Schema, TimeUnit};
 use datafusion::common::plan_err;
 use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::datasource::MemTable;
-use datafusion::error::{DataFusionError, Result};
+use datafusion::error::Result;
 use datafusion::prelude::SessionContext;
 use object_store::ObjectStoreExt;
 use std::io::Cursor;
@@ -53,15 +53,12 @@ pub(crate) async fn register(
     url: &str,
     single_file: bool,
 ) -> Result<()> {
-    let external = |e: anyhow::Error| DataFusionError::External(e.into());
     let table_url = ListingTableUrl::parse(url)?;
     let store = ctx.runtime_env().object_store(&table_url)?;
     let mut metas = if single_file {
         vec![store.head(table_url.prefix()).await?]
     } else {
-        list_meta(&store, table_url.prefix())
-            .await
-            .map_err(external)?
+        folder_files::list(ctx, &table_url).await?
     };
     if !single_file {
         metas.retain(|meta| {
@@ -69,7 +66,6 @@ pub(crate) async fn register(
             // `~$budget.xlsx` is the lock Excel keeps next to an open workbook.
             !file.starts_with("~$") && EXTENSIONS.iter().any(|e| file.ends_with(e))
         });
-        metas.sort_by(|a, b| a.location.as_ref().cmp(b.location.as_ref()));
     }
     if metas.is_empty() {
         return plan_err!("{url} holds no workbook ({})", EXTENSIONS.join(", "));

@@ -118,6 +118,7 @@ mod snapshots;
 mod sort_by;
 mod source_columns;
 mod source_config;
+mod source_folders;
 mod sqlite_sources;
 mod stopped_runs;
 mod structure;

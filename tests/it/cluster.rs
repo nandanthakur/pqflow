@@ -616,6 +616,21 @@ async fn every_file_format_gives_the_same_rows() {
         env(BUCKET)
     ));
     models.push(("m_mixed".into(), "SELECT * FROM mixed".into()));
+    // Files with the same columns, so that the workers get one table over two folders.
+    std::fs::create_dir_all(local.path().join("deep/x")).unwrap();
+    for (key, body) in [
+        ("deep/a.csv", "id,label\n1,x\n"),
+        ("deep/x/a.csv", "id,label\n2,y\n"),
+    ] {
+        local.write(key, body);
+        upload(&folder, key, body.into()).await;
+    }
+    lists[0].push_str("deep = { path = \"deep\", format = \"csv\" }\n");
+    lists[1].push_str(&format!(
+        "deep = {{ path = \"s3://{}/{folder}/deep\", format = \"csv\" }}\n",
+        env(BUCKET)
+    ));
+    models.push(("m_deep".into(), "SELECT * FROM deep".into()));
 
     let cluster = Cluster::start();
     let toml = |sources: &str| format!("output_dir = \"out\"\n[sources]\n{sources}");
