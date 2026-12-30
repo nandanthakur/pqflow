@@ -41,6 +41,10 @@ ignores `exact_decimals` without a warning, so cast the numbers first. The outpu
   ([Exact amounts](docs/models.md#exact-amounts))
 
 ### Changed
+- A run downloads only new and changed files of a CSV, JSON or Arrow folder in remote storage to find its columns, and none
+  when nothing is new. Before, every run downloaded each file for that, and those of a CSV folder twice. What it found is
+  in the new folder `.columns` of `output_dir`, which can be deleted at any time
+  ([Files whose columns differ](docs/sources.md#files-whose-columns-differ))
 - A link in `models/` or `data_tests/` to a folder with `.sql` files gives a warning, as they aren't read
   ([Folders](docs/models.md#folders))
 - `pqflow test` prints `no tests defined` instead of `all 0 tests passed` when a project has none. It still exits with 0

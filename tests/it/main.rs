@@ -65,6 +65,7 @@ mod https;
 mod incremental;
 mod inspect;
 mod json_arrays;
+mod known_columns;
 mod large_copies;
 mod layers;
 mod library;

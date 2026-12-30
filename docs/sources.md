@@ -159,8 +159,15 @@ CSV with `has_header = false` is **positional**: files must have the same number
 one with a different count fails, naming it.
 
 CSV and Arrow folders whose files differ are read file by file, without projection or filter
-pushdown; Parquet and JSON keep theirs. Types come from the first 1,000 rows of each file. For a
-remote JSON folder that means every file is downloaded once to find its columns.
+pushdown; Parquet and JSON keep theirs. Types come from the first 1,000 rows of each file.
+
+**The columns of remote files are remembered.** To find them, pqflow downloads each file of a CSV, JSON or Arrow folder in
+S3, Google Cloud or Azure once. A run keeps what it found in `<output_dir>/.columns/`, a small file for each folder, so
+the next one downloads only files that are new or changed, and none when nothing is new. A model that is built still
+reads all the rows it needs. You can delete `.columns` at any time: the next run finds the columns again. When it can't be
+written, the run warns and goes on. Not remembered
+are those of a single file, of files with an `encoding`, of CSV without a header, and of Excel; of Parquet only the ends of
+the files are read.
 
 A project with an Arrow source on `az://` doesn't split large files between threads, in any
 format: Azure refuses the request that reading part of an Arrow file needs. The same goes for one with JSON arrays of 10 MB or more

@@ -30,7 +30,8 @@ Then, in this order, `run`:
 3. checks that every `$key` the selected models use has a value;
 4. refuses `keep_snapshots` with a remote `output_dir`, and a `publish` to a type that this build has no feature for;
 5. with `--test`, reads the SQL tests, and stops if one can't be parsed;
-6. opens the sources those models read, and only those, up to eight at the same time;
+6. opens the sources those models read, and only those, up to eight at the same time. Of a folder in remote storage it
+   downloads only the files that no run has seen, to find their columns;
 7. checks that the unselected models they read have been built.
 
 ## Which model runs when
