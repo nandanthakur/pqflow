@@ -12,6 +12,7 @@ use crate::project::settings::{
     merge, parse_header, partition_by, refresh_tiers, sort_by, tags, unique_key, Deletes,
     Materialization, ParquetWrite, Tier,
 };
+use crate::util::clock::{clocks, Clock, Clocks};
 use crate::util::sql::placeholders;
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::common::TableReference;
@@ -74,6 +75,8 @@ pub struct Model {
     pub needed_vars: Values,
     /// Whether numbers with a point are read as `exact_decimals` says.
     pub exact_decimals: bool,
+    /// What its own SQL asks of the clock; `clock` adds that of the views it reads.
+    pub(crate) clocks: Clocks,
     /// Settings from the model's `-- pqflow:` header, kept so config
     /// settings can be merged in later.
     pub(crate) header: ModelSettings,
@@ -215,6 +218,7 @@ impl Dag {
                 vars: Values::new(),
                 needed_vars: Values::new(),
                 exact_decimals: false,
+                clocks: clocks(text)?,
                 header: header.clone(),
             }
             .resolve(&ModelSettings::default())?;
@@ -469,6 +473,15 @@ pub(crate) fn reads<'a>(dag: &'a Dag, model: &'a Model) -> Reads<'a> {
         }
     }
     Reads { sources, tables }
+}
+
+/// How soon the output of `model` is another one although nothing it reads has changed.
+pub(crate) fn clock(dag: &Dag, model: &Model) -> Option<Clock> {
+    let read = model.deps.iter().cloned().collect();
+    let views = models_read(dag, &read).into_iter();
+    let views = views.filter(|m| !m.has_output());
+    let asked = views.map(|view| view.clocks.anywhere);
+    asked.fold(model.clocks.in_a_table, Option::max)
 }
 
 /// The models that reading `tables` reads, in run order: those named and, for a view,

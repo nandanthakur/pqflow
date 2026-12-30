@@ -19,9 +19,11 @@ use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::snapshot;
 use crate::outputs::state::Inputs;
-use crate::project::dag::{reads, Model};
+use crate::project::dag::{clock, reads, Model};
 use crate::project::settings::Materialization;
+use crate::util::clock::Clock;
 use crate::util::errors::{kind_of, ErrorKind};
+use crate::util::time::date;
 use anyhow::{anyhow, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -259,8 +261,20 @@ impl<'a> Run<'a> {
         Ok(self.options.skip_up_to_date
             && !restart
             && !self.reads_any(model, &self.rebuilt)
+            && self.is_of_now(model)
             && self.commits.state().is_up_to_date(model, inputs)
             && output.is_built(&self.ctx).await?)
+    }
+
+    /// Whether the time since the last build can't have changed the output.
+    fn is_of_now(&self, model: &Model) -> bool {
+        match clock(self.work.dag(), model) {
+            None => true,
+            Some(Clock::Day) => {
+                self.commits.state().built_on(&model.name) == Some(date(self.now).as_str())
+            }
+            Some(Clock::Moment) => false,
+        }
     }
 
     fn skip(&mut self, model: &'a Model) {

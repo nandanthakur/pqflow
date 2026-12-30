@@ -20,6 +20,7 @@ mod cassandra_sources;
 mod catalog;
 mod changed_sql;
 mod checks;
+mod clock;
 mod cluster;
 mod cluster_rules;
 mod column_freshness;

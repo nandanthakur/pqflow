@@ -37,11 +37,13 @@ use crate::outputs::output::{register_view, Output};
 use crate::outputs::remote_output::{stop_at, Commits, Stop};
 use crate::outputs::snapshot;
 use crate::outputs::state::{Measured, StateFile};
-use crate::project::dag::{reads, Model};
+use crate::project::dag::{clock, reads, Model};
 use crate::project::output_paths::output_root;
 use crate::project::session::sharing_context;
 use crate::storage::location::Location;
+use crate::util::clock::Clock;
 use crate::util::errors::{ErrorKind, ResultExt};
+use crate::util::time::date;
 use anyhow::{anyhow, Context, Result};
 use datafusion::prelude::*;
 use futures::future::BoxFuture;
@@ -413,6 +415,10 @@ impl<'a> Run<'a> {
         let model = starting.model;
         let mut state = self.commits.state();
         state.record(model, starting.inputs.clone(), built.refreshed.clone());
+        if clock(self.work.dag(), model) == Some(Clock::Day) {
+            // The day the run began: one that goes past midnight builds the model once more.
+            state.record_day(&model.name, date(self.now));
+        }
         let has_old_rows = built.keeps_rows && state.sql_changed(model);
         // Recorded here, so a change is warned about once.
         state.record_sql(model);

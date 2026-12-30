@@ -99,6 +99,7 @@ tests/it/*.rs                                @::
 # Opening sources.
 src/inputs/excel.rs                          excel:: https:: needed_sources:: source_config:: publish_file:: publish_http::
 src/inputs/arrow_source.rs                   remote_arrow:: formats:: https:: compressed_sources:: publish_file:: storage
+src/util/clock.rs                            tests upgrade
 src/util/filters.rs                          tests databases odbc adbc features
 src/util/json_columns.rs                     formats:: source_columns:: https:: compressed_sources:: http_api:: storage
 src/inputs/json_source.rs                    formats:: source_columns:: https:: compressed_sources:: storage
