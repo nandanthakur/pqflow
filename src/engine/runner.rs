@@ -40,7 +40,6 @@ use crate::project::loaded::Loaded;
 use crate::project::output_paths::{output_root, pending_append, replaced_output, staging_output};
 use crate::project::selector::Selector;
 use crate::project::vars;
-use crate::storage::location::Location;
 use crate::util::errors::{kind_of, ErrorKind, ResultExt};
 use anyhow::{bail, Result};
 use datafusion::prelude::*;
@@ -228,7 +227,7 @@ async fn run_checked(
     cluster::check_supported(work.config())?;
     check_outputs_apart_from_sources(work).of_kind(ErrorKind::InvalidProject)?;
     let root = output_root(work)?;
-    let run = run_locked(work, options, records, tests, &root);
+    let run = run_locked(work, options, records, tests);
     with_lock(work, &root, &options.events, run).await
 }
 
@@ -237,7 +236,6 @@ async fn run_locked(
     options: &RunOptions<'_>,
     records: &mut [ModelResult],
     tests: &mut Vec<TestResult>,
-    root: &Location,
 ) -> Result<Vec<ModelStats>> {
     let selected = || {
         work.dag()
@@ -248,8 +246,6 @@ async fn run_locked(
     for model in selected() {
         vars::check(work.dag(), model)?;
     }
-    snapshot::check_run_local(work.config(), root, selected())
-        .of_kind(ErrorKind::InvalidProject)?;
     publish::check(selected())?;
     let gate = match options.test {
         true => Some(Gate::new(work, options, tests)?),

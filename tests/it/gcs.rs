@@ -79,6 +79,12 @@ async fn replaces_a_directory_output_all_at_once_on_gcs() {
 
 #[tokio::test]
 #[ignore = "needs fake-gcs-server: dev/run gcs"]
+async fn rolls_back_on_gcs() {
+    remote::rolls_back(&gcs()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs fake-gcs-server: dev/run gcs"]
 async fn reads_arrow_sources_on_gcs() {
     remote::reads_arrow_sources(&gcs()).await;
 }

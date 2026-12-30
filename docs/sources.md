@@ -929,6 +929,6 @@ Everything works the same on all three, and a project can mix them. Each bucket 
 container gets one store, built only from its own cloud's environment variables;
 `pqflow.toml` has no place for secrets. `abfss://` and other Azure forms are not
 supported. A remote `output_dir` keeps its run state in `.pqflow-state.toml` at its root
-(see [skipping up-to-date models](running.md#skipping-up-to-date-models)) but no snapshots. A crash never
+(see [skipping up-to-date models](running.md#skipping-up-to-date-models)). A crash never
 leaves pqflow a mix of old and new rows, but another tool reading the folder during a run can
 see one (see [output safety](outputs.md#output-safety)).
