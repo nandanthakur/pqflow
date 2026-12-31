@@ -12,6 +12,7 @@ use crate::inputs::work::Work;
 use crate::project::config::{
     Compression, Config, Connector, FileSource, MemoryLimit, Source, SourceFormat,
 };
+use crate::project::connector::BoxFuture;
 use crate::project::dag::{reads, Dag, Model};
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
@@ -20,13 +21,14 @@ use crate::storage::folder_files::{folders, list, read_files};
 use crate::storage::location::{register_object_stores, Location, Scheme};
 use crate::util::errors::{ErrorKind, ResultExt};
 use crate::util::requests::in_order;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Context, Error, Result};
 use datafusion::arrow::datatypes::Schema;
+use datafusion::common::TableReference;
 use datafusion::datasource::file_format::options::{ArrowReadOptions, ReadOptions};
 use datafusion::datasource::listing::{ListingTable, ListingTableConfig, ListingTableUrl};
 use datafusion::error::DataFusionError;
 use datafusion::prelude::*;
-use futures::TryStreamExt;
+use futures::{StreamExt, TryStreamExt};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -119,6 +121,22 @@ pub(crate) async fn open(
         .of_kind(ErrorKind::SourceUnavailable)
 }
 
+/// As `open`, but one that fails doesn't stop the others. Returns those that did, by name.
+pub(crate) async fn open_each(
+    ctx: &SessionContext,
+    work: &Work<'_>,
+    tables: &BTreeSet<String>,
+) -> Vec<(String, Error)> {
+    let needed = needed(work.config(), work.dag(), tables);
+    let opening = needed.into_iter().map(|(name, source)| async move {
+        let opened = register(ctx, work, name, source).await;
+        let e = opened.of_kind(ErrorKind::SourceUnavailable).err()?;
+        Some((name.to_string(), e))
+    });
+    let failed = in_order(opening.collect());
+    failed.filter_map(|failed| async { failed }).collect().await
+}
+
 async fn register(
     ctx: &SessionContext,
     work: &Work<'_>,
@@ -164,11 +182,30 @@ pub(crate) async fn register_connector(
     connector: &Connector,
 ) -> Result<()> {
     let table = work
-        .table_of(name, connector)
+        .table_of(name, connector, other_source(work, connector))
         .await
         .with_context(|| format!("registering source '{name}'"))?;
     ctx.register_table(name, table)?;
     Ok(())
+}
+
+/// The rows of the source that `connector` needs, in a context of their own: a model that doesn't
+/// name that source has no table for it. It can need another one in its turn; the config has
+/// none that leads back to itself.
+fn other_source<'a>(
+    work: &'a Work<'_>,
+    connector: &'a Connector,
+) -> BoxFuture<'a, Result<Option<DataFrame>>> {
+    Box::pin(async move {
+        let Some(name) = connector.source.reads_source() else {
+            return Ok(None);
+        };
+        let source = work.config().sources.get(name);
+        let source = source.with_context(|| format!("source '{name}' is not in [sources]"))?;
+        let ctx = output_context(work, None)?;
+        register(&ctx, work, name, source).await?;
+        Ok(Some(ctx.table(TableReference::bare(name)).await?))
+    })
 }
 
 /// The compression `register_file` reads a source with. A single file, or a

@@ -32,7 +32,7 @@ pub enum Event {
     },
     /// A model was skipped: nothing it depends on has changed.
     UpToDate { model: String },
-    /// A model was held back by a test that failed.
+    /// A model was held back by a test that failed, or by a model that did (`keep_going`).
     NotBuilt { model: String, why: String },
     /// A model's build starts. It ends with `Built` or `ModelFailed`.
     Building { model: String },
@@ -41,7 +41,8 @@ pub enum Event {
     /// A model's output is in place.
     Built(ModelStats),
     /// A model could not be built, or was built and could not be published. The run stops
-    /// after the models that are being built, except when it was only the publishing.
+    /// after the models that are being built, except when it was only the publishing, or with
+    /// `keep_going`.
     ModelFailed {
         model: String,
         error: String,

@@ -194,6 +194,7 @@ impl Project {
             now: None,
             analyze: options.analyze,
             test: options.test,
+            keep_going: options.keep_going,
             events: self.events().clone(),
             stop: None,
         };

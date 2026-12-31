@@ -94,6 +94,9 @@ project.run(&pqflow::RunOptions::default()).await?;
 query needs is better than a `MemTable` for a large table; leave out `reads_on_open` then. With it,
 pqflow opens the source once in a command, however many models read it, and `SHOW TABLES` leaves it out.
 
+A source that needs the rows of another one, such as the ids to ask for, names it in `reads_source`. pqflow then
+calls `open_with` in place of `open`, with those rows as a DataFrame.
+
 Two more methods matter to some sources: `file` names the local file it reads, so that no output
 replaces it, and `target` says which destination is the same table, so that no model publishes to it.
 

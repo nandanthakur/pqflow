@@ -8,6 +8,7 @@
 //! from their own modules.
 
 mod build;
+mod failures;
 mod history;
 mod merge;
 mod partitions;
@@ -74,6 +75,8 @@ pub struct RunOptions<'a> {
     /// Run the tests of the selected models, and neither publish nor build on a model
     /// that fails one.
     pub test: bool,
+    /// After a failure, still build the models that don't read what failed.
+    pub keep_going: bool,
     /// What is told of the run while it goes on.
     pub events: Events,
     /// Fail at this point, for tests that look at the outputs as a crash there would

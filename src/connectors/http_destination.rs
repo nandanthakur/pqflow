@@ -11,6 +11,7 @@
 
 use crate::connectors::encoded_file::{self, in_order, Encoding};
 use crate::connectors::http::{self, PrivateFolder, ANSWER_TIMEOUT};
+use crate::connectors::oauth::OAuth;
 use crate::project::connector::{BoxFuture, Destination, DestinationType, Rows, Settings, Written};
 use crate::storage::web;
 use crate::util::column_types::portable_types;
@@ -19,7 +20,9 @@ use datafusion::arrow::array::RecordBatch;
 use datafusion::arrow::json::writer::{JsonArray, WriterBuilder};
 use datafusion::prelude::DataFrame;
 use futures::TryStreamExt;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_LENGTH, CONTENT_TYPE};
+use reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE,
+};
 use reqwest::{Body, Client, Method, RequestBuilder, StatusCode, Url};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -42,6 +45,7 @@ struct Endpoint {
     origin: String,
     /// Those that the settings add to every request, marked as secrets.
     headers: HeaderMap,
+    oauth: Option<OAuth>,
     sending: Sending,
     /// The address, when it is that of one file.
     file: Option<String>,
@@ -66,7 +70,7 @@ impl DestinationType for Http {
     }
 
     fn variables(&self) -> &[&str] {
-        &["url", "delete_url", "token", "headers"]
+        &["url", "delete_url", "token", "headers", "oauth"]
     }
 
     fn parse(&self, settings: &Settings) -> Result<Arc<dyn Destination>> {
@@ -78,6 +82,7 @@ impl DestinationType for Http {
             "delete_url",
             "token",
             "headers",
+            "oauth",
         ];
         settings.only(&[&own, &encoded_file::KEYS[..]].concat())?;
         let text = settings.text("url")?;
@@ -114,10 +119,16 @@ impl DestinationType for Http {
             }
             Some(_) => bail!("method must be \"put\" or \"post\""),
         };
+        let headers = http::headers(settings, &[IDEMPOTENCY_KEY])?;
+        let oauth = settings.value("oauth").map(OAuth::parse).transpose()?;
+        if oauth.is_some() && headers.contains_key(AUTHORIZATION) {
+            bail!("oauth gets the token itself; remove token and the header \"Authorization\"");
+        }
         let is_file = matches!(sending, Sending::Put(_)) && web::validate(url.as_str()).is_ok();
         Ok(Arc::new(Endpoint {
             origin: url.origin().ascii_serialization(),
-            headers: http::headers(settings, &[IDEMPOTENCY_KEY])?,
+            headers,
+            oauth,
             file: is_file.then(|| url.to_string()),
             url,
             sending,
@@ -368,7 +379,11 @@ impl<'a> Requests<'a> {
             ]
             .contains(&status)
         };
-        let response = http::send(is_busy, "token or headers", || self.made(request)).await?;
+        let made = || self.made(request);
+        let response = match &self.endpoint.oauth {
+            None => http::send(is_busy, "token, headers or oauth", made).await?,
+            Some(oauth) => oauth.send(&self.client, is_busy, made).await?,
+        };
         if response.content_length().is_some_and(|n| n <= SMALL_ANSWER) {
             // The rows have arrived, whatever becomes of the rest of the answer.
             let _ = response.bytes().await;

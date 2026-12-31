@@ -563,8 +563,10 @@ for Postgres.
   `compact` or a publish that failed. Turning it on or off sends nothing by itself.
 - **`url`** is `https://`, or `http://` for `localhost` and `127.0.0.1`. It can have a query.
 - **Login.** `token` is sent as `Authorization: Bearer <token>`. `headers = { X-Api-Key = "${KEY}" }` adds
-  any others, and can replace the `Content-Type`. `url`, `delete_url`, `token` and the texts of `headers` take
-  `${NAME}`. pqflow shows only the scheme and host of the URL, and never a token or a header.
+  any others, and can replace the `Content-Type`. `oauth` gets a token that lasts an hour or so, with the settings that
+  a [web API](sources.md#logging-in-with-oauth) has. When the server answers 401, pqflow gets a new one and sends the
+  request again, once. `url`, `delete_url`, `token` and the texts of `headers` and `oauth` take `${NAME}`. pqflow shows
+  only the scheme and host of the URL, and never a token or a header.
 
 **What it promises is less than for a database or a file**, because the rest is up to the server:
 
@@ -592,7 +594,7 @@ publish = { type = "http", url = "https://api.example.com/customers", method = "
 ```
 
 pqflow sends `delete_url` a `POST` with a JSON array of the keys, such as `[{"customer_id": 7}]`: at most `batch_rows` in
-each, with the same `token` and `headers`, and an `Idempotency-Key`. They go **before** the rows, because a new row can
+each, with the same `token`, `headers` or `oauth`, and an `Idempotency-Key`. They go **before** the rows, because a new row can
 have a value of a deleted one that must be unique, such as an email address.
 
 - **Which keys.** All that the server may have and the output doesn't, whatever removed them: `delete_when`,
