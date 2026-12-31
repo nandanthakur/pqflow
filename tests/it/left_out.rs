@@ -142,3 +142,52 @@ async fn a_row_without_a_time_that_is_in_quarantine_is_not_left_out() {
     );
     assert_eq!(shop.bad().await, ["2|ts not_null"]);
 }
+
+fn at_the_newest_time(rows: &str) -> Option<String> {
+    Some(format!(
+        "model 'm' left out {rows} with the same ts as its newest row, as it only reads newer rows; \
+         with a unique_key it would read that ts again"
+    ))
+}
+
+#[tokio::test]
+async fn a_row_with_the_newest_time_is_left_out_with_a_warning() {
+    for shop in Shop::both(&append(), "") {
+        shop.source(FIRST).await;
+        assert_eq!(left_out(&shop, false).await, NOTHING);
+        assert_eq!(left_out(&shop, false).await, NOTHING);
+
+        let more = format!("{FIRST}, (2, 1.0, 'ok', 1), (3, 1.0, 'ok', 1), (4, 1.0, 'ok', 3)");
+        shop.source(&more).await;
+        let expected = (at_the_newest_time("2 rows"), Some(2));
+        assert_eq!(left_out(&shop, false).await, expected);
+        assert_eq!(shop.good().await, ["1", "4"]);
+
+        shop.source(&format!("{more}, (5, 1.0, 'ok', 3), (6, 1.0, 'ok', NULL)"))
+            .await;
+        let both = [without_a_time("1 row"), at_the_newest_time("1 row")];
+        let both = both.map(Option::unwrap).join("; ");
+        assert_eq!(left_out(&shop, false).await, (Some(both), Some(2)));
+        assert_eq!(shop.good().await, ["1", "4"]);
+    }
+}
+
+#[tokio::test]
+async fn a_unique_key_reads_the_newest_time_again() {
+    let shop = Shop::local(&with("unique_key=id"), "");
+    shop.source(FIRST).await;
+    assert_eq!(left_out(&shop, false).await, NOTHING);
+    shop.source(&format!("{FIRST}, (2, 1.0, 'ok', 1)")).await;
+    assert_eq!(left_out(&shop, false).await, NOTHING);
+    assert_eq!(shop.good().await, ["1", "2"]);
+}
+
+#[tokio::test]
+async fn a_row_with_the_newest_time_that_is_in_quarantine_is_not_left_out() {
+    let check = "[tests.m]\namount = [{ check = \"not_null\", severity = \"quarantine\" }]\n";
+    let shop = Shop::local(&append(), check);
+    shop.source(&format!("{FIRST}, (2, NULL, 'ok', 1)")).await;
+    assert_eq!(left_out(&shop, false).await, NOTHING);
+    assert_eq!(left_out(&shop, false).await, NOTHING);
+    assert_eq!(shop.bad().await, ["2|amount not_null"]);
+}

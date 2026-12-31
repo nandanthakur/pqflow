@@ -129,8 +129,7 @@ filter them itself, and so does a [web API](sources.md#only-the-new-rows-of-a-we
 
 By default this is append-only, like dbt's basic incremental mode:
 - a changed row with a newer `updated_at` is appended again, not updated in place;
-- rows whose `updated_at` equals the current maximum aren't picked up;
-- neither are rows [without an `updated_at`](#rows-without-an-updated_at);
+- rows whose `updated_at` equals the current maximum, or is NULL, [aren't picked up](#rows-that-a-run-leaves-out);
 - existing files are only rewritten by [`pqflow compact`](outputs.md#compaction) (same rows, fewer
   files), so after changing a model's SQL or columns run
   `pqflow run --full-refresh`. An append checks that the new rows have the same column
@@ -157,24 +156,32 @@ warn, and neither does a change to a view or table the model reads.
 
 A model can't be both a view and incremental.
 
-### Rows without an `updated_at`
-A run can't tell whether a row whose `updated_at` is NULL is new. Only a build of the whole SELECT reads it: the first one, and
-`--full-refresh`. A later run leaves it out, also with [`unique_key`](#merging-changed-rows-unique_key), and says so:
+### Rows that a run leaves out
+A run can't tell whether these rows are new. It leaves them out, and says so:
 
 ```
 warning: model 'fct' left out 2 rows without a value in ts, as it only reads newer rows; give each row one in the model's SQL, such as coalesce(ts, <another column>)
+warning: model 'fct' left out 1 row with the same ts as its newest row, as it only reads newer rows; with a unique_key it would read that ts again
 ```
 
-The warning comes with each run until the rows have a value or are in the output. The number is also in the
-[results file](running.md#results-file), as `rows_left_out`, and in the [event](running.md#follow-a-run-from-a-program) `left_out`.
+The warning comes with each run until the rows are in the output, have a new `updated_at`, or newer rows were added. The number is also
+in the [results file](running.md#results-file), as `rows_left_out`, and in the
+[event](running.md#follow-a-run-from-a-program) `left_out`. `--full-refresh` reads all of them.
 
-- **Give them a value in the SQL**, as in `coalesce(changed_at, created_at) AS ts`. A run then reads those that are newer than its
-  newest row.
+**A row whose `updated_at` is NULL**, also with [`unique_key`](#merging-changed-rows-unique_key):
+
+- Give it a value in the SQL, as in `coalesce(changed_at, created_at) AS ts`. A run then reads it if that is newer than its newest
+  row.
 - A `not_null` check with [`severity = "quarantine"`](testing.md#bad-rows-in-quarantine) keeps such rows only when the whole
   SELECT is built. Later runs don't read them, so they can't put them into quarantine.
 - They aren't counted in a source that can't search for them, as that would read all of it: a
   [web API](sources.md#only-the-new-rows-of-a-web-api) with `incremental`, and some databases.
 - `keep_history`, `lookback` and `refresh` need a value: a build of the whole SELECT, and any run with `lookback` or `refresh`, fails.
+
+**A row with the time of the newest one**, in a model that only appends. This happens when the source writes whole seconds or
+days, and a run comes between two rows. Set a [`unique_key`](#merging-changed-rows-unique_key): then a run reads the newest time
+again, and replaces the rows it has. Without a key pqflow only compares how many rows have that time, so it doesn't notice one that took the
+place of another. With [a file's name](#only-the-new-files-of-a-folder) as `updated_at` it doesn't look at all, as it would read the newest file again.
 
 ### Only the new files of a folder
 CSV and JSON files don't say which rows are in them, so a filter on `ts` reads every file of a folder to find the new rows.
@@ -422,7 +429,7 @@ JOIN (
   version, and stays wrong. Set [`late`](#rows-that-arrive-late-late) if the source can deliver rows late.
 - A row with a new `updated_at` is a new version, even if nothing else in it changed.
 - Two different rows with the same key and the same `updated_at` fail the model. If they come in different runs, the later
-  one replaces the version. A NULL in `updated_at` fails a build of the whole SELECT; later runs [leave it out](#rows-without-an-updated_at).
+  one replaces the version. A NULL in `updated_at` fails a build of the whole SELECT; later runs [leave it out](#rows-that-a-run-leaves-out).
 - On a model that has an output already, its rows are the first versions. To turn it off, remove the setting and run the
   model with `--full-refresh`, which drops the history.
 - `on_schema_change = "append_new_columns"` adds a column, which is NULL in the older versions. A removed or retyped one

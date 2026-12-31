@@ -52,7 +52,7 @@ The run lines say what each one did:
 
 Two things to take from this:
 
-- **A watermark can't see late rows.** Plain appends read rows after the newest `updated_at`, and merges read rows at or after it. Anything older is missed until a `--full-refresh`. So is a row without an `updated_at`, but the run warns about those.
+- **A watermark can't see late rows.** Plain appends read rows after the newest `updated_at`, and merges read rows at or after it. Anything older is missed until a `--full-refresh`. So is a row without an `updated_at`, and in a plain append one that comes later with the newest `updated_at`; the run warns about both.
 - **`lookback` reproduces the SELECT; it doesn't remove duplicates.** If the source holds both versions of a row, so does the output. Pick the newest in the SQL, for example with `ROW_NUMBER()`.
 
 ## The models

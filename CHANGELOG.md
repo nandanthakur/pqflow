@@ -10,9 +10,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Added
-- An incremental run that leaves out rows because their `updated_at` is NULL says so in a warning, with their number. It is also
-  `rows_left_out` in the results file and the event `left_out`. The rows are left out as before
-  ([Rows without an `updated_at`](docs/models.md#rows-without-an-updated_at))
+- An incremental run that leaves out rows says so in a warning, with their number: rows whose `updated_at` is NULL, and, in a model
+  that only appends, rows with the same `updated_at` as its newest one. It is also `rows_left_out` in the results file and the
+  event `left_out`. The rows are left out as before ([Rows that a run leaves out](docs/models.md#rows-that-a-run-leaves-out))
 
 ### Fixed
 - A JSON source lost what first appeared after row 1,000 of a file, without an error: `2.75` was read as `2` in a column that had

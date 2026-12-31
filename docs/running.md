@@ -317,7 +317,7 @@ too) and `bytes` are set for a built table only (a view is `built` with both nul
 failed one, `warning` for a model whose [old rows were written by other
 SQL](models.md#incremental-models) or that lost its old rows to
 [a new value of a variable](models.md#a-day-per-run-on_vars_change), or that left rows out. `rows_left_out` is their number: rows that
-an incremental run found [without an `updated_at`](models.md#rows-without-an-updated_at), 0 for any other table that was built. `quarantined` is the number of rows that the model has in [quarantine](testing.md#bad-rows-in-quarantine), also when
+an incremental run found, but [can't tell are new](models.md#rows-that-a-run-leaves-out), 0 for any other table that was built. `quarantined` is the number of rows that the model has in [quarantine](testing.md#bad-rows-in-quarantine), also when
 it was skipped, and null for a model without such a check. A model that built but couldn't be [published](outputs.md#publishing-to-postgres) is `failed`
 with all of them set, or without `rows` and `bytes` if it was up to date. `run --test` makes a model
 that was built or skipped `tests_failed`, with the tests in `error`; the models it keeps from being built
@@ -369,7 +369,7 @@ These come from some:
 
 | `event` | Its other fields |
 |---|---|
-| `left_out` | `model`, `rows`: how many rows [without an `updated_at`](models.md#rows-without-an-updated_at) an incremental run left out. The `warning` before it says why |
+| `left_out` | `model`, `rows`: how many rows an incremental run [left out](models.md#rows-that-a-run-leaves-out). The `warning` before it says why |
 | `warning`, `waiting` | `text`; `waiting` names a step that takes long |
 | `retrying` | `model`, `why`: its build is tried once more. A lost [database](sources.md#databases) can send it three times for a model, a lost cluster query once |
 | `tested` | `kind`, `name`, `status`, `failing_rows`, `error`, as in the results file |
