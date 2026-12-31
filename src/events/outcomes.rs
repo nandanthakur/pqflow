@@ -59,6 +59,10 @@ pub struct ModelResult {
     /// The rows of the model that are in quarantine. `None` without a check that puts them
     /// there, and when the run neither built nor skipped the model.
     pub quarantined: Option<u64>,
+    /// Rows that an incremental run found but couldn't tell whether they are new, such as those
+    /// without an `updated_at`. They are neither in the output nor in quarantine. `None` for a
+    /// view and when the run didn't build the model.
+    pub rows_left_out: Option<u64>,
 }
 
 impl ModelResult {
@@ -73,6 +77,7 @@ impl ModelResult {
             error_kind: None,
             warning: None,
             quarantined: None,
+            rows_left_out: None,
         }
     }
 }

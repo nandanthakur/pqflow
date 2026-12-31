@@ -302,6 +302,7 @@ pub(crate) async fn publish(
     rows.unique_key = &key;
     rows.version = version;
     rows.deleted = deleted;
+    rows.can_erase = model.erase_when.is_some();
     set_newer(&mut rows, model, newer);
     let written = publish.destination.write(rows).await.with_context(failed)?;
     if let (Some(published), Some(gone)) = (&published, &gone) {
@@ -382,6 +383,7 @@ pub(crate) async fn publish_together(
         rows.unique_key = key;
         rows.version = member.version.as_deref();
         rows.deleted = deleted;
+        rows.can_erase = model.erase_when.is_some();
         set_newer(&mut rows, model, newer);
         models.push((model, destination));
         tables.push((destination.table(), rows));

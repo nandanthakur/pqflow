@@ -141,7 +141,15 @@ pub(crate) fn check_columns(model: &Model, df: &DataFrame) -> Result<()> {
         return Err(not_a_column("partitions by", c));
     }
     if let Some(c) = model.unique_key.iter().find(|c| missing(c)) {
-        return Err(not_a_column("uses unique_key", c));
+        let e = not_a_column("uses unique_key", c);
+        if !c.contains(',') {
+            return Err(e);
+        }
+        let names: Vec<String> = c
+            .split(',')
+            .map(|name| format!("{:?}", name.trim()))
+            .collect();
+        bail!("{e}; for several columns write [{}]", names.join(", "));
     }
     if let Materialization::Incremental { updated_at } = &model.materialization {
         if missing(updated_at) {

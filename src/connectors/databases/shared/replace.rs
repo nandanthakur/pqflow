@@ -113,6 +113,12 @@ pub(crate) trait Writer: Send + Sized {
         keys: &[Column],
         rows: SendableRecordBatchStream,
     ) -> impl Future<Output = Result<u64>> + Send;
+
+    /// After the transaction, when it may have erased a person: see that nobody can read the
+    /// deleted rows in the database's file. For a database whose file is handed around.
+    fn wipe_deleted(&mut self) -> impl Future<Output = Result<()>> + Send {
+        async { Ok(()) }
+    }
 }
 
 /// The columns with the names `keys`, in their order.
@@ -225,13 +231,20 @@ async fn write_with<W: Writer>(
         writer.begin().await?;
     }
     let mut written = Vec::with_capacity(prepared.len());
+    let mut may_have_erased = false;
     for (exists, table) in prepared {
         let name = table.name;
         writer.turn_to(name);
+        let can_erase = table.rows.can_erase;
         let wrote = write_table(writer, table, exists).await;
-        written.push(wrote.map_err(|e| named(name, e))?);
+        let wrote = wrote.map_err(|e| named(name, e))?;
+        may_have_erased |= can_erase && wrote.replaced;
+        written.push(wrote);
     }
     writer.commit().await?;
+    if may_have_erased {
+        writer.wipe_deleted().await?;
+    }
     Ok(written)
 }
 

@@ -194,11 +194,21 @@ impl Location {
     /// scheme, bucket and whole `/`-separated parts. A local path never
     /// overlaps a remote one.
     pub fn overlaps(&self, other: &Self) -> bool {
+        self.resolved().meets(&other.resolved())
+    }
+
+    /// The same place, with `..` and symlinks resolved. Asks the disk.
+    pub(crate) fn resolved(&self) -> Self {
+        match self {
+            Self::Local(path) => Self::Local(resolve_path(path)),
+            Self::Remote { .. } => self.clone(),
+        }
+    }
+
+    /// `overlaps`, for two places that are `resolved`: to compare each of many with others.
+    pub(crate) fn meets(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Local(a), Self::Local(b)) => {
-                let (a, b) = (resolve_path(a), resolve_path(b));
-                a.starts_with(&b) || b.starts_with(&a)
-            }
+            (Self::Local(a), Self::Local(b)) => a.starts_with(b) || b.starts_with(a),
             (
                 Self::Remote {
                     scheme: s1,

@@ -58,13 +58,16 @@ character). `has_header` also applies to Excel; setting either on any other sour
 project loads. Column names and types are inferred from the data, unless a CSV source
 [declares them](#the-types-of-csv-columns).
 
-A JSON file that starts with `[` is read as one array of objects, over as many lines as it likes. It is read to its end when a
-command opens it, and fails if the array has no end or if anything comes after it, such as the array of the next export. The
-files of a folder must all be arrays or all have a line for each object.
+A JSON file that starts with `[` is read as one array of objects, over as many lines as it likes. It fails if the array has no
+end or if anything comes after it, such as the array of the next export. The files of a folder must all be arrays or all have
+a line for each object.
 
 The columns of a JSON source are in the order of their names, as are the fields of a nested object:
 `{"zebra": 1, "apple": 2}` has the columns `apple`, `zebra`. A column that the first row lacks comes
 after those of the rows before it.
+
+The columns and their types come from **all rows** of a JSON file, so a field that only the last row has is a column, and one
+decimal makes a column of whole numbers `DOUBLE`. For this pqflow reads the file once more, whenever a command opens the source.
 
 ### The types of CSV columns
 The type of a CSV column is guessed from the first 1,000 rows of its file. That goes wrong without an error for a postcode:
@@ -168,7 +171,7 @@ CSV with `has_header = false` is **positional**: files must have the same number
 one with a different count fails, naming it.
 
 CSV and Arrow folders whose files differ are read file by file, without projection or filter
-pushdown; Parquet and JSON keep theirs. Types come from the first 1,000 rows of each file.
+pushdown; Parquet and JSON keep theirs. The types of a CSV file come from its first 1,000 rows, those of a JSON file from all.
 
 **The columns of remote files are remembered.** To find them, pqflow downloads each file of a CSV, JSON or Arrow folder in
 S3, Google Cloud or Azure once. A run keeps what it found in `<output_dir>/.columns/`, a small file for each folder, so
@@ -840,9 +843,9 @@ their names.
 - Numbers are also read from text (`"19.90"`). Money belongs in a `decimal`.
 - A `timestamp` or a `date` is a text such as `"2026-01-05T10:00:00Z"`, in UTC if it doesn't say. For the seconds since
   1970 declare a `bigint`, and use `to_timestamp_seconds(created)` in the model.
-- Without `columns` the types come from all the rows, as those of a [JSON file](#sources-and-formats) do from its
-  first ones. They can then change with the data, and an answer without rows fails. Declare the columns of a source
-  that runs every day.
+- Without `columns` the types come from all the rows, as those of a [JSON file](#sources-and-formats) do.
+  They can then change with the data, and an answer without rows fails. Declare the columns of a source that runs every
+  day.
 
 **Never fewer rows without an error.** The source fails when the answer has no list at `rows`, a cursor is neither a
 text nor a number, the server sends the same page again, or there are more than `max_pages` pages.

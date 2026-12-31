@@ -9,6 +9,27 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Added
+- An incremental run that leaves out rows says so in a warning, with their number: rows whose `updated_at` is NULL, and, in a model
+  that only appends, rows with the same `updated_at` as its newest one. It is also `rows_left_out` in the results file and the
+  event `left_out`. The rows are left out as before ([Rows that a run leaves out](docs/models.md#rows-that-a-run-leaves-out))
+
+### Fixed
+- A JSON source lost what first appeared after row 1,000 of a file, without an error: `2.75` was read as `2` in a column that had
+  only whole numbers before, and a new field wasn't a column. Now the columns come from all rows. **A column can become `DOUBLE`,
+  and `SELECT *` can have more columns.** A model that is up to date is corrected when its source changes; to have it at once,
+  run `pqflow run --full`. An incremental model whose output has the old columns can fail, and then needs `--full-refresh`,
+  which drops rows that the source no longer has. Opening a large JSON file takes longer, as all of it is read
+  ([Sources and formats](docs/sources.md#sources-and-formats))
+- A person that `erase_when` erased could still be read in the bytes of a published SQLite file. Now deleted rows are
+  overwritten, and the file is written anew when a key is erased. Of those erased before, the names go with the next erased key,
+  or when you delete the file and run `pqflow run --full`. A DuckDB file can still have them
+  ([Erasing a person](docs/models.md#erasing-a-person-erase_when))
+- A run took seconds before it started in a project with many sources and models, most of all in a deep folder, also with nothing
+  to do: 200 of each took 2 seconds
+- The error about `unique_key="day, sku"`, which is one column of that name, says how to write two. The documentation had it wrong
+  ([A day per run](docs/models.md#a-day-per-run-on_vars_change))
+
 ## 0.4.2
 
 No model is built again after the upgrade, except once those with a source folder that also has files that aren't read,

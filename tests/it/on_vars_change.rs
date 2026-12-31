@@ -161,3 +161,39 @@ fn it_needs_a_model_that_can_lose_rows() {
         assert!(format!("{error:#}").contains(expected), "{error:#}");
     }
 }
+
+/// The example of "A day per run" in `docs/models.md`, with the key that its list proposes.
+#[tokio::test]
+async fn the_key_of_the_documentation_replaces_a_day() {
+    let docs = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/models.md");
+    let docs = std::fs::read_to_string(docs).unwrap();
+    let (_, section) = docs
+        .split_once("### A day per run: `on_vars_change`")
+        .unwrap();
+    let (_, example) = section.split_once("```sql\n").unwrap();
+    let (example, rest) = example.split_once("```").unwrap();
+    let (_, key) = rest
+        .split_once("(#merging-changed-rows-unique_key)`")
+        .unwrap();
+    let (key, _) = key.split_once('`').unwrap();
+    let p = project(&[("m", &format!("-- pqflow: unique_key{key}\n{example}"))]);
+    on_day(&p, 1, 5, &[]);
+    on_day(&p, 2, 6, &[]);
+    on_day(&p, 2, 7, &["--full"]);
+    assert_eq!(rows(&p, "m").await, ["1|5", "2|7"]);
+}
+
+#[test]
+fn a_key_of_two_columns_in_quotes_says_how_to_write_it() {
+    let p = project(&[(
+        "m",
+        &format!("{DAYS}-- pqflow: unique_key=\"day, sku\"\n{STOCK}"),
+    )]);
+    std::fs::write(p.path().join("data/stock.csv"), "sku,pieces\nA,1\n").unwrap();
+    let (ok, _, error) = run(&p, &["--vars", "today=2026-01-01"]);
+    assert!(!ok);
+    let expected =
+        "uses unique_key 'day, sku', which is not one of its columns (day, sku, pieces); \
+                    for several columns write [\"day\", \"sku\"]";
+    assert!(error.contains(expected), "{error}");
+}

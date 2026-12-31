@@ -1,21 +1,18 @@
 //! The columns of a JSON file, in an order that every build agrees on.
-//! See `util::json_columns` for why the order isn't left to DataFusion. And whether the file
+//! See `util::json_columns` for why this isn't left to DataFusion. And whether the file
 //! has a line for each row or is one array (`json_array`), which its first character says.
 //!
-//! Tests: `json_columns_have_the_same_order_in_every_build` in `tests/it/formats.rs`, and
-//! `tests/it/json_arrays.rs`.
+//! Tests: `json_columns_have_the_same_order_in_every_build` in `tests/it/formats.rs`,
+//! `tests/it/json_columns.rs` and `tests/it/json_arrays.rs`.
 
 use crate::inputs::arrow_source::read_files_whole;
 use crate::inputs::json_array::Lines;
 use crate::project::config::Compression;
 use crate::storage::file_schemas::{FileSchema, Found};
 use crate::util::json_columns;
-use datafusion::arrow::datatypes::SchemaRef;
-use datafusion::arrow::json::reader::ValueIter;
 use datafusion::common::plan_err;
-use datafusion::datasource::file_format::DEFAULT_SCHEMA_INFER_MAX_RECORD;
 use datafusion::datasource::listing::ListingTableUrl;
-use datafusion::error::Result;
+use datafusion::error::{DataFusionError, Result};
 use datafusion::prelude::SessionContext;
 use futures::TryStreamExt;
 use object_store::{GetResultPayload, ObjectMeta, ObjectStore, ObjectStoreExt};
@@ -55,30 +52,29 @@ pub(crate) async fn of_object(
 ) -> Result<Found> {
     let object = store.get(&meta.location).await?;
     let content: Box<dyn Read + Send> = match object.payload {
-        // Read only as far as the rows below need.
         GetResultPayload::File(file, _) => Box::new(file),
         GetResultPayload::Stream(_) => Box::new(Cursor::new(object.bytes().await?)),
     };
+    // All of the file is read, so away from the threads that everything else waits on.
+    let reading = tokio::task::spawn_blocking(move || columns(content, compression));
+    let found = reading
+        .await
+        .map_err(|e| DataFusionError::External(e.into()))?;
+    found.map_err(|e| e.context(format!("reading {}", meta.location)))
+}
+
+fn columns(content: Box<dyn Read + Send>, compression: Compression) -> Result<Found> {
     let content = compression.to_file_compression().convert_read(content)?;
     let mut content = BufReader::new(content);
     let is_array = starts_with_bracket(&mut content)?;
-    let schema = if is_array {
-        let mut lines = BufReader::new(Lines::new(content));
-        let schema = columns(&mut lines).and_then(|schema| {
-            // To the end of the file, for the errors of `Lines`.
-            io::copy(&mut lines, &mut io::sink())?;
-            Ok(schema)
-        });
-        schema.map_err(|e| e.context(format!("reading {}", meta.location)))?
-    } else {
-        columns(content)?
+    let schema = match is_array {
+        true => json_columns::infer(BufReader::new(Lines::new(content))),
+        false => json_columns::infer(content),
     };
-    Ok(Found { schema, is_array })
-}
-
-fn columns(lines: impl BufRead) -> Result<SchemaRef> {
-    let rows = ValueIter::new(lines, Some(DEFAULT_SCHEMA_INFER_MAX_RECORD));
-    Ok(Arc::new(json_columns::infer(rows)?))
+    Ok(Found {
+        schema: Arc::new(schema?),
+        is_array,
+    })
 }
 
 /// Whether the first character is a `[`. Reads only the space before it.

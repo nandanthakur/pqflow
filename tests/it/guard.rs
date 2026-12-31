@@ -217,3 +217,41 @@ fn local_paths_overlap_by_ancestry_after_resolving_dotdot() {
     assert!(!loc("data").overlaps(&loc("data2")));
     assert!(!loc("a/../b").overlaps(&loc("a")));
 }
+
+/// Every source is compared with every path of every model, but the disk is asked only once for
+/// each path. Asked for each pair, this takes many times the limit.
+#[tokio::test]
+async fn many_sources_and_models_are_checked_quickly() {
+    const MANY: usize = 300;
+    // The deeper the folder, the more there is to ask about a path in it.
+    let out = "deep/".repeat(30);
+    let project = project(&out, "data/events.parquet").await;
+    let mut config =
+        format!("output_dir = \"{out}\"\n[sources]\nevents = \"data/events.parquet\"\n");
+    for i in 0..MANY {
+        config.push_str(&format!("s{i} = \"data/s{i}.parquet\"\n"));
+        project.write(&format!("models/m{i}.sql"), &format!("SELECT * FROM s{i}"));
+    }
+    project.write("pqflow.toml", &config);
+    let loaded = load_project(project.path()).unwrap();
+    let only = BTreeSet::from(["m".to_string()]);
+    let options = RunOptions {
+        selected: Some(&only),
+        ..RunOptions::default()
+    };
+    let start = std::time::Instant::now();
+    runner::run_with(&Work::on(&loaded), &options)
+        .await
+        .unwrap();
+    let took = start.elapsed();
+    assert!(took.as_secs() < 5, "{took:?}");
+}
+
+#[tokio::test]
+async fn refuses_an_output_that_is_a_symlink_to_the_source() {
+    let project = project("out", "data/events.parquet").await;
+    std::fs::create_dir(project.path().join("out")).unwrap();
+    std::os::unix::fs::symlink(project.path().join("data"), project.path().join("out/m")).unwrap();
+    let err = refused(&project).await;
+    assert!(err.contains("overlaps model 'm' output"), "{err}");
+}

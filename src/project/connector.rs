@@ -240,6 +240,9 @@ pub struct Rows<'a> {
     /// the keys is in `changed`. Only for a destination whose `deletes()` says so. One with
     /// `deletes_apart()` gets them together with `all` too.
     pub deleted: Option<DataFrame>,
+    /// Whether the model has `erase_when`. A run that erased a key gives no `changed`, and nor does
+    /// the one after it if this one fails.
+    pub(crate) can_erase: bool,
 }
 
 impl<'a> Rows<'a> {
@@ -255,6 +258,7 @@ impl<'a> Rows<'a> {
             changed: None,
             appended: None,
             deleted: None,
+            can_erase: false,
         }
     }
 }

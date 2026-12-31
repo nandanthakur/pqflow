@@ -136,6 +136,8 @@ impl Lines {
             Event::NotBuilt { model, why } => format!("- {model:<width$}  not built: {why}"),
             Event::Built(stats) => stats.line(width),
             Event::Quarantined { rows: 0, .. } => return None,
+            // The warning has the number.
+            Event::LeftOut { .. } => return None,
             Event::Quarantined {
                 model,
                 rows,

@@ -4,8 +4,9 @@
 
 use crate::engine::cluster::{query_failure, Job};
 use crate::engine::runner::deciding::Deciding;
+use crate::engine::runner::left_out::Found;
 use crate::engine::runner::partitions::RefreshRun;
-use crate::engine::runner::write::{write_model, ReplaceRun, Written};
+use crate::engine::runner::write::{write_model, Outcome, ReplaceRun, Written};
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::ModelStats;
 use crate::outputs::output::{register_view, Output};
@@ -87,6 +88,7 @@ pub(super) struct Built {
     pub(super) deleted: Option<DataFrame>,
     /// `None` for a model without a check that puts rows there.
     pub(super) quarantined: Option<Quarantined>,
+    pub(super) left_out: Option<Found>,
 }
 
 /// The models that are being built, each a task. Dropped, they stop.
@@ -214,9 +216,9 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
     let mut tries = 0;
     // Nothing is swapped in before the last row has arrived, and a write
     // starts by clearing its staging, so it can start over.
-    let (written, quarantined) = loop {
+    let outcome = loop {
         let e = match write().await {
-            Ok(written) => break written,
+            Ok(outcome) => break outcome,
             Err(e) => e,
         };
         let Some((why, pauses)) = worth_another_try(&e) else {
@@ -235,6 +237,11 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
         refresh.plans.take();
         tokio::time::sleep(*pause).await;
     };
+    let Outcome {
+        written,
+        quarantined,
+        left_out,
+    } = outcome;
     let output = Output::recorded(model, out, &replace.commits);
     let mut partitions_rewritten = None;
     let mut refresh_counts = None;
@@ -313,6 +320,7 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
         erased,
         deleted,
         quarantined,
+        left_out,
     })
 }
 

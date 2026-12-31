@@ -14,6 +14,7 @@ mod erase;
 mod failures;
 mod history;
 mod late;
+mod left_out;
 mod merge;
 mod out_of_date;
 mod partitions;
@@ -30,6 +31,7 @@ pub use crate::project::dag::render_dag;
 
 use crate::engine::cluster;
 use crate::engine::publish;
+use crate::engine::runner::left_out::Found;
 use crate::engine::runner::run_loop::Run;
 use crate::engine::runner::testing::Gate;
 use crate::events::event::{Event, Events};
@@ -50,6 +52,7 @@ use crate::project::output_paths::{
 };
 use crate::project::selector::Selector;
 use crate::project::vars;
+use crate::storage::location::Location;
 use crate::util::errors::{kind_of, ErrorKind, ResultExt};
 use anyhow::{bail, Result};
 use datafusion::prelude::*;
@@ -146,8 +149,12 @@ fn check_outputs_apart_from_sources(loaded: &Loaded) -> Result<()> {
     ));
     targets.push(("the rows in quarantine".to_string(), quarantine_dir(&root)));
     targets.push(("output_dir".to_string(), root));
+    // Resolved once each: there are many pairs.
+    let resolved: Vec<Location> = targets.iter().map(|(_, t)| t.resolved()).collect();
     for (name, source) in source_locations(loaded)? {
-        if let Some((what, target)) = targets.iter().find(|(_, t)| source.overlaps(t)) {
+        let place = source.resolved();
+        if let Some(i) = resolved.iter().position(|target| place.meets(target)) {
+            let (what, target) = &targets[i];
             if loaded.config().sources[name].connector().is_some() {
                 bail!(
                     "source '{name}' overlaps {what} ({target}): \
@@ -245,6 +252,37 @@ fn record_quarantined(
         rows,
         checks,
     });
+}
+
+/// Tell how many rows a build left out.
+fn record_left_out(
+    records: &mut [ModelResult],
+    events: &Events,
+    name: &str,
+    left_out: Option<Found>,
+) {
+    if let Some(r) = records.iter_mut().find(|r| r.name == name) {
+        r.rows_left_out = Some(left_out.as_ref().map_or(0, |found| found.rows));
+    }
+    let Some(Found { rows, warning }) = left_out else {
+        return;
+    };
+    events.warn(&warning);
+    events.send(Event::LeftOut {
+        model: name.to_string(),
+        rows,
+    });
+    add_warning(records, name, warning);
+}
+
+/// Record a warning about a model, after those that it has.
+fn add_warning(records: &mut [ModelResult], name: &str, warning: String) {
+    if let Some(r) = records.iter_mut().find(|r| r.name == name) {
+        r.warning = Some(match r.warning.take() {
+            Some(earlier) => format!("{earlier}; {warning}"),
+            None => warning,
+        });
+    }
 }
 
 fn millis(d: Duration) -> u64 {
