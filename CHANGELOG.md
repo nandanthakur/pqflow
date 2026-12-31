@@ -9,8 +9,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+## 0.4.2
+
 No model is built again after the upgrade, except once those with a source folder that also has files that aren't read,
-and those that use the time (the third and the first entry under "Fixed"). To go back to 0.4.1, first move all models
+and those that use the time (the fourth and the second entry under "Fixed"). To go back to 0.4.1, first move all models
 and SQL tests out of their subfolders and remove `tags`, the `columns` of CSV sources, the web API sources with `each`,
 `file_name`, `encoding`, `late`, `erase_when`, `on_vars_change`, `replace`, `max_quarantined`, each `severity =
 "quarantine"`, and `oauth` and `together` in `publish`: 0.4.1 refuses all of them. It ignores `exact_decimals` without a

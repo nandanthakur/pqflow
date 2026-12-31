@@ -25,7 +25,7 @@ module "pqflow" {
 
 [`example/`](example/main.tf) is a whole configuration, for the project of
 [`examples/production`](../../../examples/production/README.md). [`variables.tf`](variables.tf) describes every value.
-`<release>` is one after 0.4.1, which doesn't have the module yet; until then, name a commit of `main`.
+`<release>` is `v0.4.2` or a later one: 0.4.1 doesn't have the module yet.
 
 **It hasn't been applied to an AWS account yet.** Its tests use a stand-in for AWS, so look at what
 `terraform plan` shows before you apply it, and try it in a test account first.

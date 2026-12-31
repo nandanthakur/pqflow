@@ -58,7 +58,7 @@ pqflow has no scheduler. Run `pqflow run && pqflow test` from cron, a Kubernetes
 
 ### Is there a container image?
 
-Yes: `ghcr.io/nandanthakur/pqflow`. Pin a version, such as `v0.4.1`, rather than `latest`. From 0.3.0 on it runs on amd64 and arm64 machines, and each [release](https://github.com/nandanthakur/pqflow/releases) has the program by itself, for Linux.
+Yes: `ghcr.io/nandanthakur/pqflow`. Pin a version, such as `v0.4.2`, rather than `latest`. From 0.3.0 on it runs on amd64 and arm64 machines, and each [release](https://github.com/nandanthakur/pqflow/releases) has the program by itself, for Linux.
 
 ### Can I upgrade without surprises?
 
