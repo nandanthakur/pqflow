@@ -81,6 +81,10 @@ warning, so cast the numbers first. The outputs can stay.
 - A filter on the column that `file_name` adds opens only the files whose name can match, where every file was read. With
   that column as `updated_at` an incremental model reads only the new files of a folder, and with `lookback` on a day in the name only
   those of the last days ([Only the new files of a folder](docs/models.md#only-the-new-files-of-a-folder))
+- `run --test` no longer holds a model back for a test that also reads a model that the run left out: one that failed or
+  wasn't built, or one that isn't selected and may be out of date. The test isn't run, or its failure is a warning, and **the
+  model is published**. Other tests decide as before
+  ([Tests that compare models of different days](docs/testing.md#tests-that-compare-models-of-different-days))
 - A link in `models/` or `data_tests/` to a folder with `.sql` files gives a warning, as they aren't read
   ([Folders](docs/models.md#folders))
 - `pqflow test` prints `no tests defined` instead of `all 0 tests passed` when a project has none. It still exits with 0

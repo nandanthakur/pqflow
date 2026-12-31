@@ -5,6 +5,10 @@
 //! model that is held back is not published, nor built if it isn't yet. A publish therefore
 //! waits for the tests of the model and of all it is made from.
 //!
+//! A test that also reads a model which the run left out can't say which side is wrong. One
+//! whose model was not built doesn't run, and one whose unselected model is out of date only
+//! warns (`out_of_date`). Neither holds anything back.
+//!
 //! The run state knows nothing of tests: a model that is up to date is tested again.
 //!
 //! The build of a model with `replace = "after_tests"` runs the tests that need no later model
@@ -43,6 +47,14 @@ impl Test {
         match self {
             Test::Column(case) => case.severity,
             Test::Sql(test) => test.severity,
+        }
+    }
+
+    fn into_warning(self) -> Self {
+        let severity = Severity::Warn;
+        match self {
+            Test::Column(case) => Test::Column(Case { severity, ..case }),
+            Test::Sql(test) => Test::Sql(SqlTest { severity, ..test }),
         }
     }
 
@@ -103,13 +115,15 @@ struct Open<'a> {
     holds: BTreeSet<&'a str>,
     /// The latest stage of the models it reads.
     stage: usize,
+    /// Why it holds nothing back, if it doesn't.
+    only_warns: Option<String>,
 }
 
 pub(super) enum Outcome {
     Ran(Failing),
     /// Counts as a failure.
     CannotRun(String),
-    /// A model it reads was not built in this run.
+    /// A model it reads was not built in this run. Holds nothing back.
     Blocked(String),
     /// A model it reads is not selected and was never built. Holds nothing back.
     Unbuilt(String),
@@ -183,6 +197,7 @@ impl<'a> Gate<'a> {
                     holds: made_from(loaded.dag(), &reads),
                     stage: stages.max().unwrap_or(0),
                     reads,
+                    only_warns: None,
                 }
             })
             .filter(|t| t.reads.iter().any(|m| options.selects(&m.name)))
@@ -225,6 +240,13 @@ impl<'a> Gate<'a> {
             });
         }
         deciding
+    }
+
+    /// Have a failure of the test `id` be only a warning, and say `why`.
+    pub(super) fn hold_nothing(&mut self, id: usize, why: String) {
+        if let Some(open) = self.tests.get_mut(&id) {
+            open.only_warns = Some(why);
+        }
     }
 
     /// Record the outcome of a test that `deciding` gave.
@@ -301,6 +323,12 @@ impl<'a> Gate<'a> {
         models.find(|m| self.not_built.contains(&m.name))
     }
 
+    /// Whether this run built one of `models`, all of them done, or found it up to date.
+    fn has_built_one(&self, models: &[&Model]) -> bool {
+        let mut models = models.iter();
+        models.any(|m| self.options.selects(&m.name) && !self.not_built.contains(&m.name))
+    }
+
     /// Report and record what came of a test, and hold back what it says to.
     pub(super) fn record(
         &mut self,
@@ -309,7 +337,13 @@ impl<'a> Gate<'a> {
         records: &mut [ModelResult],
     ) {
         let Planned { id, test, reads } = planned;
-        let stage = self.tests.remove(&id).map_or(0, |open| open.stage);
+        let open = self.tests.remove(&id);
+        let (stage, only_warns) = open.map_or((0, None), |open| (open.stage, open.only_warns));
+        let only_warns = only_warns.map(|why| format!("holds nothing back: {why}"));
+        let test = match only_warns {
+            Some(_) => test.into_warning(),
+            None => test,
+        };
         let (label, printed) = (test.label(), test.printed());
         let (kind, name) = match &test {
             Test::Column(case) => ("column", case.name()),
@@ -334,7 +368,12 @@ impl<'a> Gate<'a> {
                     self.counts.passed += 1;
                 } else {
                     let why = format!("{label}: {}", failing.summary());
-                    text = Some(self::text(test, failing));
+                    let mut lines = self::text(test, failing);
+                    if let Some(note) = only_warns {
+                        lines += &format!("\n    {note}");
+                        result.error = Some(note);
+                    }
+                    text = Some(lines);
                     if warns {
                         self.counts.warned += 1;
                     } else {
@@ -342,15 +381,26 @@ impl<'a> Gate<'a> {
                     }
                 }
             }
-            Outcome::CannotRun(error) => {
-                text = Some(format!("✗ {printed}  could not run\n    {error}"));
-                let why = format!("{label} could not run: {error}");
-                self.fail(&reads, &why, stage, records);
-                result.error = Some(error);
-            }
+            Outcome::CannotRun(error) => match only_warns {
+                Some(note) => {
+                    text = Some(format!(
+                        "⚠ {printed}  could not run (warn)\n    {error}\n    {note}"
+                    ));
+                    self.counts.warned += 1;
+                    result.error = Some(format!("{error}; {note}"));
+                }
+                None => {
+                    text = Some(format!("✗ {printed}  could not run\n    {error}"));
+                    let why = format!("{label} could not run: {error}");
+                    self.fail(&reads, &why, stage, records);
+                    result.error = Some(error);
+                }
+            },
             Outcome::Blocked(why) => {
-                // No text: the line of the model that was not built says it.
-                self.hold(&reads, &format!("{label} did not run: {why}"), stage);
+                // Without one that was built, the line of the model that wasn't says it all.
+                if self.has_built_one(&reads) {
+                    text = Some(format!("- {printed}  not run: {why}"));
+                }
                 self.leave_out(why, &mut result);
             }
             Outcome::Unbuilt(why) => {
@@ -391,13 +441,6 @@ impl<'a> Gate<'a> {
                 stage,
             };
             self.held.insert(&model.name, held);
-        }
-        self.hold_readers();
-    }
-
-    fn hold(&mut self, reads: &[&'a Model], why: &str, stage: usize) {
-        for model in reads.iter().filter(|m| self.options.selects(&m.name)) {
-            self.hold_one(model, why.to_string(), stage);
         }
         self.hold_readers();
     }
@@ -462,7 +505,7 @@ fn text(test: Test, failing: Failing) -> String {
 }
 
 /// Every model that `model` is made from.
-fn made_of<'a>(dag: &'a Dag, model: &'a Model) -> BTreeSet<&'a str> {
+pub(super) fn made_of<'a>(dag: &'a Dag, model: &'a Model) -> BTreeSet<&'a str> {
     let mut made: BTreeSet<&str> = model.deps.iter().map(String::as_str).collect();
     // From the last model on, so a model comes before those that it reads.
     for earlier in dag.models().iter().rev() {

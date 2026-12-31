@@ -344,7 +344,7 @@ impl<'a> Run<'a> {
     }
 
     /// Whether the time since the last build can't have changed the output.
-    fn is_of_now(&self, model: &Model) -> bool {
+    pub(super) fn is_of_now(&self, model: &Model) -> bool {
         match clock(self.work.dag(), model) {
             None => true,
             Some(Clock::Day) => {

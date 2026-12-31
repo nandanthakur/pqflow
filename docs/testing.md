@@ -349,7 +349,8 @@ stops nothing. One that can't run counts as failed, and a SQL test that can't be
 run before it builds anything, because pqflow can't tell which models it is about.
 
 **When.** A test runs after the last model it reads is built (a `relationships` target counts too). If
-it fails, every selected model it reads is held back. So a test over an early and a late model holds
+it fails, every selected model it reads is held back, unless the run
+[left out one of them](#tests-that-compare-models-of-different-days). So a test over an early and a late model holds
 back the early one's publish until the late one is built; models built in between stay
 built, but aren't published if they read a model that failed.
 
@@ -367,7 +368,38 @@ Good to know:
 - **With `--select mart`, the models `mart` reads aren't tested**, so it can be built from one that failed
   before. `--select +mart` tests them too.
 - A SQL test that reads a model that is neither selected nor built is reported as `not run`. It blocks nothing.
+- A test holds back nothing if it compares a model with one that [the run left out](#tests-that-compare-models-of-different-days).
 - Tests run one at a time and count toward the run's [`memory_limit`](running.md#memory-limits).
+
+### Tests that compare models of different days
+A test of two models fails when one has today's rows and the other still has yesterday's. That doesn't say that the data is
+wrong, so such a test holds nothing back:
+
+- **A model that isn't selected and may be out of date** turns the failure into a warning. Here the orders are of today, and
+  nobody asked for the payments:
+
+  ```console
+  $ pqflow run --test --select +report
+  ✓ stg_orders     1,000 rows    24.1 KB     12ms  -> target/pqflow/stg_orders.parquet
+  ⚠ sql  orders_and_payments_agree  65 failing rows (warn)
+      data_tests/orders_and_payments_agree.sql
+      holds nothing back: reads 'stg_payments', which is not selected and may be out of date
+  ✓ report             1 rows     0.5 KB      2ms  -> target/pqflow/report.parquet
+  tests: 0 passed, 1 warning
+  ```
+
+- **A model that failed or wasn't built**, such as one whose source is down with
+  [`--keep-going`](running.md#when-something-fails), can't be compared. The test is reported as `not run`.
+
+What decides as before:
+
+- A test that reads only models that the run built or found up to date.
+- A test that also reads an unselected model that is still up to date: neither its SQL, its settings, its files nor the
+  models that it is made from have changed since it was built. pqflow can't tell for a model made from a database, a web
+  source or a sheet, for one with `refresh` and for one that uses `now()`, nor for any with `--full`. Those count as out of date.
+- A test of one model or view, such as `unique`.
+
+A run of the whole project compares them all again, so schedule one if you also run parts of it.
 
 ### Test before replacing: `replace`
 If others read the Parquet files directly, have the model tested before its new output takes the place of the old one:

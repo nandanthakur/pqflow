@@ -53,6 +53,12 @@ impl Run {
     pub(crate) fn test(&self, name: &str) -> &str {
         self.entry("tests", name)["status"].as_str().unwrap()
     }
+
+    pub(crate) fn test_error(&self, name: &str) -> &str {
+        self.entry("tests", name)["error"]
+            .as_str()
+            .unwrap_or_default()
+    }
 }
 
 pub(crate) fn run(p: &TempProject, args: &[&str]) -> Run {
@@ -412,8 +418,9 @@ fn a_test_of_a_model_that_was_not_built_does_not_run() {
         "reads 'c', which was not built"
     );
     assert_eq!(r.model("other"), "built");
-    // The line of `c` says why already.
-    assert!(!r.text.contains("sql  both"), "{}", r.text);
+    // `other` was built, and nobody tested it against `c`.
+    let line = "- sql  both  not run: reads 'c', which was not built";
+    assert!(r.text.contains(line), "{}", r.text);
 }
 
 /// The run ends with the stage, as it does without `--test`.
@@ -521,15 +528,12 @@ mod publishing {
     }
 
     #[test]
-    fn a_model_whose_test_did_not_run_is_not_published() {
+    fn a_model_whose_test_did_not_run_is_published() {
         let p = project(&format!("{NOT_NULL}{}", publish(&["other"])), &CHAIN);
         p.write("data_tests/both.sql", "SELECT * FROM other, c WHERE false");
         let r = run(&p, &["--test"]);
-        assert!(!tried(&r, "other"), "{}", r.text);
-        assert_eq!(
-            r.entry("models", "other")["warning"],
-            "not published: SQL test 'both' did not run: reads 'c', which was not built"
-        );
+        assert!(tried(&r, "other"), "{}", r.text);
+        assert_eq!(r.test("both"), "not_run");
     }
 
     #[test]

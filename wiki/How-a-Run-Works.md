@@ -90,6 +90,8 @@ The two files can't change in one step, so the quarantine goes first. An append 
 - the models that read those aren't built, and keep their previous output;
 - everything else is built, tested and published as usual, and the run exits non-zero at the end.
 
+A test that compares a model with one that the run left out can't say which side is wrong. If the other one failed or wasn't built, the test doesn't run. If it isn't selected, pqflow compares its files and those of its sources with the run state, and only warns if they have changed or can't tell. In both cases nothing is held back: [Tests that compare models of different days](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md#tests-that-compare-models-of-different-days).
+
 ```
 ✓ stg_orders                     view                 2ms
 ✓ daily_revenue            1,460 rows    12.4 KB    467ms  -> ./target/pqflow/daily_revenue.parquet

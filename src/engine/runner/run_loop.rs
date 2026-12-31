@@ -244,7 +244,7 @@ impl<'a> Run<'a> {
                 Done::Built(ended) => self.built(*ended).await?,
                 Done::Tested(planned, outcome) => {
                     self.is_testing = false;
-                    self.record_test(planned, outcome);
+                    self.record_test(planned, outcome).await;
                 }
                 Done::Published(published) => {
                     self.is_publishing = false;
@@ -563,16 +563,13 @@ impl<'a> Run<'a> {
                     Done::Tested(planned, outcome)
                 }));
             }
-            Ok(Some(outcome)) => self.record_test(planned, outcome),
-            Err(e) => self.record_test(planned, Outcome::CannotRun(format!("{e:#}"))),
+            Ok(Some(outcome)) => self.record_test(planned, outcome).await,
+            Err(e) => {
+                let outcome = Outcome::CannotRun(format!("{e:#}"));
+                self.record_test(planned, outcome).await;
+            }
         }
         true
-    }
-
-    fn record_test(&mut self, planned: Planned<'a>, outcome: Outcome) {
-        if let Some(gate) = &mut self.gate {
-            gate.record(planned, outcome, self.records);
-        }
     }
 
     /// Open and register what the test reads. An outcome means that it can't run.
