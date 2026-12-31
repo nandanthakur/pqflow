@@ -2,12 +2,14 @@
 
 use crate::connectors::http::{self, ANSWER_TIMEOUT};
 use crate::connectors::http_api::answer::{items, kind, text};
+use crate::connectors::http_api::each::Each;
 use crate::connectors::http_api::incremental::Since;
 use crate::connectors::http_api::paging::{Next, Page, Parameter};
 use crate::connectors::http_api::rows::Rows;
 use crate::connectors::http_api::{Api, Body};
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::catalog::TableProvider;
+use datafusion::prelude::DataFrame;
 use reqwest::header::{HeaderValue, CONTENT_TYPE};
 use reqwest::{Client, StatusCode, Url};
 use serde_json::value::RawValue;
@@ -17,12 +19,45 @@ use std::sync::Arc;
 
 /// All the rows, or those from `since` on, as a table.
 pub(super) async fn read(api: &Api, since: Option<Since>) -> Result<Arc<dyn TableProvider>> {
+    let mut rows = Rows::new(api.columns.as_ref(), None)?;
+    read_pages(api, &http::client()?, &api.url, since, &mut rows).await?;
+    rows.table().await
+}
+
+/// The rows of the address of each value that `parent`, the other source, has. An error says
+/// which one it was by its place in the order, as the value can be anybody's.
+pub(super) async fn read_each(
+    api: &Api,
+    each: &Each,
+    parent: &DataFrame,
+) -> Result<Arc<dyn TableProvider>> {
     let client = http::client()?;
-    let mut rows = Rows::new(api.columns.as_ref())?;
-    let mut request = Request::first(api, since)?;
+    let values = each.values(parent).await?;
+    let mut rows = Rows::new(api.columns.as_ref(), Some(values.field))?;
+    let count = values.all.len();
+    for (index, value) in values.all.into_iter().enumerate() {
+        let read = async {
+            let url = each.address(&api.url, &value)?;
+            rows.start(value);
+            read_pages(api, &client, &url, None, &mut rows).await
+        };
+        read.await
+            .with_context(|| format!("value {} of {count}", index + 1))?;
+    }
+    rows.table().await
+}
+
+async fn read_pages(
+    api: &Api,
+    client: &Client,
+    url: &Url,
+    since: Option<Since>,
+    rows: &mut Rows<'_>,
+) -> Result<()> {
+    let mut request = Request::first(api, url, since)?;
     let mut last = Last::default();
     for number in 1.. {
-        let next = read_page(api, &client, &request, &mut rows, &mut last, number);
+        let next = read_page(api, client, &request, rows, &mut last, number);
         // Without paging there is one answer, and no need to say which.
         let next = next.await.map_err(|e| match api.paging {
             Some(_) => e.context(format!("page {number}")),
@@ -41,7 +76,7 @@ pub(super) async fn read(api: &Api, since: Option<Since>) -> Result<Arc<dyn Tabl
             .next(api, next)
             .with_context(|| format!("page {number}"))?;
     }
-    rows.table().await
+    Ok(())
 }
 
 /// What the last page was, to tell when a server sends it again.
@@ -126,9 +161,9 @@ struct Request {
 }
 
 impl Request {
-    fn first(api: &Api, since: Option<Since>) -> Result<Self> {
+    fn first(api: &Api, url: &Url, since: Option<Since>) -> Result<Self> {
         let mut request = Self {
-            url: api.url.clone(),
+            url: url.clone(),
             body: api.body.clone(),
         };
         if let (Some(incremental), Some(since)) = (&api.incremental, since) {
