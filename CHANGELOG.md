@@ -11,7 +11,7 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 No model is built again after the upgrade, except once those with a source folder that also has files that aren't read,
 and those that use the time (the third and the first entry under "Fixed"). To go back to 0.4.1, first move all models
-and SQL tests out of their subfolders and remove `tags` and the `columns` of CSV sources: 0.4.1 refuses all of them. It
+and SQL tests out of their subfolders and remove `tags`, the `columns` of CSV sources and the web API sources with `each`: 0.4.1 refuses all of them. It
 ignores `exact_decimals` without a warning, so cast the numbers first. The outputs can stay.
 
 ### Deprecated
@@ -25,6 +25,10 @@ ignores `exact_decimals` without a warning, so cast the numbers first. The outpu
 - A CSV source can declare the types of its columns: `columns = { postcode = "text" }` keeps the zeros of `00123`, which was
   always read as `123`. Columns that aren't named are guessed as before
   ([The types of CSV columns](docs/sources.md#the-types-of-csv-columns))
+- A web API can be read for each row of another source, such as the messages of every ticket:
+  `each = { source = "tickets", column = "id" }` with `{id}` in the address
+  ([A request for each row of another source](docs/sources.md#a-request-for-each-row-of-another-source)). A source of
+  another program can do the same with `reads_source` ([Your own sources and destinations](docs/connectors.md#a-source))
 - Models and SQL tests can be in subfolders of `models/` and `data_tests/`. The folder isn't part of the name, so moving a
   file builds nothing again. The catalog has the file of each in the new `path` ([Folders](docs/models.md#folders))
 - `run` and `test` can pick a group of models: `--select tag:hourly` those with the new setting `tags`, and
