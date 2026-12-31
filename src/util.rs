@@ -4,6 +4,7 @@
 pub(crate) mod clock;
 pub(crate) mod column_types;
 pub(crate) mod connection_text;
+pub(crate) mod declared_types;
 pub mod errors;
 pub mod expand;
 pub(crate) mod file_copy;

@@ -4,6 +4,7 @@ What a model can read, and where files can live.
 
 - [Which sources a command opens](#which-sources-a-command-opens)
 - [Sources and formats](#sources-and-formats)
+  - [The types of CSV columns](#the-types-of-csv-columns)
   - [Files whose columns differ](#files-whose-columns-differ)
   - [Excel workbooks](#excel-workbooks)
   - [Databases](#databases)
@@ -52,11 +53,37 @@ events = { path = "data/events.dat", format = "csv", delimiter = ";", has_header
 
 CSV takes two options: `has_header` (default `true`) and `delimiter` (default `,`, one ASCII
 character). `has_header` also applies to Excel; setting either on any other source fails when the
-project loads. Column names and types are inferred from the data.
+project loads. Column names and types are inferred from the data, unless a CSV source
+[declares them](#the-types-of-csv-columns).
 
 The columns of a JSON source are in the order of their names, as are the fields of a nested object:
 `{"zebra": 1, "apple": 2}` has the columns `apple`, `zebra`. A column that the first row lacks comes
 after those of the rows before it.
+
+### The types of CSV columns
+The type of a CSV column is guessed from the first 1,000 rows of its file. That goes wrong without an error for a postcode:
+`00123` looks like a number and is read as `123`, and no SQL brings the zeros back. A column with an `N/A` after row 1,000 fails
+the model. So declare the types that matter:
+
+```toml
+[sources]
+tills = { path = "data/tills.csv", columns = { postcode = "text", quantity = "text" } }
+```
+
+The other columns are guessed as before. In a folder, a declared column has its type in every file, and is `NULL` where a file
+lacks it. Write each name as in the header; with `has_header = false` the names are `column_1`, `column_2` and so on. A column
+that no file has fails the model.
+
+| Type | Reads |
+|---|---|
+| `text` | every value as it is written. An empty one is `NULL` |
+| `bigint`, `double`, `boolean` | whole numbers; numbers; `true` and `false` |
+| `decimal(p, s)`, or `decimal` for `decimal(38, 20)` | numbers. **More than `s` decimals are rounded**: `1.999` in a `decimal(10, 2)` is 2.00 |
+| `date` | `2026-01-31`. A time after it is dropped |
+| `timestamp` | `2026-01-31T10:00:00` or `2026-01-31 10:00:00`, without a time zone. One with an offset, such as `+02:00`, is converted to UTC |
+
+A value that doesn't fit its type fails the model. To keep the good rows, declare `text` and convert it in the model:
+`TRY_CAST(quantity AS BIGINT)` is `NULL` for `N/A`.
 
 ### Subfolders
 A source that is a folder reads the files of its subfolders too, at any depth, in every format:
@@ -83,7 +110,8 @@ The files of one source folder may add, drop, reorder and widen columns, in ever
   `DECIMAL` that holds both exactly.
 - **A column with no values** in a CSV or JSON file takes the other files' type.
 - **Any other type difference fails**, for example text in one file and a number in another. The
-  error names the source, the column, and a file (as a full path or URL) for each type.
+  error names the source, the column, and a file (as a full path or URL) for each type. For a CSV source,
+  [declare the column](#the-types-of-csv-columns) as `text`.
 
 A CSV header that repeats a column name fails, naming the file, and a zero-byte file is ignored.
 CSV with `has_header = false` is **positional**: files must have the same number of columns, and
@@ -103,7 +131,7 @@ sources work the same way. Freshness, `pqflow catalog` (which shows each source'
 watch mode and the output guard treat every format like Parquet. **What a source doesn't read counts for nothing**:
 a `.DS_Store`, a `notes.txt`, a `_SUCCESS` marker or a [subfolder that is left out](#subfolders) makes it no fresher and
 builds no model again. Changing a source's `format`,
-`has_header`, `delimiter` or `sheet` rebuilds the models that read it. Outputs are always Parquet.
+`has_header`, `delimiter`, `sheet` or the types in `columns` rebuilds the models that read it. Outputs are always Parquet.
 
 **Web sources.** A source can be one file at an `https://` address, in any format:
 

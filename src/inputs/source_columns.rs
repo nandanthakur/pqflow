@@ -55,7 +55,10 @@ pub(crate) async fn register_by_name(
     }
     if source.format == SourceFormat::Csv && !source.has_header {
         check_same_count(name, &files)?;
-        return Ok(Folder::OneTable(None));
+        return match source.columns.is_empty() {
+            true => Ok(Folder::OneTable(None)),
+            false => one_table(&files),
+        };
     }
     // Files that agree in names, order and types are read as one listing table.
     let columns = |f: &FileSchema| -> Vec<(String, DataType)> {
@@ -68,6 +71,7 @@ pub(crate) async fn register_by_name(
         return one_table(&files);
     }
     let union = union_columns(name, &files)?;
+    check_declared(name, source, &union)?;
     let mut parts = Vec::with_capacity(files.len());
     for file in &files {
         let exprs = union
@@ -97,6 +101,42 @@ pub(crate) async fn register_by_name(
     }
     ctx.register_table(name, frame.into_view())?;
     Ok(Folder::Registered)
+}
+
+/// `guessed` with the types that the source declares.
+fn with_declared(source: &FileSource, guessed: &Schema) -> Schema {
+    let fields = guessed.fields().iter().map(|field| {
+        let field = field.as_ref().clone();
+        match source.columns.get(field.name()) {
+            Some(data_type) => field.with_data_type(data_type.clone()),
+            None => field,
+        }
+    });
+    Schema::new(fields.collect::<Vec<_>>())
+}
+
+/// The columns of a CSV source that one table reads: those it declares, and the others as
+/// `guessed` has them.
+pub(crate) fn declared_schema(name: &str, source: &FileSource, guessed: &Schema) -> Result<Schema> {
+    let schema = with_declared(source, guessed);
+    let fields: Vec<Field> = schema.fields().iter().map(|f| f.as_ref().clone()).collect();
+    check_declared(name, source, &fields)?;
+    Ok(schema)
+}
+
+/// A declared column that isn't there is misspelled, or its file has changed.
+fn check_declared(name: &str, source: &FileSource, fields: &[Field]) -> Result<()> {
+    let is_there = |column: &str| fields.iter().any(|f| f.name() == column);
+    match source.columns.keys().find(|column| !is_there(column)) {
+        Some(column) => {
+            let columns: Vec<&str> = fields.iter().map(|f| f.name().as_str()).collect();
+            plan_err!(
+                "source '{name}' has no column '{column}' to give a type to; its columns are {}",
+                columns.join(", ")
+            )
+        }
+        None => Ok(()),
+    }
 }
 
 /// Merged the way DataFusion merges the files of one table.
@@ -212,7 +252,11 @@ async fn source_files(
                 .with_has_header(source.has_header)
                 .with_delimiter(source.delimiter)
                 .with_file_compression_type(compression.to_file_compression());
-            format_schemas(ctx, url, &format!(".csv{suffix}"), &format).await
+            let mut files = format_schemas(ctx, url, &format!(".csv{suffix}"), &format).await?;
+            for file in &mut files {
+                file.schema = Arc::new(with_declared(source, &file.schema));
+            }
+            Ok(files)
         }
         SourceFormat::Json => {
             let suffix = format!(".json{suffix}");
