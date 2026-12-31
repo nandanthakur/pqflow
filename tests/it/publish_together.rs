@@ -156,6 +156,31 @@ mod sqlite {
         }
     }
 
+    /// `order_lines` doesn't fail itself: what it reads does, so it isn't built.
+    #[tokio::test]
+    async fn a_model_that_is_left_out_keeps_the_others_from_being_published() {
+        for jobs in ["1", "4"] {
+            let p = orders_and_lines();
+            p.write("models/pieces.sql", LINES);
+            p.write("models/order_lines.sql", "SELECT * FROM pieces");
+            let args = ["--keep-going", "-j", jobs];
+            let (ok, text) = run(&p, &args);
+            assert!(ok, "{text}");
+
+            p.write("data/lines.csv", "id,pieces\n1,5\n2,five\n");
+            let (ok, text) = run(&p, &args);
+            assert!(!ok, "{text}");
+            assert_eq!(both(&p).await, [[1], [1]], "{text}");
+            let why = "published together with 'order_lines': it was not built";
+            assert!(text.contains(why), "{text}");
+
+            p.write("data/lines.csv", "id,pieces\n1,5\n2,6\n");
+            let (ok, text) = run(&p, &args);
+            assert!(ok, "{text}");
+            assert_eq!(both(&p).await, [[1, 2], [1, 2]], "{text}");
+        }
+    }
+
     #[tokio::test]
     async fn a_test_that_fails_keeps_the_others_from_being_published() {
         let p = orders_and_lines();

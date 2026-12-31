@@ -1,6 +1,7 @@
 //! Publishing what a run built or skipped, when its table is behind.
 
 use crate::engine::publish::{self, Member, Since};
+use crate::engine::runner::run_loop::Run;
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::{ModelResult, ModelStatus};
 use crate::outputs::output::Output;
@@ -23,6 +24,29 @@ pub(super) struct ToPublish<'a> {
     pub(super) out: Option<Location>,
     /// Set when only what changed is needed.
     pub(super) since: Option<Since>,
+}
+
+impl<'a> Run<'a> {
+    /// Have those of `models` wait that are published.
+    pub(super) fn wait_to_publish(&mut self, models: Vec<ToPublish<'a>>) {
+        let published = models.into_iter().filter(|p| p.model.publish.is_some());
+        self.waiting.extend(published);
+    }
+
+    /// Report that `model` isn't published, and `why`.
+    pub(super) fn not_published(&mut self, model: &Model, why: &str) {
+        self.options.events.send(Event::NotPublished {
+            model: model.name.clone(),
+            why: why.to_string(),
+        });
+        let warning = format!("not published: {why}");
+        if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
+            r.warning = Some(match r.warning.take() {
+                Some(earlier) => format!("{earlier}; {warning}"),
+                None => warning,
+            });
+        }
+    }
 }
 
 /// Whether the model's table holds its current output, as far as the state knows.

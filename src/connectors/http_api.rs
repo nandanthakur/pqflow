@@ -1,7 +1,8 @@
 //! Web APIs that answer with JSON, as sources: `pages` asks for one page after another, `paging`
 //! says how the next one is asked for, `answer` finds the rows in what comes back, and `rows`
 //! keeps them on disk as the table that models read. `incremental` asks only for the rows since
-//! a time, `each` reads an address for every value of another source, and `oauth` gets the token. `services` has the settings of well-known APIs.
+//! a time, `each` reads an address for every value of another source, and `connectors::oauth`
+//! gets the token. `services` has the settings of well-known APIs.
 //!
 //! What matters most here is never to have fewer rows without an error, as nobody would notice.
 //! So whatever doesn't clearly say that a page was the last one is an error: a cursor of another
@@ -18,13 +19,13 @@
 mod answer;
 mod each;
 mod incremental;
-mod oauth;
 mod pages;
 mod paging;
 mod rows;
 mod services;
 
 use crate::connectors::http;
+use crate::connectors::oauth::OAuth;
 use crate::project::connector::{
     BoxFuture, Opening, Place, Settings, Source, SourceType, FRESHNESS_NEEDS_COLUMN,
 };
@@ -34,7 +35,6 @@ use datafusion::catalog::TableProvider;
 use datafusion::prelude::DataFrame;
 use each::Each;
 use incremental::{Incremental, SinceTable};
-use oauth::OAuth;
 use paging::Paging;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::Url;

@@ -338,27 +338,6 @@ async fn a_failed_model_is_rebuilt_not_skipped() {
     assert!(!saved.built_as_defined(loaded.dag().get("by_country").unwrap()));
 }
 
-#[tokio::test]
-async fn keep_snapshots_on_a_remote_output_dir_is_still_refused() {
-    let store = memory();
-    let (project, bucket) = remote_project(&store).await;
-    project.write(
-        "pqflow.toml",
-        &format!(
-            "output_dir = \"s3://{bucket}/out\"\nkeep_snapshots = 1\n[sources]\n\
-             customers = {{ path = \"s3://{bucket}/data/customers\", format = \"csv\" }}\n\
-             orders = \"s3://{bucket}/data/orders.parquet\"\n"
-        ),
-    );
-    let err = try_run_with(&project, &skipping()).await.unwrap_err();
-    let message = format!("{err:#}");
-    assert!(
-        message.contains("local") && message.contains("s3://"),
-        "{message}"
-    );
-    assert!(listing(&store, "out").await.is_empty());
-}
-
 /// Makes a directory unusable for the test and restores it on drop.
 struct Locked<'a>(&'a Path, u32);
 

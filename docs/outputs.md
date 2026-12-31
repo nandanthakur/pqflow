@@ -153,9 +153,17 @@ Every run prints `run id: <id>` (a UTC timestamp with microseconds, such as
   fails when no model has a snapshot for the run id.
 
 Run ids and model names are checked before any path is built; one that is empty or
-contains `/`, `\` or `..` is refused. Snapshots are local only: with a remote
-`output_dir` (`s3://`, `gs://`, `az://`), a run that would keep snapshots, `rollback` and `query --as-of` fail with a
-message saying so. `pqflow run` also refuses to start when a source overlaps `.snapshots`.
+contains `/`, `\` or `..` is refused. `pqflow run` also refuses to start when a source overlaps `.snapshots`.
+
+All of this holds for a remote `output_dir` (`s3://`, `gs://`, `az://`) too. There an output can't be moved, so:
+
+- **A run copies the old output before it replaces it.** The store does that itself, so nothing is downloaded, except for an
+  object over 5 GB in S3. The copies are requests and storage that you pay for.
+- **An object `.snapshot` in the folder of each snapshot** names what was copied. It is written last: a folder without it, of
+  a run that was killed, is ignored, and deleted with a later snapshot. If one of the objects it names is gone,
+  `rollback` and `query --as-of` fail and name it.
+- Only objects that belong to the output are copied, no other files in its folder.
+- Don't let a rule of the bucket delete old objects below `.snapshots/`; `keep_snapshots` does that.
 
 ## Compaction
 Each incremental run adds a file, so a directory output slowly fills with small files.
@@ -579,8 +587,10 @@ for Postgres.
   `compact` or a publish that failed. Turning it on or off sends nothing by itself.
 - **`url`** is `https://`, or `http://` for `localhost` and `127.0.0.1`. It can have a query.
 - **Login.** `token` is sent as `Authorization: Bearer <token>`. `headers = { X-Api-Key = "${KEY}" }` adds
-  any others, and can replace the `Content-Type`. `url`, `delete_url`, `token` and the texts of `headers` take
-  `${NAME}`. pqflow shows only the scheme and host of the URL, and never a token or a header.
+  any others, and can replace the `Content-Type`. `oauth` gets a token that lasts an hour or so, with the settings that
+  a [web API](sources.md#logging-in-with-oauth) has. When the server answers 401, pqflow gets a new one and sends the
+  request again, once. `url`, `delete_url`, `token` and the texts of `headers` and `oauth` take `${NAME}`. pqflow shows
+  only the scheme and host of the URL, and never a token or a header.
 
 **What it promises is less than for a database or a file**, because the rest is up to the server:
 
@@ -608,7 +618,7 @@ publish = { type = "http", url = "https://api.example.com/customers", method = "
 ```
 
 pqflow sends `delete_url` a `POST` with a JSON array of the keys, such as `[{"customer_id": 7}]`: at most `batch_rows` in
-each, with the same `token` and `headers`, and an `Idempotency-Key`. They go **before** the rows, because a new row can
+each, with the same `token`, `headers` or `oauth`, and an `Idempotency-Key`. They go **before** the rows, because a new row can
 have a value of a deleted one that must be unique, such as an email address.
 
 - **Which keys.** All that the server may have and the output doesn't, whatever removed them: `delete_when`,
