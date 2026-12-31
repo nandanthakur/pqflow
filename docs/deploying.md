@@ -117,8 +117,8 @@ Plan for these:
   `output_dir` is locked with [`remote_lock = true`](outputs.md#locking-a-remote-output_dir). Also keep `concurrencyPolicy: Forbid` on a CronJob, or a schedule
   longer than a run.
 - **A remote (`s3://`, `gs://`, `az://`) `output_dir` keeps its run state** in
-  `.pqflow-state.toml` at its root, so unchanged models are skipped, but snapshots and
-  rollback are unavailable: use the bucket's object versioning to recover old outputs. Without
+  `.pqflow-state.toml` at its root, so unchanged models are skipped. Set
+  [`keep_snapshots`](outputs.md#snapshots-and-rollback) to be able to roll back. Without
   `remote_lock`, overlapping runs are only detected on the state file.
 - **Leave conditional writes on.** With `AWS_CONDITIONAL_PUT=disabled` a run
   warns and saves its state with a plain put, and `remote_lock` fails.
@@ -130,7 +130,7 @@ Plan for these:
 Instead of a schedule, or besides it, [a new file in a bucket or a webhook](../deploy/events.md) can start the same container.
 
 If the data fits on one machine and only pqflow reads the outputs, a VM with a local
-`output_dir` and a cron job is simpler, and keeps snapshots and atomic swaps.
+`output_dir` and a cron job is simpler, and swaps a folder in one step for every reader.
 
 ## An image with an ODBC driver
 [ODBC sources](sources.md#odbc) need unixODBC to build and to run, and the database's driver. For a

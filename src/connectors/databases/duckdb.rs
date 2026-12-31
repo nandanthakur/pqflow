@@ -7,7 +7,7 @@ mod read;
 #[cfg(feature = "duckdb")]
 mod write;
 
-use super::destination::{file_target, Writable};
+use super::destination::{file_reached, file_target, Together, Writable};
 use super::shared::file::File;
 #[cfg(feature = "duckdb")]
 use super::shared::replace;
@@ -42,6 +42,13 @@ impl Database for Duckdb {
         write: Some(|to, rows| Box::pin(replace::write_rows::<write::DuckDb>(to, rows))),
         #[cfg(not(feature = "duckdb"))]
         write: None,
+        together: Some(Together {
+            reaches: file_reached,
+            #[cfg(feature = "duckdb")]
+            write: Some(|to, tables| Box::pin(replace::write_tables::<write::DuckDb>(to, tables))),
+            #[cfg(not(feature = "duckdb"))]
+            write: None,
+        }),
     });
 
     type At = File;

@@ -39,6 +39,7 @@ impl Database for Clickhouse {
         write: Some(|to, rows| Box::pin(swap::write_rows::<write::ClickHouse>(to, rows))),
         #[cfg(not(feature = "clickhouse"))]
         write: None,
+        together: None,
     });
 
     type At = Connection;

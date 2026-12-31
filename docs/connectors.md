@@ -112,6 +112,8 @@ A `DestinationType` reads the settings of a model's `publish`, and a `Destinatio
 | `deletes()` | whether `write` deletes the rows in `deleted`; `false` unless you write it |
 | `deletes_apart()` | where the keys of deleted rows go, when a write that fails can leave some of its rows; `None` unless you write it |
 | `only_new()` | whether the settings ask for only the rows in `appended`; `false` unless you write it. `load` then refuses a model that doesn't only append |
+| `transaction()` | the same text for all tables that one `write_together` can write; `None` unless you write it. `load` then refuses [`together`](outputs.md#publishing-several-tables-together) |
+| `write_together(tables)` | as `write`, for the tables of several models in one step |
 
 Two more methods matter to a destination that writes a file: `file` names it, as a path relative to the
 project or a URL such as `s3://bucket/key`. A path that the project needs, such as a source or an
