@@ -19,7 +19,6 @@ use datafusion::arrow::compute::kernels::cast_utils::{parse_decimal, string_to_d
 use datafusion::arrow::datatypes::{DataType, Decimal128Type, Field, FieldRef, Schema, SchemaRef};
 use datafusion::arrow::ipc::reader::StreamReader;
 use datafusion::arrow::ipc::writer::StreamWriter;
-use datafusion::arrow::json::reader::ValueIter;
 use datafusion::arrow::json::ReaderBuilder;
 use datafusion::catalog::streaming::StreamingTable;
 use datafusion::catalog::TableProvider;
@@ -251,7 +250,7 @@ fn create(path: PathBuf) -> Result<BufWriter<File>> {
 /// errors of Arrow are left out, as they show the value.
 fn with_types(json: PathBuf, table: PathBuf) -> Result<SchemaRef> {
     let open = || File::open(&json).map(BufReader::new);
-    let schema = json_columns::infer(ValueIter::new(open()?, None));
+    let schema = json_columns::infer(open()?);
     let schema = schema.map_err(|_| anyhow!(NOT_ALIKE))?;
     let schema = Arc::new(Schema::new(
         schema.fields().iter().map(known).collect::<Vec<_>>(),

@@ -9,6 +9,14 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Fixed
+- A JSON source lost what first appeared after row 1,000 of a file, without an error: `2.75` was read as `2` in a column that had
+  only whole numbers before, and a new field wasn't a column. Now the columns come from all rows. **A column can become `DOUBLE`,
+  and `SELECT *` can have more columns.** A model that is up to date is corrected when its source changes; to have it at once,
+  run `pqflow run --full`. An incremental model whose output has the old columns can fail, and then needs `--full-refresh`,
+  which drops rows that the source no longer has. Opening a large JSON file takes longer, as all of it is read
+  ([Sources and formats](docs/sources.md#sources-and-formats))
+
 ## 0.4.2
 
 No model is built again after the upgrade, except once those with a source folder that also has files that aren't read,
