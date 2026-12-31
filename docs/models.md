@@ -20,6 +20,7 @@ Every `.sql` file in `models/` is a model, also in subfolders at any depth ([Fol
 - [Variables](#variables)
 - [Exact amounts](#exact-amounts)
   - [For the whole project: `exact_decimals`](#for-the-whole-project-exact_decimals)
+- [JSON in a column of text](#json-in-a-column-of-text)
 - [Names in a UNION](#names-in-a-union)
 
 ## Names
@@ -574,6 +575,33 @@ It holds for models, checks, metrics, unit tests and `pqflow query`.
 - **Turning it on or off** builds every table once, as the numbers of any can change. An incremental model keeps the rows it
   has. If the type of a column changes, it fails and asks for `--full-refresh`, which needs all rows to be in the source
   still; to keep the type instead, cast the column to `DOUBLE`.
+
+## JSON in a column of text
+A database, a web API or a CSV file often gives a list or an object as text. The operators `->` and `->>` look into it, as in
+Postgres:
+
+```sql
+SELECT id, variants->0->>'sku' AS first_sku
+FROM products
+```
+
+| | Gives |
+|---|---|
+| `text->'key'`, `text->0` | the value at a key, or at a place in a list, as JSON: `"S"` with its quotes. Places count from 0, and from the end with `-1` |
+| `text->>'key'`, `text->>0` | the same as plain text: `S`. A `null` in the JSON is `NULL` |
+| `json_items(text)` | the items of a list, each as JSON; `UNNEST` makes a row of each |
+| `is_json(text)` | whether the text is JSON |
+
+What isn't there is `NULL`, and so is a key of a list. Everything comes as text, so convert it:
+
+```sql
+SELECT id, item->>'sku' AS sku, CAST(item->>'stock' AS BIGINT) AS stock
+FROM (SELECT id, UNNEST(json_items(variants)) AS item FROM products)
+```
+
+A text that isn't JSON fails the model. To leave such rows empty, write `CASE WHEN is_json(j) THEN j->>'a' END`. An object in a
+[JSON file](sources.md#sources-and-formats) needs none of this: its columns have fields, as in `address['city']`. A model that
+uses these runs on this machine and [not on a cluster](running.md#large-models-on-a-cluster).
 
 ## Names in a UNION
 In a `UNION`, name the columns of every part, not only of the first:

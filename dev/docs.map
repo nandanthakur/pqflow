@@ -23,6 +23,7 @@ src/project/dag.rs                     docs/models.md docs/running.md
 src/project/selector.rs                docs/running.md
 src/project/vars.rs                    docs/models.md
 src/project/exact_decimals.rs          docs/models.md
+src/project/json_text.rs               docs/models.md
 src/project/history.rs                 docs/models.md
 src/project/loaded.rs                  docs/architecture.md
 src/project/files.rs                   docs/library.md docs/architecture.md
