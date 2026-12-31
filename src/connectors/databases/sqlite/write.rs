@@ -116,6 +116,8 @@ impl Writer for Sqlite {
             table: String::new(),
             target: String::new(),
         };
+        // Else what is deleted or replaced stays readable in the bytes of the file.
+        writer.run("PRAGMA secure_delete = ON").await?;
         writer.turn_to(&to.table);
         Ok(writer)
     }
@@ -269,6 +271,24 @@ impl Writer for Sqlite {
     async fn delete(&mut self, keys: &[Column], rows: SendableRecordBatchStream) -> Result<u64> {
         let sql = delete(&self.target, keys);
         self.send(sql, keys, rows).await
+    }
+
+    /// `secure_delete` doesn't reach what was deleted without it, by an older pqflow or another
+    /// program, so the file is written anew. In WAL mode the old pages are in a second file until
+    /// a checkpoint, which has to wait for readers.
+    async fn wipe_deleted(&mut self) -> Result<()> {
+        self.run("VACUUM").await?;
+        let checkpoint = self
+            .connection
+            .conn
+            .call_raw(|db| db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0)));
+        match checkpoint.await?? {
+            0i64 => Ok(()),
+            _ => Err(
+                "another program is reading the file, so its -wal file still has what was erased"
+                    .into(),
+            ),
+        }
     }
 }
 /// The values of one column.

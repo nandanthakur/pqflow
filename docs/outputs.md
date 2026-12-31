@@ -433,6 +433,8 @@ Everything said for [Postgres](#publishing-to-postgres) holds, except:
   the project.
 - **DuckDB** can't have its file open twice, so a model can't publish to a file that a source of the
   project reads, not even to another table in it.
+- **SQLite overwrites what it deletes**, so that a row that is gone can't be read in the bytes of the file. A row that
+  [`erase_when`](models.md#erasing-a-person-erase_when) erases goes from there in a DuckDB file only if you delete the file.
 - **SQLite's types.** Dates and times are text, such as `2026-01-05T08:00:00Z`, and so is a decimal of
   more than 15 digits, which SQLite would round. All floats have 64 bits. `NaN` fails the publish, because
   SQLite would store `NULL`.

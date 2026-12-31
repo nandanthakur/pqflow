@@ -1031,6 +1031,66 @@ async fn an_erased_key_leaves_the_table() {
     }
 }
 
+/// Whoever gets the file can read its bytes, not only its tables.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_erased_name_is_in_no_byte_of_a_sqlite_file() {
+    const NAME: &str = "Benedikt Aigner";
+    let settings = format!("{MERGE}erase_when = \"is_erased\"\n");
+    let sql = "SELECT id, n, name, is_erased FROM t";
+    let db = Db::start("sqlite", "forgotten", &settings, sql).await;
+    let csv = |name: &str, n: u32, erased: bool| {
+        let rows = (1..=300).map(|id| format!("{id},{n},{name},{erased}\n"));
+        let rows = rows.collect::<String>();
+        format!("id,n,name,is_erased\n0,1,Anna,false\n{rows}")
+    };
+    let folder = db.p.path().join(MARK);
+    let files_with_name = || {
+        let files = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|f| f.unwrap().path());
+        let has_name = |file: &std::path::PathBuf| {
+            let bytes = std::fs::read(file).unwrap();
+            bytes
+                .windows(NAME.len())
+                .any(|part| part == NAME.as_bytes())
+        };
+        files.filter(has_name).collect::<Vec<_>>()
+    };
+    // As a run of an older pqflow left it, in the mode that has a second file.
+    let o = Command::new("sqlite3")
+        .arg(folder.join("bi.db"))
+        .arg(format!(
+            "PRAGMA journal_mode = WAL; PRAGMA secure_delete = OFF; CREATE TABLE old AS \
+             WITH RECURSIVE r(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM r WHERE id < 999) \
+             SELECT id, '{NAME}' AS name FROM r; DROP TABLE old;"
+        ))
+        .output()
+        .expect("sqlite3 must be installed");
+    assert!(o.status.success(), "{o:?}");
+    assert!(!files_with_name().is_empty());
+    db.p.write("data/t.csv", &csv(NAME, 1, false));
+    db.run(&[]);
+    assert!(!files_with_name().is_empty());
+    db.p.write("data/t.csv", &csv("", 2, true));
+    db.run(&[]);
+    assert_eq!(db.read("SELECT id FROM t").await, ["0"]);
+    assert!(files_with_name().is_empty());
+}
+
+/// Without `erase_when` a deleted row leaves no text behind either.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_row_is_overwritten_in_a_sqlite_file() {
+    let db = Db::start("sqlite", "replaced", "", "SELECT id, n, name FROM t").await;
+    db.p.write("data/t.csv", "id,n,name\n1,1,Benedikt Aigner\n");
+    db.run(&[]);
+    db.p.write("data/t.csv", "id,n,name\n1,1,Al\n");
+    db.run(&[]);
+    let bytes = std::fs::read(db.p.path().join(MARK).join("bi.db")).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("Aigner"));
+}
+
 async fn keys_differ_by_case(kind: &'static str) {
     let settings = MERGE.replace("[\"id\"]", "[\"id\", \"name\"]");
     let sql = "SELECT id, n, name FROM t";

@@ -16,6 +16,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   run `pqflow run --full`. An incremental model whose output has the old columns can fail, and then needs `--full-refresh`,
   which drops rows that the source no longer has. Opening a large JSON file takes longer, as all of it is read
   ([Sources and formats](docs/sources.md#sources-and-formats))
+- A person that `erase_when` erased could still be read in the bytes of a published SQLite file. Now deleted rows are
+  overwritten, and the file is written anew when a key is erased. Of those erased before, the names go with the next erased key,
+  or when you delete the file and run `pqflow run --full`. A DuckDB file can still have them
+  ([Erasing a person](docs/models.md#erasing-a-person-erase_when))
 
 ## 0.4.2
 
