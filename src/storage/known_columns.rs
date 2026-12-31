@@ -87,10 +87,8 @@ fn changed(meta: &ObjectMeta) -> String {
 impl KnownFolder {
     /// `None` if `ctx` keeps none. `folder` is the address, and `kind` how it is read.
     pub(super) async fn open(ctx: &SessionContext, folder: &str, kind: &str) -> Option<Self> {
-        let known = ctx.state_ref().read().config().get_extension();
-        let Some(known): Option<Arc<KnownColumns>> = known else {
-            return None;
-        };
+        let known: Option<Arc<KnownColumns>> = ctx.state_ref().read().config().get_extension();
+        let known = known?;
         // Another hash in a new version of Rust only means that the files are read once more.
         let mut hasher = DefaultHasher::new();
         folder.hash(&mut hasher);
