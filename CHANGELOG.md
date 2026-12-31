@@ -25,6 +25,9 @@ ignores `exact_decimals` without a warning, so cast the numbers first. The outpu
 - A CSV source can declare the types of its columns: `columns = { postcode = "text" }` keeps the zeros of `00123`, which was
   always read as `123`. Columns that aren't named are guessed as before
   ([The types of CSV columns](docs/sources.md#the-types-of-csv-columns))
+- `run --keep-going` builds all it can after a failure: a source that is down or a model that fails holds back only the models
+  that read it. The run still ends with an error, which names all that failed
+  ([When something fails](docs/running.md#when-something-fails))
 - A web API can be read for each row of another source, such as the messages of every ticket:
   `each = { source = "tickets", column = "id" }` with `{id}` in the address
   ([A request for each row of another source](docs/sources.md#a-request-for-each-row-of-another-source)). A source of

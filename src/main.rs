@@ -63,12 +63,16 @@ enum Cmd {
         /// published, and the models that read it are not built
         #[arg(long)]
         test: bool,
+        /// After a failure, still build the models that don't read the source or the model
+        /// that failed. The run then ends with an error as well
+        #[arg(long)]
+        keep_going: bool,
         /// Most models to build at the same time (default: one per CPU)
         #[arg(short, long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
         jobs: Option<u16>,
         /// Keep running: rerun changed models and everything downstream when
         /// pqflow.toml, a model or a local source changes
-        #[arg(short, long, conflicts_with_all = ["select", "full_refresh", "explain", "analyze", "full", "include_frozen", "results"])]
+        #[arg(short, long, conflicts_with_all = ["select", "full_refresh", "explain", "analyze", "full", "include_frozen", "keep_going", "results"])]
         watch: bool,
         /// Write a JSON account of every model's outcome to FILE (local path)
         #[arg(long, value_name = "FILE", value_parser = local_path)]
@@ -293,6 +297,7 @@ async fn main() -> Result<()> {
             full,
             include_frozen,
             test,
+            keep_going,
             jobs,
             watch,
             results,
@@ -317,6 +322,7 @@ async fn main() -> Result<()> {
                 options.full_refresh = full_refresh;
                 options.include_frozen = include_frozen;
                 options.test = test;
+                options.keep_going = keep_going;
                 options.jobs = jobs;
                 options.explain = explain;
                 options.analyze = analyze;

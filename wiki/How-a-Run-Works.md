@@ -98,7 +98,8 @@ The failing model's own Parquet output has already been replaced by then, so who
 
 | What happened | What is left |
 |---------------|--------------|
-| A model's SQL fails | its previous output. Models already running finish, and nothing new starts |
+| A model's SQL fails | its previous output. Models already running finish, and nothing new starts. With `--keep-going` only what reads the model isn't built |
+| A source can't be opened | everything, as no model has started. With `--keep-going` only what reads the source isn't built |
 | A database hangs up while a model reads it | the previous output, while the model is built again, up to three more times. [Databases](https://github.com/nandanthakur/pqflow/blob/main/docs/sources.md#databases) says which ones |
 | The process is killed while writing | staged files, removed the next time that model runs |
 | A model fails its tests with `--test` | its new output, but the old rows where it is published and in the models that read it |
