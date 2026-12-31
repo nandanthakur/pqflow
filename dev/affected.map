@@ -106,7 +106,7 @@ src/inputs/json_source.rs                    formats:: source_columns:: https:: 
 src/inputs/json_array.rs                     json_arrays:: cluster
 src/inputs/source*.rs                        tests storage cluster
 src/inputs/decoded.rs                        encodings:: source_config:: storage
-src/inputs/file_names.rs                     file_names:: excel:: source_config:: cluster
+src/inputs/file_names.rs                     file_names:: known_columns:: excel:: source_config:: cluster
 
 # Connectors: one database, then what several share.
 src/connectors/databases/postgres*           postgres mixed db_source_load:: source_config:: publish:: run_tests:: features

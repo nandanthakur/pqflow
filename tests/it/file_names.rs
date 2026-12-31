@@ -216,6 +216,30 @@ async fn any_query_may_use_it() {
             "a.F a.FA.U",
         ),
         ("SELECT id FROM t ORDER BY file DESC, id LIMIT 2", "4 5"),
+        // Files are left out by their name, but only where no row of theirs can match.
+        (
+            "SELECT id FROM t WHERE file = 'x/a.F' OR id = 1 ORDER BY id",
+            "1 4",
+        ),
+        (
+            "SELECT id FROM t WHERE NOT (file LIKE '%a.F') ORDER BY id",
+            "3",
+        ),
+        ("SELECT id FROM t WHERE file IS NULL", ""),
+        (
+            "SELECT id FROM t WHERE nullif(file, 'a.F') > 'c' ORDER BY id",
+            "4 5",
+        ),
+        (
+            "SELECT id FROM t WHERE file > 'a' AND id > 1 ORDER BY id LIMIT 2",
+            "2 3",
+        ),
+        ("SELECT count(*) FROM t WHERE file >= 'd'", "2"),
+        ("SELECT count(*) FROM t WHERE file = 'none'", "0"),
+        (
+            "SELECT count(*) FROM t WHERE file > 'd' AND random() < 2",
+            "2",
+        ),
     ];
     for format in FORMATS {
         for wide in [false, true] {
@@ -231,6 +255,35 @@ async fn any_query_may_use_it() {
                 let rows = rows(&p).await.join(" ");
                 assert_eq!(rows, in_format(expected), "{format}, wide: {wide}: {sql}");
             }
+        }
+    }
+}
+
+/// Of files that differ, DataFusion 56 casts every name before it looks at the condition.
+#[tokio::test]
+async fn a_condition_can_keep_a_name_from_failing() {
+    let sql = "SELECT id FROM t WHERE \
+               CASE WHEN file LIKE 'd=%' THEN CAST(substr(file, 3, 1) AS INT) END = 1";
+    for format in FORMATS {
+        let p = project(format, "data/t", NAMED, sql);
+        put_folder(&p, format, false);
+        assert_eq!(rows(&p).await, ["5"], "{format}");
+    }
+}
+
+/// Leaving the file out instead would lose its rows without a word.
+#[tokio::test]
+async fn a_name_that_a_filter_fails_for_is_an_error() {
+    for format in FORMATS {
+        for wide in [false, true] {
+            let sql = "SELECT id FROM t WHERE CAST(substr(file, 3, 1) AS INT) = 1";
+            let p = project(format, "data/t", NAMED, sql);
+            put_folder(&p, format, wide);
+            let error = format!("{:#}", run(&p).await.unwrap_err());
+            assert!(
+                error.contains("Cannot cast"),
+                "{format}, wide: {wide}: {error}"
+            );
         }
     }
 }

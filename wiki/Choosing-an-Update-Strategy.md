@@ -117,6 +117,8 @@ SELECT id, ts, status, CAST(ts AS DATE) AS day FROM events
 
 If the source has only today's state and the date comes from the scheduler, set `on_vars_change = "append"`. A new value of a variable rebuilds an incremental model otherwise, and the days before are gone: see [A day per run](https://github.com/nandanthakur/pqflow/blob/main/docs/models.md#a-day-per-run-on_vars_change).
 
+Writing less isn't reading less: for a folder of CSV or JSON files, each of these reads every file whenever it runs. If the names of the files sort by time, a model can read only the new ones, or those of the last days: see [Only the new files of a folder](https://github.com/nandanthakur/pqflow/blob/main/docs/models.md#only-the-new-files-of-a-folder).
+
 `unique_key`, `lookback` and `refresh` exclude each other. The last two need exactly one `DATE` partition column, and count age from the newest partition in the output, not from today.
 
 ## `refresh` in one picture

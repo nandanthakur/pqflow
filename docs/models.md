@@ -9,6 +9,7 @@ Every `.sql` file in `models/` is a model, also in subfolders at any depth ([Fol
 - [Tags](#tags)
 - [Partitioned output](#partitioned-output)
 - [Incremental models](#incremental-models)
+  - [Only the new files of a folder](#only-the-new-files-of-a-folder)
   - [Adding columns: `on_schema_change`](#adding-columns-on_schema_change)
   - [A day per run: `on_vars_change`](#a-day-per-run-on_vars_change)
   - [Merging changed rows: `unique_key`](#merging-changed-rows-unique_key)
@@ -154,6 +155,39 @@ the command to run has `--include-frozen`. Changed comments, spacing and setting
 warn, and neither does a change to a view or table the model reads.
 
 A model can't be both a view and incremental.
+
+### Only the new files of a folder
+CSV and JSON files don't say which rows are in them, so a filter on `ts` reads every file of a folder to find the new rows.
+A filter on the file's name doesn't. Give the source a [column with the name](sources.md#the-file-of-each-row), and take it
+as `updated_at`:
+
+```toml
+[sources]
+clicks = { path = "s3://bucket/clicks", format = "json", file_name = "file" }
+```
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=file
+SELECT user_id, page, file FROM clicks
+```
+
+A run then reads only the files whose name comes after the newest one in the output. This suits a folder whose files never
+change and whose names sort by time, such as `2026-07-01.json` or `dt=2026-07-01/part-0.json`:
+
+- **Names are compared as text**, so `10.json` comes before `9.json` and would be missed. Write `09.json`.
+- **A file that is replaced, or that arrives with an earlier name, is missed**, until a `--full-refresh`.
+
+If files can arrive late or be replaced, take the day from the name and use [`lookback`](#late-arriving-data-lookback). Each run then
+reads the folders of the last days, and rewrites the days that changed:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=day
+-- pqflow: partition_by=day
+-- pqflow: lookback="3 days"
+SELECT user_id, page, CAST(substr(file, 4, 10) AS DATE) AS day FROM clicks  -- dt=2026-07-01/part-0.json
+```
 
 ### Adding columns: `on_schema_change`
 With the default `on_schema_change = "fail"`, an append whose SELECT adds a column fails.

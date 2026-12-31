@@ -65,7 +65,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 
 `inputs/` — opening what a project reads:
 - `work.rs` — `Work`: a loaded project and the sources that one command has opened, so that it asks for none twice
-- `sources.rs` — opens the sources a command reads, files and those with a `type`; `source_columns.rs` — folders whose files differ; `decoded.rs` — files that aren't UTF-8; `file_names.rs` — the column with the file of each row; `json_source.rs` — the order of a JSON file's columns; `json_array.rs` — a JSON file that is one array, as lines; `arrow_source.rs` — remote Arrow files; `excel.rs`
+- `sources.rs` — opens the sources a command reads, files and those with a `type`; `source_columns.rs` — folders whose files differ; `decoded.rs` — files that aren't UTF-8; `file_names.rs` — the column with the file of each row, and which files a filter on it leaves out; `json_source.rs` — the order of a JSON file's columns; `json_array.rs` — a JSON file that is one array, as lines; `arrow_source.rs` — remote Arrow files; `excel.rs`
 
 `connectors/` — the types of source and destination, which know nothing of a project:
 - `built_in.rs` — the list of pqflow's own types: a new one is a file here and a line there
