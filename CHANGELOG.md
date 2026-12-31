@@ -20,6 +20,8 @@ ignores `exact_decimals` without a warning, so cast the numbers first. The outpu
   **A later version will refuse it**: correct it, or remove it if it is yours ([Configuration](docs/configuration.md))
 
 ### Added
+- SQL can look into JSON in a column of text: `variants->0->>'sku'` as in Postgres, `json_items` for the items of a list and
+  `is_json` ([JSON in a column of text](docs/models.md#json-in-a-column-of-text))
 - A CSV source can declare the types of its columns: `columns = { postcode = "text" }` keeps the zeros of `00123`, which was
   always read as `123`. Columns that aren't named are guessed as before
   ([The types of CSV columns](docs/sources.md#the-types-of-csv-columns))
