@@ -7,6 +7,7 @@
 use crate::events::outcomes::{Compaction, ModelStats, TestCounts, TestResult};
 use crate::util::errors::ErrorKind;
 use datafusion::prelude::SessionContext;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,6 +41,14 @@ pub enum Event {
     Retrying { model: String, why: String },
     /// A model's output is in place.
     Built(ModelStats),
+    /// How many rows of a model that was built or skipped are in quarantine, and how many of
+    /// them failed each check, such as `amount not_null`. Sent, also for none, for each model
+    /// that has a check with that severity.
+    Quarantined {
+        model: String,
+        rows: u64,
+        checks: BTreeMap<String, u64>,
+    },
     /// A model could not be built, or was built and could not be published. The run stops
     /// after the models that are being built, except when it was only the publishing.
     ModelFailed {

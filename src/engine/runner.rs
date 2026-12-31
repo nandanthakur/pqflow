@@ -32,12 +32,15 @@ use crate::inputs::work::Work;
 use crate::outputs::output::Output;
 use crate::outputs::output_lock::with_lock;
 use crate::outputs::published_keys::published_dir;
+use crate::outputs::quarantine::Quarantined;
 use crate::outputs::remote_output::Stop;
 use crate::outputs::snapshot;
 use crate::outputs::state::State;
 use crate::project::dag::{Dag, Model};
 use crate::project::loaded::Loaded;
-use crate::project::output_paths::{output_root, pending_append, replaced_output, staging_output};
+use crate::project::output_paths::{
+    output_root, pending_append, quarantine_dir, replaced_output, staging_output,
+};
 use crate::project::selector::Selector;
 use crate::project::vars;
 use crate::storage::location::Location;
@@ -133,6 +136,7 @@ fn check_outputs_apart_from_sources(loaded: &Loaded) -> Result<()> {
         "the keys of published rows".to_string(),
         published_dir(&root),
     ));
+    targets.push(("the rows in quarantine".to_string(), quarantine_dir(&root)));
     targets.push(("output_dir".to_string(), root));
     for (name, source) in source_locations(loaded)? {
         if let Some((what, target)) = targets.iter().find(|(_, t)| source.overlaps(t)) {
@@ -213,6 +217,26 @@ fn record_built(records: &mut [ModelResult], stats: &ModelStats) {
             ..ModelResult::not_run(&stats.name)
         };
     }
+}
+
+/// Tell how many rows of a model are in quarantine, if it has a check that puts them there.
+fn record_quarantined(
+    records: &mut [ModelResult],
+    events: &Events,
+    name: &str,
+    quarantined: Option<Quarantined>,
+) {
+    let Some(Quarantined { rows, checks }) = quarantined else {
+        return;
+    };
+    if let Some(r) = records.iter_mut().find(|r| r.name == name) {
+        r.quarantined = Some(rows);
+    }
+    events.send(Event::Quarantined {
+        model: name.to_string(),
+        rows,
+        checks,
+    });
 }
 
 fn millis(d: Duration) -> u64 {

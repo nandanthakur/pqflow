@@ -75,6 +75,12 @@ sequenceDiagram
 
 A run that dies before the save leaves the old rows. One that dies after it leaves the new rows, and the model's next run removes the leftovers. pqflow never reads a mix. Another tool that lists the folder itself can, so let it read between runs.
 
+## Leaving bad rows out
+
+A check with `severity = "quarantine"` takes the rows that fail it out of the SELECT's result as they pass, and writes them to `.quarantine/<model>.parquet`. The SELECT runs once.
+
+The two files can't change in one step, so the quarantine goes first. An append finds its new rows by the newest `updated_at` of the output. Were the output first and the run killed in between, no later run would read the bad rows again. This way round, the next run reads the same rows and replaces them in the quarantine. [Bad rows in quarantine](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md#bad-rows-in-quarantine) says which checks and models can do this.
+
 ## Testing on the way
 
 `pqflow run --test` puts the column checks and SQL tests of the selected models inside the loop. A test runs as soon as the last model it reads is built, next to the builds of models that don't read what it tests. A model waits for the tests of what it reads, except for a test that also reads something built later. When a test fails:
@@ -101,6 +107,7 @@ The failing model's own Parquet output has already been replaced by then, so who
 | A model's SQL fails | its previous output. Models already running finish, and nothing new starts |
 | A database hangs up while a model reads it | the previous output, while the model is built again, up to three more times. [Databases](https://github.com/nandanthakur/pqflow/blob/main/docs/sources.md#databases) says which ones |
 | The process is killed while writing | staged files, removed the next time that model runs |
+| The process is killed between the quarantine and the output | the new bad rows, next to the old output. The next run of the model replaces them |
 | A model fails its tests with `--test` | its new output, but the old rows where it is published and in the models that read it |
 | The process is killed while others are built | the outputs that were done, recorded in the state, so the next run skips them |
 | A `lookback` or `refresh` run fails between partitions of a local output | some partitions new, some old; the next run compares again and finishes |

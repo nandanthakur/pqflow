@@ -27,7 +27,7 @@ pub use sources::{
     SourceFormat, Sources,
 };
 pub use tests::{Bound, Check, Metric, Severity, TestCheck, Tests, UnitTest};
-pub use values::{bad_memory_limit, MemoryLimit, RawLimit, RawRows, RawText};
+pub use values::{bad_memory_limit, MemoryLimit, RawLimit, RawQuota, RawRows, RawText};
 
 use crate::events::event::Events;
 use crate::project::connector::Connectors;

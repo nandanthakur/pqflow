@@ -114,6 +114,39 @@ async fn whole_build() {
     nothing.print("  then nothing to do");
 }
 
+/// A table with three checks that put rows into quarantine, next to the same without any.
+async fn quarantine() {
+    let project = project("out", "data/events.parquet");
+    let events = project.path().join("data/events.parquet");
+    write_events(&events, ROWS, DAYS, 0).await;
+    project.write("models/fct.sql", "SELECT * FROM events");
+    let plain = std::fs::read_to_string(project.path().join("pqflow.toml")).unwrap();
+    let checks = |most: u32| {
+        let severity = "severity = \"quarantine\"";
+        format!(
+            "{plain}[tests.fct]\nid = [{{ check = \"not_null\", {severity} }}]\n\
+             amount = [{{ check = {{ range = {{ min = 0, max = {most} }} }}, {severity} }}]\n\
+             customer = [{{ check = {{ pattern = \"^customer\" }}, {severity} }}]\n"
+        )
+    };
+    for (case, config) in [
+        ("Table of 2M rows, no check", plain.clone()),
+        (
+            "  three checks for the quarantine, no bad row",
+            checks(200_000),
+        ),
+        ("  the same, half of the rows bad", checks(50_000)),
+    ] {
+        project.write("pqflow.toml", &config);
+        let mut times = Times::default();
+        for _ in 0..RUNS {
+            let _ = std::fs::remove_dir_all(project.path().join("out"));
+            assert_eq!(run(&project, &mut times).await.len(), 1);
+        }
+        times.print(case);
+    }
+}
+
 /// `lookback` over all days but the first, when none has changed or all have.
 async fn lookback() {
     let project = project("out", "data/events.parquet");
@@ -224,6 +257,7 @@ async fn timings() {
     ));
     say(&format!("|{:-<60}|{:->11}|{:->21}|", "", ":", ":"));
     whole_build().await;
+    quarantine().await;
     lookback().await;
     many_files().await;
     slow_store().await;

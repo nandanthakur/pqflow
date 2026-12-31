@@ -8,9 +8,12 @@ use crate::engine::runner::write::{write_model, ReplaceRun, Written};
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::ModelStats;
 use crate::outputs::output::{register_view, Output};
+use crate::outputs::quarantine::Quarantined;
 use crate::project::config::MemoryLimit;
 use crate::project::dag::Model;
-use crate::project::output_paths::{pending_append, replaced_output, staging_output};
+use crate::project::output_paths::{
+    pending_append, quarantine_file, replaced_output, staging_output,
+};
 use crate::project::session::{model_context, name_limit};
 use crate::storage::location::Location;
 use crate::util::errors::connection_lost;
@@ -39,6 +42,7 @@ pub(super) async fn build_view(
     root.join(name).remove(ctx).await?;
     let file = root.join(&format!("{name}.parquet"));
     file.remove(ctx).await?;
+    quarantine_file(root, name).remove(ctx).await?;
     Ok(ModelStats {
         name: name.clone(),
         location: file.to_string(),
@@ -76,6 +80,8 @@ pub(super) struct Built {
     pub(super) keeps_rows: bool,
     /// With `finds_deleted`, the keys of the rows that the output had and no longer has.
     pub(super) deleted: Option<DataFrame>,
+    /// `None` for a model without a check that puts rows there.
+    pub(super) quarantined: Option<Quarantined>,
 }
 
 /// The models that are being built, each a task. Dropped, they stop.
@@ -203,7 +209,7 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
     let mut tries = 0;
     // Nothing is swapped in before the last row has arrived, and a write
     // starts by clearing its staging, so it can start over.
-    let written = loop {
+    let (written, quarantined) = loop {
         let e = match write().await {
             Ok(written) => break written,
             Err(e) => e,
@@ -297,6 +303,7 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
         unchanged,
         keeps_rows,
         deleted,
+        quarantined,
     })
 }
 

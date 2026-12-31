@@ -8,13 +8,13 @@
 use crate::engine::query::{ensure_own_name, quote_table, Reader};
 use crate::inputs::sources::base_context;
 use crate::inputs::work::Work;
-use crate::project::config::{Bound, Check, Config, Freshness, Severity};
+use crate::project::config::{Check, Config, Freshness, Severity};
 use crate::project::dag::{Dag, Model};
 use crate::project::loaded::Loaded;
 use crate::storage::location::Location;
 use crate::util::column_types::{is_type, type_name};
 use crate::util::errors::{ErrorKind, ResultExt};
-use crate::util::sql::{quote_ident, quote_literal};
+use crate::util::sql::quote_ident;
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::datatypes::Schema;
 use datafusion::prelude::SessionContext;
@@ -31,15 +31,7 @@ pub struct Case {
 
 impl Case {
     pub fn kind(&self) -> &'static str {
-        match self.check {
-            Check::NotNull => "not_null",
-            Check::Unique => "unique",
-            Check::AcceptedValues(_) => "accepted_values",
-            Check::Relationships { .. } => "relationships",
-            Check::Range { .. } => "range",
-            Check::Pattern(_) => "pattern",
-            Check::Columns(_) => "columns",
-        }
+        self.check.kind()
     }
 
     /// What it checks: a column, or the table.
@@ -74,21 +66,13 @@ impl Case {
         let t = quote_table(&self.table);
         let c = quote_ident(&self.column);
         Some(match &self.check {
-            Check::NotNull => format!("SELECT * FROM {t} WHERE {c} IS NULL"),
             Check::Unique => format!(
                 "SELECT {c}, COUNT(*) FROM {t} WHERE {c} IS NOT NULL \
                  GROUP BY {c} HAVING COUNT(*) > 1"
             ),
-            Check::AcceptedValues(values) => {
-                let list = values
-                    .iter()
-                    .map(|v| quote_literal(v))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!(
-                    "SELECT {c}, COUNT(*) FROM {t} WHERE {c} IS NOT NULL \
-                     AND CAST({c} AS VARCHAR) NOT IN ({list}) GROUP BY {c}"
-                )
+            Check::AcceptedValues(_) => {
+                let bad = self.check.bad_row(&self.column)?;
+                format!("SELECT {c}, COUNT(*) FROM {t} WHERE {bad} GROUP BY {c}")
             }
             Check::Relationships { table, column } => {
                 let tt = quote_table(table);
@@ -99,29 +83,12 @@ impl Case {
                      (SELECT CAST({tc} AS VARCHAR) FROM {tt} WHERE {tc} IS NOT NULL) GROUP BY {c}"
                 )
             }
-            Check::Range { min, max } => {
-                let outside = |sign: &str, bound: &Option<Bound>| {
-                    Some(format!("{c} {sign} {}", literal(bound.as_ref()?)))
-                };
-                let outside = [outside("<", min), outside(">", max)];
-                let outside: Vec<_> = outside.into_iter().flatten().collect();
-                format!("SELECT * FROM {t} WHERE {}", outside.join(" OR "))
+            Check::NotNull | Check::Range { .. } | Check::Pattern(_) => {
+                let bad = self.check.bad_row(&self.column)?;
+                format!("SELECT * FROM {t} WHERE {bad}")
             }
-            Check::Pattern(pattern) => format!(
-                "SELECT * FROM {t} WHERE CAST({c} AS VARCHAR) !~ {}",
-                quote_literal(pattern)
-            ),
             Check::Columns(_) => return None,
         })
-    }
-}
-
-fn literal(bound: &Bound) -> String {
-    match bound {
-        Bound::Integer(n) => n.to_string(),
-        // With its point or exponent, so that SQL reads a float too.
-        Bound::Float(n) => format!("{n:?}"),
-        Bound::Text(text) => quote_literal(text),
     }
 }
 

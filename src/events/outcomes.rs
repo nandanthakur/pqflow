@@ -56,6 +56,9 @@ pub struct ModelResult {
     /// What the run printed about a model it built, such as rows its old SQL wrote or
     /// why it was not published.
     pub warning: Option<String>,
+    /// The rows of the model that are in quarantine. `None` without a check that puts them
+    /// there, and when the run neither built nor skipped the model.
+    pub quarantined: Option<u64>,
 }
 
 impl ModelResult {
@@ -69,6 +72,7 @@ impl ModelResult {
             error: None,
             error_kind: None,
             warning: None,
+            quarantined: None,
         }
     }
 }

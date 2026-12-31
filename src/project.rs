@@ -8,6 +8,7 @@ pub mod files;
 pub(crate) mod history;
 pub mod loaded;
 pub(crate) mod output_paths;
+pub mod quarantine;
 pub(crate) mod selector;
 pub(crate) mod session;
 pub mod settings;

@@ -37,6 +37,16 @@ pub(crate) fn replaced_output(root: &Location, name: &str) -> Location {
     root.join(&format!(".{name}.old"))
 }
 
+/// The rows that models left out of their outputs (`outputs/quarantine`), one file for each. The
+/// dot keeps the directory from being any model's output.
+pub(crate) fn quarantine_dir(root: &Location) -> Location {
+    root.join(".quarantine")
+}
+
+pub(crate) fn quarantine_file(root: &Location, name: &str) -> Location {
+    quarantine_dir(root).join(&format!("{name}.parquet"))
+}
+
 /// The URL DataFusion reads or writes a model's output at. Directory outputs
 /// end in `/`: on object stores DataFusion cannot check whether a path is a
 /// directory, so without it the path is taken for a single file.

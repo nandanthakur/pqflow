@@ -53,8 +53,9 @@ skips a model (printing `- name  up to date`) when all of this still holds:
 
 - its SQL, the variable values it uses and the settings that decide its output are the same:
   `partition_by`, `materialized` with `updated_at`, `lookback`, `refresh`, `target_rows_per_file`,
-  `sort_by`, `unique_key`, `delete_when`, `delete_missing`, `keep_history` and the [Parquet write options](outputs.md#parquet-write-options).
-  Changing `on_schema_change`, `memory_limit`, `keep_snapshots`, `cluster`, `tags` or `publish` rebuilds nothing;
+  `sort_by`, `unique_key`, `delete_when`, `delete_missing`, `keep_history` and the [Parquet write options](outputs.md#parquet-write-options),
+  and its checks with [`severity = "quarantine"`](testing.md#bad-rows-in-quarantine).
+  Changing `on_schema_change`, `memory_limit`, `keep_snapshots`, `max_quarantined`, `cluster`, `tags` or `publish` rebuilds nothing;
 - every source it reads has the same path in `pqflow.toml` and the same files, each
   with the same modification time and size (a remote source's objects are listed, and their
   ETags are compared too);
@@ -258,13 +259,14 @@ failed.
 | `models` | array | `run` only: one entry per selected model, in run order |
 | `tests` | array | `test`: unit tests, then freshness checks, column checks and SQL tests. `run --test`: column checks and SQL tests, in the order they ran |
 
-A `models` entry has `name`, `status`, `rows`, `bytes`, `elapsed_ms`, `error`, `error_kind` and `warning`. `status` is
+A `models` entry has `name`, `status`, `rows`, `bytes`, `elapsed_ms`, `error`, `error_kind`, `warning` and `quarantined`. `status` is
 `built`, `skipped` (up to date), `failed`, `tests_failed` or `not_run` (never started, because an earlier
 model failed or the run stopped first). `rows` (the rows the output holds after the run, so an incremental append counts old rows
 too) and `bytes` are set for a built table only (a view is `built` with both null),
 `elapsed_ms` for a built model and for a failed one that was being built, `error` and its `error_kind` for a
 failed one, `warning` for a model whose [old rows were written by other
-SQL](models.md#incremental-models). A model that built but couldn't be [published](outputs.md#publishing-to-postgres) is `failed`
+SQL](models.md#incremental-models). `quarantined` is the number of rows that the model has in [quarantine](testing.md#bad-rows-in-quarantine), also when
+it was skipped, and null for a model without such a check. A model that built but couldn't be [published](outputs.md#publishing-to-postgres) is `failed`
 with all of them set, or without `rows` and `bytes` if it was up to date. `run --test` makes a model
 that was built or skipped `tests_failed`, with the tests in `error`; the models it keeps from being built
 are `not_run` with the reason in `error`, and one it keeps from being published has it in `warning`. Two models that run at once can both fail with `-j 2`.
@@ -321,6 +323,7 @@ These come from some:
 | `not_built`, `not_published` | `model`, and `why`: a [failed test](testing.md#test-during-the-run) holds it back |
 | `tests_finished` | `passed`, `warned`, `failed`, `not_run`: the end of `pqflow test` |
 | `no_tests` | `why` |
+| `quarantined` | `model`, `rows`, and `checks`, an object with the number of rows for each: what the model has in [quarantine](testing.md#bad-rows-in-quarantine), also when that is nothing. A model without such a check sends none |
 | `snapshot_kept` | `model`, `path` below the output directory |
 | `planned`, `placed`, `analyzed` | `model`, and what `--explain` and `--analyze` print: `plan`; `on_cluster` and `why`; `label` and `plan` |
 | `compacted`, `not_compacted` | `model`, with `files_before`, `files_after` and `rows`, or `why` |

@@ -1,6 +1,7 @@
 //! What checks a project: `[tests]` and `[unit_tests]`, and `[metrics]`.
 
 use crate::util::column_types::expected_type;
+use crate::util::sql::{quote_ident, quote_literal};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
@@ -60,6 +61,47 @@ pub enum Check {
     Columns(BTreeMap<String, String>),
 }
 
+impl Check {
+    /// Its name, as it is written in `[tests]`.
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::NotNull => "not_null",
+            Self::Unique => "unique",
+            Self::AcceptedValues(_) => "accepted_values",
+            Self::Relationships { .. } => "relationships",
+            Self::Range { .. } => "range",
+            Self::Pattern(_) => "pattern",
+            Self::Columns(_) => "columns",
+        }
+    }
+
+    /// The SQL condition of a row that fails the check of `column`. `None` for a check that
+    /// can't tell from the row alone.
+    pub(crate) fn bad_row(&self, column: &str) -> Option<String> {
+        let c = quote_ident(column);
+        Some(match self {
+            Self::NotNull => format!("{c} IS NULL"),
+            Self::AcceptedValues(values) => {
+                let list: Vec<String> = values.iter().map(|v| quote_literal(v)).collect();
+                let list = list.join(", ");
+                format!("{c} IS NOT NULL AND CAST({c} AS VARCHAR) NOT IN ({list})")
+            }
+            Self::Range { min, max } => {
+                let outside = |sign: &str, bound: &Option<Bound>| {
+                    Some(format!("{c} {sign} {}", bound.as_ref()?.literal()))
+                };
+                let outside = [outside("<", min), outside(">", max)];
+                let outside: Vec<_> = outside.into_iter().flatten().collect();
+                outside.join(" OR ")
+            }
+            Self::Pattern(pattern) => {
+                format!("CAST({c} AS VARCHAR) !~ {}", quote_literal(pattern))
+            }
+            Self::Unique | Self::Relationships { .. } | Self::Columns(_) => return None,
+        })
+    }
+}
+
 /// One end of a range.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -72,6 +114,17 @@ pub enum Bound {
 }
 
 impl Eq for Bound {}
+
+impl Bound {
+    fn literal(&self) -> String {
+        match self {
+            Self::Integer(n) => n.to_string(),
+            // With its point or exponent, so that SQL reads a float too.
+            Self::Float(n) => format!("{n:?}"),
+            Self::Text(text) => quote_literal(text),
+        }
+    }
+}
 
 impl<'de> Deserialize<'de> for Bound {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -93,6 +146,9 @@ pub enum Severity {
     Error,
     /// A failing check is reported but doesn't fail `pqflow test`.
     Warn,
+    /// A run leaves the rows that fail the check out of the output (`project/quarantine`).
+    /// Those in the output are an error.
+    Quarantine,
 }
 
 /// table -> column -> checks.
@@ -210,9 +266,10 @@ fn parse_test_check(value: toml::Value) -> Result<TestCheck, String> {
         None => Severity::Error,
         Some(toml::Value::String(s)) if s == "error" => Severity::Error,
         Some(toml::Value::String(s)) if s == "warn" => Severity::Warn,
+        Some(toml::Value::String(s)) if s == "quarantine" => Severity::Quarantine,
         Some(other) => {
             return Err(format!(
-                "unknown severity {other}; expected \"error\" or \"warn\""
+                "unknown severity {other}; expected \"error\", \"warn\" or \"quarantine\""
             ))
         }
     };

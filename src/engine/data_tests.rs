@@ -93,6 +93,10 @@ fn severity(sql: &str) -> Result<Severity> {
         severity = Some(match value.trim_matches('"') {
             "error" => Severity::Error,
             "warn" => Severity::Warn,
+            "quarantine" => bail!(
+                "severity \"quarantine\" is only for a check in [tests]: a data test can't say \
+                 which row of which model is the bad one"
+            ),
             other => bail!("severity must be \"error\" or \"warn\", not '{other}'"),
         });
     }

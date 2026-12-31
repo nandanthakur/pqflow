@@ -88,6 +88,35 @@ impl<'de> Deserialize<'de> for RawRows {
     }
 }
 
+/// A `max_quarantined` as written, kept raw so the error for a bad one can name the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawQuota {
+    Whole(i64),
+    Text(String),
+    /// Neither: the value as written, for the error.
+    Other(String),
+}
+
+impl<'de> Deserialize<'de> for RawQuota {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match toml::Value::deserialize(d)? {
+            toml::Value::Integer(n) => Self::Whole(n),
+            toml::Value::String(text) => Self::Text(text),
+            other => Self::Other(other.to_string()),
+        })
+    }
+}
+
+impl std::fmt::Display for RawQuota {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Whole(n) => write!(f, "{n}"),
+            Self::Text(text) => write!(f, "'{text}'"),
+            Self::Other(got) => f.write_str(got),
+        }
+    }
+}
+
 /// The error text for a bad limit, shared by the config and model settings.
 pub fn bad_memory_limit(got: &str) -> String {
     format!("memory_limit must be a string such as \"2GB\" or \"512MB\", got '{got}'")

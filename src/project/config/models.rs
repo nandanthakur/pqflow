@@ -8,7 +8,7 @@
 use super::cluster::ClusterRule;
 use super::header::HeaderValue;
 use super::publish::RawPublish;
-use super::values::{RawLimit, RawRows, RawText};
+use super::values::{RawLimit, RawQuota, RawRows, RawText};
 use anyhow::{bail, Result};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
@@ -133,6 +133,10 @@ model_settings! {
         /// Whether a merge keeps the versions that a changed row replaces.
         #[serde(default)]
         pub keep_history: Option<bool>,
+        /// Most rows, or the largest share, that a run may put into quarantine; validated in
+        /// `quarantine`.
+        #[serde(default)]
+        pub max_quarantined: Option<RawQuota>,
         /// Most rows in one Parquet data page; validated in `settings`.
         #[serde(default)]
         pub max_page_rows: Option<RawRows>,

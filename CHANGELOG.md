@@ -10,7 +10,7 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 No model is built again after the upgrade. To go back to 0.4.1, first move all models and SQL tests out of their subfolders and
-remove `tags`: 0.4.1 refuses both. The outputs can stay.
+remove `tags`, `max_quarantined` and each `severity = "quarantine"`: 0.4.1 refuses them. The outputs can stay.
 
 ### Added
 - Models and SQL tests can be in subfolders of `models/` and `data_tests/`. The folder isn't part of the name, so moving a
@@ -20,6 +20,9 @@ remove `tags`: 0.4.1 refuses both. The outputs can stay.
   ([Run part of the graph](docs/running.md#run-part-of-the-graph), [Tags](docs/models.md#tags))
 - `publish` can have the type `adbc`, to publish through an ADBC driver. So far only PostgreSQL's is tested, and others
   are refused ([Publishing through ADBC](docs/outputs.md#publishing-through-adbc))
+- A check can have `severity = "quarantine"`: `pqflow run` then leaves the rows that fail it out of the output, and keeps them in a
+  file of their own that `pqflow query` reads as `quarantine.<model>`. The model setting `max_quarantined` limits how many. For
+  tables and models that append ([Bad rows in quarantine](docs/testing.md#bad-rows-in-quarantine))
 
 ### Changed
 - A link in `models/` or `data_tests/` to a folder with `.sql` files gives a warning, as they aren't read

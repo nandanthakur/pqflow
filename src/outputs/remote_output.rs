@@ -62,6 +62,8 @@ pub enum Stop {
     BeforeBuild,
     /// The saved state no longer has those models, if it is a remote one.
     AfterForget,
+    /// A model's new rows in quarantine are in place; its output is still the old one.
+    AfterQuarantine,
     /// A model is built; the state doesn't say so yet.
     AfterBuild,
     /// The state says that a model is built; its tests and its publish are still to come.

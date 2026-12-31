@@ -12,11 +12,12 @@ use crate::engine::runner::publishing::{
 use crate::engine::runner::run_loop::Run;
 use crate::engine::runner::testing::Gate;
 use crate::engine::runner::write::ReplaceRun;
-use crate::engine::runner::{record_built, record_failure};
+use crate::engine::runner::{record_built, record_failure, record_quarantined};
 use crate::events::event::Event;
 use crate::events::outcomes::ModelStatus;
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::{register_view, Output};
+use crate::outputs::quarantine;
 use crate::outputs::snapshot;
 use crate::outputs::state::Inputs;
 use crate::project::dag::{reads, Model};
@@ -164,6 +165,8 @@ impl<'a> Run<'a> {
         let restart = self.note_changed_values(model) && is_incremental(model);
         if !restart && self.is_up_to_date(&inputs, &output).await? {
             self.skip(model);
+            let quarantined = quarantine::saved(&self.ctx, &self.root, model).await?;
+            record_quarantined(self.records, &self.options.events, &model.name, quarantined);
             // State from before the SQL was kept learns it here.
             self.commits.state().record_sql(model);
             if model.publish.is_some() && !is_published(&self.ctx, &output, &self.commits).await {

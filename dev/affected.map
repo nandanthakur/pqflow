@@ -155,6 +155,7 @@ src/project/dag.rs                           tests upgrade
 src/project/selector.rs                      tests
 src/project/vars.rs                          tests upgrade
 src/project/history.rs                       tests cluster databases upgrade
+src/project/quarantine.rs                    tests storage cluster upgrade
 src/main.rs                                  tests
 models/*                                     tests
 data_tests/*                                 tests
