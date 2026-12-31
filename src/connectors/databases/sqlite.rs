@@ -7,7 +7,7 @@ mod read;
 #[cfg(feature = "sqlite")]
 mod write;
 
-use super::destination::{file_target, Writable};
+use super::destination::{file_reached, file_target, Together, Writable};
 use super::shared::file::File;
 #[cfg(feature = "sqlite")]
 use super::shared::replace;
@@ -41,6 +41,13 @@ impl Database for Sqlite {
         write: Some(|to, rows| Box::pin(replace::write_rows::<write::Sqlite>(to, rows))),
         #[cfg(not(feature = "sqlite"))]
         write: None,
+        together: Some(Together {
+            reaches: file_reached,
+            #[cfg(feature = "sqlite")]
+            write: Some(|to, tables| Box::pin(replace::write_tables::<write::Sqlite>(to, tables))),
+            #[cfg(not(feature = "sqlite"))]
+            write: None,
+        }),
     });
 
     type At = File;

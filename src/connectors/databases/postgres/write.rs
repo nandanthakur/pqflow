@@ -24,14 +24,22 @@ impl Writer for Postgres {
     type Of = super::Postgres;
 
     async fn connect(to: &DatabaseTable<Self::Of>, _: &Path) -> Result<Self> {
-        let (schema, table) = postgres::schema_and_table(&to.table);
         let pool = postgres::connect(&to.at).await?;
-        Ok(Self {
+        let mut writer = Self {
             connection: pool.connect_direct().await?,
-            schema: schema.to_string(),
-            table: table.to_string(),
-            target: format!("{}.{}", quote(schema), quote(table)),
-        })
+            schema: String::new(),
+            table: String::new(),
+            target: String::new(),
+        };
+        writer.turn_to(&to.table);
+        Ok(writer)
+    }
+
+    fn turn_to(&mut self, table: &str) {
+        let (schema, table) = postgres::schema_and_table(table);
+        self.schema = schema.to_string();
+        self.table = table.to_string();
+        self.target = format!("{}.{}", quote(schema), quote(table));
     }
 
     fn clean(to: &DatabaseTable<Self::Of>, _: &Path, error: &str) -> String {

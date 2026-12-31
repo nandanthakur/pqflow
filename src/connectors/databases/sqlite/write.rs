@@ -111,12 +111,19 @@ impl Writer for Sqlite {
             .conn
             .call_raw(|db| db.busy_timeout(BUSY))
             .await??;
-        let (schema, table) = to.table.split_once('.').unwrap_or(("main", &to.table));
-        Ok(Self {
+        let mut writer = Self {
             connection,
-            table: table.to_string(),
-            target: format!("{}.{}", quote_ident(schema), quote_ident(table)),
-        })
+            table: String::new(),
+            target: String::new(),
+        };
+        writer.turn_to(&to.table);
+        Ok(writer)
+    }
+
+    fn turn_to(&mut self, table: &str) {
+        let (schema, table) = table.split_once('.').unwrap_or(("main", table));
+        self.table = table.to_string();
+        self.target = format!("{}.{}", quote_ident(schema), quote_ident(table));
     }
 
     fn clean(to: &DatabaseTable<Self::Of>, project: &Path, error: &str) -> String {

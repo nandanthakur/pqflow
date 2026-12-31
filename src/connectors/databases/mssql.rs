@@ -7,7 +7,7 @@ mod read;
 #[cfg(feature = "mssql")]
 mod write;
 
-use super::destination::{server_target, Writable};
+use super::destination::{server_login, server_target, Together, Writable};
 #[cfg(feature = "mssql")]
 use super::shared::replace;
 #[cfg(feature = "mssql")]
@@ -38,6 +38,13 @@ impl Database for Mssql {
         write: Some(|to, rows| Box::pin(replace::write_rows::<write::Mssql>(to, rows))),
         #[cfg(not(feature = "mssql"))]
         write: None,
+        together: Some(Together {
+            reaches: server_login,
+            #[cfg(feature = "mssql")]
+            write: Some(|to, tables| Box::pin(replace::write_tables::<write::Mssql>(to, tables))),
+            #[cfg(not(feature = "mssql"))]
+            write: None,
+        }),
     });
 
     type At = Connection;

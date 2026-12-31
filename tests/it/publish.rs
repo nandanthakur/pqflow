@@ -412,6 +412,35 @@ mod server {
 
     #[tokio::test]
     #[ignore = "needs Postgres: dev/run postgres"]
+    async fn several_tables_change_together_or_not_at_all() {
+        let (p, db) = start("together_m", "", "SELECT id, n FROM t").await;
+        db.exec("DROP TABLE IF EXISTS bi.together_l").await;
+        p.write("models/l.sql", "SELECT id, n FROM t");
+        let publish = |model: &str| {
+            let publish = publish_to(&format!("bi.together_{model}"));
+            let publish = publish.replace(" }", ", together = \"bi\" }");
+            format!("[models.{model}]\n{publish}")
+        };
+        config(&p, &(publish("l") + &publish("m")));
+        run(&p, &[]);
+        db.exec("CREATE UNIQUE INDEX together_n ON bi.together_m (n)")
+            .await;
+        // The first table takes these rows, and the second doesn't.
+        p.write("data/t.csv", "id,n\n1,11\n2,11\n");
+        let o = text(&cli(&p, &url(), &["run"]));
+        assert!(o.contains("table bi.together_m"), "{o}");
+        for table in ["together_l", "together_m"] {
+            assert_eq!(db.table(table).await, ["(1,10)", "(2,20)"], "{o}");
+        }
+        p.write("data/t.csv", "id,n\n1,11\n2,21\n");
+        run(&p, &[]);
+        for table in ["together_l", "together_m"] {
+            assert_eq!(db.table(table).await, ["(1,11)", "(2,21)"]);
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Postgres: dev/run postgres"]
     async fn every_type_arrives_unchanged() {
         let sql = "SELECT 1 AS id, CAST('12345678901234567890.12' AS DECIMAL(38, 2)) AS amount, \
                    arrow_cast('9999-12-31T23:59:59.123456', 'Timestamp(Microsecond, None)') AS ts, \
