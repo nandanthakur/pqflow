@@ -834,7 +834,8 @@ scope = "accounts:read"
   the command ends, but can't keep it, so the next run fails with `the refresh_token is not valid any more`. Choose
   `client_credentials` or a refresh token that doesn't change, if the service has one.
 - pqflow can't open a browser for someone to give access, or sign a request with a key (JWT).
-- It is for sources. [Publishing over HTTP](outputs.md#publishing-over-http) takes a `token` or `headers`.
+- [Publishing over HTTP](outputs.md#publishing-over-http) takes the same `oauth`. A source and a destination each get
+  a token of their own.
 
 ### Only the new rows of a web API
 Many services can leave out what is older than a time. `incremental` names the parameter for that, and the column that

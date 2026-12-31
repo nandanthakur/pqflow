@@ -257,7 +257,7 @@ fn any_other_answer_is_an_error_at_once() {
     let server = Server::start();
     for (status, wants) in [
         (400, "HTTP 400"),
-        (401, "check token or headers"),
+        (401, "check token, headers or oauth"),
         (404, "HTTP 404"),
         (500, "HTTP 500"),
         (304, "HTTP 304"),
