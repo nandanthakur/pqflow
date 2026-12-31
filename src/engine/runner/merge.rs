@@ -109,7 +109,7 @@ impl<'a> Merge<'a> {
             None => latest.clone(),
         };
         let Some(old) = old else {
-            bad_rows::of_keys(aside, model, updated_at, seen).await?;
+            bad_rows::of_keys(aside, model, updated_at, seen, marks.as_ref()).await?;
             let rows = whole_output(model, added)?;
             return Ok(Merged {
                 rows,
@@ -127,7 +127,7 @@ impl<'a> Merge<'a> {
         }
         seen.old = Some(old.clone());
         seen.found.clone_from(&found);
-        bad_rows::of_keys(aside, model, updated_at, seen).await?;
+        bad_rows::of_keys(aside, model, updated_at, seen, marks.as_ref()).await?;
         let deleted = match finds_deleted {
             true => Some(deleted_keys(model, old, latest, found, plans).await?),
             false => None,

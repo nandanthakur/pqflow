@@ -313,6 +313,12 @@ async fn replace_erased(
         Some(marks) if has_rows => marks.check_output(ctx, &write.output, refresh).await?,
         _ => Some(0),
     };
+    let mut all_keys = keys;
+    if let Some(marks) = &marks {
+        if let Some(rows) = aside.saved_rows().await? {
+            all_keys = marks.and_keys_aside(ctx, &write.output, keys, rows).await?;
+        }
+    }
     let rows = staged(write, write.stage_whole(df, &refresh.plans).await).await?;
     decide(ctx, write, build).await?;
     or_discard(write, aside.put().await).await?;
@@ -325,10 +331,10 @@ async fn replace_erased(
     stop_at(replace.stop, Stop::AfterErase)?;
     let erased = keys != Some(0);
     put_in_place(write, if erased { 0 } else { replace.keep }).await?;
-    if erased || snapshots > 0 {
+    if all_keys != Some(0) || snapshots > 0 {
         Events::of(ctx).send(Event::Erased {
             model: model.name.clone(),
-            keys,
+            keys: all_keys,
             snapshots,
         });
     }

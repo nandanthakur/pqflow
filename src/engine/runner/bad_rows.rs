@@ -8,6 +8,7 @@
 //! A row that a run has read again is back only if it is still bad. Which ones those are depends
 //! on `on_vars_change`: with a day per run, the SELECT may not have the bad rows of another day.
 
+use crate::engine::runner::erase::Marks;
 use crate::engine::runner::late::not_beaten;
 use crate::engine::runner::merge::{condition, key_rank};
 use crate::outputs::executed_plans::Plans;
@@ -101,6 +102,7 @@ pub(super) async fn of_keys(
     model: &Model,
     updated_at: &str,
     seen: Seen,
+    marks: Option<&Marks<'_>>,
 ) -> Result<()> {
     let Some(found) = aside.found().await? else {
         return Ok(());
@@ -130,7 +132,13 @@ pub(super) async fn of_keys(
         };
         return aside.keep(found, keep).await;
     }
-    let new = aside.new_rows().await?.distinct()?;
+    let mut new = aside.new_rows().await?.distinct()?;
+    if let Some(marks) = marks {
+        new = marks.without(new)?;
+        // One from before the model had these columns may have the key too.
+        saved = saved.filter(|rows| marks.can_look_in(rows));
+        saved = saved.map(|rows| marks.without(rows)).transpose()?;
+    }
     let mut all = new.clone().with_column(IS_NEW, lit(true))?;
     if let Some(saved) = saved {
         let saved = in_types_of(saved, &new, &version)?;
