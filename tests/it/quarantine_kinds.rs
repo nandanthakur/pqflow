@@ -106,10 +106,8 @@ async fn a_window_of_only_bad_rows_changes_nothing() {
             shop.source("(1, 1.0, 'ok', 1), (2, 1.0, 'ok', 2), (3, NULL, 'ok', 2)")
                 .await;
             shop.run().await;
-            shop.source(
-                "(1, CAST(NULL AS DOUBLE), 'ok', 1), (2, NULL, 'ok', 2), (4, NULL, 'ok', 2)",
-            )
-            .await;
+            shop.source("(1, NULL, 'ok', 1), (2, NULL, 'ok', 2), (4, NULL, 'ok', 2)")
+                .await;
             let error = shop.error().await;
             let expected = "every row of model 'm' would go into quarantine";
             assert!(error.contains(expected), "{error}");
@@ -177,4 +175,250 @@ async fn a_window_killed_between_the_two_files_loses_and_doubles_nothing() {
             assert_eq!(shop.bad().await, bad, "{settings}");
         }
     }
+}
+
+const KEYED: &str = "[tests.m]\n\
+    amount = [{ check = \"not_null\", severity = \"quarantine\" }]\n\
+    id = [{ check = \"not_null\", severity = \"quarantine\" }]\n";
+
+/// A model with one row for each `id`, by its settings besides.
+fn by_key(settings: &str) -> String {
+    let settings: String = settings
+        .lines()
+        .map(|s| format!("-- pqflow: {s}\n"))
+        .collect();
+    format!(
+        "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n\
+         -- pqflow: unique_key=id\n{settings}SELECT id, amount, status, ts FROM src"
+    )
+}
+
+/// `id|amount` of each row in the output.
+async fn amounts(shop: &Shop) -> Vec<String> {
+    shop.query("SELECT id, amount FROM m ORDER BY id, ts").await
+}
+
+/// `id|day` of each row in quarantine.
+async fn bad_days(shop: &Shop) -> Vec<String> {
+    let sql = "SELECT id, CAST(extract(epoch FROM ts) / 86400 AS INT) FROM quarantine.m \
+               ORDER BY id, ts";
+    shop.query(sql).await
+}
+
+#[tokio::test]
+async fn a_key_keeps_its_last_good_version_while_the_newest_is_bad() {
+    for settings in ["", "partition_by=status", "late=2 days"] {
+        for shop in Shop::both(&by_key(settings), KEYED) {
+            shop.source("(1, 1.0, 'ok', 1), (2, 1.0, 'ok', 1)").await;
+            shop.run().await;
+            shop.source("(1, NULL, 'ok', 2), (2, 1.0, 'ok', 1)").await;
+            for _ in 0..2 {
+                shop.run().await;
+                assert_eq!(amounts(&shop).await, ["1|1.0", "2|1.0"], "{settings}");
+                assert_eq!(bad_days(&shop).await, ["1|2"], "{settings}");
+            }
+            // A newer bad version takes the place of the one before.
+            shop.source("(1, NULL, 'ok', 3), (2, 2.0, 'ok', 3)").await;
+            shop.run().await;
+            assert_eq!(amounts(&shop).await, ["1|1.0", "2|2.0"], "{settings}");
+            assert_eq!(bad_days(&shop).await, ["1|3"], "{settings}");
+            // As does one when the run no longer reads the one before.
+            shop.source("(1, NULL, 'ok', 9), (2, 9.0, 'ok', 9)").await;
+            shop.run().await;
+            assert_eq!(bad_days(&shop).await, ["1|9"], "{settings}");
+            shop.source("(1, 4.0, 'ok', 12), (2, 9.0, 'ok', 9)").await;
+            shop.run().await;
+            assert_eq!(amounts(&shop).await, ["1|4.0", "2|9.0"], "{settings}");
+            assert!(shop.bad().await.is_empty(), "{settings}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_newer_good_version_takes_out_a_bad_one_that_is_not_read_again() {
+    for shop in Shop::both(&by_key(""), KEYED) {
+        shop.source("(1, NULL, 'ok', 1), (2, 1.0, 'ok', 5), (3, NULL, 'ok', 2)")
+            .await;
+        shop.run().await;
+        assert_eq!(bad_days(&shop).await, ["1|1", "3|2"]);
+        shop.source("(1, 1.0, 'ok', 6), (2, 1.0, 'ok', 5), (3, NULL, 'ok', 2)")
+            .await;
+        shop.run().await;
+        assert_eq!(bad_days(&shop).await, ["3|2"]);
+        assert_eq!(shop.good().await, ["1", "2"]);
+    }
+}
+
+#[tokio::test]
+async fn only_a_strictly_newer_version_beats_a_bad_one() {
+    let shop = Shop::local(&by_key(""), KEYED);
+    // 1: an older bad one. 2: the same time. 3: an older good one.
+    shop.source(
+        "(1, NULL, 'ok', 5), (1, 1.0, 'ok', 6), (2, NULL, 'ok', 5), (2, 2.0, 'ok', 5), \
+         (3, 3.0, 'ok', 5), (3, NULL, 'ok', 6)",
+    )
+    .await;
+    for _ in 0..2 {
+        shop.run().await;
+        assert_eq!(amounts(&shop).await, ["1|1.0", "2|2.0", "3|3.0"]);
+        assert_eq!(bad_days(&shop).await, ["2|5", "3|6"]);
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_row_with_empty_columns_still_deletes() {
+    for shop in Shop::both(&by_key("delete_when=status = 'gone'"), KEYED) {
+        shop.source("(1, 1.0, 'ok', 1), (2, 1.0, 'ok', 1), (3, 1.0, 'ok', 1)")
+            .await;
+        shop.run().await;
+        shop.source("(1, NULL, 'ok', 2), (2, NULL, 'gone', 2), (3, 1.0, 'ok', 1)")
+            .await;
+        shop.run().await;
+        assert_eq!(shop.good().await, ["1", "3"]);
+        assert_eq!(bad_days(&shop).await, ["1|2"]);
+        // One with a bad version is deleted from there too.
+        shop.source("(1, NULL, 'gone', 3), (3, 1.0, 'ok', 1)").await;
+        shop.run().await;
+        assert_eq!(shop.good().await, ["3"]);
+        assert!(shop.bad().await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_key_that_is_gone_leaves_the_quarantine() {
+    for shop in Shop::both(&by_key("delete_missing=true"), KEYED) {
+        shop.source("(1, 1.0, 'ok', 1), (2, NULL, 'ok', 1), (3, 1.0, 'ok', 5)")
+            .await;
+        shop.run().await;
+        assert_eq!(bad_days(&shop).await, ["2|1"]);
+        // A key with only a bad row is there, so the output keeps it.
+        shop.source("(1, NULL, 'ok', 6), (2, NULL, 'ok', 1), (3, 1.0, 'ok', 5)")
+            .await;
+        shop.run().await;
+        assert_eq!(shop.good().await, ["1", "3"]);
+        assert_eq!(bad_days(&shop).await, ["1|6", "2|1"]);
+        shop.source("(3, 1.0, 'ok', 5)").await;
+        shop.run().await;
+        assert_eq!(shop.good().await, ["3"]);
+        assert!(shop.bad().await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_late_bad_row_is_dropped_when_the_output_has_a_newer_one() {
+    let shop = Shop::local(&by_key("late=7 days"), KEYED);
+    shop.source("(1, 1.0, 'ok', 5), (2, 1.0, 'ok', 2)").await;
+    shop.run().await;
+    shop.source("(1, NULL, 'ok', 4), (2, NULL, 'ok', 4)").await;
+    shop.run().await;
+    assert_eq!(shop.good().await, ["1", "2"]);
+    assert_eq!(bad_days(&shop).await, ["2|4"]);
+}
+
+#[tokio::test]
+async fn a_row_without_a_key_goes_into_quarantine_once() {
+    for shop in Shop::both(&by_key(""), KEYED) {
+        shop.source("(1, 1.0, 'ok', 1), (NULL, 1.0, 'ok', 1), (NULL, 2.0, 'ok', 1)")
+            .await;
+        for _ in 0..3 {
+            shop.run().await;
+            assert_eq!(shop.good().await, ["1"]);
+            assert_eq!(shop.bad().await, ["|id not_null", "|id not_null"]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_merge_keeps_the_bad_rows_of_another_day() {
+    let model =
+        |settings| by_key(settings) + " WHERE extract(epoch FROM ts) = CAST($day AS INT) * 86400";
+    for shop in Shop::both(&model("on_vars_change=append"), KEYED) {
+        shop.source(
+            "(1, 1.0, 'ok', 1), (2, NULL, 'ok', 2), (NULL, 1.0, 'ok', 2), (3, 1.0, 'ok', 3), \
+             (4, NULL, 'ok', 3)",
+        )
+        .await;
+        for (day, bad) in [
+            (1, vec![]),
+            (2, vec!["2|2", "|2"]),
+            (3, vec!["2|2", "4|3", "|2"]),
+        ] {
+            // Twice, as the scheduler may.
+            for _ in 0..2 {
+                shop.config(&format!("{KEYED}[vars]\nday = {day}\n"));
+                shop.run().await;
+                assert_eq!(bad_days(&shop).await, bad, "day {day}");
+            }
+        }
+        assert_eq!(shop.good().await, ["1", "3"]);
+    }
+}
+
+#[tokio::test]
+async fn a_merge_counts_a_bad_row_only_when_it_is_new() {
+    let shop = Shop::local(&by_key(""), KEYED);
+    shop.source("(1, 1.0, 'ok', 1), (2, NULL, 'ok', 2)").await;
+    shop.run().await;
+    shop.config(&format!("{KEYED}[models.m]\nmax_quarantined = 0\n"));
+    shop.run().await;
+    // The time alone doesn't make it a known one.
+    shop.source("(1, 1.0, 'ok', 1), (2, 1.0, 'ok', 2), (3, NULL, 'ok', 2)")
+        .await;
+    let error = shop.error().await;
+    assert!(error.contains("1 of 3 rows of model 'm'"), "{error}");
+    assert_eq!(shop.bad().await, ["2|amount not_null"]);
+    assert_eq!(shop.good().await, ["1"]);
+}
+
+#[tokio::test]
+async fn a_whole_build_of_only_bad_rows_fails_and_a_merge_of_them_does_not() {
+    for shop in Shop::both(&by_key(""), KEYED) {
+        shop.source("(1, NULL, 'ok', 1)").await;
+        let error = shop.error().await;
+        assert!(error.contains("every row of model 'm'"), "{error}");
+        shop.source("(1, 1.0, 'ok', 1)").await;
+        shop.run().await;
+        shop.source("(1, NULL, 'ok', 2)").await;
+        shop.run().await;
+        assert_eq!(amounts(&shop).await, ["1|1.0"]);
+        let options = RunOptions {
+            full_refresh: true,
+            ..RunOptions::default()
+        };
+        let error = shop.run_with(options).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("every row of model 'm'"),
+            "{error:#}"
+        );
+        assert_eq!(amounts(&shop).await, ["1|1.0"]);
+        assert_eq!(bad_days(&shop).await, ["1|2"]);
+    }
+}
+
+#[tokio::test]
+async fn a_merge_killed_between_the_two_files_loses_and_doubles_nothing() {
+    for shop in Shop::both(&by_key(""), KEYED) {
+        shop.source("(1, NULL, 'ok', 1), (2, 1.0, 'ok', 2)").await;
+        shop.run().await;
+        shop.source("(1, 1.0, 'ok', 3), (2, NULL, 'ok', 3), (3, NULL, 'ok', 3)")
+            .await;
+        shop.crash(Stop::AfterQuarantine).await;
+        assert_eq!(shop.good().await, ["2"], "the old output");
+        shop.run().await;
+        assert_eq!(shop.good().await, ["1", "2"]);
+        assert_eq!(bad_days(&shop).await, ["2|3", "3|3"]);
+    }
+}
+
+#[tokio::test]
+async fn a_published_copy_gets_only_the_good_versions() {
+    let publish = "[models.m]\npublish = { type = \"file\", path = \"exports/m.csv\" }\n";
+    let shop = Shop::local(&by_key(""), &format!("{KEYED}{publish}"));
+    shop.source("(1, 1.0, 'ok', 1), (2, NULL, 'ok', 1)").await;
+    shop.run().await;
+    shop.source("(1, NULL, 'bad', 2), (2, 2.0, 'ok', 2)").await;
+    shop.run().await;
+    let copy = std::fs::read_to_string(shop.project.path().join("exports/m.csv")).unwrap();
+    assert_eq!(copy.lines().count(), 3, "{copy}");
+    assert!(!copy.contains("bad"), "{copy}");
 }

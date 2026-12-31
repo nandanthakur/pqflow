@@ -5,11 +5,13 @@
 //! out: those that say so (`delete_when`) and those whose key is gone (`delete_missing`).
 //! With `keep_history` the replaced rows stay too: see `history`, which shares the parts here.
 
+use crate::engine::runner::bad_rows::{self, Seen};
 use crate::engine::runner::erase::{take_marks, Marks};
 use crate::engine::runner::late;
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::Output;
 use crate::outputs::parquet_write::one_writer;
+use crate::outputs::quarantine::Aside;
 use crate::outputs::row_cache::cache_rows;
 use crate::outputs::write_checks::check_append_schema;
 use crate::project::dag::Model;
@@ -49,13 +51,15 @@ pub(super) struct Merged<'a> {
 impl<'a> Merge<'a> {
     /// Merge `df`, the model's SELECT. With an existing output, the SELECT's rows at or after its
     /// watermark replace the rows that share their key. Among the SELECT's rows the newest
-    /// `updated_at` of a key wins; identical rows count once.
+    /// `updated_at` of a key wins; identical rows count once. The bad rows are staged for the
+    /// quarantine.
     pub(super) async fn rows(
         self,
         ctx: &SessionContext,
         output: &Output<'a>,
         df: DataFrame,
         plans: &Plans,
+        aside: &mut Aside<'_>,
     ) -> Result<Merged<'a>> {
         let Self {
             updated_at,
@@ -68,18 +72,28 @@ impl<'a> Merge<'a> {
             bail!("model '{name}' has a column named '{RANK_COLUMN}', which unique_key uses");
         }
         let select = model.deletes.missing.then(|| df.clone());
+        let mut is_read = lit(true);
         let df = if existing {
             let watermark = output.max_value(ctx, updated_at).await?;
             check_append_schema(ctx, output, &df).await?;
-            df.filter(newer_than(updated_at, late::start(model, watermark)?, true))?
+            is_read = newer_than(updated_at, late::start(model, watermark)?, true);
+            df.filter(is_read.clone())?
         } else {
             df
         };
-        let rows = cache_rows(df, plans)
+        let df = bad_rows::split(aside, model, df).await?;
+        let read = cache_rows(df, plans)
             .await
             .with_context(|| format!("running model '{name}'"))?;
-        let (rows, marks) = take_marks(model, rows, updated_at, plans).await?;
+        let (rows, marks) = take_marks(model, read.clone(), updated_at, plans).await?;
         let mut latest = latest_per_key(model, rows, updated_at).await?;
+        let mut seen = Seen {
+            read,
+            latest: latest.clone(),
+            old: None,
+            found: None,
+            is_read,
+        };
         let mut old = None;
         if existing {
             let mut rows = existing_rows(ctx, output, &latest).await?;
@@ -95,6 +109,7 @@ impl<'a> Merge<'a> {
             None => latest.clone(),
         };
         let Some(old) = old else {
+            bad_rows::of_keys(aside, model, updated_at, seen).await?;
             let rows = whole_output(model, added)?;
             return Ok(Merged {
                 rows,
@@ -110,6 +125,9 @@ impl<'a> Merge<'a> {
         if let Some(found) = &found {
             kept = still_there(model, kept, found.clone())?;
         }
+        seen.old = Some(old.clone());
+        seen.found.clone_from(&found);
+        bad_rows::of_keys(aside, model, updated_at, seen).await?;
         let deleted = match finds_deleted {
             true => Some(deleted_keys(model, old, latest, found, plans).await?),
             false => None,
@@ -202,14 +220,7 @@ async fn latest_per_key(model: &Model, rows: DataFrame, updated_at: &str) -> Res
     let key_list = keys.join(", ");
     check_keys(model, &rows).await?;
 
-    let rank = rows.parse_sql_expr(&format!(
-        "RANK() OVER (PARTITION BY {} ORDER BY {} DESC NULLS LAST)",
-        keys.iter()
-            .map(|k| quote_ident(k))
-            .collect::<Vec<_>>()
-            .join(", "),
-        quote_ident(updated_at)
-    ))?;
+    let rank = key_rank(model, &rows, updated_at)?;
     let latest = rows
         .distinct()?
         .with_column(RANK_COLUMN, rank)?
@@ -231,6 +242,16 @@ async fn latest_per_key(model: &Model, rows: DataFrame, updated_at: &str) -> Res
         );
     }
     Ok(latest.drop_columns(&[RANK_COLUMN])?)
+}
+
+/// The place of each of `rows` among those of its key: the newest `updated_at` has 1.
+pub(super) fn key_rank(model: &Model, rows: &DataFrame, updated_at: &str) -> Result<Expr> {
+    let keys: Vec<String> = model.unique_key.iter().map(|k| quote_ident(k)).collect();
+    Ok(rows.parse_sql_expr(&format!(
+        "RANK() OVER (PARTITION BY {} ORDER BY {} DESC NULLS LAST)",
+        keys.join(", "),
+        quote_ident(updated_at)
+    ))?)
 }
 
 /// The rows that don't meet the condition `when` of `delete_when`; one that is NULL isn't met.

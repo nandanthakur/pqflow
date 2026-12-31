@@ -70,11 +70,6 @@ pub(super) fn not_older(
     if model.late_days.is_none() {
         return Ok(latest);
     }
-    let own = |i: usize| format!("{OWN}{i}");
-    let keys: Vec<&str> = model.unique_key.iter().map(String::as_str).collect();
-    let own_keys: Vec<String> = (0..keys.len()).map(own).collect();
-    let own_keys: Vec<&str> = own_keys.iter().map(String::as_str).collect();
-    let own_time = own(keys.len());
     if let Some(field) = (latest.schema().fields().iter()).find(|f| f.name().starts_with(OWN)) {
         bail!(
             "model '{}' has a column named '{}', and late uses names like it",
@@ -82,13 +77,31 @@ pub(super) fn not_older(
             field.name()
         );
     }
+    not_beaten(model, latest, old, updated_at)
+}
+
+/// The rows of `latest`, the newest of each key, without those whose key `than` has a newer row
+/// of. A NULL time is older than any other, and a NULL key has no other row.
+pub(super) fn not_beaten(
+    model: &Model,
+    latest: DataFrame,
+    than: &DataFrame,
+    updated_at: &str,
+) -> Result<DataFrame> {
+    let own = |i: usize| format!("{OWN}{i}");
+    let keys: Vec<&str> = model.unique_key.iter().map(String::as_str).collect();
+    let own_keys: Vec<String> = (0..keys.len()).map(own).collect();
+    let own_keys: Vec<&str> = own_keys.iter().map(String::as_str).collect();
+    let own_time = own(keys.len());
     let columns = keys.iter().zip(&own_keys);
     let mut columns: Vec<Expr> = columns.map(|(k, own)| ident(*k).alias(*own)).collect();
     columns.push(ident(updated_at).alias(&own_time));
-    let newer = ident(updated_at).gt(ident(&own_time));
-    // The new rows go into the join's hash table: they are fewer than the output's.
+    let has_time = ident(updated_at).is_not_null();
+    let newer =
+        (ident(updated_at).gt(ident(&own_time))).or(ident(&own_time).is_null().and(has_time));
+    // Their keys go into the join's hash table: they are fewer than the output's.
     let beaten = latest.clone().select(columns)?.join(
-        old.clone(),
+        than.clone(),
         JoinType::RightSemi,
         &own_keys,
         &keys,

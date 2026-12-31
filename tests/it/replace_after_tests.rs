@@ -211,6 +211,7 @@ async fn a_run_that_dies_during_the_tests_leaves_the_old_output() {
         ("-- pqflow: partition_by=n\n", ""),
         (MERGE, ""),
         ("", min),
+        (MERGE, min),
     ];
     for (i, (header, quarantine)) in cases.into_iter().enumerate() {
         let toml = format!("{UNIQUE}{quarantine}");

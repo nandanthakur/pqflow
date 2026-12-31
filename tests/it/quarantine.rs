@@ -589,7 +589,12 @@ fn what_can_not_have_the_severity_says_what_to_do() {
         ("", "src", null, "'src' is a source"),
         ("", "gone", null, "'gone' is neither a model nor a source"),
         ("-- pqflow: materialized=view\n", "m", null, "'m' is a view"),
-        ("unique_key=id", "m", null, "model 'm' sets unique_key"),
+        (
+            "unique_key=id\n-- pqflow: keep_history=true",
+            "m",
+            null,
+            "model 'm' sets keep_history",
+        ),
     ] {
         let header = match header.contains('=') && !header.starts_with("--") {
             true => format!("{incremental}-- pqflow: {header}\n"),

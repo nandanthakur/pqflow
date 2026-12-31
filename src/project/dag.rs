@@ -402,9 +402,9 @@ impl Dag {
                  {elsewhere}"
             ));
         }
-        if !model.unique_key.is_empty() {
+        if model.keep_history {
             return Err(format!(
-                "model '{table}' sets unique_key, which can't do it so far; use \"error\" or \
+                "model '{table}' sets keep_history, which can't do it so far; use \"error\" or \
                  \"warn\", or put the check on a table that '{table}' reads"
             ));
         }

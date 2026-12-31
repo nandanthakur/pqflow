@@ -194,7 +194,7 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
             let watermark = output.max_value(ctx, updated_at).await?;
             check_append_schema(ctx, output, &df).await?;
             let is_new = newer_than(updated_at, watermark, false);
-            let df = aside.split(df.filter(is_new.clone())?).await?;
+            let df = aside.split(df.filter(is_new.clone())?, None).await?;
             let rows = staged(&write, write.stage_append(df, plans).await).await?;
             // With a day per run the SELECT doesn't read the rows of another day again.
             let written = match model.on_vars_change {
@@ -227,8 +227,9 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
                 rows,
                 marks,
                 deleted,
-            } = merge.rows(ctx, output, df, plans).await?;
-            let (rows, erased) = replace_erased(ctx, rows, marks, &write, has_rows, build).await?;
+            } = merge.rows(ctx, output, df, plans, aside).await?;
+            let (rows, erased) =
+                replace_erased(ctx, rows, marks, &write, aside, has_rows, build).await?;
             match existing {
                 true => Ok(Written::Merged {
                     rows,
@@ -241,7 +242,8 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
         Strategy::History { updated_at } => {
             let versions = all_versions(ctx, output, df, updated_at, has_rows, refresh);
             let (rows, marks) = versions.await?;
-            let (rows, erased) = replace_erased(ctx, rows, marks, &write, has_rows, build).await?;
+            let (rows, erased) =
+                replace_erased(ctx, rows, marks, &write, aside, has_rows, build).await?;
             match has_rows {
                 true => Ok(Written::Merged {
                     rows,
@@ -258,7 +260,7 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
                     check_no_null_days(&df, model, setting).await?;
                 }
             }
-            let df = aside.split(df).await?;
+            let df = aside.split(df, None).await?;
             let rows = staged(&write, write.stage_whole(df, plans).await).await?;
             or_discard(&write, aside.keep_whole().await).await?;
             decide(ctx, &write, build).await?;
@@ -297,6 +299,7 @@ async fn replace_erased(
     df: DataFrame,
     marks: Option<Marks<'_>>,
     write: &OutputWrite<'_>,
+    aside: &Aside<'_>,
     has_rows: bool,
     build: &Build,
 ) -> Result<(u64, bool)> {
@@ -312,6 +315,7 @@ async fn replace_erased(
     };
     let rows = staged(write, write.stage_whole(df, &refresh.plans).await).await?;
     decide(ctx, write, build).await?;
+    or_discard(write, aside.put().await).await?;
     let Some(marks) = marks else {
         put_in_place(write, replace.keep).await?;
         return Ok((rows, false));

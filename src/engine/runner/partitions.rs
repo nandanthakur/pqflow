@@ -117,7 +117,7 @@ pub(super) async fn rewrite_window(
         .map_or(Day::MIN, |newest| newest.saturating_sub(days as Day));
     let in_window = ident(column).gt_eq(lit(ScalarValue::Date32(Some(start))));
     let is_read = in_window.or(ident(column).is_null());
-    let df = aside.split(df.filter(is_read.clone())?).await?;
+    let df = aside.split(df.filter(is_read.clone())?, None).await?;
     let (rows, bytes) = cache_rows_sized(df, plans)
         .await
         .with_context(|| format!("running model '{name}'"))?;
@@ -201,7 +201,7 @@ pub(super) async fn refresh_partitions(
         wanted = wanted.and(ident(column).gt_eq(date(reach)));
     }
     let is_read = wanted.or(ident(column).is_null());
-    let df = aside.split(df.filter(is_read.clone())?).await?;
+    let df = aside.split(df.filter(is_read.clone())?, None).await?;
     let (rows, bytes) = cache_rows_sized(df, plans)
         .await
         .with_context(|| format!("running model '{name}'"))?;

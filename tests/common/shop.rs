@@ -60,7 +60,7 @@ impl Shop {
     /// Each row is `(id, amount, status, day)`.
     pub async fn source(&self, rows: &str) {
         self.source_of(&format!(
-            "SELECT id, amount, status, to_timestamp(day * 86400) AS ts \
+            "SELECT id, CAST(amount AS DOUBLE) AS amount, status, to_timestamp(day * 86400) AS ts \
              FROM (VALUES {rows}) AS v(id, amount, status, day)"
         ))
         .await;

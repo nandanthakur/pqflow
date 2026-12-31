@@ -70,6 +70,12 @@ pub(crate) struct Found {
     bad: Quarantined,
 }
 
+impl Found {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.bad.rows == 0
+    }
+}
+
 /// What will be in quarantine after a run, as the kind of model says.
 pub(crate) struct Keep<'k> {
     /// The bad rows of the run; `None` for all of them, which are staged already.
@@ -116,14 +122,19 @@ impl<'a> Aside<'a> {
         }
     }
 
-    /// The good rows of `df`, which can be read once. The bad ones are staged meanwhile.
-    pub(crate) async fn split(&mut self, df: DataFrame) -> Result<DataFrame> {
+    /// The good rows of `df`, which can be read once. The bad ones are staged meanwhile. A row
+    /// that is `unchecked` is good.
+    pub(crate) async fn split(
+        &mut self,
+        df: DataFrame,
+        unchecked: Option<Expr>,
+    ) -> Result<DataFrame> {
         let rules = &self.model.quarantine.rules;
         if rules.is_empty() {
             return Ok(df);
         }
         let df = portable_types(df)?;
-        let rules = self.planned(&df)?;
+        let rules = self.planned(&df, unchecked.as_ref())?;
         let bad_schema = bad_schema(df.schema().as_arrow());
         let writer = self.writer(&bad_schema).await?;
         let split = Arc::new(Split::new(rules, bad_schema, self.run_id, writer));
@@ -132,7 +143,7 @@ impl<'a> Aside<'a> {
     }
 
     /// The conditions of the checks, for the rows of `df`.
-    fn planned(&self, df: &DataFrame) -> Result<Rules> {
+    fn planned(&self, df: &DataFrame, unchecked: Option<&Expr>) -> Result<Rules> {
         let name = &self.model.name;
         let has = |column: &str| df.schema().has_column_with_unqualified_name(column);
         if let Some(own) = [CHECKS, RUN_ID].into_iter().find(|c| has(c)) {
@@ -149,6 +160,10 @@ impl<'a> Aside<'a> {
             }
             let is_bad = df
                 .parse_sql_expr(&rule.bad_row)
+                .map(|is_bad| match unchecked {
+                    Some(unchecked) => is_bad.and(unchecked.clone().is_not_true()),
+                    None => is_bad,
+                })
                 .and_then(|is_bad| self.ctx.create_physical_expr(is_bad, df.schema()))
                 .with_context(|| format!("planning the checks of model '{name}'"))
                 .of_kind(ErrorKind::Sql)?;
@@ -398,6 +413,10 @@ fn without_read(
 /// How many rows of `new` are in `old` too, by the columns that say which row it is. The others can
 /// differ for the same row, as `now()` does. A row that is there twice counts twice.
 async fn in_both(old: DataFrame, new: DataFrame, by: &[&str]) -> Result<u64> {
+    let has = |column: &&str| old.schema().has_column_with_unqualified_name(column);
+    if !by.iter().all(has) {
+        return Ok(0);
+    }
     // No column of a model has these names.
     let (in_old, in_new) = (CHECKS, RUN_ID);
     let by: Vec<Expr> = by.iter().map(|column| ident(*column)).collect();
