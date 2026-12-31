@@ -1,7 +1,7 @@
 //! Web APIs that answer with JSON, as sources: `pages` asks for one page after another, `paging`
 //! says how the next one is asked for, `answer` finds the rows in what comes back, and `rows`
 //! keeps them on disk as the table that models read. `incremental` asks only for the rows since
-//! a time, and `oauth` gets the token. `services` has the settings of well-known APIs.
+//! a time, `each` reads an address for every value of another source, and `oauth` gets the token. `services` has the settings of well-known APIs.
 //!
 //! What matters most here is never to have fewer rows without an error, as nobody would notice.
 //! So whatever doesn't clearly say that a page was the last one is an error: a cursor of another
@@ -16,6 +16,7 @@
 //! `incremental` it can be asked for the rows since a time, and is read by the first scan.
 
 mod answer;
+mod each;
 mod incremental;
 mod oauth;
 mod pages;
@@ -30,6 +31,8 @@ use crate::project::connector::{
 use answer::Pointer;
 use anyhow::{bail, Context, Result};
 use datafusion::catalog::TableProvider;
+use datafusion::prelude::DataFrame;
+use each::Each;
 use incremental::{Incremental, SinceTable};
 use oauth::OAuth;
 use paging::Paging;
@@ -58,6 +61,7 @@ struct Api {
     max_pages: usize,
     columns: Option<Columns>,
     incremental: Option<Arc<Incremental>>,
+    each: Option<Each>,
 }
 
 /// The API as a source. The table of one with `incremental` keeps it, to ask it later.
@@ -66,7 +70,7 @@ struct ApiSource(Arc<Api>);
 /// The fields of a JSON object, each as it is written.
 type Body = BTreeMap<String, Box<RawValue>>;
 
-const KEYS: [&str; 15] = [
+const KEYS: [&str; 16] = [
     "service",
     "path",
     "url",
@@ -82,6 +86,7 @@ const KEYS: [&str; 15] = [
     "max_pages",
     "columns",
     "incremental",
+    "each",
 ];
 
 impl SourceType for HttpApi {
@@ -141,6 +146,12 @@ impl SourceType for HttpApi {
                 Some(Arc::new(incremental))
             }
         };
+        let each = settings.value("each");
+        if each.is_some() && incremental.is_some() {
+            bail!("each and incremental can't be used together");
+        }
+        let each = each.map(|each| Each::parse(each, url, columns.as_ref()));
+        let each = each.transpose()?;
         Ok(Arc::new(ApiSource(Arc::new(Api {
             url: url.clone(),
             headers,
@@ -152,6 +163,7 @@ impl SourceType for HttpApi {
             max_pages,
             columns,
             incremental,
+            each,
         }))))
     }
 }
@@ -250,7 +262,25 @@ impl Source for ApiSource {
             let table = SinceTable::new(opening.name, api, incremental, columns.schema());
             return Box::pin(async move { Ok(Arc::new(table) as Arc<dyn TableProvider>) });
         }
+        if api.each.is_some() {
+            return Box::pin(async { bail!("each needs the rows of its source") });
+        }
         Box::pin(pages::read(api, None))
+    }
+
+    fn open_with<'a>(
+        &'a self,
+        opening: Opening<'a>,
+        rows: &'a DataFrame,
+    ) -> BoxFuture<'a, Result<Arc<dyn TableProvider>>> {
+        match &self.0.each {
+            Some(each) => Box::pin(pages::read_each(&self.0, each, rows)),
+            None => self.open(opening),
+        }
+    }
+
+    fn reads_source(&self) -> Option<&str> {
+        self.0.each.as_ref().map(|each| each.source.as_str())
     }
 
     fn place(&self) -> Place {
@@ -325,6 +355,29 @@ mod tests {
                 "in only applies to method = \"post\"",
             ),
             ("columns = {}", "columns is empty"),
+            ("each = \"tickets\"", "each must be a table such as"),
+            ("each = { source = \"t\" }", "each needs a column"),
+            (
+                "each = { source = \"t\", column = \"id\" }",
+                "each needs columns",
+            ),
+            (
+                "columns = { a = \"text\" }\neach = { source = \"t\", column = \"id\" }",
+                "each needs {id} in the path or the query of the address",
+            ),
+            (
+                "columns = { id = \"text\" }\neach = { source = \"t\", column = \"id\" }",
+                "columns has \"id\", which is the column of each",
+            ),
+            (
+                "columns = { a = \"text\" }\neach = { source = \"t\", column = \"a b\" }",
+                "column of each can only have letters",
+            ),
+            (
+                "columns = { at = \"date\" }\neach = { source = \"t\", column = \"id\" }\n\
+                 incremental = { column = \"at\", parameter = \"since\" }",
+                "each and incremental can't be used together",
+            ),
             (
                 "columns = { a = \"binary\" }",
                 "column \"a\": JSON has no binary values",

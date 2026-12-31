@@ -23,6 +23,7 @@ use datafusion::arrow::json::reader::ValueIter;
 use datafusion::arrow::json::ReaderBuilder;
 use datafusion::catalog::streaming::StreamingTable;
 use datafusion::catalog::TableProvider;
+use datafusion::common::ScalarValue;
 use datafusion::error::DataFusionError;
 use datafusion::execution::TaskContext;
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
@@ -129,23 +130,63 @@ pub(super) struct Rows<'a> {
 }
 
 enum Kept<'a> {
-    Typed(&'a Columns, Box<StreamWriter<BufWriter<File>>>),
+    Typed(Box<Typed<'a>>),
     /// One row per line, and whether there are any.
     Json(BufWriter<File>, bool),
 }
 
+struct Typed<'a> {
+    columns: &'a Columns,
+    schema: SchemaRef,
+    writer: StreamWriter<BufWriter<File>>,
+    /// The value of the first column, for a source that is read for each value of another.
+    first: Option<ScalarValue>,
+}
+
+impl Typed<'_> {
+    fn write(&mut self, rows: &[&RawValue]) -> Result<()> {
+        let mut batch = self.columns.read(rows)?;
+        if let Some(value) = &self.first {
+            let mut arrays = vec![value.to_array_of_size(rows.len())?];
+            arrays.extend(batch.columns().iter().cloned());
+            batch = RecordBatch::try_new(Arc::clone(&self.schema), arrays)?;
+        }
+        self.writer.write(&batch).context(ON_DISK)
+    }
+}
+
 impl<'a> Rows<'a> {
-    pub(super) fn new(columns: Option<&'a Columns>) -> Result<Self> {
+    /// With a `first` column, `start` says what is in it.
+    pub(super) fn new(columns: Option<&'a Columns>, first: Option<Field>) -> Result<Self> {
         let folder = PrivateFolder::new()?;
         let kept = match columns {
             Some(columns) => {
                 let file = create(table_file(&folder))?;
-                let writer = StreamWriter::try_new(file, &columns.schema())?;
-                Kept::Typed(columns, Box::new(writer))
+                let fields = columns
+                    .schema()
+                    .fields()
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let first = first.map(Arc::new).into_iter();
+                let schema = Arc::new(Schema::new(first.chain(fields).collect::<Vec<_>>()));
+                Kept::Typed(Box::new(Typed {
+                    columns,
+                    writer: StreamWriter::try_new(file, &schema)?,
+                    schema,
+                    first: None,
+                }))
             }
             None => Kept::Json(create(json_file(&folder))?, false),
         };
         Ok(Self { folder, kept })
+    }
+
+    /// The rows that are added from now on have this in the first column.
+    pub(super) fn start(&mut self, value: ScalarValue) {
+        if let Kept::Typed(typed) = &mut self.kept {
+            typed.first = Some(value);
+        }
     }
 
     pub(super) fn add(&mut self, rows: &[&RawValue]) -> Result<()> {
@@ -153,7 +194,7 @@ impl<'a> Rows<'a> {
             return Ok(());
         }
         match &mut self.kept {
-            Kept::Typed(columns, writer) => writer.write(&columns.read(rows)?).context(ON_DISK),
+            Kept::Typed(typed) => typed.write(rows),
             Kept::Json(file, has_rows) => {
                 *has_rows = true;
                 for row in rows {
@@ -170,10 +211,10 @@ impl<'a> Rows<'a> {
     pub(super) async fn table(self) -> Result<Arc<dyn TableProvider>> {
         let folder = self.folder;
         let schema = match self.kept {
-            Kept::Typed(columns, mut writer) => {
-                writer.finish().context(ON_DISK)?;
-                writer.get_mut().flush().context(ON_DISK)?;
-                columns.schema()
+            Kept::Typed(mut typed) => {
+                typed.writer.finish().context(ON_DISK)?;
+                typed.writer.get_mut().flush().context(ON_DISK)?;
+                typed.schema
             }
             Kept::Json(_, false) => bail!(
                 "the server sent no rows, so the columns can't be told; set columns to read it \
