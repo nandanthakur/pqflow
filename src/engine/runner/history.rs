@@ -3,14 +3,16 @@
 //! A version is a row with its `unique_key` and `updated_at`. It ends where the next one of its
 //! key starts, at a row that meets `delete_when`, or when `delete_missing` finds its key gone.
 //! The run reads the rows at or after the output's watermark, and works out the ends again for
-//! the keys among them only; with `late` it reads from some days earlier. A version that is there already is replaced by the one just read.
+//! the keys among them only; with `late` it reads from some days earlier. A version that is there
+//! already is replaced by the one just read.
 //!
 //! **An output is never rebuilt**: the source has no copy of the versions it holds. So
 //! `--full-refresh` and a changed variable read the whole SELECT, but merge it like any run.
 
+use crate::engine::runner::erase::{take_marks, Marks};
 use crate::engine::runner::late;
 use crate::engine::runner::merge::{
-    check_no_null, deleted_condition, existing_rows, whole_output, SelectKeys,
+    check_keys, check_no_null, deleted_condition, existing_rows, whole_output, SelectKeys,
 };
 use crate::engine::runner::partitions::RefreshRun;
 use crate::events::event::Events;
@@ -43,14 +45,14 @@ const IS_OLD: &str = "__pqflow_is_old";
 
 /// The rows of a `keep_history` model's whole new output. `select` has the columns of
 /// `project::history::with_versions`; `existing` says whether there is an output with rows.
-pub(super) async fn all_versions(
+pub(super) async fn all_versions<'a>(
     ctx: &SessionContext,
-    output: &Output<'_>,
+    output: &Output<'a>,
     select: DataFrame,
-    updated_at: &str,
+    updated_at: &'a str,
     existing: bool,
     refresh: &RefreshRun,
-) -> Result<DataFrame> {
+) -> Result<(DataFrame, Option<Marks<'a>>)> {
     let model = output.model;
     let fields = select.schema().fields();
     if let Some(field) = fields.iter().find(|f| f.name().starts_with(OWN)) {
@@ -78,11 +80,15 @@ pub(super) async fn all_versions(
         }
     }
     let new = new_versions(model, df, updated_at, refresh).await?;
+    let (new, marks) = take_marks(model, new, updated_at, &refresh.plans).await?;
     let mut versions = new.clone();
     let mut untouched = None;
     let mut ended = None;
     if existing {
         let mut old = existing_rows(ctx, output, &select).await?;
+        if let Some(marks) = &marks {
+            old = marks.without(old)?;
+        }
         let keys = names(&model.unique_key);
         if had_history {
             let changed = new.clone().select_columns(&keys)?;
@@ -113,7 +119,7 @@ pub(super) async fn all_versions(
     if existing && model.deletes.missing {
         versions = end_missing(model, versions, select, new, refresh).await?;
     }
-    whole_output(model, versions)
+    Ok((whole_output(model, versions)?, marks))
 }
 
 /// Check the output's columns against those of `select`, and say whether it has a history: one
@@ -147,11 +153,7 @@ async fn new_versions(
     let rows = cache_rows(df, &refresh.plans)
         .await
         .with_context(|| format!("running model '{name}'"))?;
-    check_no_null(&rows, &model.unique_key, || {
-        let keys = model.unique_key.join(", ");
-        format!("model '{name}' has rows with a NULL in unique_key ({keys}); keys cannot be NULL")
-    })
-    .await?;
+    check_keys(model, &rows).await?;
     check_no_null(&rows, &[updated_at.to_string()], || {
         format!(
             "model '{name}' has rows with a NULL in {updated_at}, so keep_history can't say from \

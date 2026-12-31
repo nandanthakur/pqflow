@@ -74,6 +74,8 @@ pub(super) struct Built {
     pub(super) unchanged: bool,
     /// The output still holds rows this run didn't compute again.
     pub(super) keeps_rows: bool,
+    /// Whether `erase_when` erased keys that the output had.
+    pub(super) erased: bool,
     /// With `finds_deleted`, the keys of the rows that the output had and no longer has.
     pub(super) deleted: Option<DataFrame>,
 }
@@ -230,13 +232,16 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
     let mut refreshed = BTreeMap::new();
     let mut unchanged = false;
     let mut keeps_rows = false;
+    let mut erased = false;
     let mut deleted = None;
     let (rows_written, total_rows) = match written {
         Written::Rebuilt(rows) => (rows, None),
         Written::Merged {
             rows,
+            erased: has_erased,
             deleted: keys,
         } => {
+            erased = has_erased;
             deleted = keys;
             // `--full-refresh` leaves a history only the rows that the source can't give again.
             keeps_rows = !refresh.full_refresh;
@@ -296,6 +301,7 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
         refreshed,
         unchanged,
         keeps_rows,
+        erased,
         deleted,
     })
 }

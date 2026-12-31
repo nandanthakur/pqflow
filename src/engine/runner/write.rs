@@ -8,16 +8,17 @@
 //! gets one file with the columns and no rows, and the next run starts it again.
 
 use crate::engine::runner::build::Build;
+use crate::engine::runner::erase::Marks;
 use crate::engine::runner::history::all_versions;
 use crate::engine::runner::late;
 use crate::engine::runner::merge::{Merge, Merged};
 use crate::engine::runner::partitions::{
     check_no_null_days, day_text, existing_days, refresh_partitions, rewrite_window,
 };
-use crate::outputs::executed_plans::Plans;
+use crate::events::event::{Event, Events};
 use crate::outputs::output::Output;
 use crate::outputs::output_write::OutputWrite;
-use crate::outputs::remote_output::{Commits, Stop};
+use crate::outputs::remote_output::{stop_at, Commits, Stop};
 use crate::outputs::write_checks::{
     check_append_schema, check_bloom_columns, check_columns, check_parquet_columns, date_setting,
 };
@@ -37,6 +38,8 @@ pub(super) enum Written {
     /// The whole output, with the rows a `unique_key` run did not replace.
     Merged {
         rows: u64,
+        /// Whether the output had keys that `erase_when` erased.
+        erased: bool,
         /// With `Build::finds_deleted`, the keys of the rows that it removed.
         deleted: Option<DataFrame>,
     },
@@ -179,39 +182,50 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
                 existing,
                 finds_deleted: *finds_deleted,
             };
-            let Merged { rows, deleted } = merge.rows(ctx, output, df, plans).await?;
-            match replace_whole(rows, &write, replace.keep, plans).await? {
-                Written::Rebuilt(rows) if existing => Ok(Written::Merged { rows, deleted }),
-                written => Ok(written),
+            let Merged {
+                rows,
+                marks,
+                deleted,
+            } = merge.rows(ctx, output, df, plans).await?;
+            let (rows, erased) = replace_erased(ctx, rows, marks, &write, has_rows, build).await?;
+            match existing {
+                true => Ok(Written::Merged {
+                    rows,
+                    erased,
+                    deleted,
+                }),
+                false => Ok(Written::Rebuilt(rows)),
             }
         }
         Strategy::History { updated_at } => {
-            let df = all_versions(ctx, output, df, updated_at, has_rows, refresh).await?;
-            match replace_whole(df, &write, replace.keep, plans).await? {
-                Written::Rebuilt(rows) if has_rows => Ok(Written::Merged {
+            let versions = all_versions(ctx, output, df, updated_at, has_rows, refresh);
+            let (rows, marks) = versions.await?;
+            let (rows, erased) = replace_erased(ctx, rows, marks, &write, has_rows, build).await?;
+            match has_rows {
+                true => Ok(Written::Merged {
                     rows,
+                    erased,
                     deleted: None,
                 }),
-                written => Ok(written),
+                false => Ok(Written::Rebuilt(rows)),
             }
         }
         Strategy::Rebuild => {
             if let Some(setting) = date_setting(model) {
                 check_no_null_days(&df, model, setting).await?;
             }
-            let written = replace_whole(df, &write, replace.keep, plans).await?;
-            match (written, &model.refresh) {
-                (Written::Rebuilt(rows), Some(_)) => {
-                    first_refresh(ctx, rows, &write.current().await, refresh.now).await
-                }
-                (written, _) => Ok(written),
+            let rows = staged(&write, write.stage_whole(df, plans).await).await?;
+            put_in_place(&write, replace.keep).await?;
+            match &model.refresh {
+                Some(_) => first_refresh(ctx, rows, &write.current().await, refresh.now).await,
+                None => Ok(Written::Rebuilt(rows)),
             }
         }
     }
 }
 
-/// The rows staged; a write that failed leaves nothing behind.
-async fn staged(write: &OutputWrite<'_>, rows: Result<u64>) -> Result<u64> {
+/// What a step returned, such as the rows staged; one that failed leaves nothing behind.
+async fn staged<T>(write: &OutputWrite<'_>, rows: Result<T>) -> Result<T> {
     match rows {
         Ok(rows) => Ok(rows),
         Err(e) => {
@@ -221,20 +235,53 @@ async fn staged(write: &OutputWrite<'_>, rows: Result<u64>) -> Result<u64> {
     }
 }
 
-/// Write `df` in place of the whole output.
-async fn replace_whole(
+/// Write `df`, the result of a merge, in place of the whole output, and erase what `marks` say
+/// from the snapshots (`erase`). Returns the rows, and whether the output had any to erase.
+async fn replace_erased(
+    ctx: &SessionContext,
     df: DataFrame,
+    marks: Option<Marks<'_>>,
     write: &OutputWrite<'_>,
-    keep: u32,
-    plans: &Plans,
-) -> Result<Written> {
-    let rows = staged(write, write.stage_whole(df, plans).await).await?;
+    has_rows: bool,
+    build: &Build,
+) -> Result<(u64, bool)> {
+    let Build {
+        model,
+        refresh,
+        replace,
+        ..
+    } = build;
+    let keys = match &marks {
+        Some(marks) if has_rows => marks.check_output(ctx, &write.output, refresh).await?,
+        _ => Some(0),
+    };
+    let rows = staged(write, write.stage_whole(df, &refresh.plans).await).await?;
+    let Some(marks) = marks else {
+        put_in_place(write, replace.keep).await?;
+        return Ok((rows, false));
+    };
+    let deleted = marks.delete_snapshots(ctx, &replace.root).await;
+    let snapshots = staged(write, deleted).await?;
+    stop_at(replace.stop, Stop::AfterErase)?;
+    let erased = keys != Some(0);
+    put_in_place(write, if erased { 0 } else { replace.keep }).await?;
+    if erased || snapshots > 0 {
+        Events::of(ctx).send(Event::Erased {
+            model: model.name.clone(),
+            keys,
+            snapshots,
+        });
+    }
+    Ok((rows, erased))
+}
+
+async fn put_in_place(write: &OutputWrite<'_>, keep: u32) -> Result<()> {
     if let Err(e) = write.replace(keep).await {
         let name = &write.output.model.name;
         let e = e.context(format!("replacing the output of model '{name}'"));
         return Err(write.discard(e).await);
     }
-    Ok(Written::Rebuilt(rows))
+    Ok(())
 }
 
 /// The first run of a `refresh` model wrote `rows` to `output`: every

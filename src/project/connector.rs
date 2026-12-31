@@ -164,6 +164,12 @@ pub trait Destination: Send + Sync {
         false
     }
 
+    /// Whether rows that an earlier `write` sent stay there, whatever this one does. pqflow then
+    /// refuses a model that has to erase rows for good.
+    fn keeps_old_rows(&self) -> bool {
+        false
+    }
+
     /// Where the keys of deleted rows go, if a write that fails can leave some of its rows there: a
     /// text like `target`, which no other model may have either. It needs a `unique_key`, and
     /// `deletes` has to say yes. pqflow then remembers every key that the destination may have,

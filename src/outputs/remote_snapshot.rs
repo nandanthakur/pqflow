@@ -11,7 +11,7 @@ use crate::outputs::remote_output::{object, objects};
 use crate::storage::location::Location;
 use crate::storage::object_copy;
 use crate::util::errors::{ErrorKind, ResultExt};
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use datafusion::prelude::SessionContext;
 use object_store::{ObjectMeta, ObjectStoreExt};
 use std::collections::{BTreeMap, BTreeSet};
@@ -157,6 +157,45 @@ pub(crate) async fn remove_unfinished(ctx: &SessionContext, snapshots: &Location
     Ok(())
 }
 
+/// Delete every folder that isn't a snapshot or lacks an object of one.
+pub(crate) async fn remove_unusable(ctx: &SessionContext, snapshots: &Location) -> Result<()> {
+    for (id, is_complete) in folders(ctx, snapshots).await? {
+        let folder = snapshots.join(&id);
+        let is_usable = is_complete
+            && match read_manifest(ctx, &folder).await? {
+                Some(manifest) => paths(&manifest, &there(ctx, &folder).await?).is_ok(),
+                None => false,
+            };
+        if !is_usable {
+            folder.remove(ctx).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The size and the path of each object of `snapshot`.
+async fn there(ctx: &SessionContext, snapshot: &Location) -> Result<BTreeSet<(String, String)>> {
+    let there = objects(ctx, snapshot).await?.into_iter();
+    Ok(there
+        .map(|(path, meta)| (meta.size.to_string(), path))
+        .collect())
+}
+
+/// The objects that `manifest` names. Fails only if it is damaged or one isn't `there`.
+fn paths(manifest: &str, there: &BTreeSet<(String, String)>) -> Result<Vec<String>> {
+    let path = |line: &str| {
+        let mut fields = line.split('\t').map(str::to_string);
+        let (Some(size), Some(path)) = (fields.next(), fields.next()) else {
+            bail!("its {MANIFEST} is damaged");
+        };
+        if !there.contains(&(size, path.clone())) {
+            bail!("{path} is missing");
+        }
+        Ok(path)
+    };
+    manifest.lines().map(path).collect()
+}
+
 /// What `snapshot` holds of model `name`, as `snapshot::entries` gives it; nothing if it
 /// isn't one.
 pub(crate) async fn entries(
@@ -167,23 +206,11 @@ pub(crate) async fn entries(
     let Some(manifest) = read_manifest(ctx, snapshot).await? else {
         return Ok(Vec::new());
     };
-    let there = objects(ctx, snapshot).await?;
-    let there: BTreeSet<(String, String)> = there
-        .into_iter()
-        .map(|(path, meta)| (meta.size.to_string(), path))
-        .collect();
-    let mut entries = BTreeSet::new();
-    for line in manifest.lines() {
-        let mut fields = line.split('\t').map(str::to_string);
-        let (Some(size), Some(path)) = (fields.next(), fields.next()) else {
-            bail!("the snapshot {snapshot} can't be used: its {MANIFEST} is damaged");
-        };
-        let entry = path.split('/').next().unwrap_or_default().to_string();
-        if !there.contains(&(size, path.clone())) {
-            bail!("the snapshot {snapshot} of model '{name}' can't be used: {path} is missing");
-        }
-        entries.insert(entry);
-    }
+    let paths = paths(&manifest, &there(ctx, snapshot).await?);
+    let paths = paths
+        .map_err(|e| anyhow!("the snapshot {snapshot} of model '{name}' can't be used: {e}"))?;
+    let entry = |path: &String| path.split('/').next().unwrap_or_default().to_string();
+    let entries: BTreeSet<String> = paths.iter().map(entry).collect();
     Ok(entries
         .into_iter()
         .map(|entry| (entry.clone(), snapshot.join(&entry)))

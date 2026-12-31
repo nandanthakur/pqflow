@@ -112,6 +112,13 @@ pub(super) fn needs_all_rows(model: &Model) -> bool {
     removes_rows(model) && !model.publish.as_ref().is_some_and(deletes)
 }
 
+/// Whether the model's destination has to be given every row after `erase_when` erased a key:
+/// `Since` doesn't say which versions went away. One that remembers its keys finds them itself.
+pub(super) fn needs_all_after_erasing(model: &Model) -> bool {
+    let is_apart = |publish: &Publish| publish.destination.deletes_apart().is_some();
+    !model.publish.as_ref().is_some_and(is_apart)
+}
+
 /// What came of a publish.
 pub(super) struct Published<'a> {
     pub(super) model: &'a Model,

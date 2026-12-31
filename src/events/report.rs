@@ -9,6 +9,11 @@ pub use crate::util::units::{duration, human_bytes, thousands};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+fn counted(count: usize, what: &str) -> String {
+    let end = if count == 1 { "" } else { "s" };
+    format!("{} {what}{end}", thousands(count as u64))
+}
+
 impl ModelStats {
     /// `✓ name   97,994 rows   1.9 MB   133ms  -> path`, or `✓ name   view   133ms`
     /// for a view.
@@ -133,6 +138,15 @@ impl Lines {
                 format!("── analyze: {model} · {label} ──\n{plan}")
             }
             Event::SnapshotKept { model, path } => format!("snapshot {model} -> {path}"),
+            Event::Erased {
+                model,
+                keys,
+                snapshots,
+            } => {
+                let keys = keys.map_or("keys".to_string(), |keys| counted(keys, "key"));
+                let snapshots = counted(*snapshots, "snapshot");
+                format!("⌫ {model}  erased {keys}, deleted {snapshots} with them")
+            }
             Event::Published {
                 model,
                 table,

@@ -27,6 +27,7 @@ pub(super) fn fingerprint(model: &Model) -> String {
         sort_by,
         unique_key,
         deletes,
+        erase_when,
         keep_history,
         late_days,
         needed_vars,
@@ -98,6 +99,9 @@ pub(super) fn fingerprint(model: &Model) -> String {
     }
     if deletes.any() {
         format!("{deletes:?}").hash(&mut hasher);
+    }
+    if let Some(when) = erase_when {
+        format!("erase {when}").hash(&mut hasher);
     }
     if *keep_history {
         "history".hash(&mut hasher);

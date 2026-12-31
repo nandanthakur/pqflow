@@ -110,6 +110,7 @@ A `DestinationType` reads the settings of a model's `publish`, and a `Destinatio
 | `check()` | whether a run can publish at all; an error stops the run before it builds anything |
 | `write(rows)` | writes the output of one model, and returns how many rows it wrote |
 | `deletes()` | whether `write` deletes the rows in `deleted`; `false` unless you write it |
+| `keeps_old_rows()` | whether rows from an earlier `write` stay whatever this one does; pqflow then refuses a model with `erase_when`. `false` unless you write it |
 | `deletes_apart()` | where the keys of deleted rows go, when a write that fails can leave some of its rows; `None` unless you write it |
 | `only_new()` | whether the settings ask for only the rows in `appended`; `false` unless you write it. `load` then refuses a model that doesn't only append |
 | `transaction()` | the same text for all tables that one `write_together` can write; `None` unless you write it. `load` then refuses [`together`](outputs.md#publishing-several-tables-together) |

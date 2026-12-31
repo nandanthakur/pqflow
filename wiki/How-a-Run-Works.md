@@ -106,6 +106,7 @@ The failing model's own Parquet output has already been replaced by then, so who
 | A model fails its tests with `--test` | its new output, but the old rows where it is published and in the models that read it |
 | The process is killed while others are built | the outputs that were done, recorded in the state, so the next run skips them |
 | A `lookback` or `refresh` run fails between partitions of a local output | some partitions new, some old; the next run compares again and finishes |
+| The process is killed while `erase_when` erases a key | the old output, perhaps without its snapshots, or the new one. The next run finishes, the published copy included |
 | Publishing fails | the Parquet output is in place, and a Postgres table keeps its old rows; the next run only repeats the copy. [Publishing](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md#publishing-to-postgres) says what each other destination keeps |
 | Publishing over HTTP fails between two requests | what the server took. The next run sends all rows again, and with `delete_url` the keys of all rows that are gone: pqflow keeps those that the server may have |
 | Azure gives up on a copy it had accepted | a directory output keeps its rows; a single file stays empty until the next run builds it again |

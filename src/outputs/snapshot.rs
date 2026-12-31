@@ -116,7 +116,11 @@ fn local_path(loc: &Location) -> Result<&Path> {
 }
 
 /// The run ids of a model's snapshots, oldest first.
-async fn list(ctx: &SessionContext, root: &Location, name: &str) -> Result<Vec<String>> {
+pub(crate) async fn snapshot_ids(
+    ctx: &SessionContext,
+    root: &Location,
+    name: &str,
+) -> Result<Vec<String>> {
     let snapshots = model_snapshots(root, name);
     let Some(dir) = snapshots.local_path() else {
         return remote_snapshot::ids(ctx, &snapshots).await;
@@ -133,6 +137,19 @@ async fn list(ctx: &SessionContext, root: &Location, name: &str) -> Result<Vec<S
     }
     ids.sort();
     Ok(ids)
+}
+
+/// Delete what is left in object storage of snapshots that can't be read: copies that never got
+/// finished, and those that a run died while it deleted. They may still have any row.
+pub(crate) async fn remove_unusable(
+    ctx: &SessionContext,
+    root: &Location,
+    name: &str,
+) -> Result<()> {
+    match root.local_path() {
+        Some(_) => Ok(()),
+        None => remote_snapshot::remove_unusable(ctx, &model_snapshots(root, name)).await,
+    }
 }
 
 /// What the snapshot `dir` holds of a model, as `entries`. A `dir` that is no snapshot, or
@@ -263,7 +280,7 @@ async fn undo(
 
 /// Delete all but the newest `keep` snapshots of a model.
 async fn prune(ctx: &SessionContext, root: &Location, name: &str, keep: u32) -> Result<()> {
-    let ids = list(ctx, root, name).await?;
+    let ids = snapshot_ids(ctx, root, name).await?;
     let excess = ids
         .len()
         .saturating_sub(usize::try_from(keep).unwrap_or(usize::MAX));
@@ -316,7 +333,7 @@ async fn newest(
     root: &Location,
     name: &str,
 ) -> Result<(String, Location, (String, Location))> {
-    let Some(id) = list(ctx, root, name).await?.pop() else {
+    let Some(id) = snapshot_ids(ctx, root, name).await?.pop() else {
         bail!("model '{name}' has no snapshots to roll back to");
     };
     let snapshot = snapshot_dir(root, name, &id);

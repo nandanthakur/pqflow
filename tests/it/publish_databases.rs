@@ -1013,6 +1013,24 @@ async fn a_late_row_reaches_the_table() {
     }
 }
 
+/// All versions of the key go, also those that the run didn't read.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_erased_key_leaves_the_table() {
+    for (name, history) in [("erased", ""), ("erased_versions", "keep_history = true\n")] {
+        let settings = format!("{MERGE}{history}erase_when = \"n > 90\"\n");
+        let db = Db::start("sqlite", name, &settings, "SELECT id, n FROM t").await;
+        db.run(&[]);
+        db.p.write("data/t.csv", "id,n\n1,30\n2,25\n3,30\n");
+        db.run(&[]);
+        db.p.write("data/t.csv", "id,n\n2,99\n");
+        let o = db.run(&[]);
+        assert!(o.contains("erased 1 key, deleted 0 snapshots"), "{o}");
+        let ids = db.read("SELECT DISTINCT id FROM t ORDER BY id").await;
+        assert_eq!(ids, ["1", "3"], "{name}");
+    }
+}
+
 async fn keys_differ_by_case(kind: &'static str) {
     let settings = MERGE.replace("[\"id\"]", "[\"id\", \"name\"]");
     let sql = "SELECT id, n, name FROM t";
