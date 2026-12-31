@@ -112,6 +112,7 @@ mod publish_http_oauth;
 mod publish_sheet;
 mod publish_together;
 mod quarantine;
+mod quarantine_kinds;
 mod refresh;
 mod remote_arrow;
 mod remote_folders;

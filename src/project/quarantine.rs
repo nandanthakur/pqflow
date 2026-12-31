@@ -18,6 +18,14 @@ pub struct Quarantine {
     pub(crate) max: Option<Quota>,
 }
 
+impl Quarantine {
+    /// Whether no row with a NULL in `column` gets into the output.
+    pub(crate) fn has_not_null(&self, column: &str) -> bool {
+        let is_it = |rule: &Rule| rule.column == column && matches!(rule.check, Check::NotNull);
+        self.rules.iter().any(is_it)
+    }
+}
+
 /// A check that a row has to pass to get into the output.
 #[derive(Debug, Clone)]
 pub(crate) struct Rule {

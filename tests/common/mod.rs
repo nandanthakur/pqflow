@@ -5,6 +5,7 @@ pub mod fake_store;
 #[cfg(feature = "postgres")]
 pub mod postgres;
 pub mod remote;
+pub mod shop;
 pub mod workbook;
 
 use datafusion::arrow::array::{ArrayRef, DictionaryArray, Int64Array, RecordBatch, StringArray};

@@ -184,11 +184,11 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
     match strategy(model, has_rows, full_refresh) {
         Strategy::Refresh(tiers) => {
             check_append_schema(ctx, output, &df).await?;
-            refresh_partitions(ctx, df, &mut write, tiers, refresh).await
+            refresh_partitions(ctx, df, &mut write, aside, tiers, refresh).await
         }
         Strategy::Lookback(days) => {
             check_append_schema(ctx, output, &df).await?;
-            rewrite_window(ctx, df, &mut write, days, plans).await
+            rewrite_window(ctx, df, &mut write, aside, days, plans).await
         }
         Strategy::Append(updated_at) => {
             let watermark = output.max_value(ctx, updated_at).await?;
@@ -253,7 +253,10 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
         }
         Strategy::Rebuild => {
             if let Some(setting) = date_setting(model) {
-                check_no_null_days(&df, model, setting).await?;
+                // A check can take the rows without a date out.
+                if !model.quarantine.has_not_null(&model.partition_by[0]) {
+                    check_no_null_days(&df, model, setting).await?;
+                }
             }
             let df = aside.split(df).await?;
             let rows = staged(&write, write.stage_whole(df, plans).await).await?;

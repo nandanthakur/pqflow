@@ -7,6 +7,7 @@
 //! `query` and `render_dag` are re-exported for `tests/`; code in `src/` imports them
 //! from their own modules.
 
+mod bad_rows;
 mod build;
 mod deciding;
 mod erase;

@@ -402,18 +402,13 @@ impl Dag {
                  {elsewhere}"
             ));
         }
-        let settings = [
-            ("unique_key", !model.unique_key.is_empty()),
-            ("lookback", model.lookback_days.is_some()),
-            ("refresh", model.refresh.is_some()),
-        ];
-        match settings.iter().find(|(_, is_set)| *is_set) {
-            Some((setting, _)) => Err(format!(
-                "model '{table}' sets {setting}, and only tables and models that append can do it so \
-                 far; use \"error\" or \"warn\", or put the check on a table that '{table}' reads"
-            )),
-            None => Ok(()),
+        if !model.unique_key.is_empty() {
+            return Err(format!(
+                "model '{table}' sets unique_key, which can't do it so far; use \"error\" or \
+                 \"warn\", or put the check on a table that '{table}' reads"
+            ));
         }
+        Ok(())
     }
 
     /// Each model as `change` returns it.
