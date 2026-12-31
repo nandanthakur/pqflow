@@ -27,6 +27,7 @@ comment at its top (`dev/run exec cargo doc --no-deps --document-private-items`)
 | a database to read | a module in `connectors/databases/` with its `Database` and its `read.rs`, its line in `with_databases` of `connectors/databases.rs`, its feature in `Cargo.toml` and in `dev/compose.yml` |
 | a database to publish to | the same module: the `WRITE` of its `Database`, and its `write.rs` |
 | another type of source or destination | a file in `connectors/` and its line in `connectors/built_in.rs` |
+| an encoding of text | `project/config/sources/encoding.rs` |
 | a file format | `project/config/sources/file_format.rs`, `inputs/sources.rs` to read it, `connectors/encoded_file.rs` to publish it |
 | a kind of remote storage | `storage/location.rs` |
 | a line that `pqflow` prints | an `Event` in `events/event.rs`, its text in `events/report.rs` and its JSON in `events/json.rs` |
@@ -51,11 +52,11 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `event.rs` — `Event`, and `Events`, where it is sent; `outcomes.rs` — results of models and tests; `report.rs` — the line `pqflow` prints for each event; `json.rs` — the line `--events` writes
 
 `storage/` — paths and what is at them:
-- `location.rs` — local and remote paths; `web.rs` (`https://`); `lock.rs` — one writer per local `output_dir`; `remote_lock.rs` — the same for a remote one, with an object that expires; `parquet_footer.rs` — reading a footer; `file_schemas.rs` — the files of a folder, each with its schema; `folder_files.rs` — the files of a folder and its subfolders that may be read; which of them a source reads, by name, is `FileSource::reads` in `project/config/sources.rs`
+- `location.rs` — local and remote paths; `web.rs` (`https://`); `lock.rs` — one writer per local `output_dir`; `remote_lock.rs` — the same for a remote one, with an object that expires; `parquet_footer.rs` — reading a footer; `file_schemas.rs` — the files of a folder, each with its schema; `known_columns.rs` — the schemas of remote files, kept from run to run in `<output_dir>/.columns/`; `folder_files.rs` — the files of a folder and its subfolders that may be read; which of them a source reads, by name, is `FileSource::reads` in `project/config/sources.rs`
 - `object_copy.rs` — copying an object, in parts when S3 finds it too large; `azure_copy.rs` — waiting for a copy that Azure finishes later
 
 `project/` — what a project says:
-- `config.rs` + `config/` — `pqflow.toml`, one module per table: `sources` (`sources/parse`, and `sources/file_format`, which destinations share), `models` (the one list of model settings), `header` (`-- pqflow:` lines), `tests`, `cluster`, `publish`, `connections` (puts each named one where it is used, so nothing after it knows of names), `vars`, `values`, `expansion`, `unknown` (warns about a top-level key that isn't known)
+- `config.rs` + `config/` — `pqflow.toml`, one module per table: `sources` (`sources/parse`, `sources/encoding` for text that isn't UTF-8, and `sources/file_format`, which destinations share), `models` (the one list of model settings), `header` (`-- pqflow:` lines), `tests`, `cluster`, `publish`, `connections` (puts each named one where it is used, so nothing after it knows of names), `vars`, `values`, `expansion`, `unknown` (warns about a top-level key that isn't known)
 - `connector.rs` — the traits of a source and a destination type, and `Connectors`, the types a project can name; `connector/settings.rs` — the keys one of them reads
 - `settings.rs` — what a model's settings mean and the rules between them; `dag.rs` — models, their order, stages and what each reads; `selector.rs` — which models `--select` picks; `vars.rs` — `$key` variables in SQL; `history.rs` — the columns that `keep_history` adds to an output
 - `files.rs` — `ProjectFiles`: where the text of the config, the models and the SQL tests comes from, a folder with its subfolders or the program that uses the library
@@ -64,19 +65,20 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 
 `inputs/` — opening what a project reads:
 - `work.rs` — `Work`: a loaded project and the sources that one command has opened, so that it asks for none twice
-- `sources.rs` — opens the sources a command reads, files and those with a `type`; `source_columns.rs` — folders whose files differ; `json_source.rs` — the order of a JSON file's columns; `arrow_source.rs` — remote Arrow files; `excel.rs`
+- `sources.rs` — opens the sources a command reads, files and those with a `type`; `source_columns.rs` — folders whose files differ; `decoded.rs` — files that aren't UTF-8; `file_names.rs` — the column with the file of each row; `json_source.rs` — the order of a JSON file's columns; `json_array.rs` — a JSON file that is one array, as lines; `arrow_source.rs` — remote Arrow files; `excel.rs`
 
 `connectors/` — the types of source and destination, which know nothing of a project:
 - `built_in.rs` — the list of pqflow's own types: a new one is a file here and a line there
 - `databases.rs` + `databases/` — what a type of database is, the list of them, and one module per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `adbc` with `hidden` (what its errors may not show) and `dialect` (what publishing knows about the database behind a driver), `mongodb`, `cassandra` with its `tls`; a feature each) with `read` (reading a table) and, for those that can be published to, `write`; `source` (a type as a type of source), `destination` (as a type of destination)
 - `databases/shared/` — what several databases use: `connection` (the URLs), `file` (the path of a database that is a file), `scan` (what DataFusion sees, which filters are pushed down, and which errors are a lost connection), `join_keys` (sends the keys of a join to Postgres and MySQL), `select` (the SELECT, filters and casts of those pqflow writes a SELECT for), `server` (what those that take SQL share), `replace` (what publishing shares), `swap` (publishing without a transaction)
 - `google_sheet.rs` + `google_sheet/` (`publish`, and with the feature `google-sheets` `client`, the requests, `api`, reading, and `write`); `file_destination.rs` (publishing to a file) and `http_destination.rs` (over HTTP), which share `encoded_file.rs` (the formats)
-- `http_api.rs` + `http_api/` — web APIs as sources: `pages` (the requests), `paging` (what asks for the next page), `answer` (finding values in JSON), `rows` (the table), `incremental` (asking only for the rows since a time), `each` (an address for every value of another source), `oauth` (getting a token) and `services` (the settings of well-known APIs, a file each in `services/`)
+- `oauth.rs` — getting a token, for web APIs and for publishing over HTTP
+- `http_api.rs` + `http_api/` — web APIs as sources: `pages` (the requests), `paging` (what asks for the next page), `answer` (finding values in JSON), `rows` (the table), `incremental` (asking only for the rows since a time), `each` (an address for every value of another source) and `services` (the settings of well-known APIs, a file each in `services/`)
 - `http.rs` — the login, the client and the tries of what speaks HTTP; `column_builder.rs` — reading values into the types that `columns` gives a source of documents
 
 `outputs/` — the Parquet outputs:
 - `output.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `parquet_write.rs` — the only writer of outputs; `write_checks.rs` — column checks before a write
-- `local_output.rs` — adding to and replacing directory outputs on a local disk; `remote_output.rs` — directory outputs in remote storage, and `Commits`, the run state while a run changes it; `snapshot.rs` — keeping snapshots, rollback; `compact.rs`; `output_lock.rs` — holding the lock while a command writes
+- `local_output.rs` — adding to and replacing directory outputs on a local disk; `remote_output.rs` — directory outputs in remote storage, and `Commits`, the run state while a run changes it; `snapshot.rs` — keeping snapshots, rollback; `remote_snapshot.rs` — the copies that are the snapshots in remote storage; `compact.rs`; `output_lock.rs` — holding the lock while a command writes
 - `published_keys.rs` — the keys that a destination may have, for one where a failed publish can leave some rows
 - `state.rs` + `state/` — the run state and what makes a model up to date: `fingerprint` (its definition, as a hash), `inputs` (what it read, measured), `file` (loading and saving the state)
 - `output_types.rs`, `partition_types.rs` — the types files are written and read with; `partition_case.rs` — partitions a disk that ignores case takes for one
@@ -84,7 +86,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 
 `engine/` — what the commands do:
 - `load.rs` — `Loading`, what a project is loaded from, and `load`: config, DAG, settings and every check, as a `Loaded`
-- `runner.rs` + `runner/` — `run_loop` (what starts when, and what makes a crash safe), `schedule` (which models are ready), `prepare` (skips a model or gets it ready), `build`, `write` (picks how), `merge` (`unique_key`), `history` (`keep_history`), `late` (rows that arrive after newer ones), `erase` (`erase_when`), `partitions` (`lookback`, `refresh`), `publishing`, `testing` (`run --test`)
+- `runner.rs` + `runner/` — `run_loop` (what starts when, and what makes a crash safe), `schedule` (which models are ready), `prepare` (skips a model or gets it ready), `build`, `write` (picks how), `merge` (`unique_key`), `history` (`keep_history`), `late` (rows that arrive after newer ones), `erase` (`erase_when`), `partitions` (`lookback`, `refresh`), `publishing`, `together` (the models that are published in one transaction), `testing` (`run --test`), `failures` (`run --keep-going`)
 - `cluster.rs` + `cluster/remote.rs` — SELECTs on Ballista (feature `cluster`); `publish.rs` — copies an output to its destination
 - `test_run.rs` — what `test` runs, in order; `watch.rs` — `run --watch`; `results.rs` — the `--results` file
 - `query.rs` (and `Reader`, the context other commands read in), `as_of.rs` (`query --as-of`), `metrics.rs`, `compile.rs` (plans; Substrait with feature `substrait`), `gen.rs` — sample data

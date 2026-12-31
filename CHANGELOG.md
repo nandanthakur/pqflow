@@ -12,8 +12,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 No model is built again after the upgrade, except once those with a source folder that also has files that aren't read,
 and those that use the time (the third and the first entry under "Fixed"). To go back to 0.4.1, first move all models
 and SQL tests out of their subfolders and remove `tags`, the `columns` of CSV sources, the web API sources with `each`,
-`late`, `erase_when` and `on_vars_change`: 0.4.1 refuses all of them. It ignores `exact_decimals` without a warning, so
-cast the numbers first. The outputs can stay.
+`file_name`, `encoding`, `late`, `erase_when`, `on_vars_change`, and `oauth` and `together` in `publish`: 0.4.1 refuses
+all of them. It ignores `exact_decimals` without a warning, so cast the numbers first. The outputs can stay.
 
 ### Deprecated
 - A key or a table at the top level of `pqflow.toml` that pqflow doesn't know, such as `[test.orders]` instead of
@@ -21,11 +21,22 @@ cast the numbers first. The outputs can stay.
   **A later version will refuse it**: correct it, or remove it if it is yours ([Configuration](docs/configuration.md))
 
 ### Added
+- CSV and JSON files that aren't UTF-8 can be read: `encoding = "latin-1"`, `"windows-1252"` or `"utf-16"`
+  ([Files that aren't UTF-8](docs/sources.md#files-that-arent-utf-8))
+- A JSON source can be one array, `[{...}, {...}]`, and not only a line for each object. Until now it failed with "Expected
+  JSON record to be an object" ([Sources and formats](docs/sources.md#sources-and-formats))
+- A source can have a column with the file that each row comes from: `file_name = "file"` gives `berlin.csv`, or
+  `hamburg/monday.csv` for a file in a subfolder ([The file of each row](docs/sources.md#the-file-of-each-row))
 - SQL can look into JSON in a column of text: `variants->0->>'sku'` as in Postgres, `json_items` for the items of a list and
   `is_json` ([JSON in a column of text](docs/models.md#json-in-a-column-of-text))
 - A CSV source can declare the types of its columns: `columns = { postcode = "text" }` keeps the zeros of `00123`, which was
   always read as `123`. Columns that aren't named are guessed as before
   ([The types of CSV columns](docs/sources.md#the-types-of-csv-columns))
+- `publish = { type = "http" }` can log in with `oauth`, as a web API source can: pqflow gets a token when it publishes, and a
+  new one when it runs out ([Publishing over HTTP](docs/outputs.md#publishing-over-http))
+- `run --keep-going` builds all it can after a failure: a source that is down or a model that fails holds back only the models
+  that read it. The run still ends with an error, which names all that failed
+  ([When something fails](docs/running.md#when-something-fails))
 - A web API can be read for each row of another source, such as the messages of every ticket:
   `each = { source = "tickets", column = "id" }` with `{id}` in the address
   ([A request for each row of another source](docs/sources.md#a-request-for-each-row-of-another-source)). A source of
@@ -48,8 +59,18 @@ cast the numbers first. The outputs can stay.
   ([Erasing a person](docs/models.md#erasing-a-person-erase_when))
 - `on_vars_change = "append"` on an incremental model adds rows when a variable has a new value, such as the date of the run,
   instead of rebuilding the output without the days before ([A day per run](docs/models.md#a-day-per-run-on_vars_change))
+- `publish` can have `together = "<name>"`: the models with the same name are published to one database in one transaction, so
+  readers never see new orders with old lines, also not after a failure. For `postgres`, `mysql`, `sqlite`, `duckdb`, `mssql`
+  and `oracle` ([Publishing several tables together](docs/outputs.md#publishing-several-tables-together))
+- `keep_snapshots`, `pqflow rollback` and `query --as-of` work with an `output_dir` in object storage, where a run with
+  `keep_snapshots` was refused. The store copies the old output before it is replaced
+  ([Snapshots and rollback](docs/outputs.md#snapshots-and-rollback))
 
 ### Changed
+- A run downloads only new and changed files of a CSV, JSON or Arrow folder in remote storage to find its columns, and none
+  when nothing is new. Before, every run downloaded each file for that, and those of a CSV folder twice. What it found is
+  in the new folder `.columns` of `output_dir`, which can be deleted at any time
+  ([Files whose columns differ](docs/sources.md#files-whose-columns-differ))
 - A link in `models/` or `data_tests/` to a folder with `.sql` files gives a warning, as they aren't read
   ([Folders](docs/models.md#folders))
 - `pqflow test` prints `no tests defined` instead of `all 0 tests passed` when a project has none. It still exits with 0
@@ -60,6 +81,9 @@ cast the numbers first. The outputs can stay.
   the warning too ([A day per run](docs/models.md#a-day-per-run-on_vars_change))
 
 ### Fixed
+- A mistake in the syntax of a line of `pqflow.toml` with a `client_secret`, a `refresh_token` or a `password` showed the line,
+  and so the secret. Now the error has only its number, as it had for tokens. One of `oauth` that is written in the file, not
+  in an environment variable, gives a warning ([Configuration](docs/configuration.md#environment-variables))
 - A model that uses `now()` or `current_date` was skipped while its sources stayed the same, so an invoice that became
   overdue overnight was missing. Now one with `now()` is built on **every run**, with what reads it, and one with
   `current_date` on the first run of each day. A column that is just `now()`, such as `now() AS loaded_at`, builds nothing

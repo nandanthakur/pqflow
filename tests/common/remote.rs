@@ -7,13 +7,14 @@ use crate::common::{arrow_file, ids, TempProject};
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, UpdateVersion};
 use pqflow::internals::checks::FreshnessStatus;
+use pqflow::internals::event::Events;
 use pqflow::internals::location::{register_object_stores, Location, Scheme};
 use pqflow::internals::lock::{LockHeld, LOCK_FILE};
 use pqflow::internals::remote_output::Stop;
 use pqflow::internals::report::ModelStats;
 use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::state::{StateFile, STATE_FILE};
-use pqflow::internals::{checks, gen, inspect, load_project, Work};
+use pqflow::internals::{checks, gen, inspect, load_project, snapshot, Work};
 use pqflow::Selector;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -442,6 +443,34 @@ pub async fn replaces_a_directory_output_all_at_once(remote: &Remote) {
         assert_eq!(rows().await, 8, "{stop:?}");
         assert_eq!(remote.objects("out/by_country").await.len(), 4, "{stop:?}");
     }
+}
+
+/// A replaced output, a file and a folder, is copied into a snapshot and comes back from it.
+pub async fn rolls_back(remote: &Remote) {
+    let project = project(remote).await;
+    let config = std::fs::read_to_string(project.path().join("pqflow.toml")).unwrap();
+    project.write("pqflow.toml", &format!("keep_snapshots = 1\n{config}"));
+    let rows = |model: &'static str| {
+        let loaded = load_project(project.path()).unwrap();
+        async move { inspect::inspect(&loaded, model).await.unwrap().totals.rows }
+    };
+    try_run(&project, None).await.unwrap();
+    project.write(
+        "models/all_customers.sql",
+        "SELECT * FROM customers UNION ALL SELECT * FROM customers",
+    );
+    try_run(&project, None).await.unwrap();
+    for model in ["all_customers", "by_country"] {
+        assert_eq!(rows(model).await, 16, "{model}");
+        for expected in [8, 16, 8] {
+            let loaded = load_project(project.path()).unwrap();
+            snapshot::rollback(&loaded, model, &Events::default())
+                .await
+                .unwrap();
+            assert_eq!(rows(model).await, expected, "{model}");
+        }
+    }
+    assert_eq!(remote.objects("out/by_country").await.len(), 4);
 }
 
 /// Uploading different content to a source object's path rebuilds its readers.

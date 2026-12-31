@@ -15,7 +15,7 @@ use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::Output;
 use crate::outputs::output_types::read_output;
 use crate::outputs::row_cache::cache_rows;
-use crate::outputs::snapshot::{entries, snapshot_dir, snapshot_ids};
+use crate::outputs::snapshot::{remove_unusable, snapshot_dir, snapshot_ids, stored};
 use crate::project::dag::Model;
 use crate::storage::location::Location;
 use anyhow::{bail, Context, Result};
@@ -144,13 +144,13 @@ impl Marks<'_> {
         ctx: &SessionContext,
         root: &Location,
     ) -> Result<usize> {
-        // Only a local output has any.
-        if root.local_path().is_none() {
-            return Ok(0);
-        }
         let name = &self.model.name;
+        // Before the others are read, which fails for one of these.
+        remove_unusable(ctx, root, name)
+            .await
+            .with_context(|| format!("deleting unusable snapshots of model '{name}'"))?;
         let mut deleted = 0;
-        for id in snapshot_ids(root, name)? {
+        for id in snapshot_ids(ctx, root, name).await? {
             let dir = snapshot_dir(root, name, &id);
             if self.is_in(ctx, &dir).await.with_context(|| {
                 format!("looking for what model '{name}' erases in its snapshot {dir}")
@@ -164,7 +164,7 @@ impl Marks<'_> {
 
     async fn is_in(&self, ctx: &SessionContext, snapshot: &Location) -> Result<bool> {
         let model = self.model;
-        for (entry, stored) in entries(snapshot, &model.name) {
+        for (entry, stored) in stored(ctx, snapshot, &model.name).await? {
             let is_directory = entry == model.name;
             let rows = match is_directory == model.writes_directory() {
                 true => Output::new(model, stored, None).read(ctx).await?,

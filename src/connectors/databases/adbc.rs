@@ -58,6 +58,7 @@ impl Database for Adbc {
         write: Some(|to, rows| Box::pin(swap::write_rows::<write::Publisher>(to, rows))),
         #[cfg(not(feature = "adbc"))]
         write: None,
+        together: None,
     });
 
     type At = Driver;

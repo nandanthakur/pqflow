@@ -98,12 +98,15 @@ tests/it/*.rs                                @::
 
 # Opening sources.
 src/inputs/excel.rs                          excel:: https:: needed_sources:: source_config:: publish_file:: publish_http::
-src/inputs/arrow_source.rs                   remote_arrow:: formats:: https:: compressed_sources:: publish_file:: storage
+src/inputs/arrow_source.rs                   json_arrays:: remote_arrow:: formats:: https:: compressed_sources:: publish_file:: storage
 src/util/clock.rs                            tests upgrade
 src/util/filters.rs                          tests databases odbc adbc features
 src/util/json_columns.rs                     formats:: source_columns:: https:: compressed_sources:: http_api:: storage
-src/inputs/json_source.rs                    formats:: source_columns:: https:: compressed_sources:: storage
+src/inputs/json_source.rs                    formats:: source_columns:: https:: compressed_sources:: json_arrays:: storage cluster
+src/inputs/json_array.rs                     json_arrays:: cluster
 src/inputs/source*.rs                        tests storage cluster
+src/inputs/decoded.rs                        encodings:: source_config:: storage
+src/inputs/file_names.rs                     file_names:: excel:: source_config:: cluster
 
 # Connectors: one database, then what several share.
 src/connectors/databases/postgres*           postgres mixed db_source_load:: source_config:: publish:: run_tests:: features
@@ -122,9 +125,10 @@ src/connectors/databases/shared/join_keys.rs postgres mysql mixed db_source_load
 src/connectors/databases/shared/swap.rs      clickhouse mongodb adbc publish_databases:: features
 src/connectors/database*                     tests databases mixed odbc adbc upgrade features
 src/connectors/google_sheet*                 google_sheets sheet_config:: source_config:: publish_sheet:: connectors:: needed_outputs:: features
-src/connectors/http.rs                       publish_http:: publish_http_deletes:: http_api:: connectors::
+src/connectors/http.rs                       publish_http:: publish_http_deletes:: publish_http_oauth:: http_api:: connectors::
 src/connectors/http_api*                     http_api:: http_api_each:: http_api_incremental:: http_api_oauth:: http_api_services:: column_freshness:: source_config:: connectors::
-src/connectors/http_destination.rs           publish_http:: publish_http_deletes:: connectors::
+src/connectors/oauth.rs                      http_api_oauth:: publish_http_oauth:: connectors::
+src/connectors/http_destination.rs           publish_http:: publish_http_deletes:: publish_http_oauth:: connectors::
 src/util/declared_types.rs                   mongodb http_api:: db_source_load:: source_config:: csv_columns:: features
 src/connectors/column_builder.rs             mongodb http_api:: features
 src/connectors/file_destination.rs           publish_file:: connectors:: storage
@@ -143,6 +147,7 @@ src/outputs/*                                tests storage cluster upgrade
 src/engine/cluster*                          cluster_rules:: cluster
 src/engine/publish.rs                        tests storage databases upgrade
 src/engine/runner/publishing.rs              tests storage databases upgrade
+src/engine/runner/together.rs                publish_together:: publish_databases:: structure:: layers:: databases
 src/engine/runner*                           tests storage cluster databases upgrade
 src/engine/freshness.rs                      tests databases
 src/engine/*                                 tests
