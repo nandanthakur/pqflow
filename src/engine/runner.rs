@@ -17,6 +17,7 @@ mod publishing;
 mod run_loop;
 mod schedule;
 mod testing;
+mod together;
 mod write;
 
 pub use crate::engine::query::{context_with_models, context_with_models_for, explain, query};

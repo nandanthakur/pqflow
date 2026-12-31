@@ -62,6 +62,7 @@ macro_rules! transactions {
             a_history_has_all_versions_in_the_table,
             adds_a_column_and_refuses_a_removed_or_retyped_one,
             refuses_a_changed_key,
+            several_tables_change_together_or_not_at_all,
         );
     };
 }
@@ -589,6 +590,48 @@ mod servers {
         db.commit().unwrap();
         0
     }
+}
+
+async fn several_tables_change_together_or_not_at_all(kind: &'static str) {
+    // The first only drops its table, if a server still has it.
+    let first = Db::start(kind, "together_l", "", "SELECT 1 AS id")
+        .await
+        .table;
+    let mut db = Db::start(kind, "together_m", "", "SELECT id, n FROM t").await;
+    db.p.write("models/l.sql", "SELECT id, n FROM t");
+    let second = db.table.clone();
+    let publish = |model: &str, table: &str| {
+        format!(
+            "[models.{model}]\npublish = {{ type = \"{kind}\", connection = \"${{BI_DB}}\", \
+             table = \"{table}\", together = \"bi\" }}\n"
+        )
+    };
+    let (l, m) = (publish("l", &first), publish("m", &second));
+    let config = format!("output_dir = \"out\"\n[sources]\nt = \"data/t.csv\"\n{l}{m}");
+    db.p.write("pqflow.toml", &config);
+    db.run(&[]);
+    db.exec(&format!("CREATE UNIQUE INDEX together_n ON {second} (n)"))
+        .await;
+
+    // The first table takes these rows, and the second doesn't.
+    db.p.write("data/t.csv", "id,n\n1,11\n2,11\n");
+    let error = db.fails();
+    assert!(error.contains("'l', 'm' together"), "{error}");
+    assert!(error.contains(&format!("table {second}")), "{error}");
+    for table in [&first, &second] {
+        db.table = table.clone();
+        assert_eq!(db.rows().await, ["1|10", "2|20"], "{kind} {table}");
+    }
+
+    db.p.write("data/t.csv", "id,n\n1,11\n2,21\n");
+    let text = db.run(&[]);
+    assert_eq!(text.matches("published").count(), 2, "{text}");
+    for table in [&first, &second] {
+        db.table = table.clone();
+        assert_eq!(db.rows().await, ["1|11", "2|21"], "{kind} {table}");
+    }
+    let text = db.run(&[]);
+    assert!(!text.contains("published"), "{text}");
 }
 
 async fn creates_the_table_then_replaces_its_rows(kind: &'static str) {

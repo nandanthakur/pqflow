@@ -7,7 +7,7 @@ mod read;
 #[cfg(feature = "mysql")]
 mod write;
 
-use super::destination::{database_target, Writable};
+use super::destination::{database_target, server_login, Together, Writable};
 #[cfg(feature = "mysql")]
 use super::shared::replace;
 #[cfg(feature = "mysql")]
@@ -39,6 +39,13 @@ impl Database for Mysql {
         write: Some(|to, rows| Box::pin(replace::write_rows::<write::Mysql>(to, rows))),
         #[cfg(not(feature = "mysql"))]
         write: None,
+        together: Some(Together {
+            reaches: server_login,
+            #[cfg(feature = "mysql")]
+            write: Some(|to, tables| Box::pin(replace::write_tables::<write::Mysql>(to, tables))),
+            #[cfg(not(feature = "mysql"))]
+            write: None,
+        }),
     });
 
     type At = Connection;

@@ -106,8 +106,10 @@ impl<'a> Run<'a> {
         true
     }
 
-    /// Have the tests that read `model` say that they can't run.
-    fn note_not_built(&mut self, model: &Model) {
+    /// Have the tests that read `model` say that they can't run, and what is published together
+    /// with it wait for the next run.
+    fn note_not_built(&mut self, model: &'a Model) {
+        self.unbuilt.insert(&model.name);
         if let Some(gate) = &mut self.gate {
             gate.not_built(&model.name);
         }
