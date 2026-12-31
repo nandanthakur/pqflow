@@ -7,16 +7,19 @@ use crate::outputs::state::{self, State};
 use crate::project::config::{Config, Source};
 use crate::project::dag::{models_read, statement_refs, Dag, Model};
 use crate::project::loaded::Loaded;
-use crate::project::output_paths::output_root;
+use crate::project::output_paths::{output_root, quarantine_file};
 use crate::project::vars;
 use crate::util::sql::quote_ident;
 use anyhow::{bail, Context, Result};
+use datafusion::catalog::MemorySchemaProvider;
 use datafusion::common::TableReference;
 use datafusion::physical_plan::displayable;
 use datafusion::prelude::*;
 use datafusion::sql::parser::{DFParser, Statement};
+use datafusion::sql::resolve::resolve_table_references;
 use datafusion::sql::sqlparser::ast::Statement as SqlStatement;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// The indented physical plan of a model's SELECT.
 pub(crate) async fn explain_model(ctx: &SessionContext, model: &Model) -> Result<String> {
@@ -170,9 +173,67 @@ pub(crate) fn tables_of_query(loaded: &Loaded, sql: &str) -> Result<BTreeSet<Str
     Ok(tables)
 }
 
+/// The schema of the rows in quarantine: `quarantine.orders` has those of the model `orders`.
+const QUARANTINE: &str = "quarantine";
+
+/// The tables of `QUARANTINE` that `sql` reads, as DataFusion resolves their names.
+pub(crate) fn quarantines_read(sql: &str) -> BTreeSet<String> {
+    let statements = DFParser::parse_sql(sql).unwrap_or_default();
+    let tables = statements
+        .iter()
+        .filter_map(|s| resolve_table_references(s, true).ok())
+        .flat_map(|(tables, _)| tables);
+    let of_schema = tables.filter(|t| t.schema() == Some(QUARANTINE));
+    of_schema.map(|t| t.table().to_string()).collect()
+}
+
+/// Register the rows in quarantine that `sql` reads.
+async fn register_quarantines(ctx: &SessionContext, work: &Work<'_>, sql: &str) -> Result<()> {
+    let tables = quarantines_read(sql);
+    if tables.is_empty() {
+        return Ok(());
+    }
+    let catalog = ctx
+        .state()
+        .config()
+        .options()
+        .catalog
+        .default_catalog
+        .clone();
+    let catalog = ctx
+        .catalog(&catalog)
+        .context("the session has no catalog")?;
+    catalog.register_schema(QUARANTINE, Arc::new(MemorySchemaProvider::new()))?;
+    for table in tables {
+        let names = work.names_read(&BTreeSet::from([table.clone()]))?;
+        let model = names.iter().find_map(|name| work.dag().get(name));
+        let Some(model) = model else {
+            bail!("{QUARANTINE}.{table}: '{table}' is not a model");
+        };
+        let name = &model.name;
+        let file = quarantine_file(&output_root(work)?, name);
+        if !file.is_file(ctx).await? {
+            match model.quarantine.rules.is_empty() {
+                true => bail!(
+                    "model '{name}' has nothing in quarantine: none of its checks in \
+                     [tests.{name}] has severity = \"quarantine\""
+                ),
+                false => bail!("model '{name}' has not been built; run `pqflow run` first"),
+            }
+        }
+        let rows = ctx
+            .read_parquet(file.url(), ParquetReadOptions::default())
+            .await
+            .with_context(|| format!("reading the quarantine of model '{name}'"))?;
+        ctx.register_table(TableReference::partial(QUARANTINE, table), rows.into_view())?;
+    }
+    Ok(())
+}
+
 /// The rows of `sql` over the sources and the built outputs, not computed yet.
 pub async fn query(work: &Work<'_>, sql: &str) -> Result<DataFrame> {
     let tables = tables_of_query(work, sql)?;
     let ctx = context_with_models_for(work, &tables).await?;
+    register_quarantines(&ctx, work, sql).await?;
     vars::plan_query(&ctx, sql, work.vars()).await
 }

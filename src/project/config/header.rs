@@ -7,7 +7,7 @@
 
 use super::{
     ClusterRule, Materialized, ModelSettings, OnSchemaChange, OnVarsChange, RawLimit, RawPublish,
-    RawRows, RawText, RefreshTier, Replace,
+    RawQuota, RawRows, RawText, RefreshTier, Replace,
 };
 use anyhow::{bail, Context, Result};
 use serde::de::DeserializeOwned;
@@ -182,6 +182,16 @@ impl HeaderValue for RawRows {
         Ok(text
             .parse()
             .map_or_else(|_| Self::Other(text.to_string()), Self::Whole))
+    }
+}
+
+/// `100`, `5%` or `"5%"`.
+impl HeaderValue for RawQuota {
+    fn read(key: &str, text: &str) -> Result<Self> {
+        match text.parse() {
+            Ok(n) => Ok(Self::Whole(n)),
+            Err(_) => Ok(Self::Text(String::read(key, text)?)),
+        }
     }
 }
 

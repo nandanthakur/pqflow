@@ -1,7 +1,7 @@
 //! `pqflow query --as-of <run-id>`: reading every model as a run left it, from the
 //! snapshots `snapshot` keeps.
 
-use crate::engine::query::tables_of_query;
+use crate::engine::query::{quarantines_read, tables_of_query};
 use crate::inputs::sources::{self, output_context, reads_of};
 use crate::inputs::work::Work;
 use crate::outputs::output::{register_view, Output};
@@ -81,6 +81,9 @@ async fn register_stored(
 /// `pqflow query --as-of <run-id>`: the rows of `sql` in `context_as_of`, not
 /// computed yet.
 pub async fn query_as_of(work: &Work<'_>, run_id: &str, sql: &str) -> Result<DataFrame> {
+    if let Some(table) = quarantines_read(sql).first() {
+        bail!("a snapshot doesn't have the rows in quarantine: query quarantine.{table} without --as-of");
+    }
     let tables = tables_of_query(work, sql)?;
     let ctx = context_as_of_for(work, run_id, &tables).await?;
     vars::plan_query(&ctx, sql, work.vars()).await

@@ -71,6 +71,7 @@ impl Loading {
             .with_destinations(&cfg.models.settings, &self.connectors)?
             .with_parquet_defaults(&defaults)
             .with_exact_decimals(cfg.exact_decimals)
+            .with_quarantine(&cfg)?
             .with_vars(&vars);
         metrics::validate(&cfg, &dag)?;
         unit_tests::validate(&cfg, &dag)?;

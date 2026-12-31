@@ -12,7 +12,8 @@
 //! 4. With `--test`, what reads it starts only after its tests, and so does its publish
 //!    (`testing`). A model with `replace = "after_tests"` is itself replaced after them
 //!    (`deciding`).
-//! 5. The state is saved by one task at a time, as it is by then (`Commits`).
+//! 5. Its bad rows are in quarantine before its output changes (`outputs/quarantine`).
+//! 6. The state is saved by one task at a time, as it is by then (`Commits`).
 //!
 //! A local state is saved after each result. Saving a remote one is a request, so results
 //! wait for the next models to start, or for the end of a stage: a run that is killed before
@@ -33,7 +34,9 @@ use crate::engine::runner::publishing::{
 };
 use crate::engine::runner::schedule::Schedule;
 use crate::engine::runner::testing::{Gate, Outcome, Planned};
-use crate::engine::runner::{check_upstream_built, record_built, record_failure, RunOptions};
+use crate::engine::runner::{
+    check_upstream_built, record_built, record_failure, record_quarantined, RunOptions,
+};
 use crate::events::event::Event;
 use crate::events::outcomes::{ModelResult, ModelStats};
 use crate::inputs::sources::{self, output_context, reads_of};
@@ -410,6 +413,8 @@ impl<'a> Run<'a> {
                 starting.publish.since = since.map(|since| Since { deleted, ..since });
                 report_built(&self.options.events, &build, &built);
                 record_built(self.records, &built.stats);
+                let quarantined = built.quarantined.take();
+                record_quarantined(self.records, &self.options.events, &name, quarantined);
                 self.record_state(&starting, &built);
                 self.decided(&starting, false);
                 // A model that changed nothing leaves its readers' inputs as they were.

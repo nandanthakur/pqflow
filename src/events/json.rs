@@ -43,6 +43,18 @@ pub fn to_json(event: &Event, time: SystemTime) -> String {
             .put("model", model.as_str())
             .put("why", why.as_str()),
         Event::Built(stats) => built(line("built"), stats),
+        Event::Quarantined {
+            model,
+            rows,
+            checks,
+        } => {
+            let counts = checks.iter();
+            let counts = counts.fold(Object::new(), |all, (check, n)| all.put(check, *n));
+            line("quarantined")
+                .put("model", model.as_str())
+                .put("rows", *rows)
+                .put_object("checks", counts)
+        }
         Event::ModelFailed { model, error, kind } => line("model_failed")
             .put("model", model.as_str())
             .put("error", error.as_str())
@@ -197,7 +209,7 @@ impl Object {
 
     fn put_text(self, key: &str, value: &str) -> Self {
         let comma = if self.0.len() > 1 { "," } else { "" };
-        Self(format!("{}{comma}\"{key}\":{value}", self.0))
+        Self(format!("{}{comma}{}:{value}", self.0, Value::from(key)))
     }
 
     fn finish(self) -> String {
@@ -270,6 +282,19 @@ mod tests {
         check(
             failed,
             r#""model_failed","model":"a","error":"planning model 'a'","error_kind":"sql"}"#,
+        );
+        let quarantined = Event::Quarantined {
+            model: model(),
+            rows: 3,
+            checks: [
+                ("a \"b\" not_null".to_string(), 2),
+                ("c range".to_string(), 1),
+            ]
+            .into(),
+        };
+        check(
+            quarantined,
+            r#""quarantined","model":"a","rows":3,"checks":{"a \"b\" not_null":2,"c range":1}}"#,
         );
         check(
             Event::UpToDate { model: model() },

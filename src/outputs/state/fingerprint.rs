@@ -3,6 +3,7 @@
 //! the models that don't use it. The hashes are pinned in this module's tests.
 
 use crate::project::dag::Model;
+use crate::project::quarantine::{Quarantine, Rule};
 use crate::project::settings::{without_tags, Materialization, ParquetWrite};
 use crate::util::sql::without_layout;
 use std::collections::hash_map::DefaultHasher;
@@ -30,6 +31,13 @@ pub(super) fn fingerprint(model: &Model) -> String {
         erase_when,
         keep_history,
         late_days,
+        quarantine:
+            Quarantine {
+                rules,
+                // It fails a run, which then has no entry. What a finished one wrote is right
+                // with any.
+                max: _,
+            },
         needed_vars,
         exact_decimals,
         // The key the fingerprint is saved under.
@@ -112,6 +120,13 @@ pub(super) fn fingerprint(model: &Model) -> String {
     }
     if let Some(days) = late_days {
         format!("late {days}").hash(&mut hasher);
+    }
+    if !rules.is_empty() {
+        // The condition follows from the other two.
+        let rules = rules
+            .iter()
+            .map(|Rule { column, check, .. }| (column, check));
+        format!("{:?}", rules.collect::<Vec<_>>()).hash(&mut hasher);
     }
     if !needed_vars.is_empty() {
         format!("{:?}", canonical_vars(model)).hash(&mut hasher);
@@ -287,6 +302,21 @@ pub(super) mod tests {
         .unwrap()
         .with_vars(&crate::project::vars::from_config(&vars).unwrap());
         assert_eq!(fingerprint(dag.get("m").unwrap()), "5889dc4b3b7c1f90");
+    }
+
+    #[test]
+    fn the_checks_for_the_quarantine_are_hashed_only_when_there_are_any() {
+        let checked = |bad: &str| {
+            let mut m = model("m", "SELECT 1 FROM orders");
+            m.quarantine.rules = vec![Rule {
+                column: "id".to_string(),
+                check: crate::project::config::Check::Pattern(bad.to_string()),
+                bad_row: String::new(),
+            }];
+            fingerprint(&m)
+        };
+        assert_eq!(checked("^a"), "b6e2ac0389aa71bc");
+        assert_ne!(checked("^a"), checked("^b"));
     }
 
     /// Models that set M25 options keep their fingerprint when later options

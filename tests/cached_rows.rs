@@ -131,4 +131,20 @@ async fn cached_rows_stay_out_of_memory_under_a_limit() {
         );
         assert_eq!(count(&project).await, 200_000, "{kind}");
     }
+    // The bad rows are written as they come, so half of them don't add up either.
+    let project = TempProject::new();
+    write_events(&project).await;
+    let select = "SELECT *, id % 2 AS half FROM events";
+    write_project(&project, "64MB", "materialized=table", select);
+    let config = project.path().join("pqflow.toml");
+    let checked = std::fs::read_to_string(&config).unwrap()
+        + "[tests.m]\nhalf = [{ check = { range = { max = 0 } }, severity = \"quarantine\" }]\n";
+    std::fs::write(&config, checked).unwrap();
+    let before = LIVE.load(Ordering::Relaxed);
+    PEAK.store(before, Ordering::Relaxed);
+    run(&project).await.unwrap();
+    let used = PEAK.load(Ordering::Relaxed) - before;
+    eprintln!("quarantine used {} MB", used / MB);
+    assert!(used < CACHED / 2, "quarantine used {} MB", used / MB);
+    assert_eq!(count(&project).await, 100_000);
 }

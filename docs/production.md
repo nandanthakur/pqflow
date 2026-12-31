@@ -122,6 +122,9 @@ country code, a source that stopped arriving.
 - A check you want to watch before it can block a run takes
   `{ check = "unique", severity = "warn" }`: it prints `⚠ ... (warn)` and
   `pqflow test` still exits 0.
+- When a few bad rows shouldn't hold back the good ones, `severity = "quarantine"` puts them into a file of their own. Set
+  `max_quarantined` too, so a source that changes its format fails the model
+  ([Bad rows in quarantine](testing.md#bad-rows-in-quarantine)).
 
 - A rule that spans columns or tables goes in `data_tests/<name>.sql`, a SELECT that returns the
   rows that break it. Reconcile totals this way: two marts built from one fact table must add

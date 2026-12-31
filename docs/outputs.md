@@ -4,6 +4,7 @@ How outputs are written, kept, tuned and copied elsewhere.
 
 - [Output safety](#output-safety)
   - [Locking a remote output_dir](#locking-a-remote-output_dir)
+- [Rows in quarantine](#rows-in-quarantine)
 - [Snapshots and rollback](#snapshots-and-rollback)
 - [Compaction](#compaction)
 - [Sorted outputs: `sort_by`](#sorted-outputs-sort_by)
@@ -124,6 +125,16 @@ bucket and says `free` after the command.
 - **A machine that sleeps for more than two minutes can lose the lock** in the middle of a run. The run warns that
   two may overlap, and fails with `two runs overlapped` when it saves its state after the other one did.
 - It is off by default, because of the first point. A local `output_dir` always has its own lock, whatever this says.
+
+## Rows in quarantine
+The rows that a model [leaves out of its output](testing.md#bad-rows-in-quarantine) are in `<output_dir>/.quarantine/<model>.parquet`, one
+file per model, local or remote. The file is there while the model has a check with `severity = "quarantine"`, without rows when
+nothing is bad. `pqflow query` reads it as `quarantine.<model>`.
+
+- It is replaced in one step, just before the output. When a run is killed between the two, the next run reads the same rows
+  again and replaces them there, so none is lost or there twice.
+- Snapshots, `rollback` and `query --as-of` don't cover it. After a rollback, the next run replaces what it reads again.
+- `pqflow run` refuses to start when a source is in `.quarantine`.
 
 ## Snapshots and rollback
 `keep_snapshots = 3` at the top of `pqflow.toml` keeps the last 3 outputs a model

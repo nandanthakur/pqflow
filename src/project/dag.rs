@@ -5,10 +5,11 @@ pub use crate::project::settings::SortKey;
 
 use crate::project::config::vars::Values;
 use crate::project::config::{
-    ClusterRule, MemoryLimit, ModelSettings, OnSchemaChange, OnVarsChange, Publish, Replace,
+    ClusterRule, Config, MemoryLimit, ModelSettings, OnSchemaChange, OnVarsChange, Publish, Replace,
 };
 use crate::project::connector::Connectors;
 use crate::project::files::ProjectFiles;
+use crate::project::quarantine::{self, Quarantine};
 use crate::project::settings::{
     cluster, deletes, erase_when, keep_history, keep_snapshots, late_days, lookback_days,
     materialization, memory_limit, merge, on_vars_change, parse_header, partition_by,
@@ -72,6 +73,8 @@ pub struct Model {
     pub late_days: Option<u32>,
     /// Whether `run --test` tests the new output before it replaces the old one.
     pub replace: Replace,
+    /// The rows it leaves out of its output; the checks are set by `with_quarantine`.
+    pub quarantine: Quarantine,
     /// Names for groups of models, for `--select tag:<tag>`.
     pub tags: BTreeSet<String>,
     /// Where every run copies the output; set by `with_destinations`.
@@ -135,6 +138,7 @@ impl Model {
         let keep_history = keep_history(&self.name, &settings)?;
         let late_days = late_days(&self.name, &settings)?;
         let replace = replace(&self.name, &settings)?;
+        let max = quarantine::quota(&self.name, &settings)?;
         let tags = tags(&self.name, &settings)?;
         Ok(Self {
             partition_by,
@@ -155,6 +159,10 @@ impl Model {
             keep_history,
             late_days,
             replace,
+            quarantine: Quarantine {
+                max,
+                ..Quarantine::default()
+            },
             tags,
             ..self
         })
@@ -234,6 +242,7 @@ impl Dag {
                 keep_history: false,
                 late_days: None,
                 replace: Replace::BeforeTests,
+                quarantine: Quarantine::default(),
                 tags: BTreeSet::new(),
                 publish: None,
                 variables: variables.clone(),
@@ -351,6 +360,66 @@ impl Dag {
             models.push(model);
         }
         Self { models }
+    }
+
+    /// Give each model its checks that put rows into quarantine. Fails for one that can't.
+    pub(crate) fn with_quarantine(self, cfg: &Config) -> Result<Self> {
+        let mut rules = quarantine::rules(cfg, |table| self.can_leave_rows_out(cfg, table))?;
+        self.map_models(|model| {
+            let rules = rules.remove(&model.name).unwrap_or_default();
+            if rules.is_empty() && model.quarantine.max.is_some() {
+                bail!(
+                    "model '{}' sets max_quarantined, but none of its checks in [tests.{}] has \
+                     severity = \"quarantine\"",
+                    model.name,
+                    model.name
+                );
+            }
+            let quarantine = Quarantine {
+                rules,
+                ..model.quarantine
+            };
+            Ok(Model {
+                quarantine,
+                ..model
+            })
+        })
+    }
+
+    /// Fails unless `table` is a model with an output of its own, of which a run either
+    /// replaces everything or only adds rows.
+    fn can_leave_rows_out(&self, cfg: &Config, table: &str) -> Result<(), String> {
+        let elsewhere = "put the check on a model that reads it";
+        let Some(model) = self.get(table) else {
+            return Err(match cfg.sources.contains_key(table) {
+                true => format!("'{table}' is a source, which pqflow only reads; {elsewhere}"),
+                false => format!("'{table}' is neither a model nor a source"),
+            });
+        };
+        if !model.has_output() {
+            return Err(format!(
+                "'{table}' is a view, which has no output to leave rows out of; make it a table, or \
+                 {elsewhere}"
+            ));
+        }
+        let settings = [
+            ("unique_key", !model.unique_key.is_empty()),
+            ("lookback", model.lookback_days.is_some()),
+            ("refresh", model.refresh.is_some()),
+        ];
+        match settings.iter().find(|(_, is_set)| *is_set) {
+            Some((setting, _)) => Err(format!(
+                "model '{table}' sets {setting}, and only tables and models that append can do it so \
+                 far; use \"error\" or \"warn\", or put the check on a table that '{table}' reads"
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Each model as `change` returns it.
+    pub(crate) fn map_models(self, change: impl FnMut(Model) -> Result<Model>) -> Result<Self> {
+        let models = self.models.into_iter().map(change).collect::<Result<_>>()?;
+        Ok(Self { models })
     }
 
     pub fn models(&self) -> &[Model] {

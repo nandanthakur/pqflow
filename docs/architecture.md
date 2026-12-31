@@ -58,7 +58,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 `project/` — what a project says:
 - `config.rs` + `config/` — `pqflow.toml`, one module per table: `sources` (`sources/parse`, `sources/encoding` for text that isn't UTF-8, and `sources/file_format`, which destinations share), `models` (the one list of model settings), `header` (`-- pqflow:` lines), `tests`, `cluster`, `publish`, `connections` (puts each named one where it is used, so nothing after it knows of names), `vars`, `values`, `expansion`, `unknown` (warns about a top-level key that isn't known)
 - `connector.rs` — the traits of a source and a destination type, and `Connectors`, the types a project can name; `connector/settings.rs` — the keys one of them reads
-- `settings.rs` — what a model's settings mean and the rules between them; `dag.rs` — models, their order, stages and what each reads; `selector.rs` — which models `--select` picks; `vars.rs` — `$key` variables in SQL; `history.rs` — the columns that `keep_history` adds to an output
+- `settings.rs` — what a model's settings mean and the rules between them; `dag.rs` — models, their order, stages and what each reads; `selector.rs` — which models `--select` picks; `vars.rs` — `$key` variables in SQL; `history.rs` — the columns that `keep_history` adds to an output; `quarantine.rs` — which checks can put rows into quarantine, and how many
 - `files.rs` — `ProjectFiles`: where the text of the config, the models and the SQL tests comes from, a folder with its subfolders or the program that uses the library
 - `loaded.rs` — `Loaded`: the folder, the config, the models and the variables of one load, which never change after it
 - `output_paths.rs` — where outputs are; `session.rs` — DataFusion sessions and memory limits; `json_text.rs` — the operators and functions for JSON in a text; `exact_decimals.rs` — reads the numbers in SQL as `exact_decimals` says
@@ -77,7 +77,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `http.rs` — the login, the client and the tries of what speaks HTTP; `column_builder.rs` — reading values into the types that `columns` gives a source of documents
 
 `outputs/` — the Parquet outputs:
-- `output.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `parquet_write.rs` — the only writer of outputs; `write_checks.rs` — column checks before a write
+- `output.rs` — `Output`: whether a model is built, and reading it; `output_write.rs` — staging rows and putting them in place; `parquet_write.rs` — the only writer of outputs; `write_checks.rs` — column checks before a write; `quarantine.rs` — takes the bad rows out of what is written, and keeps them in a file of their own (`quarantine/split`, the step of the query that does so)
 - `local_output.rs` — adding to and replacing directory outputs on a local disk; `remote_output.rs` — directory outputs in remote storage, and `Commits`, the run state while a run changes it; `snapshot.rs` — keeping snapshots, rollback; `remote_snapshot.rs` — the copies that are the snapshots in remote storage; `compact.rs`; `output_lock.rs` — holding the lock while a command writes
 - `published_keys.rs` — the keys that a destination may have, for one where a failed publish can leave some rows
 - `state.rs` + `state/` — the run state and what makes a model up to date: `fingerprint` (its definition, as a hash), `inputs` (what it read, measured), `file` (loading and saving the state)

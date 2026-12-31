@@ -4,6 +4,9 @@
 //! Rows always go to the staging path first, so a model that fails keeps its previous
 //! output. An append checks its columns against the output before it writes.
 //!
+//! Bad rows are taken out on the way to the staging path, and are in quarantine before the
+//! output changes (`outputs/quarantine`).
+//!
 //! A SELECT without rows leaves an empty table, not a missing one: a directory output
 //! gets one file with the columns and no rows, and the next run starts it again.
 
@@ -18,10 +21,12 @@ use crate::engine::runner::partitions::{
 use crate::events::event::{Event, Events};
 use crate::outputs::output::Output;
 use crate::outputs::output_write::OutputWrite;
+use crate::outputs::quarantine::{Again, Aside, Quarantined};
 use crate::outputs::remote_output::{stop_at, Commits, Stop};
 use crate::outputs::write_checks::{
     check_append_schema, check_bloom_columns, check_columns, check_parquet_columns, date_setting,
 };
+use crate::project::config::OnVarsChange;
 use crate::project::dag::Model;
 use crate::project::history::with_versions;
 use crate::project::settings::{Materialization, Tier};
@@ -123,7 +128,26 @@ fn strategy(model: &Model, has_rows: bool, full_refresh: bool) -> Strategy<'_> {
     }
 }
 
-pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<Written> {
+/// What was written, and what the model has in quarantine if it has checks for it.
+pub(super) async fn write_model(
+    ctx: &SessionContext,
+    build: &Build,
+) -> Result<(Written, Option<Quarantined>)> {
+    let ReplaceRun {
+        root, run_id, stop, ..
+    } = &build.replace;
+    let mut aside = Aside::begin(ctx, &build.model, root, run_id, *stop);
+    match write_rows(ctx, build, &mut aside).await {
+        Ok(written) => {
+            let keeps_rows = !matches!(written, Written::Rebuilt(_));
+            let quarantined = aside.settle(keeps_rows).await?;
+            Ok((written, quarantined))
+        }
+        Err(e) => Err(aside.discard(e).await),
+    }
+}
+
+async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) -> Result<Written> {
     let Build {
         model,
         out,
@@ -169,8 +193,25 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
         Strategy::Append(updated_at) => {
             let watermark = output.max_value(ctx, updated_at).await?;
             check_append_schema(ctx, output, &df).await?;
-            let df = df.filter(newer_than(updated_at, watermark, false))?;
+            let is_new = newer_than(updated_at, watermark, false);
+            let df = aside.split(df.filter(is_new.clone())?).await?;
             let rows = staged(&write, write.stage_append(df, plans).await).await?;
+            // With a day per run the SELECT doesn't read the rows of another day again.
+            let written = match model.on_vars_change {
+                OnVarsChange::Append if write.has_staged().await? => {
+                    Some(Some(write.staged().read(ctx).await?))
+                }
+                OnVarsChange::Append => Some(None),
+                OnVarsChange::Rebuild => None,
+            };
+            let again = Again {
+                updated_at,
+                is_new,
+                written,
+            };
+            if let Err(e) = aside.put_appended(again).await {
+                return Err(write.discard(e).await);
+            }
             write.append().await?;
             Ok(Written::Appended(rows))
         }
@@ -215,8 +256,15 @@ pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<W
             if let Some(setting) = date_setting(model) {
                 check_no_null_days(&df, model, setting).await?;
             }
+            let df = aside.split(df).await?;
             let rows = staged(&write, write.stage_whole(df, plans).await).await?;
+            if let Err(e) = aside.check_whole().await {
+                return Err(write.discard(e).await);
+            }
             decide(ctx, &write, build).await?;
+            if let Err(e) = aside.put_whole().await {
+                return Err(write.discard(e).await);
+            }
             put_in_place(&write, replace.keep).await?;
             match &model.refresh {
                 Some(_) => first_refresh(ctx, rows, &write.current().await, refresh.now).await,

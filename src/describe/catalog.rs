@@ -21,6 +21,7 @@ use crate::project::dag::Model;
 use crate::project::history::with_versions;
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
+use crate::project::quarantine::Quota;
 use crate::project::session::project_session;
 use crate::project::settings::{Every, Materialization};
 use crate::project::vars;
@@ -59,6 +60,7 @@ fn data_test_entry(test: data_tests::SqlTest) -> DataTestEntry {
         severity: match test.severity {
             Severity::Error => "error",
             Severity::Warn => "warn",
+            Severity::Quarantine => "quarantine",
         },
         name: test.name,
         path: test.file,
@@ -197,6 +199,7 @@ struct Settings {
     erase_when: Option<String>,
     keep_history: Option<bool>,
     late: Option<u32>,
+    max_quarantined: Option<String>,
     cluster: Option<&'static str>,
     tags: Option<BTreeSet<String>>,
     publish: Option<PublishEntry>,
@@ -300,7 +303,11 @@ async fn columns(ctx: &SessionContext, name: &str) -> Result<Vec<ColumnEntry>> {
 fn tests_for(cfg: &Config, table: &str) -> Vec<TestEntry> {
     let mut entries: Vec<TestEntry> = Vec::new();
     for case in cases(cfg).into_iter().filter(|c| c.table == table) {
-        let severity = (case.severity == Severity::Warn).then_some("warn");
+        let severity = match case.severity {
+            Severity::Error => None,
+            Severity::Warn => Some("warn"),
+            Severity::Quarantine => Some("quarantine"),
+        };
         let column = (!matches!(case.check, Check::Columns(_))).then_some(case.column);
         let check = match case.check {
             Check::NotNull => CheckEntry::NotNull { severity },
@@ -615,6 +622,7 @@ fn settings_entry(model: &Model) -> Settings {
         erase_when: model.erase_when.clone(),
         keep_history: model.keep_history.then_some(true),
         late: model.late_days,
+        max_quarantined: model.quarantine.max.map(Quota::text),
         cluster: model.cluster.map(ClusterRule::name),
         tags: (!model.tags.is_empty()).then(|| model.tags.clone()),
         publish: model.publish.as_ref().map(|p| PublishEntry {

@@ -12,9 +12,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 No model is built again after the upgrade, except once those with a source folder that also has files that aren't read,
 and those that use the time (the third and the first entry under "Fixed"). To go back to 0.4.1, first move all models
 and SQL tests out of their subfolders and remove `tags`, the `columns` of CSV sources, the web API sources with `each`,
-`file_name`, `encoding`, `late`, `erase_when`, `on_vars_change`, `replace`, and `oauth` and `together` in `publish`:
-0.4.1 refuses all of them. It ignores `exact_decimals` without a warning, so cast the numbers first. The outputs can
-stay.
+`file_name`, `encoding`, `late`, `erase_when`, `on_vars_change`, `replace`, `max_quarantined`, each `severity =
+"quarantine"`, and `oauth` and `together` in `publish`: 0.4.1 refuses all of them. It ignores `exact_decimals` without a
+warning, so cast the numbers first. The outputs can stay.
 
 ### Deprecated
 - A key or a table at the top level of `pqflow.toml` that pqflow doesn't know, such as `[test.orders]` instead of
@@ -68,6 +68,9 @@ stay.
 - `keep_snapshots`, `pqflow rollback` and `query --as-of` work with an `output_dir` in object storage, where a run with
   `keep_snapshots` was refused. The store copies the old output before it is replaced
   ([Snapshots and rollback](docs/outputs.md#snapshots-and-rollback))
+- A check can have `severity = "quarantine"`: `pqflow run` then leaves the rows that fail it out of the output, and keeps them in a
+  file of their own that `pqflow query` reads as `quarantine.<model>`. The model setting `max_quarantined` limits how many. For
+  tables and models that append ([Bad rows in quarantine](docs/testing.md#bad-rows-in-quarantine))
 
 ### Changed
 - A run downloads only new and changed files of a CSV, JSON or Arrow folder in remote storage to find its columns, and none

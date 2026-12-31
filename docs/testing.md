@@ -7,6 +7,7 @@ Checks on the data, and tests of the SQL.
   - [Ranges and patterns](#ranges-and-patterns)
   - [Expected columns](#expected-columns)
   - [Tests written in SQL](#tests-written-in-sql)
+- [Bad rows in quarantine](#bad-rows-in-quarantine)
 - [Unit tests](#unit-tests)
 - [Test part of the graph](#test-part-of-the-graph)
 - [Test during the run](#test-during-the-run)
@@ -61,7 +62,8 @@ Any check can take a `severity`: `{ check = "unique", severity = "warn" }` (`"er
 the default). A failing `warn` check prints `⚠ ... (warn)` with its query, and
 `pqflow test` still exits 0; the last line says `all 5 tests passed, 1 warning`. A warn
 check that can't run (an unknown column, an unbuilt model) still fails the command.
-Freshness checks are always errors.
+Freshness checks are always errors. With `severity = "quarantine"`, `pqflow run` keeps the rows that fail the check out of the
+model's output: see [Bad rows in quarantine](#bad-rows-in-quarantine).
 
 ### Freshness of databases, web APIs and sheets
 A source with a `type` has no file whose age could be checked, so its limit names a column that says when a row was
@@ -150,7 +152,7 @@ WHERE o.amount > $credit_limit
 ```
 
 It reads models and sources by name and uses `$key` [variables](models.md#variables) as a model does.
-`severity` is the only header key; the default is `error`. A failure prints the row count and
+`severity` is the only header key, `error` (the default) or `warn`. A failure prints the row count and
 the file:
 
 ```
@@ -164,6 +166,79 @@ the other SQL tests still run. `pqflow test --unit` runs none of them.
 
 Good to know: `unique` and `accepted_values` ignore NULLs, so pair them with `not_null`.
 `accepted_values` compares as text, so a numeric column uses `["1", "2"]`.
+
+## Bad rows in quarantine
+A check with `severity = "quarantine"` leaves the rows that fail it out of the model's output, and puts them into a file of
+their own. The good rows go on:
+
+```toml
+[tests.stg_orders]
+amount = [
+  { check = "not_null", severity = "quarantine" },
+  { check = { range = { min = 0 } }, severity = "quarantine" },
+]
+status = [{ check = { accepted_values = ["complete", "pending"] }, severity = "quarantine" }]
+```
+
+```
+✓ stg_orders        997 rows    24.0 KB     12ms  -> target/pqflow/stg_orders.parquet
+⚠ stg_orders        3 rows in quarantine: amount not_null 2, status accepted_values 1
+```
+
+Every `pqflow run` does this, not only one with `--test`, and it exits 0. The models that read this one, and the place it is
+[published](outputs.md#publishing-to-postgres) to, get only the good rows. A model that is up to date prints its line again,
+so the rows aren't forgotten; [`--results` and `--events`](running.md#results-file) have the number for a scheduler.
+
+**Look at them** with `pqflow query "SELECT * FROM quarantine.stg_orders"`. They have every column of the model, and
+`quarantine_checks`, the checks that the row failed, and `quarantine_run_id`, the run that put it there. A model that has a column
+with one of these names can't have such a check. [The files](outputs.md#rows-in-quarantine) are in `.quarantine/` of the `output_dir`.
+
+**Which checks.** `not_null`, `accepted_values`, `range` and `pattern`, as each looks at one row. The others are refused when the
+project is loaded:
+
+| Refused | Instead |
+|---|---|
+| `unique`, which can't say which of two rows is the bad one | a [`unique_key`](models.md#merging-changed-rows-unique_key) keeps the newest |
+| `relationships`, which looks at another table | join that table in the model, and check a column that comes from it with `not_null` |
+| a check on a source or a view, which have no output to leave rows out of | the check on a table that reads it |
+| a check on a model with `unique_key`, `lookback` or `refresh` | `error` or `warn`, or the check on a table that the model reads |
+
+For a rule about several columns, give the model a column with the result, such as `amount >= discount AS is_valid`, and check
+that it is one of `["true"]`. NULL passes every check but `not_null`.
+
+**A value that doesn't fit its type** fails the whole model: `CAST(amount AS DOUBLE)` stops at the first `abc`. `TRY_CAST` makes it
+NULL, which `not_null` puts into quarantine. Keep the text next to it, or nobody can see what was wrong:
+
+```sql
+SELECT id, TRY_CAST(amount AS DOUBLE) AS amount, amount AS amount_text FROM orders
+```
+
+**When too much is bad.** A build that would put every row into quarantine fails, and keeps the output and the quarantine it had. The
+model setting `max_quarantined` sets a lower limit, a number of rows or a share of the rows that the run read:
+
+```toml
+[models.stg_orders]
+max_quarantined = "5%"
+```
+
+**A table and a model that appends** differ in what stays in quarantine:
+
+- **A table** has the bad rows of its last build. A row that was repaired in the source is gone from there after the next one.
+- **An incremental model** has the bad rows of all runs. Those with a newer `updated_at` than the newest row of the output are read
+  again by the next run, which replaces them. An older one that is repaired comes back only with a new `updated_at`, or with
+  `--full-refresh`. With [a day per run](models.md#a-day-per-run-on_vars_change), the bad rows of other days stay. `max_quarantined` counts the rows that are new in quarantine: a bad row with the
+  `updated_at` of one that is there already isn't. A run whose new rows are all bad succeeds.
+
+Good to know:
+
+- The checks cost little: three of them take about 0.05 seconds for 2 million rows without a bad one.
+- `pqflow test` and `run --test` run these checks on the output too, as errors. In an incremental model they find the rows
+  that were written before the check was there; `--full-refresh` moves those into quarantine.
+- A new, changed or removed check of this kind builds a table again. An incremental model uses it from the next run on.
+- After the last such check of a table is removed, its next build deletes the file. An incremental model warns about the rows that
+  were left out, and takes `--full-refresh` to read them again.
+- Other models can't read `quarantine.<model>`, and it can't be published. [Unit tests](#unit-tests) test the SELECT, so they still see bad rows.
+- It is a second copy of your data: whoever has to delete a person's rows has to look there too.
 
 ## Unit tests
 A unit test runs one model's SQL on rows you write in `pqflow.toml` and compares the output
@@ -307,6 +382,8 @@ isn't built and it isn't published, as after any failed test. The next run build
 - **Only with `--test`.** A plain `pqflow run` replaces the output untested, and warns.
 - **Which models.** Tables, and incremental models with [`unique_key`](models.md#merging-changed-rows-unique_key), as they
   write their whole output. Any other model with the setting is an error.
+- **With [bad rows in quarantine](#bad-rows-in-quarantine)**, the tests see the output without them. If it is rejected, the quarantine
+  stays as it was too. `max_quarantined` is checked before the tests.
 - A check with `severity = "warn"` rejects nothing. One that can't run does.
 - The rejected rows aren't kept. To look at them, run the model's SELECT with `pqflow query`.
 - The disk holds both outputs during the tests, as during any build.

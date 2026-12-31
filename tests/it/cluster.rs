@@ -18,7 +18,7 @@ use pqflow::internals::config::Config;
 use pqflow::internals::location::{register_object_stores, Location};
 use pqflow::internals::remote_output::object_name;
 use pqflow::internals::report::ModelStats;
-use pqflow::internals::runner::{context_with_models, run_with, RunOptions};
+use pqflow::internals::runner::{context_with_models, query, run_with, RunOptions};
 use pqflow::internals::{gen, load_project, Work};
 use std::hash::{DefaultHasher, Hasher};
 use std::net::TcpListener;
@@ -342,6 +342,48 @@ async fn workers_read_s3_with_their_own_login_only() {
     let stats = run(&project).await.unwrap();
     assert!(stats[0].cluster);
     assert_eq!(stats[0].rows_written, 2);
+}
+
+/// The workers compute all rows, and pqflow takes the bad ones out of what comes back.
+#[tokio::test]
+#[ignore]
+async fn bad_rows_go_into_quarantine_here() {
+    let folder = folder();
+    upload(
+        &folder,
+        "orders.csv",
+        b"id,amount\n1,10\n2,\n3,30\n".to_vec(),
+    )
+    .await;
+    let cluster = Cluster::start();
+    let project = TempProject::new();
+    project.write(
+        "pqflow.toml",
+        &format!(
+            "output_dir = \"s3://{}/{folder}/out\"\n[sources]\n{}\
+             [tests.big]\namount = [{{ check = \"not_null\", severity = \"quarantine\" }}]\n{}",
+            env(BUCKET),
+            sources(&folder, &[("orders", "orders.csv")]),
+            cluster.config()
+        ),
+    );
+    write_models(
+        &project,
+        ALWAYS,
+        &[
+            ("big", "SELECT id, amount FROM orders"),
+            ("total", "SELECT COUNT(*) AS n FROM big"),
+        ],
+    );
+    let stats = run(&project).await.unwrap();
+    assert!(stats.iter().all(|s| s.cluster), "{stats:?}");
+    assert_eq!(stats[0].rows_written, 2);
+    let loaded = load_project(project.path()).unwrap();
+    let sql = "SELECT * FROM quarantine.big WHERE id = 2 AND quarantine_checks = 'amount not_null'";
+    let bad = query(&Work::on(&loaded), sql).await.unwrap();
+    assert_eq!(bad.count().await.unwrap(), 1);
+    let total = query(&Work::on(&loaded), "SELECT * FROM total WHERE n = 2").await;
+    assert_eq!(total.unwrap().count().await.unwrap(), 1);
 }
 
 #[tokio::test]

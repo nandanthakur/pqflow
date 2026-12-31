@@ -111,6 +111,7 @@ mod publish_http_deletes;
 mod publish_http_oauth;
 mod publish_sheet;
 mod publish_together;
+mod quarantine;
 mod refresh;
 mod remote_arrow;
 mod remote_folders;

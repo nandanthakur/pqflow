@@ -205,12 +205,17 @@ async fn a_rejected_output_erases_nothing() {
 /// Rejected, and killed during the tests, in a local folder and in object storage.
 #[tokio::test]
 async fn a_run_that_dies_during_the_tests_leaves_the_old_output() {
-    for (i, header) in ["", "-- pqflow: partition_by=n\n", MERGE]
-        .iter()
-        .enumerate()
-    {
+    let min = "n = [{ check = { range = { min = 15 } }, severity = \"quarantine\" }]\n";
+    let cases = [
+        ("", ""),
+        ("-- pqflow: partition_by=n\n", ""),
+        (MERGE, ""),
+        ("", min),
+    ];
+    for (i, (header, quarantine)) in cases.into_iter().enumerate() {
+        let toml = format!("{UNIQUE}{quarantine}");
         for is_remote in [false, true] {
-            let p = built(UNIQUE, &[("m", &model(header))], GOOD);
+            let p = built(&toml, &[("m", &model(header))], GOOD);
             let store: Arc<dyn ObjectStore> = match is_remote {
                 true => Arc::new(InMemory::new()),
                 false => Arc::new(local(&p)),
@@ -257,6 +262,47 @@ async fn a_run_that_dies_during_the_tests_leaves_the_old_output() {
             assert_eq!(is_output(after.clone()), after, "nothing is left staged");
         }
     }
+}
+
+/// The bad rows of an output that is rejected don't go into quarantine: the file there belongs to
+/// the output that stays.
+#[tokio::test]
+async fn a_rejected_output_leaves_the_quarantine_as_it_was() {
+    let quarantine = "n = [{ check = { range = { max = 99 } }, severity = \"quarantine\" }]\n\
+                      [models.m]\nmax_quarantined = 1\n";
+    let toml = format!("{UNIQUE}{quarantine}");
+    let query = |p: &TempProject| {
+        let sql = "SELECT id, n FROM quarantine.m";
+        let loaded = load_project(p.path()).unwrap();
+        async move {
+            let rows = runner::query(&Work::on(&loaded), sql).await.unwrap();
+            rows.count().await.unwrap()
+        }
+    };
+    let p = built(&toml, &[("m", &model(""))], &format!("{BAD}4,400\n"));
+    assert_eq!(query(&p).await, 0);
+    let before = files(&local(&p)).await;
+    assert!(before.keys().any(|path| path.contains(".quarantine/")));
+    let r = run(&p, &["--test"]);
+    assert_eq!(r.model("m"), "tests_failed", "{}", r.text);
+    assert_eq!(files(&local(&p)).await, before, "{}", r.text);
+
+    // Too many are bad, which the run says even though a test would fail as well.
+    p.write("data/t.csv", &format!("{BAD}4,400\n5,500\n"));
+    let r = run(&p, &["--test"]);
+    let expected = "2 of 5 rows of model 'm' would go into quarantine";
+    assert!(!r.ok && r.text.contains(expected), "{}", r.text);
+    assert_eq!(files(&local(&p)).await, before, "{}", r.text);
+
+    // The tests don't see the row that is left out, here a second 1.
+    p.write("data/t.csv", &format!("{BETTER}1,400\n"));
+    let r = run(&p, &["--test"]);
+    assert!(r.ok, "{}", r.text);
+    assert_eq!(query(&p).await, 1);
+    assert!(!files(&local(&p))
+        .await
+        .keys()
+        .any(|f| f.contains("staging")));
 }
 
 #[test]

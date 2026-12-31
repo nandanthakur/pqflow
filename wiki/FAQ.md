@@ -30,6 +30,8 @@ With `keep_snapshots` set beforehand, yes: `pqflow rollback <model>`. It covers 
 
 Yes. With `pqflow run --test`, a model that fails a column check or a SQL test isn't published, and the models that read it aren't built. Its own Parquet file is replaced before it is tested, unless the model sets [`replace = "after_tests"`](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md#test-before-replacing-replace). Without that, this doesn't protect tools that read the files directly.
 
+To leave out only the bad rows, give the check `severity = "quarantine"`. They go into a file of their own, and the output, the published table and later models get the good ones: [Bad rows in quarantine](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md#bad-rows-in-quarantine).
+
 ### Can two runs happen at once?
 
 Not on one `output_dir`. A local one is locked, and the second run fails. A remote one is locked too if the project sets `remote_lock = true`; without it, keep your scheduler from overlapping runs.

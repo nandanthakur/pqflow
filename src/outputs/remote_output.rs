@@ -64,6 +64,8 @@ pub enum Stop {
     AfterForget,
     /// A new output is tested; the old one is still in place.
     AfterDeciding,
+    /// A model's new rows in quarantine are in place; its output is still the old one.
+    AfterQuarantine,
     /// The snapshots with erased keys are deleted; the output still has these keys.
     AfterErase,
     /// A model is built; the state doesn't say so yet.

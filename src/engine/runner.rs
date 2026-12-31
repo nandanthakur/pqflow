@@ -37,12 +37,15 @@ use crate::inputs::work::Work;
 use crate::outputs::output::Output;
 use crate::outputs::output_lock::with_lock;
 use crate::outputs::published_keys::published_dir;
+use crate::outputs::quarantine::Quarantined;
 use crate::outputs::remote_output::Stop;
 use crate::outputs::snapshot;
 use crate::outputs::state::State;
 use crate::project::dag::{Dag, Model};
 use crate::project::loaded::Loaded;
-use crate::project::output_paths::{output_root, pending_append, replaced_output, staging_output};
+use crate::project::output_paths::{
+    output_root, pending_append, quarantine_dir, replaced_output, staging_output,
+};
 use crate::project::selector::Selector;
 use crate::project::vars;
 use crate::util::errors::{kind_of, ErrorKind, ResultExt};
@@ -139,6 +142,7 @@ fn check_outputs_apart_from_sources(loaded: &Loaded) -> Result<()> {
         "the keys of published rows".to_string(),
         published_dir(&root),
     ));
+    targets.push(("the rows in quarantine".to_string(), quarantine_dir(&root)));
     targets.push(("output_dir".to_string(), root));
     for (name, source) in source_locations(loaded)? {
         if let Some((what, target)) = targets.iter().find(|(_, t)| source.overlaps(t)) {
@@ -221,6 +225,26 @@ fn record_built(records: &mut [ModelResult], stats: &ModelStats) {
     }
 }
 
+/// Tell how many rows of a model are in quarantine, if it has a check that puts them there.
+fn record_quarantined(
+    records: &mut [ModelResult],
+    events: &Events,
+    name: &str,
+    quarantined: Option<Quarantined>,
+) {
+    let Some(Quarantined { rows, checks }) = quarantined else {
+        return;
+    };
+    if let Some(r) = records.iter_mut().find(|r| r.name == name) {
+        r.quarantined = Some(rows);
+    }
+    events.send(Event::Quarantined {
+        model: name.to_string(),
+        rows,
+        checks,
+    });
+}
+
 fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
@@ -234,7 +258,9 @@ async fn run_checked(
     cluster::check_supported(work.config())?;
     check_outputs_apart_from_sources(work).of_kind(ErrorKind::InvalidProject)?;
     let root = output_root(work)?;
-    let run = run_locked(work, options, records, tests);
+    // On the heap: every caller up to `watch` holds this future, and by value it takes more
+    // than 100 KB of the stack in each of them, which overflows the 2 MB of a thread.
+    let run = Box::pin(run_locked(work, options, records, tests));
     with_lock(work, &root, &options.events, run).await
 }
 

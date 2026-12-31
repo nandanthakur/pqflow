@@ -6,6 +6,7 @@ pub use crate::events::outcomes::ModelStats;
 use crate::events::outcomes::{Compaction, TestCounts};
 pub use crate::util::files::disk_size;
 pub use crate::util::units::{duration, human_bytes, thousands};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -134,6 +135,19 @@ impl Lines {
             Event::UpToDate { model } => skipped_line(model, width),
             Event::NotBuilt { model, why } => format!("- {model:<width$}  not built: {why}"),
             Event::Built(stats) => stats.line(width),
+            Event::Quarantined { rows: 0, .. } => return None,
+            Event::Quarantined {
+                model,
+                rows,
+                checks,
+            } => {
+                let what = if *rows == 1 { "row" } else { "rows" };
+                format!(
+                    "⚠ {model:<width$}  {} {what} in quarantine: {}",
+                    thousands(*rows),
+                    failed_checks(checks)
+                )
+            }
             Event::Analyzed { model, label, plan } => {
                 format!("── analyze: {model} · {label} ──\n{plan}")
             }
@@ -221,6 +235,14 @@ impl Compaction {
             Self::Skipped { name, reason } => format!("- {name}  nothing to compact ({reason})"),
         }
     }
+}
+
+/// `amount not_null 2, status accepted_values 1`.
+pub(crate) fn failed_checks(checks: &BTreeMap<String, u64>) -> String {
+    let counts = checks
+        .iter()
+        .map(|(check, rows)| format!("{check} {}", thousands(*rows)));
+    counts.collect::<Vec<_>>().join(", ")
 }
 
 /// `- name  up to date`, for a model `run` did not rebuild.

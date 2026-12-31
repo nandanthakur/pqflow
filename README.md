@@ -15,7 +15,8 @@ single binary: no database server, warehouse, JVM or Python needed.
 - **A failed run keeps the old tables.** Each output is [swapped in](docs/outputs.md#output-safety) once it is
   complete, and [snapshots](docs/outputs.md#snapshots-and-rollback) can bring back an earlier one.
 - **Bad rows stop early.** `pqflow run --test` [tests each model](docs/testing.md#test-during-the-run)
-  before anything is published or built from it.
+  before anything is published or built from it, and a check can put
+  [only the bad rows aside](docs/testing.md#bad-rows-in-quarantine).
 - **Large models have a place to go**: spill to disk within a [memory limit](docs/running.md#memory-limits), or
   run on a [Ballista cluster](docs/running.md#large-models-on-a-cluster).
 - **Use it from Rust** as a [library](docs/library.md), with

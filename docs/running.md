@@ -55,9 +55,10 @@ skips a model (printing `- name  up to date`) when all of this still holds:
 
 - its SQL, the variable values it uses and the settings that decide its output are the same:
   `partition_by`, `materialized` with `updated_at`, `lookback`, `refresh`, `target_rows_per_file`,
-  `sort_by`, `unique_key`, `delete_when`, `delete_missing`, `erase_when`, `keep_history`, `late` and the [Parquet write options](outputs.md#parquet-write-options).
+  `sort_by`, `unique_key`, `delete_when`, `delete_missing`, `erase_when`, `keep_history`, `late` and the [Parquet write options](outputs.md#parquet-write-options),
+  and its checks with [`severity = "quarantine"`](testing.md#bad-rows-in-quarantine).
   [`exact_decimals`](models.md#for-the-whole-project-exact_decimals) is one for all models.
-  Changing `on_schema_change`, `on_vars_change`, `memory_limit`, `keep_snapshots`, `cluster`, `tags`, `replace` or `publish` rebuilds nothing;
+  Changing `on_schema_change`, `on_vars_change`, `memory_limit`, `keep_snapshots`, `max_quarantined`, `cluster`, `tags`, `replace` or `publish` rebuilds nothing;
 - every source has the same path and [settings](sources.md#sources-and-formats) in `pqflow.toml`, and [the files that it reads](sources.md#subfolders)
   are the same, each with the same modification time and size (a remote source's objects are
   listed, and their ETags are compared too);
@@ -306,14 +307,15 @@ failed.
 | `models` | array | `run` only: one entry per selected model, in run order |
 | `tests` | array | `test`: unit tests, then freshness checks, column checks and SQL tests. `run --test`: column checks and SQL tests, in the order they ran |
 
-A `models` entry has `name`, `status`, `rows`, `bytes`, `elapsed_ms`, `error`, `error_kind` and `warning`. `status` is
+A `models` entry has `name`, `status`, `rows`, `bytes`, `elapsed_ms`, `error`, `error_kind`, `warning` and `quarantined`. `status` is
 `built`, `skipped` (up to date), `failed`, `tests_failed` or `not_run` (never started, because an earlier
 model failed or the run stopped first). `rows` (the rows the output holds after the run, so an incremental append counts old rows
 too) and `bytes` are set for a built table only (a view is `built` with both null),
 `elapsed_ms` for a built model and for a failed one that was being built, `error` and its `error_kind` for a
 failed one, `warning` for a model whose [old rows were written by other
 SQL](models.md#incremental-models) or that lost its old rows to
-[a new value of a variable](models.md#a-day-per-run-on_vars_change). A model that built but couldn't be [published](outputs.md#publishing-to-postgres) is `failed`
+[a new value of a variable](models.md#a-day-per-run-on_vars_change). `quarantined` is the number of rows that the model has in [quarantine](testing.md#bad-rows-in-quarantine), also when
+it was skipped, and null for a model without such a check. A model that built but couldn't be [published](outputs.md#publishing-to-postgres) is `failed`
 with all of them set, or without `rows` and `bytes` if it was up to date. `run --test` makes a model
 that was built or skipped `tests_failed`, with the tests in `error`; the models it keeps from being built
 are `not_run` with the reason in `error`, and one it keeps from being published has it in `warning`. Two models that run at once can both fail with `-j 2`.
@@ -370,6 +372,7 @@ These come from some:
 | `not_built`, `not_published` | `model`, and `why`: a [failed test](testing.md#test-during-the-run) or, with `--keep-going`, a model that failed holds it back |
 | `tests_finished` | `passed`, `warned`, `failed`, `not_run`: the end of `pqflow test`. All are 0 in a project without tests |
 | `no_tests` | `why` |
+| `quarantined` | `model`, `rows`, and `checks`, an object with the number of rows for each: what the model has in [quarantine](testing.md#bad-rows-in-quarantine), also when that is nothing. A model without such a check sends none |
 | `snapshot_kept` | `model`, `path` below the output directory |
 | `erased` | `model`, `keys` that [`erase_when`](models.md#erasing-a-person-erase_when) erased from its output, or null if the output has other columns, and `snapshots`, the number deleted |
 | `planned`, `placed`, `analyzed` | `model`, and what `--explain` and `--analyze` print: `plan`; `on_cluster` and `why`; `label` and `plan` |
