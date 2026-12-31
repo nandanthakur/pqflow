@@ -459,6 +459,39 @@ async fn an_append_counts_a_bad_row_only_when_it_is_new() {
     assert!(error.contains("1 of 1 rows of model 'm'"), "{error}");
 }
 
+/// A repaired row must not hide one that went bad in the same run.
+#[tokio::test]
+async fn an_append_counts_the_new_bad_rows_next_to_a_repaired_one() {
+    let header = "-- pqflow: on_schema_change=append_new_columns\n";
+    let timed = APPEND.replace("ts FROM", "ts, now() AS built_at FROM");
+    let wider = timed.replace("built_at FROM", "built_at, id * 10 AS ten FROM");
+    let config = format!("{CHECKS}[models.m]\nmax_quarantined = 1\n");
+    for shop in Shop::both(&format!("{header}{timed}"), &config) {
+        let good = "(1, 5.0, 'ok', 1)";
+        shop.source(&format!("{good}, (2, NULL, 'ok', 2)")).await;
+        shop.run().await;
+        let two = "(3, NULL, 'ok', 3), (4, NULL, 'ok', 4)";
+        shop.source(&format!("{good}, (2, 3.0, 'ok', 2), {two}"))
+            .await;
+        let error = shop.error().await;
+        assert!(error.contains("2 of 3 rows of model 'm'"), "{error}");
+        assert_eq!(shop.bad().await, ["2|amount not_null"]);
+        // The same row twice is one more than before.
+        let same = "(2, NULL, 'ok', 2)";
+        shop.source(&format!("{good}, {same}, {same}, {same}"))
+            .await;
+        let error = shop.error().await;
+        assert!(error.contains("2 of 2 rows of model 'm'"), "{error}");
+        // A bad row that is there already isn't new, whatever its other columns have now.
+        shop.model(&format!("{header}{wider}"));
+        shop.source(&format!("{good}, {same}, (3, NULL, 'ok', 3)"))
+            .await;
+        shop.run().await;
+        let bad = ["2|amount not_null", "3|amount not_null"];
+        assert_eq!(shop.bad().await, bad);
+    }
+}
+
 #[tokio::test]
 async fn an_append_may_have_only_bad_rows() {
     let shop = Shop::local(APPEND, CHECKS);

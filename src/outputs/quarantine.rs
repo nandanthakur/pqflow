@@ -35,12 +35,14 @@ use datafusion::arrow::datatypes::{Int64Type, SchemaRef};
 use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::datasource::file_format::format_as_file_type;
 use datafusion::datasource::file_format::parquet::ParquetFormatFactory;
-use datafusion::functions_aggregate::expr_fn::count;
+use datafusion::functions::expr_fn::least;
+use datafusion::functions_aggregate::expr_fn::{count, sum};
 use datafusion::parquet::arrow::AsyncArrowWriter;
 use datafusion::parquet::basic::{Compression, ZstdLevel};
 use datafusion::parquet::file::properties::WriterProperties;
 use datafusion::prelude::*;
 use object_store::buffered::BufWriter;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use tokio::io::AsyncWrite;
 
@@ -169,10 +171,20 @@ impl<'a> Aside<'a> {
         let kept = counted(rest.clone())
             .await
             .with_context(|| self.reading())?;
-        let known = saved.count().await.with_context(|| self.reading())? as u64 - kept.rows;
+        let all = saved.clone().count().await;
+        let known = all.with_context(|| self.reading())? as u64 - kept.rows;
         // A bad row is read each time until a good one is newer. It counts when it is new.
-        let new = bad.rows.saturating_sub(known);
-        self.check_amount(read.saturating_sub(known), &bad, new, false)?;
+        let old = match self.model.quarantine.max {
+            Some(_) if known > 0 && bad.rows > 0 => {
+                let saved = saved.filter(read_again.clone())?;
+                let staged = self.read(&self.staged).await?;
+                in_both(saved, staged, read_again)
+                    .await
+                    .with_context(|| self.reading())?
+            }
+            _ => 0,
+        };
+        self.check_amount(read - old, &bad, bad.rows - old, false)?;
         let changes = bad.rows + known > 0;
         let has_rest = kept.rows > 0;
         self.held = Some(kept.and(bad));
@@ -284,6 +296,33 @@ impl<'a> Aside<'a> {
 
 async fn read(ctx: &SessionContext, file: &Location) -> Result<DataFrame> {
     Ok(read_output(ctx, &file.url(), ParquetReadOptions::default()).await?)
+}
+
+/// How many rows of `new` are in `old` too, by the columns of `is_new`: the condition of an
+/// append is on what makes a row new. The others can differ for the same row, as `now()` does.
+/// A row that is there twice counts twice.
+async fn in_both(old: DataFrame, new: DataFrame, is_new: &Expr) -> Result<u64> {
+    // No column of a model has these names.
+    let (in_old, in_new) = (CHECKS, RUN_ID);
+    let by: BTreeSet<&str> = is_new.column_refs().iter().map(|c| c.name()).collect();
+    let by: Vec<Expr> = by.into_iter().map(ident).collect();
+    let marked = |df: DataFrame, is_old: i64| {
+        let marks = [lit(is_old).alias(in_old), lit(1 - is_old).alias(in_new)];
+        df.select(by.iter().cloned().chain(marks).collect::<Vec<_>>())
+    };
+    let counts = vec![
+        sum(ident(in_old)).alias(in_old),
+        sum(ident(in_new)).alias(in_new),
+    ];
+    let both = marked(old, 1)?
+        .union(marked(new, 0)?)?
+        .aggregate(by.clone(), counts)?
+        .aggregate(vec![], vec![sum(least(vec![ident(in_old), ident(in_new)]))])?
+        .collect()
+        .await?;
+    let batch = both.first().context("a sum has one row")?;
+    let sum = batch.column(0).as_primitive::<Int64Type>();
+    Ok(sum.value(0).unsigned_abs())
 }
 
 /// The rows in quarantine in `df`, by their checks.

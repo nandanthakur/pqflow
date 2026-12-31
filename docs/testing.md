@@ -221,7 +221,8 @@ max_quarantined = "5%"
 - **A table** has the bad rows of its last build. A row that was repaired in the source is gone from there after the next one.
 - **An incremental model** has the bad rows of all runs. Those with a newer `updated_at` than the newest row of the output are read
   again by the next run, which replaces them. An older one that is repaired comes back only with a new `updated_at`, or with
-  `--full-refresh`. `max_quarantined` counts the rows that are new in quarantine, and a run whose new rows are all bad succeeds.
+  `--full-refresh`. `max_quarantined` counts the rows that are new in quarantine: a bad row with the
+  `updated_at` of one that is there already isn't. A run whose new rows are all bad succeeds.
 
 Good to know:
 
