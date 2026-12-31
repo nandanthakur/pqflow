@@ -247,7 +247,7 @@ fn one_tab(id: &str, rows: Value) -> Fake {
 
 async fn sheet(work: &Work<'_>, name: &str) -> anyhow::Result<Arc<dyn TableProvider>> {
     let connector = work.config().sources[name].connector().unwrap();
-    work.table_of(name, connector).await
+    work.table_of(name, connector, async { Ok(None) }).await
 }
 
 async fn rows(work: &Work<'_>, name: &str) -> anyhow::Result<RecordBatch> {

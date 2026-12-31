@@ -60,7 +60,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `settings.rs` — what a model's settings mean and the rules between them; `dag.rs` — models, their order, stages and what each reads; `selector.rs` — which models `--select` picks; `vars.rs` — `$key` variables in SQL; `history.rs` — the columns that `keep_history` adds to an output
 - `files.rs` — `ProjectFiles`: where the text of the config, the models and the SQL tests comes from, a folder with its subfolders or the program that uses the library
 - `loaded.rs` — `Loaded`: the folder, the config, the models and the variables of one load, which never change after it
-- `output_paths.rs` — where outputs are; `session.rs` — DataFusion sessions and memory limits; `exact_decimals.rs` — reads the numbers in SQL as `exact_decimals` says
+- `output_paths.rs` — where outputs are; `session.rs` — DataFusion sessions and memory limits; `json_text.rs` — the operators and functions for JSON in a text; `exact_decimals.rs` — reads the numbers in SQL as `exact_decimals` says
 
 `inputs/` — opening what a project reads:
 - `work.rs` — `Work`: a loaded project and the sources that one command has opened, so that it asks for none twice
@@ -71,7 +71,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `databases.rs` + `databases/` — what a type of database is, the list of them, and one module per type (`postgres`, `mysql`, `sqlite`, `duckdb`, `clickhouse`, `mssql`, `oracle`, `flight_sql`, `odbc`, `adbc` with `hidden` (what its errors may not show) and `dialect` (what publishing knows about the database behind a driver), `mongodb`, `cassandra` with its `tls`; a feature each) with `read` (reading a table) and, for those that can be published to, `write`; `source` (a type as a type of source), `destination` (as a type of destination)
 - `databases/shared/` — what several databases use: `connection` (the URLs), `file` (the path of a database that is a file), `scan` (what DataFusion sees, which filters are pushed down, and which errors are a lost connection), `join_keys` (sends the keys of a join to Postgres and MySQL), `select` (the SELECT, filters and casts of those pqflow writes a SELECT for), `server` (what those that take SQL share), `replace` (what publishing shares), `swap` (publishing without a transaction)
 - `google_sheet.rs` + `google_sheet/` (`publish`, and with the feature `google-sheets` `client`, the requests, `api`, reading, and `write`); `file_destination.rs` (publishing to a file) and `http_destination.rs` (over HTTP), which share `encoded_file.rs` (the formats)
-- `http_api.rs` + `http_api/` — web APIs as sources: `pages` (the requests), `paging` (what asks for the next page), `answer` (finding values in JSON), `rows` (the table), `incremental` (asking only for the rows since a time), `oauth` (getting a token) and `services` (the settings of well-known APIs, a file each in `services/`)
+- `http_api.rs` + `http_api/` — web APIs as sources: `pages` (the requests), `paging` (what asks for the next page), `answer` (finding values in JSON), `rows` (the table), `incremental` (asking only for the rows since a time), `each` (an address for every value of another source), `oauth` (getting a token) and `services` (the settings of well-known APIs, a file each in `services/`)
 - `http.rs` — the login, the client and the tries of what speaks HTTP; `column_builder.rs` — reading values into the types that `columns` gives a source of documents
 
 `outputs/` — the Parquet outputs:
