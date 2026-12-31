@@ -497,6 +497,12 @@ async fn replaces_a_directory_output_all_at_once_on_s3() {
 
 #[tokio::test]
 #[ignore = "needs MinIO: dev/run s3"]
+async fn rolls_back_on_s3() {
+    remote::rolls_back(&s3_remote()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn reads_arrow_sources_on_s3() {
     remote::reads_arrow_sources(&s3_remote()).await;
 }

@@ -189,6 +189,23 @@ pub trait Destination: Send + Sync {
     /// The one exception is `http`, whose server decides both; its docs say so.
     /// pqflow adds the model and the table to the error, which must not hold a secret.
     fn write<'a>(&'a self, rows: Rows<'a>) -> BoxFuture<'a, Result<Written>>;
+
+    /// A text that is the same for all tables that one `write_together` can write, such as those
+    /// of one database and login, for models with the same `together`. It must not hold a
+    /// secret. `None` if the type can't write several tables in one step.
+    fn transaction(&self) -> Option<String> {
+        None
+    }
+
+    /// As `write`, for several tables: readers see the new rows of all of them or the old ones of
+    /// all, and a failure leaves every table as it was. Each has the name that `table` gives,
+    /// and the same `transaction` as this one. Returns what was written in the same order.
+    fn write_together<'a>(
+        &'a self,
+        _tables: Vec<(&'a str, Rows<'a>)>,
+    ) -> BoxFuture<'a, Result<Vec<Written>>> {
+        Box::pin(async { bail!("it can't write several tables in one step") })
+    }
 }
 
 /// What a destination is given to write.

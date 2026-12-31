@@ -13,7 +13,7 @@ single binary: no database server, warehouse, JVM or Python needed.
 - **Only what changed is rebuilt**, and [incremental models](docs/models.md) rewrite only the rows or
   partitions that need it.
 - **A failed run keeps the old tables.** Each output is [swapped in](docs/outputs.md#output-safety) once it is
-  complete. On a local disk, [snapshots](docs/outputs.md#snapshots-and-rollback) can bring back an earlier one.
+  complete, and [snapshots](docs/outputs.md#snapshots-and-rollback) can bring back an earlier one.
 - **Bad rows stop early.** `pqflow run --test` [tests each model](docs/testing.md#test-during-the-run)
   before anything is published or built from it.
 - **Large models have a place to go**: spill to disk within a [memory limit](docs/running.md#memory-limits), or

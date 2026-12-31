@@ -114,7 +114,7 @@ version will refuse it, so don't keep settings of your own there. Further down, 
 | `keep_history` | `true`: the versions of a row that newer ones replace stay, with `valid_from` and `valid_to` ([keeping the history of a row](models.md#keeping-the-history-of-a-row-keep_history)) | `false`; only with `unique_key` |
 | `cluster` | `always` or `never`: whether a Ballista cluster computes the model, whatever its input size ([large models](running.md#large-models-on-a-cluster)) | the size decides, when there is a `[cluster]`; not with `view` |
 | `tags` | non-empty list of names for groups of models, for `--select tag:hourly` ([tags](models.md#tags)) | none |
-| `publish` | `{ type = "postgres", connection, table }` ([publishing to Postgres](outputs.md#publishing-to-postgres)), the same for `"mysql"`, `"sqlite"`, `"duckdb"`, `"mssql"`, `"oracle"`, `"clickhouse"` and `"mongodb"`, and `{ type = "adbc", driver, connection, options, table }` ([to other databases](outputs.md#publishing-to-other-databases)), `{ type = "file", path, format, compression, has_header, delimiter }` ([to a file](outputs.md#publishing-to-a-file)), `{ type = "google_sheet", url, sheet }` ([to a Google Sheet](outputs.md#publishing-to-a-google-sheet)), or `{ type = "http", url, method, token, headers, batch_rows, only_new, delete_url }` with the format keys of a file ([over HTTP](outputs.md#publishing-over-http)); not in a model header | none |
+| `publish` | `{ type = "postgres", connection, table }` ([publishing to Postgres](outputs.md#publishing-to-postgres)), the same for `"mysql"`, `"sqlite"`, `"duckdb"`, `"mssql"`, `"oracle"`, `"clickhouse"` and `"mongodb"`, and `{ type = "adbc", driver, connection, options, table }` ([to other databases](outputs.md#publishing-to-other-databases)), `{ type = "file", path, format, compression, has_header, delimiter }` ([to a file](outputs.md#publishing-to-a-file)), `{ type = "google_sheet", url, sheet }` ([to a Google Sheet](outputs.md#publishing-to-a-google-sheet)), or `{ type = "http", url, method, token, headers, batch_rows, only_new, delete_url }` with the format keys of a file ([over HTTP](outputs.md#publishing-over-http)); for some databases also `together`, a name, to publish [several tables in one transaction](outputs.md#publishing-several-tables-together); not in a model header | none |
 
 ## Connections
 `[connections]` gives a database a name, so its address is written once, however many tables of it the project
@@ -148,7 +148,7 @@ publish = { connection = "bi", table = "bi.daily_revenue" }
 ## Environment variables
 `output_dir`, each source `path` (short or table form), `url` and `connection`, the `token`, `user`, `password`, `headers`,
 `oauth` and `body` of a [web API](sources.md#web-apis), the `driver` and `options` of an [ADBC](sources.md#adbc) source, the top-level
-`memory_limit`, the `connection`, `driver` and `options` of [`[connections]`](#connections), and each `[models.<name>]` `memory_limit` and `publish` `connection`, `driver`, `options`, `path`, `url`, `token` or text of `headers`, and the `[cluster]` `scheduler` expand environment variables, so one `pqflow.toml` can serve
+`memory_limit`, the `connection`, `driver` and `options` of [`[connections]`](#connections), and each `[models.<name>]` `memory_limit` and `publish` `connection`, `driver`, `options`, `path`, `url`, `token` or text of `headers` or `oauth`, and the `[cluster]` `scheduler` expand environment variables, so one `pqflow.toml` can serve
 every environment:
 
 ```toml

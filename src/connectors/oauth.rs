@@ -1,4 +1,4 @@
-//! `oauth`: gets the token of an API from the server that gives them out, with the client's own
+//! `oauth` of a web API and of publishing over HTTP: gets the token from the server that gives them out, with the client's own
 //! login (`client_credentials`) or a refresh token. Nobody is at a browser during a run, so the
 //! other ways to get one don't apply.
 //!
@@ -12,9 +12,10 @@ use crate::connectors::http::{self, ANSWER_TIMEOUT};
 use crate::project::connector::Settings;
 use crate::storage::web;
 use anyhow::{anyhow, bail, Context, Result};
-use reqwest::header::{HeaderValue, ACCEPT, CONTENT_TYPE};
-use reqwest::{Client, Response, StatusCode, Url};
+use reqwest::header::{HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::{Client, RequestBuilder, Response, StatusCode, Url};
 use serde::Deserialize;
+use std::future::Future;
 use tokio::sync::Mutex;
 
 const KEYS: [&str; 7] = [
@@ -45,7 +46,7 @@ const CODES: [&str; 6] = [
     "invalid_scope",
 ];
 
-pub(super) struct OAuth {
+pub(crate) struct OAuth {
     token_url: Url,
     client_id: String,
     client_secret: Option<String>,
@@ -75,7 +76,7 @@ struct Refusal {
 }
 
 impl OAuth {
-    pub(super) fn parse(value: &toml::Value) -> Result<Self> {
+    pub(crate) fn parse(value: &toml::Value) -> Result<Self> {
         let toml::Value::Table(table) = value else {
             bail!("oauth must be a table, got {}", value.type_str());
         };
@@ -128,12 +129,32 @@ impl OAuth {
         })
     }
 
-    /// The value of the header `Authorization`: the one there is, unless it is `refused`.
-    pub(super) async fn token(
+    /// As `http::send`, with the token as the login.
+    pub(crate) async fn send<F>(
         &self,
         client: &Client,
-        refused: Option<&HeaderValue>,
-    ) -> Result<HeaderValue> {
+        is_busy: impl Fn(StatusCode) -> bool,
+        request: impl Fn() -> F,
+    ) -> Result<Response>
+    where
+        F: Future<Output = Result<RequestBuilder>>,
+    {
+        let ask = async |token: &HeaderValue| {
+            let made = || async { Ok(request().await?.header(AUTHORIZATION, token.clone())) };
+            http::answer(&is_busy, made).await
+        };
+        let token = self.token(client, None).await?;
+        let mut response = ask(&token).await?;
+        // It may have run out since the last request, which was then refused as a whole.
+        if response.status() == StatusCode::UNAUTHORIZED {
+            let token = self.token(client, Some(&token)).await?;
+            response = ask(&token).await?;
+        }
+        http::accepted(response, "oauth")
+    }
+
+    /// The value of the header `Authorization`: the one there is, unless it is `refused`.
+    async fn token(&self, client: &Client, refused: Option<&HeaderValue>) -> Result<HeaderValue> {
         let mut state = self.state.lock().await;
         match &state.token {
             Some(token) if Some(token) != refused => return Ok(token.clone()),

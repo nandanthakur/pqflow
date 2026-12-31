@@ -882,7 +882,8 @@ scope = "accounts:read"
   the command ends, but can't keep it, so the next run fails with `the refresh_token is not valid any more`. Choose
   `client_credentials` or a refresh token that doesn't change, if the service has one.
 - pqflow can't open a browser for someone to give access, or sign a request with a key (JWT).
-- It is for sources. [Publishing over HTTP](outputs.md#publishing-over-http) takes a `token` or `headers`.
+- [Publishing over HTTP](outputs.md#publishing-over-http) takes the same `oauth`. A source and a destination each get
+  a token of their own.
 
 ### Only the new rows of a web API
 Many services can leave out what is older than a time. `incremental` names the parameter for that, and the column that
@@ -1017,6 +1018,6 @@ Everything works the same on all three, and a project can mix them. Each bucket 
 container gets one store, built only from its own cloud's environment variables;
 `pqflow.toml` has no place for secrets. `abfss://` and other Azure forms are not
 supported. A remote `output_dir` keeps its run state in `.pqflow-state.toml` at its root
-(see [skipping up-to-date models](running.md#skipping-up-to-date-models)) but no snapshots. A crash never
+(see [skipping up-to-date models](running.md#skipping-up-to-date-models)). A crash never
 leaves pqflow a mix of old and new rows, but another tool reading the folder during a run can
 see one (see [output safety](outputs.md#output-safety)).

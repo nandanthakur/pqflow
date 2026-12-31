@@ -184,16 +184,26 @@ fn parse_toml(text: &str) -> Result<toml::Table> {
         let at = e.span().map_or(0, |span| span.start.min(text.len()));
         let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
         let line = text[start..].lines().next().unwrap_or_default();
-        if line.contains("://")
-            || line.contains("token")
-            || line.contains("headers")
-            || line.contains("options")
-        {
+        let line = line.to_ascii_lowercase();
+        let secrets = ["://", "token", "headers", "options", "secret", "password"];
+        if secrets.iter().any(|secret| line.contains(secret)) {
             let number = text[..start].lines().count() + 1;
             return anyhow::anyhow!("line {number} is not valid TOML");
         }
         e.into()
     })
+}
+
+fn warn_written_oauth(owner: &str, oauth: Option<&toml::Value>, events: &Events) {
+    for key in ["client_secret", "refresh_token"] {
+        let value = oauth.and_then(|oauth| oauth.get(key)?.as_str());
+        if value.is_some_and(|text| !text.contains("${")) {
+            events.warn(format!(
+                "{owner}: the {key} of oauth is written in pqflow.toml; put it in an \
+                 environment variable and write ${{NAME}} instead"
+            ));
+        }
+    }
 }
 
 fn warn_written_passwords(table: &toml::Table, events: &Events) {
@@ -210,6 +220,7 @@ fn warn_written_passwords(table: &toml::Table, events: &Events) {
                  put it in an environment variable and write ${{NAME}} instead"
             ));
         }
+        warn_written_oauth(&owner, source.get("oauth"), events);
         let options = source.get("options").and_then(toml::Value::as_table);
         for (key, value) in options.into_iter().flatten() {
             if is_secret(key) && value.as_str().is_some_and(|text| !text.contains("${")) {
@@ -224,6 +235,10 @@ fn warn_written_passwords(table: &toml::Table, events: &Events) {
         return;
     };
     for (name, model) in models {
+        let oauth = model
+            .get("publish")
+            .and_then(|publish| publish.get("oauth"));
+        warn_written_oauth(&format!("model '{name}'"), oauth, events);
         let publish = |key| model.get("publish")?.get(key)?.as_str();
         if publish("token").is_some_and(|token| !token.contains("${")) {
             events.warn(format!(
