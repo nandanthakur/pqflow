@@ -199,5 +199,7 @@ pub(in crate::project::config) fn sources(
         .into_iter()
         .map(|(name, value)| parse_source(&name, value, types).map(|source| (name, source)))
         .collect::<Result<_, _>>()?;
-    Ok(Sources { all })
+    let sources = Sources { all };
+    sources.can_open_each_other()?;
+    Ok(sources)
 }

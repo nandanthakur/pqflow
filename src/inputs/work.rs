@@ -5,7 +5,9 @@ use crate::project::connector::Opening;
 use crate::project::loaded::Loaded;
 use anyhow::{anyhow, Result};
 use datafusion::catalog::TableProvider;
+use datafusion::prelude::DataFrame;
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::OnceCell;
@@ -30,22 +32,31 @@ impl<'a> Work<'a> {
     }
 
     /// The table of a source with a `type`. One that reads all its rows is opened on the first
-    /// ask, and the others get what that one got.
+    /// ask, and the others get what that one got. `other` opens the source whose rows it needs,
+    /// and is only awaited when this one is opened.
     pub async fn table_of(
         &self,
         name: &str,
         connector: &Connector,
+        other: impl Future<Output = Result<Option<DataFrame>>>,
     ) -> Result<Arc<dyn TableProvider>> {
         let source = &connector.source;
-        let opening = Opening::new(name, self.root());
+        let open = async {
+            let other = other.await?;
+            let opening = Opening::new(name, self.root());
+            match &other {
+                Some(rows) => source.open_with(opening, rows).await,
+                None => source.open(opening).await,
+            }
+        };
         if !source.reads_on_open() {
-            return source.open(opening).await;
+            return open.await;
         }
         let cell = {
             let mut opened = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
             Arc::clone(opened.entry(name.to_string()).or_default())
         };
-        let open = || async { source.open(opening).await.map_err(|e| format!("{e:#}")) };
+        let open = || async { open.await.map_err(|e| format!("{e:#}")) };
         let table = cell.get_or_init(open).await;
         table.clone().map_err(|message| anyhow!(message))
     }
