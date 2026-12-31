@@ -133,6 +133,10 @@ model_settings! {
         /// Whether a merge keeps the versions that a changed row replaces.
         #[serde(default)]
         pub keep_history: Option<bool>,
+        /// `"N days"`: how far before the newest row a merge reads again, for rows that arrive
+        /// after newer ones; validated in `settings`.
+        #[serde(default)]
+        pub late: Option<String>,
         /// Most rows in one Parquet data page; validated in `settings`.
         #[serde(default)]
         pub max_page_rows: Option<RawRows>,

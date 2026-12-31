@@ -84,6 +84,7 @@ pqflow catalog
         "delete_missing": null,
         "delete_when": null,
         "keep_history": null,
+        "late": null,
         "cluster": null,
         "tags": ["finance"],
         "publish": null
@@ -147,7 +148,7 @@ pqflow catalog
   neither key.
 - `built` is true only for a table or incremental model whose output exists. `output`
   is `null` for a view.
-- `settings.lookback` is a number of days. `settings.refresh` is `null`, or the tiers in
+- `settings.lookback` and `settings.late` are numbers of days. `settings.refresh` is `null`, or the tiers in
   order as `{ "within_days": 3, "every_days": null }` (`null` means every run). `settings.sort_by` is
   `null` or `{ "column": ..., "direction": "ASC" | "DESC" }` entries. `settings.unique_key` is `null` or the key columns. `settings.publish` is `null` or
   `{ "type": "postgres", "table": ... }`, never the connection. The Parquet write options include the

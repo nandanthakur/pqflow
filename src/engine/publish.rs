@@ -249,7 +249,8 @@ pub(crate) fn check<'a>(models: impl Iterator<Item = &'a Model>) -> Result<()> {
 
 /// What a run did to the output that the table holds.
 pub(crate) struct Since {
-    /// The watermark of that output: the new and changed rows start here.
+    /// The watermark of that output, or with `late` some days before it: the new and changed rows
+    /// start here.
     pub(crate) watermark: ScalarValue,
     /// The time of the run in seconds since 1970, at which `delete_missing` ends the rows of a
     /// history.

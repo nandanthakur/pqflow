@@ -1,6 +1,7 @@
 //! Publishing what a run built or skipped, when its table is behind.
 
 use crate::engine::publish::{self, Member, Since};
+use crate::engine::runner::late;
 use crate::engine::runner::run_loop::Run;
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::{ModelResult, ModelStatus};
@@ -66,8 +67,8 @@ pub(super) async fn is_published(
     commits.state().is_published(&model.name, &now)
 }
 
-/// The watermark of an output a merge or an append is about to update, when that output is
-/// what the model's table holds: the table then only needs the rows from it on.
+/// Where a merge or an append starts to read, when the output that it is about to update is what
+/// the model's table holds: the table then only needs the rows from there on.
 pub(super) async fn published_watermark(
     ctx: &SessionContext,
     output: &Output<'_>,
@@ -87,7 +88,9 @@ pub(super) async fn published_watermark(
     {
         return Ok(None);
     }
-    output.max_value(ctx, updated_at).await.map(Some)
+    let watermark = output.max_value(ctx, updated_at).await?;
+    // The build says what is wrong with it.
+    Ok(late::start(model, watermark).ok())
 }
 
 /// Whether a run of `model` removes rows from its output, which its destination has to be told.

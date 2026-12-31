@@ -55,7 +55,7 @@ skips a model (printing `- name  up to date`) when all of this still holds:
 
 - its SQL, the variable values it uses and the settings that decide its output are the same:
   `partition_by`, `materialized` with `updated_at`, `lookback`, `refresh`, `target_rows_per_file`,
-  `sort_by`, `unique_key`, `delete_when`, `delete_missing`, `keep_history` and the [Parquet write options](outputs.md#parquet-write-options).
+  `sort_by`, `unique_key`, `delete_when`, `delete_missing`, `keep_history`, `late` and the [Parquet write options](outputs.md#parquet-write-options).
   [`exact_decimals`](models.md#for-the-whole-project-exact_decimals) is one for all models.
   Changing `on_schema_change`, `memory_limit`, `keep_snapshots`, `cluster`, `tags` or `publish` rebuilds nothing;
 - every source has the same path and [settings](sources.md#sources-and-formats) in `pqflow.toml`, and [the files that it reads](sources.md#subfolders)

@@ -28,6 +28,7 @@ pub(super) fn fingerprint(model: &Model) -> String {
         unique_key,
         deletes,
         keep_history,
+        late_days,
         needed_vars,
         exact_decimals,
         // The key the fingerprint is saved under.
@@ -100,6 +101,9 @@ pub(super) fn fingerprint(model: &Model) -> String {
     }
     if *keep_history {
         "history".hash(&mut hasher);
+    }
+    if let Some(days) = late_days {
+        format!("late {days}").hash(&mut hasher);
     }
     if !needed_vars.is_empty() {
         format!("{:?}", canonical_vars(model)).hash(&mut hasher);

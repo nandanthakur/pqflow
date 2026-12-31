@@ -297,6 +297,19 @@ pub fn keep_history(name: &str, settings: &ModelSettings) -> Result<bool> {
     Ok(settings.keep_history.unwrap_or_default())
 }
 
+/// The days before the watermark that a merge by `unique_key` reads again.
+pub fn late_days(name: &str, settings: &ModelSettings) -> Result<Option<u32>> {
+    let Some(text) = &settings.late else {
+        return Ok(None);
+    };
+    if settings.unique_key.is_none() {
+        bail!("model '{name}' sets late but no unique_key, which says what row is meant");
+    }
+    whole_days(text).map(Some).with_context(|| {
+        format!("model '{name}' has late '{text}'; expected a whole number of days like \"7 days\"")
+    })
+}
+
 /// The model's `tags`. A `+` or a space would make `--select tag:<tag>` hard to write.
 pub fn tags(name: &str, settings: &ModelSettings) -> Result<BTreeSet<String>> {
     let Some(tags) = &settings.tags else {

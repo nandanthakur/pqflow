@@ -70,6 +70,7 @@ mod json_text;
 mod keep_going;
 mod known_columns;
 mod large_copies;
+mod late;
 mod layers;
 mod library;
 mod lineage;

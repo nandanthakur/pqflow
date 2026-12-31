@@ -66,6 +66,7 @@ people, not something pqflow checks.
 | only ever grows (events, logs) | `incremental` with `updated_at` | appends new rows only |
 | changes rows in place and has a key (orders, customers) | `incremental` with `updated_at` and `unique_key` | merges changed rows into the output by key; rewrites the whole output each run |
 | changes rows in place, and you ask how they were (a customer's address then) | the same with `keep_history` | keeps every version with the time it was valid; back the output up, as it [can't be rebuilt](models.md#keeping-the-history-of-a-row-keep_history) |
+| has a key, and changes can arrive after newer ones | add [`late = "7 days"`](models.md#rows-that-arrive-late-late) to either | reads the last days again; without it such a change is missed |
 | gets late corrections within a few days | `incremental` + `partition_by` a date + `lookback = "3 days"` | rewrites the recent partitions that changed |
 | is long history with rare old corrections | `incremental` + `partition_by` a date + `refresh` tiers | checks recent days every run, older ones less often, freezes the oldest |
 
