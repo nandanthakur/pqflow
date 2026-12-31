@@ -16,7 +16,7 @@ use super::shared::swap;
 #[cfg(feature = "mongodb")]
 use super::source::Open;
 use super::{ColumnType, Database};
-use crate::connectors::column_types::column_type;
+use crate::util::declared_types::column_type;
 
 pub(crate) struct Mongodb;
 

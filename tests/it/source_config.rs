@@ -30,7 +30,7 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ path = "a.parquet", colour = "red" }"#,
-            r#"source 's': unknown key "colour"; expected path, freshness, format, compression, has_header, delimiter, sheet, type, connection or table"#,
+            r#"source 's': unknown key "colour"; expected path, freshness, format, compression, has_header, delimiter, columns, sheet, type, connection or table"#,
         ),
         (
             r#"{ path = "a.parquet", table = "t" }"#,
@@ -143,6 +143,30 @@ fn every_mistake_in_a_source_has_its_own_message() {
         (
             r#"{ path = "a.csv", delimiter = 1 }"#,
             r#"source 's': delimiter must be a one-character string, got integer"#,
+        ),
+        (
+            r#"{ path = "a.parquet", columns = { a = "text" } }"#,
+            r#"source 's': columns only applies to csv sources, but this one is parquet"#,
+        ),
+        (
+            r#"{ path = "a.csv", columns = ["a"] }"#,
+            r#"source 's': columns must be a table such as { id = "bigint" }, got array"#,
+        ),
+        (
+            r#"{ path = "a.csv", columns = {} }"#,
+            r#"source 's': columns is empty"#,
+        ),
+        (
+            r#"{ path = "a.csv", columns = { a = 1 } }"#,
+            r#"source 's': column "a" must have a type in quotes, got integer"#,
+        ),
+        (
+            r#"{ path = "a.csv", columns = { a = "varchar" } }"#,
+            r#"source 's': column "a": "varchar" is not a type of a CSV column; use text, bigint, double, decimal, decimal(p, s), boolean, date or timestamp"#,
+        ),
+        (
+            r#"{ path = "a.csv", columns = { a = "text[]" } }"#,
+            r#"source 's': column "a": "text[]" is not a type of a CSV column; use text, bigint, double, decimal, decimal(p, s), boolean, date or timestamp"#,
         ),
         (
             r#"{ type = 5 }"#,

@@ -312,20 +312,31 @@ pub(crate) async fn register_file(
             }
         }
         SourceFormat::Csv => {
-            if !single_file {
-                let folder =
-                    source_columns::register_by_name(ctx, name, source, url, compression).await?;
-                if matches!(folder, Folder::Registered) {
-                    return Ok(());
-                }
-            }
             let extension = suffix_for(".csv");
             let options = CsvReadOptions::new()
                 .has_header(source.has_header)
                 .delimiter(source.delimiter)
                 .file_compression_type(compression.to_file_compression())
                 .file_extension(&extension);
-            register_table(ctx, name, url, single_file, options, None).await
+            // Without declared columns the types are left to DataFusion.
+            let is_declared = !source.columns.is_empty();
+            let guessed = if !single_file {
+                match source_columns::register_by_name(ctx, name, source, url, compression).await? {
+                    Folder::Registered => return Ok(()),
+                    Folder::OneTable(schema) => schema.filter(|_| is_declared),
+                }
+            } else if is_declared {
+                let listing =
+                    options.to_listing_options(&ctx.copied_config(), ctx.copied_table_options());
+                let (state, location) = (ctx.state(), ListingTableUrl::parse(url)?);
+                let schema = listing.infer_schema(&state, &location).await?;
+                Some(Arc::unwrap_or_clone(schema))
+            } else {
+                None
+            };
+            let declared = |guessed| source_columns::declared_schema(name, source, guessed);
+            let schema = guessed.as_ref().map(declared).transpose()?;
+            register_table(ctx, name, url, single_file, options, schema.as_ref()).await
         }
         SourceFormat::Json => {
             let extension = suffix_for(".json");
