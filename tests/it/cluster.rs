@@ -669,7 +669,7 @@ async fn every_file_format_gives_the_same_rows() {
         env(BUCKET)
     ));
     models.push(("m_deep".into(), "SELECT * FROM deep".into()));
-    // Declared types reach the workers, for a folder and for one file.
+    // Declared types and the names of the files reach the workers, for a folder and one file.
     std::fs::create_dir(local.path().join("typed")).unwrap();
     for (key, body) in [
         ("typed/a.csv", "id,code\n1,00123\n"),
@@ -679,7 +679,7 @@ async fn every_file_format_gives_the_same_rows() {
         upload(&folder, key, body.into()).await;
     }
     for (name, path) in [("typed", "typed"), ("typed_file", "typed/a.csv")] {
-        let keys = "format = \"csv\", columns = { code = \"text\" }";
+        let keys = "format = \"csv\", columns = { code = \"text\" }, file_name = \"file\"";
         let bucket = env(BUCKET);
         lists[0].push_str(&format!("{name} = {{ path = \"{path}\", {keys} }}\n"));
         lists[1].push_str(&format!(

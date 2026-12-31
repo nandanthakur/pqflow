@@ -70,7 +70,7 @@ revenue = [{ range = { min = 0 } }]
 model = "stg_orders"
 ```
 
-A source is a path string or a table with `path` and the optional keys `freshness`, `format`,
+A source is a path string or a table with `path` and the optional keys `freshness`, `format`, [`file_name`](sources.md#the-file-of-each-row),
 `compression` (CSV and JSON), `has_header` (CSV and Excel), `delimiter` and [`columns`](sources.md#the-types-of-csv-columns) (CSV) and `sheet` (Excel);
 no other key is allowed ([formats](sources.md#sources-and-formats)). A table with `type = "google_sheet"` is
 a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet` and `freshness`; one with `type = "http_api"` is a [web API](sources.md#web-apis); one with `type =

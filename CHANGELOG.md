@@ -12,8 +12,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 No model is built again after the upgrade, except once those with a source folder that also has files that aren't read,
 and those that use the time (the third and the first entry under "Fixed"). To go back to 0.4.1, first move all models
 and SQL tests out of their subfolders and remove `tags`, the `columns` of CSV sources, the web API sources with `each`,
-and `oauth` and `together` in `publish`: 0.4.1 refuses all of them. It ignores `exact_decimals` without a warning, so
-cast the numbers first. The outputs can stay.
+`file_name`, and `oauth` and `together` in `publish`: 0.4.1 refuses all of them. It ignores `exact_decimals` without a
+warning, so cast the numbers first. The outputs can stay.
 
 ### Deprecated
 - A key or a table at the top level of `pqflow.toml` that pqflow doesn't know, such as `[test.orders]` instead of
@@ -21,6 +21,8 @@ cast the numbers first. The outputs can stay.
   **A later version will refuse it**: correct it, or remove it if it is yours ([Configuration](docs/configuration.md))
 
 ### Added
+- A source can have a column with the file that each row comes from: `file_name = "file"` gives `berlin.csv`, or
+  `hamburg/monday.csv` for a file in a subfolder ([The file of each row](docs/sources.md#the-file-of-each-row))
 - SQL can look into JSON in a column of text: `variants->0->>'sku'` as in Postgres, `json_items` for the items of a list and
   `is_json` ([JSON in a column of text](docs/models.md#json-in-a-column-of-text))
 - A CSV source can declare the types of its columns: `columns = { postcode = "text" }` keeps the zeros of `00123`, which was

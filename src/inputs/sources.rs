@@ -6,6 +6,7 @@
 
 use crate::inputs::arrow_source;
 use crate::inputs::excel;
+use crate::inputs::file_names::{Files, Named};
 use crate::inputs::json_source;
 use crate::inputs::source_columns::{self, Folder};
 use crate::inputs::work::Work;
@@ -316,6 +317,28 @@ pub(crate) async fn register_file(
     if source.format == SourceFormat::Excel {
         return excel::register(ctx, name, source, url, single_file).await;
     }
+    let is_one_table = register_files(ctx, name, source, url, single_file).await?;
+    if let Some(column) = source.file_name.as_ref().filter(|_| is_one_table) {
+        let table = ctx.table_provider(name).await?;
+        let table = table.downcast_ref::<ListingTable>();
+        let table = table.expect("register_table makes one").clone();
+        let files = Files::new(&ListingTableUrl::parse(url)?, single_file);
+        let named = Named::new(name, column, table, files)?;
+        ctx.deregister_table(name)?;
+        ctx.register_table(name, Arc::new(named))?;
+    }
+    Ok(())
+}
+
+/// `register_file` for the formats that DataFusion reads. Whether one table has all the files:
+/// else it is a view that `register_by_name` made, with the column of `file_name` in it.
+async fn register_files(
+    ctx: &SessionContext,
+    name: &str,
+    source: &FileSource,
+    url: &str,
+    single_file: bool,
+) -> datafusion::error::Result<bool> {
     let compression = resolve_compression(ctx, name, source, url, single_file).await?;
     let suffix = compression.extension();
     let suffix_for = |default: &str| {
@@ -336,16 +359,16 @@ pub(crate) async fn register_file(
             // whose type differs between files; those are widened or named.
             let registered = register_table(ctx, name, url, single_file, options.clone(), None);
             let Err(error) = registered.await else {
-                return Ok(());
+                return Ok(true);
             };
             if single_file {
                 return Err(error);
             }
             match source_columns::folder_schema(ctx, name, source, url, compression).await? {
                 Some(schema) => {
-                    register_table(ctx, name, url, single_file, options, Some(&schema)).await
+                    register_table(ctx, name, url, single_file, options, Some(&schema)).await?
                 }
-                None => Err(error),
+                None => return Err(error),
             }
         }
         SourceFormat::Csv => {
@@ -359,7 +382,7 @@ pub(crate) async fn register_file(
             let is_declared = !source.columns.is_empty();
             let guessed = if !single_file {
                 match source_columns::register_by_name(ctx, name, source, url, compression).await? {
-                    Folder::Registered => return Ok(()),
+                    Folder::Registered => return Ok(false),
                     Folder::OneTable(schema) => schema.filter(|_| is_declared),
                 }
             } else if is_declared {
@@ -373,7 +396,7 @@ pub(crate) async fn register_file(
             };
             let declared = |guessed| source_columns::declared_schema(name, source, guessed);
             let schema = guessed.as_ref().map(declared).transpose()?;
-            register_table(ctx, name, url, single_file, options, schema.as_ref()).await
+            register_table(ctx, name, url, single_file, options, schema.as_ref()).await?
         }
         SourceFormat::Json => {
             let extension = suffix_for(".json");
@@ -388,7 +411,7 @@ pub(crate) async fn register_file(
                     .map(Arc::unwrap_or_clone),
                 false => source_columns::folder_schema(ctx, name, source, url, compression).await?,
             };
-            register_table(ctx, name, url, single_file, options, schema.as_ref()).await
+            register_table(ctx, name, url, single_file, options, schema.as_ref()).await?
         }
         SourceFormat::Arrow => {
             if url.starts_with(&Scheme::Azure.store_url("")) {
@@ -398,7 +421,7 @@ pub(crate) async fn register_file(
                 Some(Arc::unwrap_or_clone(arrow_source::of_file(ctx, url).await?))
             } else {
                 match source_columns::register_by_name(ctx, name, source, url, compression).await? {
-                    Folder::Registered => return Ok(()),
+                    Folder::Registered => return Ok(false),
                     Folder::OneTable(schema) => schema,
                 }
             };
@@ -406,8 +429,9 @@ pub(crate) async fn register_file(
                 file_extension: if single_file { "" } else { ".arrow" },
                 ..Default::default()
             };
-            register_table(ctx, name, url, single_file, options, schema.as_ref()).await
+            register_table(ctx, name, url, single_file, options, schema.as_ref()).await?
         }
         SourceFormat::Excel => unreachable!("registered above"),
     }
+    Ok(true)
 }

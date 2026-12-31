@@ -5,6 +5,7 @@ What a model can read, and where files can live.
 - [Which sources a command opens](#which-sources-a-command-opens)
 - [Sources and formats](#sources-and-formats)
   - [The types of CSV columns](#the-types-of-csv-columns)
+  - [The file of each row](#the-file-of-each-row)
   - [Files whose columns differ](#files-whose-columns-differ)
   - [Excel workbooks](#excel-workbooks)
   - [Databases](#databases)
@@ -99,6 +100,23 @@ A subfolder whose name starts with `.` or `_` is left out, unless it has a `=` i
 isn't data, such as the `_delta_log` of a Delta table. In object storage, each subfolder with files costs one more request
 to list it.
 
+### The file of each row
+Sometimes only the name of a file says what is in it, such as the shop or the day. `file_name` adds a last column of that name,
+in every format:
+
+```toml
+[sources]
+tills = { path = "data/tills", format = "csv", file_name = "file" }
+```
+
+```sql
+SELECT replace(file, '.csv', '') AS shop, amount FROM tills
+```
+
+Each row has the path of its file from the source's folder down: `berlin.csv`, or `hamburg/2026/monday.csv` in a subfolder. For
+a source that is one file it is the file's name. A file that already has a column of that name fails the model. Another
+`file_name`, or a file that gets another name, rebuilds the models that read the source.
+
 ### Files whose columns differ
 The files of one source folder may add, drop, reorder and widen columns, in every format:
 
@@ -131,7 +149,7 @@ sources work the same way. Freshness, `pqflow catalog` (which shows each source'
 watch mode and the output guard treat every format like Parquet. **What a source doesn't read counts for nothing**:
 a `.DS_Store`, a `notes.txt`, a `_SUCCESS` marker or a [subfolder that is left out](#subfolders) makes it no fresher and
 builds no model again. Changing a source's `format`,
-`has_header`, `delimiter`, `sheet` or the types in `columns` rebuilds the models that read it. Outputs are always Parquet.
+`has_header`, `delimiter`, `sheet`, `file_name` or the types in `columns` rebuilds the models that read it. Outputs are always Parquet.
 
 **Web sources.** A source can be one file at an `https://` address, in any format:
 
