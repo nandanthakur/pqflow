@@ -57,7 +57,7 @@ skips a model (printing `- name  up to date`) when all of this still holds:
   `partition_by`, `materialized` with `updated_at`, `lookback`, `refresh`, `target_rows_per_file`,
   `sort_by`, `unique_key`, `delete_when`, `delete_missing`, `erase_when`, `keep_history`, `late` and the [Parquet write options](outputs.md#parquet-write-options).
   [`exact_decimals`](models.md#for-the-whole-project-exact_decimals) is one for all models.
-  Changing `on_schema_change`, `memory_limit`, `keep_snapshots`, `cluster`, `tags` or `publish` rebuilds nothing;
+  Changing `on_schema_change`, `on_vars_change`, `memory_limit`, `keep_snapshots`, `cluster`, `tags` or `publish` rebuilds nothing;
 - every source has the same path and [settings](sources.md#sources-and-formats) in `pqflow.toml`, and [the files that it reads](sources.md#subfolders)
   are the same, each with the same modification time and size (a remote source's objects are
   listed, and their ETags are compared too);
@@ -312,7 +312,8 @@ model failed or the run stopped first). `rows` (the rows the output holds after 
 too) and `bytes` are set for a built table only (a view is `built` with both null),
 `elapsed_ms` for a built model and for a failed one that was being built, `error` and its `error_kind` for a
 failed one, `warning` for a model whose [old rows were written by other
-SQL](models.md#incremental-models). A model that built but couldn't be [published](outputs.md#publishing-to-postgres) is `failed`
+SQL](models.md#incremental-models) or that lost its old rows to
+[a new value of a variable](models.md#a-day-per-run-on_vars_change). A model that built but couldn't be [published](outputs.md#publishing-to-postgres) is `failed`
 with all of them set, or without `rows` and `bytes` if it was up to date. `run --test` makes a model
 that was built or skipped `tests_failed`, with the tests in `error`; the models it keeps from being built
 are `not_run` with the reason in `error`, and one it keeps from being published has it in `warning`. Two models that run at once can both fail with `-j 2`.

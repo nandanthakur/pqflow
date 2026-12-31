@@ -66,6 +66,7 @@ people, not something pqflow checks.
 | only ever grows (events, logs) | `incremental` with `updated_at` | appends new rows only |
 | changes rows in place and has a key (orders, customers) | `incremental` with `updated_at` and `unique_key` | merges changed rows into the output by key; rewrites the whole output each run |
 | changes rows in place, and you ask how they were (a customer's address then) | the same with `keep_history` | keeps every version with the time it was valid; back the output up, as it [can't be rebuilt](models.md#keeping-the-history-of-a-row-keep_history) |
+| is only today's state, and each run should add a day (stock, balances) | `incremental` with `updated_at` and [`on_vars_change = "append"`](models.md#a-day-per-run-on_vars_change) | keeps the days before when `--vars today=…` changes |
 | has a key, and changes can arrive after newer ones | add [`late = "7 days"`](models.md#rows-that-arrive-late-late) to either | reads the last days again; without it such a change is missed |
 | gets late corrections within a few days | `incremental` + `partition_by` a date + `lookback = "3 days"` | rewrites the recent partitions that changed |
 | is long history with rare old corrections | `incremental` + `partition_by` a date + `refresh` tiers | checks recent days every run, older ones less often, freezes the oldest |
@@ -291,7 +292,7 @@ that share a table overwrite each other's rows.
 |--------------|-----|--------------|
 | rebuild one model and what depends on it | `pqflow run --select model+ --full` | only those models, ignoring the run state; incremental ones still add to their output |
 | restart incremental models after changing their SQL | `pqflow run --full-refresh` | each incremental model is rebuilt whole, [without the rows that the source no longer has](models.md#incremental-models) (a `refresh` model refreshes every partition that isn't frozen, and a `keep_history` model keeps its history) |
-| reprocess a different date range | `pqflow run --vars start_date=2026-06-01` | an incremental model whose values changed is rebuilt whole, as with `--full-refresh` |
+| reprocess a different date range | `pqflow run --vars start_date=2026-06-01` | an incremental model whose values changed is rebuilt whole, as with `--full-refresh`, and the run warns; one with [`on_vars_change = "append"`](models.md#a-day-per-run-on_vars_change) adds to its output |
 | … on a `refresh` model | add `--include-frozen` | without it, only partitions due under the tiers see the new value; frozen ones keep the old rows |
 | forget a person | mark the row in the source, then `pqflow run` | with [`erase_when`](models.md#erasing-a-person-erase_when), the person leaves the output, its snapshots and its published copy; set it on each model that keeps rows or snapshots |
 | pick up corrections to old partitions of a `refresh` model | `pqflow run --include-frozen` | frozen partitions are compared and rewritten if they changed |

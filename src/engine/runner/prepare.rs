@@ -19,6 +19,7 @@ use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::snapshot;
 use crate::outputs::state::Inputs;
+use crate::project::config::OnVarsChange;
 use crate::project::dag::{clock, reads, Model};
 use crate::project::settings::Materialization;
 use crate::util::clock::Clock;
@@ -45,6 +46,8 @@ pub(super) struct Starting<'a> {
     /// changed next time.
     pub(super) inputs: Inputs,
     pub(super) publish: ToPublish<'a>,
+    /// The warning to give once it is built, if a new value of a variable drops its rows.
+    pub(super) restarted: Option<String>,
 }
 
 impl<'a> Run<'a> {
@@ -227,6 +230,11 @@ impl<'a> Run<'a> {
             now: self.now,
             deleted: None,
         });
+        let loses_rows = restart && !self.options.full_refresh && drops_old_rows(model);
+        let restarted = match loses_rows && output.has_rows(&self.ctx).await? {
+            true => Some(self.why_restarted(model)),
+            false => None,
+        };
         let finds_deleted = since.is_some() && needs_deleted(model);
         let publish = ToPublish {
             model,
@@ -237,6 +245,7 @@ impl<'a> Run<'a> {
             model,
             inputs,
             publish,
+            restarted,
         };
         batch.starting.insert(model.name.clone(), starting);
         batch.build.push(Build {
@@ -278,14 +287,35 @@ impl<'a> Run<'a> {
     }
 
     /// Whether a variable the model uses, or one that a model it reads uses,
-    /// has another value than in the last build.
+    /// has another value than in the last build. A model that appends all the same has the
+    /// rows of the old value too, so neither it nor its readers start again.
     fn note_changed_values(&mut self, model: &Model) -> bool {
+        if model.on_vars_change == OnVarsChange::Append {
+            return false;
+        }
         let changed =
             self.commits.state().vars_changed(model) || self.reads_any(model, &self.values_changed);
         if changed {
             self.values_changed.insert(model.name.clone());
         }
         changed
+    }
+
+    /// The warning about a model that a new value rebuilds without its old rows.
+    fn why_restarted(&self, model: &Model) -> String {
+        let name = &model.name;
+        let why = match self.commits.state().changed_vars(model).as_slice() {
+            [] => format!("model '{name}' reads a table that was rebuilt for a changed variable"),
+            [one] => format!("variable '{one}' of model '{name}' has changed"),
+            many => format!(
+                "variables '{}' of model '{name}' have changed",
+                many.join("', '")
+            ),
+        };
+        format!(
+            "{why}, so its output was rebuilt from what the source still has; to keep the rows \
+             and add the new ones, set on_vars_change = \"append\""
+        )
     }
 
     fn reads_any(&self, model: &Model, names: &BTreeSet<String>) -> bool {
@@ -357,6 +387,11 @@ impl<'a> Run<'a> {
         let state = self.commits.state().clone();
         Job::new(ctx, work, &state, model).await.map(Some)
     }
+}
+
+/// Whether a build that starts again drops the rows that the source no longer has.
+fn drops_old_rows(model: &Model) -> bool {
+    model.refresh.is_none() && !model.keep_history
 }
 
 fn is_incremental(model: &Model) -> bool {

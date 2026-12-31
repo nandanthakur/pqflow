@@ -48,6 +48,8 @@ pub(super) fn fingerprint(model: &Model) -> String {
         // Whether an append with new columns fails or adds them. One that failed has no
         // entry, so it runs again, and what a finished one wrote is right with either.
         on_schema_change: _,
+        // Whether new values rebuild the output or add to it. The values are hashed.
+        on_vars_change: _,
         // How the model is run, not what it writes.
         memory_limit: _,
         cluster: _,

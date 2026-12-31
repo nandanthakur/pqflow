@@ -1,4 +1,5 @@
-//! The warning about an incremental model whose SQL changed while its old rows stay.
+//! The warning about an incremental model whose SQL changed while its old rows stay, and the
+//! one about a changed variable, which drops them.
 
 use crate::common::{write_events, Row, TempProject};
 use pqflow::internals::state::STATE_FILE;
@@ -37,7 +38,7 @@ fn warnings(project: &TempProject, args: &[&str]) -> Vec<String> {
     warnings
 }
 
-fn run(project: &TempProject, args: &[&str]) -> (bool, Vec<String>, String) {
+pub(crate) fn run(project: &TempProject, args: &[&str]) -> (bool, Vec<String>, String) {
     let results = project.path().join("results.json");
     let out = Command::new(env!("CARGO_BIN_EXE_pqflow"))
         .arg("-p")
@@ -126,7 +127,7 @@ async fn a_run_that_rebuilds_every_row_does_not_warn() {
 }
 
 #[tokio::test]
-async fn a_changed_variable_rebuilds_so_it_does_not_warn() {
+async fn a_changed_variable_rebuilds_so_no_rows_are_of_the_old_sql() {
     for header in keeping() {
         let project = TempProject::new();
         write_events(&project, &EVENTS).await;
@@ -140,7 +141,14 @@ async fn a_changed_variable_rebuilds_so_it_does_not_warn() {
             "models/fct.sql",
             &format!("{header}{NEW} WHERE id <> $skip"),
         );
-        assert_eq!(warnings(&project, &["--vars", "skip=8"]), NONE, "{header}");
+        let expected = "variable 'skip' of model 'fct' has changed, so its output was rebuilt \
+                        from what the source still has; to keep the rows and add the new ones, \
+                        set on_vars_change = \"append\"";
+        assert_eq!(
+            warnings(&project, &["--vars", "skip=8"]),
+            [expected],
+            "{header}"
+        );
     }
 }
 
