@@ -17,6 +17,8 @@ use crate::project::connector::{BoxFuture, Destination, DestinationType, Rows, S
 use crate::util::errors::ErrorKind;
 use crate::util::sql::is_table_name;
 use anyhow::{anyhow, bail, Result};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -31,9 +33,23 @@ pub(crate) struct Writable<D: Database> {
     pub(super) alone: bool,
     /// `None` in a build without the feature.
     pub(super) write: Option<Write<D>>,
+    /// `None` when the database can't write several tables in one transaction.
+    pub(super) together: Option<Together<D>>,
 }
 
 type Write<D> = for<'a> fn(&'a DatabaseTable<D>, Rows<'a>) -> BoxFuture<'a, Result<Written>>;
+type WriteAll<D> = for<'a> fn(
+    &'a DatabaseTable<D>,
+    Vec<(&'a str, Rows<'a>)>,
+) -> BoxFuture<'a, Result<Vec<Written>>>;
+
+/// How several tables are written in one transaction.
+pub(crate) struct Together<D: Database> {
+    /// The same text for what one connection reaches, with nothing of the login in it.
+    pub(super) reaches: fn(&D::At) -> String,
+    /// `None` in a build without the feature.
+    pub(super) write: Option<WriteAll<D>>,
+}
 
 /// The type of destination that publishes to a type of database.
 pub(crate) struct PublishesTo<D: Database>(pub(super) &'static Writable<D>);
@@ -61,6 +77,19 @@ pub(super) fn server_target(
     };
     let (database, table) = (&connection.database, fold(&table));
     format!("{kind} {host:?} {port} {database:?} {table:?}")
+}
+
+/// What a connection to a server reaches: another login may not have the rights of the first, so
+/// it counts as another place. The text is only compared, and never printed.
+pub(super) fn server_login(connection: &Connection) -> String {
+    let mut hasher = DefaultHasher::new();
+    connection.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// What a connection to a file reaches.
+pub(super) fn file_reached(file: &File) -> String {
+    file_target("", file, "", "")
 }
 
 /// The `target` of a table on a server whose schemas are its databases: the login may be to
@@ -155,6 +184,21 @@ impl<D: Database> Destination for DatabaseTable<D> {
         match self.write() {
             Ok(write) => write(self, rows),
             Err(error) => Box::pin(async { Err(error) }),
+        }
+    }
+
+    fn transaction(&self) -> Option<String> {
+        let together = self.how.together.as_ref()?;
+        Some(format!("{} {}", D::NAME, (together.reaches)(&self.at)))
+    }
+
+    fn write_together<'a>(
+        &'a self,
+        tables: Vec<(&'a str, Rows<'a>)>,
+    ) -> BoxFuture<'a, Result<Vec<Written>>> {
+        match self.how.together.as_ref().and_then(|t| t.write) {
+            Some(write) => write(self, tables),
+            None => Box::pin(async { bail!("it can't write several tables in one transaction") }),
         }
     }
 }

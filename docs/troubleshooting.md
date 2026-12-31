@@ -154,6 +154,10 @@ was last replaced, so nothing was kept. Set it before the run you may want to un
 **`no model has a snapshot for run id '...'`** (from `query --as-of`). Run ids are printed
 by `pqflow run`; old ones are pruned once more than `keep_snapshots` exist.
 
+**`the snapshot ... of model 'x' can't be used: ... is missing`.** Something other than pqflow deleted an object of this
+snapshot in the bucket, such as a lifecycle rule. Bring the object back from the bucket's versions, or delete the
+snapshot's folder, so that `rollback` takes the one before.
+
 **`warning: [models].order is ignored`.** Run order is now worked out from the SQL.
 Delete the old `[models] order = [...]` line.
 

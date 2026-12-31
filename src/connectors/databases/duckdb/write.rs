@@ -19,6 +19,7 @@ const MOST_VALUES: usize = 10_000;
 
 pub(crate) struct DuckDb {
     connection: Arc<Mutex<Connection>>,
+    catalog: String,
     schema: String,
     table: String,
     /// The table, quoted, in the file's own catalog.
@@ -105,14 +106,24 @@ impl Writer for DuckDb {
         let catalog = connection.query_row("SELECT current_database()", [], |row| {
             row.get::<_, String>(0)
         })?;
-        let (schema, table) = to.table.split_once('.').unwrap_or(("main", &to.table));
-        let parts = [catalog.as_str(), schema, table].map(quote_ident);
-        Ok(Self {
+        let mut writer = Self {
             connection: Arc::new(Mutex::new(connection)),
-            schema: schema.to_string(),
-            table: table.to_string(),
-            target: parts.join("."),
-        })
+            catalog,
+            schema: String::new(),
+            table: String::new(),
+            target: String::new(),
+        };
+        writer.turn_to(&to.table);
+        Ok(writer)
+    }
+
+    fn turn_to(&mut self, table: &str) {
+        let (schema, table) = table.split_once('.').unwrap_or(("main", table));
+        self.target = [self.catalog.as_str(), schema, table]
+            .map(quote_ident)
+            .join(".");
+        self.schema = schema.to_string();
+        self.table = table.to_string();
     }
 
     fn clean(to: &DatabaseTable<Self::Of>, project: &Path, error: &str) -> String {
