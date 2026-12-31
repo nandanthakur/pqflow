@@ -12,7 +12,7 @@ what is promised, and [the changelog](../CHANGELOG.md) what changed.
 - **0.3.1 after 0.3.0** fixes and adds. Nothing that is promised below breaks.
 - **0.4.0 after 0.3.0** may break something. The changelog names it under "Breaking", with what to do.
 
-Pin a version: the tag in `Cargo.toml` or `cargo install`, and the image `ghcr.io/nandanthakur/pqflow:v0.4.2`,
+Pin a version: the tag in `Cargo.toml` or `cargo install`, and the image `ghcr.io/nandanthakur/pqflow:v0.4.3`,
 not `latest`, which is the newest commit of `main`.
 
 ## What is promised

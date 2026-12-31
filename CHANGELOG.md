@@ -9,24 +9,39 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+## 0.4.3
+
+No model is built again by the upgrade itself, so an output that lost rows or columns of a JSON source stays wrong until you
+correct it: see the first entry under "Fixed". To go back to 0.4.2, nothing has to be removed, and the outputs can stay. But 0.4.2
+finds the columns of a JSON source as before, so a model whose column became `DOUBLE` with 0.4.3 can fail there or lose the
+decimals again.
+
 ### Added
 - An incremental run that leaves out rows says so in a warning, with their number: rows whose `updated_at` is NULL, and, in a model
   that only appends, rows with the same `updated_at` as its newest one. It is also `rows_left_out` in the results file and the
   event `left_out`. The rows are left out as before ([Rows that a run leaves out](docs/models.md#rows-that-a-run-leaves-out))
 
+### Changed
+- Opening a large JSON file takes longer, as all of it is read for its columns: a run over 1 GB took 2.7 s instead of 0.5 s with one
+  file, and 0.9 s with 8 ([Sources and formats](docs/sources.md#sources-and-formats))
+
 ### Fixed
 - A JSON source lost what first appeared after row 1,000 of a file, without an error: `2.75` was read as `2` in a column that had
   only whole numbers before, and a new field wasn't a column. Now the columns come from all rows. **A column can become `DOUBLE`,
-  and `SELECT *` can have more columns.** A model that is up to date is corrected when its source changes; to have it at once,
-  run `pqflow run --full`. An incremental model whose output has the old columns can fail, and then needs `--full-refresh`,
-  which drops rows that the source no longer has. Opening a large JSON file takes longer, as all of it is read
-  ([Sources and formats](docs/sources.md#sources-and-formats))
+  and `SELECT *` can have more columns** ([Sources and formats](docs/sources.md#sources-and-formats)). To correct what was built before:
+  - A table is corrected when its source changes, or at once with `pqflow run --full`.
+  - An incremental model keeps its old rows as they are, also with `--full`. If its columns changed, it fails with `cannot append to
+    its output`. `pqflow run --select <model> --full-refresh` builds it again from the source, so **rows that the source no longer has
+    are lost**.
+  - With `keep_history`, `--full-refresh` doesn't build it again. If it fails, cast the column to its old type to go on, or move the
+    output away to start a new history.
+  - A table in a database isn't changed to the new type, and the publish fails. Drop the table, and the next run creates it again.
 - A person that `erase_when` erased could still be read in the bytes of a published SQLite file. Now deleted rows are
   overwritten, and the file is written anew when a key is erased. Of those erased before, the names go with the next erased key,
-  or when you delete the file and run `pqflow run --full`. A DuckDB file can still have them
-  ([Erasing a person](docs/models.md#erasing-a-person-erase_when))
+  or when you delete the file and run `pqflow run --full`. **A DuckDB file can still have them**: delete it before the run
+  that erases ([Erasing a person](docs/models.md#erasing-a-person-erase_when))
 - A run took seconds before it started in a project with many sources and models, most of all in a deep folder, also with nothing
-  to do: 200 of each took 2 seconds
+  to do: 200 of each took 2 seconds. A source folder with very many files still takes long to open
 - The error about `unique_key="day, sku"`, which is one column of that name, says how to write two. The documentation had it wrong
   ([A day per run](docs/models.md#a-day-per-run-on_vars_change))
 
