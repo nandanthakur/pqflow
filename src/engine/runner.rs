@@ -52,6 +52,7 @@ use crate::project::output_paths::{
 };
 use crate::project::selector::Selector;
 use crate::project::vars;
+use crate::storage::location::Location;
 use crate::util::errors::{kind_of, ErrorKind, ResultExt};
 use anyhow::{bail, Result};
 use datafusion::prelude::*;
@@ -148,8 +149,12 @@ fn check_outputs_apart_from_sources(loaded: &Loaded) -> Result<()> {
     ));
     targets.push(("the rows in quarantine".to_string(), quarantine_dir(&root)));
     targets.push(("output_dir".to_string(), root));
+    // Resolved once each: there are many pairs.
+    let resolved: Vec<Location> = targets.iter().map(|(_, t)| t.resolved()).collect();
     for (name, source) in source_locations(loaded)? {
-        if let Some((what, target)) = targets.iter().find(|(_, t)| source.overlaps(t)) {
+        let place = source.resolved();
+        if let Some(i) = resolved.iter().position(|target| place.meets(target)) {
+            let (what, target) = &targets[i];
             if loaded.config().sources[name].connector().is_some() {
                 bail!(
                     "source '{name}' overlaps {what} ({target}): \

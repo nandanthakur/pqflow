@@ -25,6 +25,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   overwritten, and the file is written anew when a key is erased. Of those erased before, the names go with the next erased key,
   or when you delete the file and run `pqflow run --full`. A DuckDB file can still have them
   ([Erasing a person](docs/models.md#erasing-a-person-erase_when))
+- A run took seconds before it started in a project with many sources and models, most of all in a deep folder, also with nothing
+  to do: 200 of each took 2 seconds
 
 ## 0.4.2
 
