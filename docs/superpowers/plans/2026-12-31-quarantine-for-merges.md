@@ -10,7 +10,11 @@
 
 ---
 
-**Not started.** It needs pull request [359](https://github.com/nandanthakur/pqflow/pull/359) in `main` first. The code below hasn't been compiled. One thing was tried, in a copy that is deleted again: a merge of 200,000 rows whose split is read into the row cache, with and without `memory_limit`. Each row was in the output or in quarantine once, also those with a NULL key.
+**Done.** What came out differently from the code below:
+
+- The names `valid_from` and `valid_to` moved from `project/history.rs` to `project/settings.rs`: `project/dag.rs` needs them for its refusal, and it and `project/history.rs` would have imported each other.
+- `replace_erased` puts the quarantine in place after `decide`, so a rejected output leaves it as it was.
+- With half of the rows bad and `memory_limit = "64MB"`, `tests/cached_rows.rs` measured 82 to 108 MB for the four kinds, whose cached rows alone are 200 MB of text.
 
 ## What stays in quarantine
 
@@ -85,8 +89,8 @@ Each task refuses one kind of model less, so every commit works on its own.
 
 ## Before you start
 
-- [ ] `gh pr view 359 --json state` says `MERGED`
-- [ ] A new worktree on a new branch `quarantine-for-merges` from `origin/main`. Not on the branch `quarantine`: its pull request is done
+- [x] `gh pr view 359 --json state` says `MERGED`
+- [x] A new worktree on a new branch `quarantine-for-merges` from `origin/main`. Not on the branch `quarantine`: its pull request is done
 
 ---
 
@@ -94,7 +98,7 @@ Each task refuses one kind of model less, so every commit works on its own.
 
 No behaviour changes. `put_appended` does two things today: it decides which rows stay, and it writes them. The second half becomes `keep`.
 
-- [ ] **Step 1: The two halves**, in `src/outputs/quarantine.rs`:
+- [x] **Step 1: The two halves**, in `src/outputs/quarantine.rs`:
 
 ```rust
 /// The bad rows around one run. The kind of model says which of them are in quarantine next.
@@ -134,15 +138,15 @@ impl Aside<'_> {
 
 `keep` writes `saved ∪ new` to `merged()` and renames it to the staged file, as `put_appended` does. It skips that when nothing is saved and `new` is `None`. When there are neither rows before nor after, it removes the staged file and `put` does nothing. `in_both` takes `by: &[&str]` in place of `updated_at`.
 
-- [ ] **Step 2: Tables and appends use it.** `check_whole` is `found` and `keep` with nothing saved and `replaces: true`; `put_whole` is `put`. The part of `put_appended` that finds `rest` stays, and ends in `keep` with `known_by: vec![updated_at]` and `replaces: false`, then `put`.
-- [ ] **Step 3: The tests pass unchanged:** `dev/run test --test it -- quarantine:: replace_after_tests::`
-- [ ] **Step 4: Commit:** `refactor: separate what stays in quarantine from writing it`
+- [x] **Step 2: Tables and appends use it.** `check_whole` is `found` and `keep` with nothing saved and `replaces: true`; `put_whole` is `put`. The part of `put_appended` that finds `rest` stays, and ends in `keep` with `known_by: vec![updated_at]` and `replaces: false`, then `put`.
+- [x] **Step 3: The tests pass unchanged:** `dev/run test --test it -- quarantine:: replace_after_tests::`
+- [x] **Step 4: Commit:** `refactor: separate what stays in quarantine from writing it`
 
 ---
 
 ### Task 2: `lookback` and `refresh`
 
-- [ ] **Step 1: Failing tests** in `tests/it/quarantine_kinds.rs`, each locally and in the in-memory store (`Shop::both`):
+- [x] **Step 1: Failing tests** in `tests/it/quarantine_kinds.rs`, each locally and in the in-memory store (`Shop::both`):
 
 | Test | Shows |
 |---|---|
@@ -154,8 +158,8 @@ impl Aside<'_> {
 | `the_limit_counts_every_bad_row_of_the_window` | the same bad row twice in a row fails both times |
 | `a_window_killed_between_the_two_files_loses_and_doubles_nothing` | `Stop::AfterQuarantine`, then a normal run: every row of the SELECT is there once |
 
-- [ ] **Step 2: They fail** with "only tables and models that append can do it so far".
-- [ ] **Step 3: The split in front of the cache**, in `rewrite_window` and `refresh_partitions`, which get `aside: &mut Aside<'_>`:
+- [x] **Step 2: They fail** with "only tables and models that append can do it so far".
+- [x] **Step 3: The split in front of the cache**, in `rewrite_window` and `refresh_partitions`, which get `aside: &mut Aside<'_>`:
 
 ```rust
 let is_read = in_window.or(ident(column).is_null());
@@ -170,7 +174,7 @@ let replaces = window_days.iter().any(|day| existing.contains(day));
 bad_rows::of_window(aside, is_read, replaces).await?;
 ```
 
-- [ ] **Step 4: The new module** `src/engine/runner/bad_rows.rs`:
+- [x] **Step 4: The new module** `src/engine/runner/bad_rows.rs`:
 
 ```rust
 //! Which bad rows are in quarantine after a run, by the kind of model. `outputs/quarantine` takes
@@ -192,17 +196,17 @@ pub(super) async fn of_window(aside: &mut Aside<'_>, is_read: Expr, replaces: bo
 }
 ```
 
-- [ ] **Step 5: The first build.** `Strategy::Rebuild` calls `check_no_null_days(&df, …)` before the split. Skip it when the model has a `not_null` rule for that column: the split takes these rows out. Add `Quarantine::has_not_null(&self, column: &str) -> bool`.
-- [ ] **Step 6:** Take `lookback` and `refresh` out of `can_leave_rows_out` in `dag.rs`, and their two cases out of `what_can_not_have_the_severity_says_what_to_do`.
-- [ ] **Step 7:** The new module gets its line in `docs/architecture.md`, and the new test file one in `dev/affected.map`.
-- [ ] **Step 8: Tests pass:** `dev/run test --test it -- quarantine lookback:: refresh:: structure:: layers::`
-- [ ] **Step 9: Commit:** `feat: put bad rows of lookback and refresh models into quarantine`
+- [x] **Step 5: The first build.** `Strategy::Rebuild` calls `check_no_null_days(&df, …)` before the split. Skip it when the model has a `not_null` rule for that column: the split takes these rows out. Add `Quarantine::has_not_null(&self, column: &str) -> bool`.
+- [x] **Step 6:** Take `lookback` and `refresh` out of `can_leave_rows_out` in `dag.rs`, and their two cases out of `what_can_not_have_the_severity_says_what_to_do`.
+- [x] **Step 7:** The new module gets its line in `docs/architecture.md`, and the new test file one in `dev/affected.map`.
+- [x] **Step 8: Tests pass:** `dev/run test --test it -- quarantine lookback:: refresh:: structure:: layers::`
+- [x] **Step 9: Commit:** `feat: put bad rows of lookback and refresh models into quarantine`
 
 ---
 
 ### Task 3: `unique_key`
 
-- [ ] **Step 1: Failing tests** in `tests/it/quarantine_kinds.rs`:
+- [x] **Step 1: Failing tests** in `tests/it/quarantine_kinds.rs`:
 
 | Test | Shows |
 |---|---|
@@ -221,8 +225,8 @@ pub(super) async fn of_window(aside: &mut Aside<'_>, is_read: Expr, replaces: bo
 
 And in `replace_after_tests.rs`: a merge whose output is rejected leaves the quarantine as it was.
 
-- [ ] **Step 2: They fail** with "sets unique_key, and only tables and models that append".
-- [ ] **Step 3: Rows that aren't checked.** `Aside::split(df, unchecked: Option<Expr>)`; the condition of each rule becomes
+- [x] **Step 2: They fail** with "sets unique_key, and only tables and models that append".
+- [x] **Step 3: Rows that aren't checked.** `Aside::split(df, unchecked: Option<Expr>)`; the condition of each rule becomes
 
 ```rust
 let is_bad = df.parse_sql_expr(&rule.bad_row)?;
@@ -234,8 +238,8 @@ let is_bad = match &unchecked {
 
 `merge.rs` gives it `delete_when OR erase_when`, both through `condition`, which has the messages for a wrong one. Tables, appends and windows give `None`.
 
-- [ ] **Step 4: The split in `Merge::rows`**, after the filter by the watermark and before `cache_rows`. `select`, which `delete_missing` reads, is cloned before it, so a key with only a bad row still counts as there.
-- [ ] **Step 5: What supersedes a row.** `late::not_older` has the join already. Its core moves out as
+- [x] **Step 4: The split in `Merge::rows`**, after the filter by the watermark and before `cache_rows`. `select`, which `delete_missing` reads, is cloned before it, so a key with only a bad row still counts as there.
+- [x] **Step 5: What supersedes a row.** `late::not_older` has the join already. Its core moves out as
 
 ```rust
 /// `rows` without those whose key `than` has a newer row of. A NULL key has none.
@@ -249,7 +253,7 @@ pub(super) fn not_beaten(
 
 and `not_older` calls it when `late` is set. `rows` is read twice and only its keys are held in memory, which matters if half of a large table is bad.
 
-- [ ] **Step 6: Which rows are the same**, in `bad_rows.rs`. A join doesn't find a NULL, so each column becomes two, its text and whether it is NULL:
+- [x] **Step 6: Which rows are the same**, in `bad_rows.rs`. A join doesn't find a NULL, so each column becomes two, its text and whether it is NULL:
 
 ```rust
 /// `rows` without the versions that `read` has: the same key and `updated_at`, a NULL included.
@@ -272,7 +276,7 @@ fn without_versions(rows: DataFrame, read: DataFrame, version: &[&str]) -> Resul
 
 Look at the plan of this join once: it must be a `HashJoinExec`, not a `NestedLoopJoinExec`. If it isn't, select the text columns on both sides and join by name.
 
-- [ ] **Step 7: What stays**, in `bad_rows.rs`. `Merge::rows` returns what it needs as `Merged::seen`:
+- [x] **Step 7: What stays**, in `bad_rows.rs`. `Merge::rows` returns what it needs as `Merged::seen`:
 
 ```rust
 /// What a merge has read, for `of_keys`.
@@ -301,16 +305,16 @@ pub(super) struct Seen {
 
 It doesn't `put`: `replace_erased` does, between `decide` and `delete_snapshots`.
 
-- [ ] **Step 8:** `write.rs`: `of_keys` after `Merge::rows`, and `aside.put()` in `replace_erased` after `decide`. A failure discards the staged output, as in `Strategy::Rebuild`.
-- [ ] **Step 9:** Refuse only `keep_history` in `can_leave_rows_out`, until task 5.
-- [ ] **Step 10: Tests pass:** `dev/run test --test it -- quarantine merge late:: vars replace_after_tests:: publish`
-- [ ] **Step 11: Commit:** `feat: keep the last good version of a key whose newest is bad`
+- [x] **Step 8:** `write.rs`: `of_keys` after `Merge::rows`, and `aside.put()` in `replace_erased` after `decide`. A failure discards the staged output, as in `Strategy::Rebuild`.
+- [x] **Step 9:** Refuse only `keep_history` in `can_leave_rows_out`, until task 5.
+- [x] **Step 10: Tests pass:** `dev/run test --test it -- quarantine merge late:: vars replace_after_tests:: publish`
+- [x] **Step 11: Commit:** `feat: keep the last good version of a key whose newest is bad`
 
 ---
 
 ### Task 4: `erase_when`
 
-- [ ] **Step 1: Failing tests** in `tests/it/erase.rs`, with the helper `in_out`, which looks for a name in the bytes of every file:
+- [x] **Step 1: Failing tests** in `tests/it/erase.rs`, with the helper `in_out`, which looks for a name in the bytes of every file:
 
 | Test | Shows |
 |---|---|
@@ -321,16 +325,16 @@ It doesn't `put`: `replace_erased` does, between `decide` and `delete_snapshots`
 | `a_bad_row_after_the_mark_stays` | with a newer `updated_at` |
 | `a_run_that_dies_is_finished_by_the_next` (extended) | also with `Stop::AfterQuarantine` |
 
-- [ ] **Step 2:** `of_keys` gets `marks: Option<&Marks>`. As its first step it takes `marks.without(…)` of the new and the saved rows; if `saved` lacks a column of the key or `updated_at`, none of it stays.
-- [ ] **Step 3:** `Marks::keys_in` runs once more, over the keys of the output and the quarantine together, for `Event::Erased`. `erased`, which decides about the snapshot and the publish, stays about the output only.
-- [ ] **Step 4: Tests pass:** `dev/run test --test it -- erase:: quarantine`
-- [ ] **Step 5: Commit:** `feat: erase a person from the quarantine too`
+- [x] **Step 2:** `of_keys` gets `marks: Option<&Marks>`. As its first step it takes `marks.without(…)` of the new and the saved rows; if `saved` lacks a column of the key or `updated_at`, none of it stays.
+- [x] **Step 3:** `Marks::keys_in` runs once more, over the keys of the output and the quarantine together, for `Event::Erased`. `erased`, which decides about the snapshot and the publish, stays about the output only.
+- [x] **Step 4: Tests pass:** `dev/run test --test it -- erase:: quarantine`
+- [x] **Step 5: Commit:** `feat: erase a person from the quarantine too`
 
 ---
 
 ### Task 5: `keep_history`
 
-- [ ] **Step 1: Failing tests** in `tests/it/quarantine_kinds.rs`:
+- [x] **Step 1: Failing tests** in `tests/it/quarantine_kinds.rs`:
 
 | Test | Shows |
 |---|---|
@@ -344,18 +348,18 @@ It doesn't `put`: `replace_erased` does, between `decide` and `delete_snapshots`
 
 And one case more for `erase_when` with a history in `a_person_is_not_in_the_quarantine_either`.
 
-- [ ] **Step 2:** `all_versions` splits `df` right before `new_versions` caches it, with the same unchecked rows as a merge, and returns the rows it read next to the marks.
-- [ ] **Step 3:** `bad_rows::of_versions(aside, model, updated_at, read, marks)`: the marks as in task 4; then `saved` without the versions in `read ∪ new`, plus `new.distinct()`. `known_by` is the key and `updated_at`; `replaces` is whether there is no output yet.
-- [ ] **Step 4:** `rules` in `project/quarantine.rs` passes the column to `check_table`, and `can_leave_rows_out` refuses `VALID_FROM` and `VALID_TO` of a model with `keep_history`: "pqflow fills it in after the checks; check '<updated_at>' instead". The last kind of model that was refused is gone from there.
-- [ ] **Step 5: Tests pass:** `dev/run test --test it -- quarantine merge_history:: late:: erase::`
-- [ ] **Step 6: Commit:** `feat: leave bad versions out of a history`
+- [x] **Step 2:** `all_versions` splits `df` right before `new_versions` caches it, with the same unchecked rows as a merge, and returns the rows it read next to the marks.
+- [x] **Step 3:** `bad_rows::of_versions(aside, model, updated_at, read, marks)`: the marks as in task 4; then `saved` without the versions in `read ∪ new`, plus `new.distinct()`. `known_by` is the key and `updated_at`; `replaces` is whether there is no output yet.
+- [x] **Step 4:** `rules` in `project/quarantine.rs` passes the column to `check_table`, and `can_leave_rows_out` refuses `VALID_FROM` and `VALID_TO` of a model with `keep_history`: "pqflow fills it in after the checks; check '<updated_at>' instead". The last kind of model that was refused is gone from there.
+- [x] **Step 5: Tests pass:** `dev/run test --test it -- quarantine merge_history:: late:: erase::`
+- [x] **Step 6: Commit:** `feat: leave bad versions out of a history`
 
 ---
 
 ### Task 6: Memory and documentation
 
-- [ ] **Step 1:** `tests/cached_rows.rs`: a merge and a `lookback` where half of the rows are bad stay below the limits that the file has for them without a check.
-- [ ] **Step 2:** The documentation:
+- [x] **Step 1:** `tests/cached_rows.rs`: a merge and a `lookback` where half of the rows are bad stay below the limits that the file has for them without a check.
+- [x] **Step 2:** The documentation:
 
 | Page | Change |
 |---|---|
@@ -367,14 +371,14 @@ And one case more for `erase_when` with a history in `a_person_is_not_in_the_qua
 | `wiki/How-a-Run-Works.md`, `wiki/FAQ.md` | what is replaced for each kind; the crash between the two files |
 | `CHANGELOG.md` | the entry of the first part covers all models, if no release came in between; otherwise a new one |
 
-- [ ] **Step 3:** Search `docs/`, `wiki/` and the `//!` comments for "appends" and "so far" next to quarantine.
-- [ ] **Step 4: Commit:** `docs: say what stays in quarantine for each kind of model`
+- [x] **Step 3:** Search `docs/`, `wiki/` and the `//!` comments for "appends" and "so far" next to quarantine.
+- [x] **Step 4: Commit:** `docs: say what stays in quarantine for each kind of model`
 
 ---
 
 ### Task 7: Everything together
 
-- [ ] `dev/run changed`, in full. `tests`, `s3`, `gcs` and `azure` found the stack overflow of the first part, which no selected test had shown. Read the exit code of `dev/run` itself, not that of a wrapper.
-- [ ] `dev/run upgrade` rebuilds nothing, and the pinned fingerprints are unchanged.
-- [ ] Go through "Tests" and "Done when" of the issue. All four points hold after this, so the pull request says `Closes #320`.
+- [x] `dev/run changed`, in full. `tests`, `s3`, `gcs` and `azure` found the stack overflow of the first part, which no selected test had shown. Read the exit code of `dev/run` itself, not that of a wrapper.
+- [x] `dev/run upgrade` rebuilds nothing, and the pinned fingerprints are unchanged.
+- [x] Go through "Tests" and "Done when" of the issue. All four points hold after this, so the pull request says `Closes #320`.
 - [ ] Push and open the pull request only when asked.
