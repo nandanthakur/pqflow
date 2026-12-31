@@ -789,6 +789,7 @@ country = { type = "text", from = "/address/country" }
 | `max_pages` | how many pages to read before giving up (1000) |
 | `columns` | the columns and their types |
 | `incremental` | how to ask for [new rows only](#only-the-new-rows-of-a-web-api) |
+| `each` | the other source that has [a value for the address](#a-request-for-each-row-of-another-source) |
 
 `${NAME}` works in `url`, `path`, `token`, `user`, `password`, `headers`, `oauth` and `body`. `rows`, and `from` and `more` below, are
 [JSON pointers](https://www.rfc-editor.org/rfc/rfc6901): `/meta/next` is the field `next` of the field `meta`, and
@@ -924,6 +925,45 @@ nothing else to keep or to reset.
 - A row that was deleted in the service stays in the model until `--full-refresh`.
 - The value goes into a parameter of its own. A service that takes the time inside a text or a nested filter, such as the
   JQL of Jira or a search of HubSpot, can't be asked this way.
+
+### A request for each row of another source
+Some services give out the rows of one thing at a time, such as the messages of a ticket. `each` names the source that
+has the things, and the column whose values go into the address, in `{}`:
+
+```toml
+[sources.tickets]
+type = "http_api"
+url = "https://desk.example.com/api/tickets"
+token = "${DESK_TOKEN}"
+columns = { id = "bigint", subject = "text" }
+
+[sources.messages]
+type = "http_api"
+url = "https://desk.example.com/api/tickets/{id}/messages"
+token = "${DESK_TOKEN}"
+each = { source = "tickets", column = "id" }
+columns = { message_id = { type = "bigint", from = "/id" }, body = "text" }
+```
+
+`messages` has the column `id` of `tickets` first, then its own, so a model can join the two:
+
+```sql
+SELECT t.subject, m.body FROM messages m JOIN tickets t ON m.id = t.id
+```
+
+- **Every value is a request, or as many as it has pages**, one after another, in every run that reads the source. With
+  10,000 tickets and a tenth of a second for each that is 17 minutes. When the service has an address for all the rows
+  at once, use that.
+- The other source can be a file, a database or another web API, also one with `each`. It can't be a model. All its
+  rows count, also when a model reads only some of them.
+- The column is a text or a whole number. Each value is asked for once, and NULL not at all. A value can't leave its
+  place in the address: a `/` in it is sent as `%2F`, and one that is empty, `.` or `..` is an error.
+- `{}` can be in the path or the query of `url` or `path`, not in `body`.
+- `columns` is needed, and can't have the name of the column of `each`: read that field under another name, as
+  `message_id` above.
+- `max_pages` is for each value. When one request fails, such as with a 404 for a ticket that was just deleted, the
+  source fails: `value 17 of 340` is the 17th in the order of the column.
+- It can't be used together with `incremental`.
 
 ### Known services
 `service` fills in what is the same for every address of a service: where it is, the headers it needs, where the rows
