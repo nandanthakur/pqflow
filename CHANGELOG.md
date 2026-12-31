@@ -45,6 +45,9 @@ first. The outputs can stay.
 - `exact_decimals = true` in `pqflow.toml` calculates a `DECIMAL` with a number such as `1.19` exactly. Without it the result
   is a `DOUBLE`, as before, and some amounts get another cent when they are rounded. Turning it on builds every table once
   ([Exact amounts](docs/models.md#exact-amounts))
+- `keep_snapshots`, `pqflow rollback` and `query --as-of` work with an `output_dir` in object storage, where a run with
+  `keep_snapshots` was refused. The store copies the old output before it is replaced
+  ([Snapshots and rollback](docs/outputs.md#snapshots-and-rollback))
 
 ### Changed
 - A link in `models/` or `data_tests/` to a folder with `.sql` files gives a warning, as they aren't read

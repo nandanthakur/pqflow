@@ -24,7 +24,7 @@ Run `pqflow run --select <model> --full-refresh`. Existing rows aren't recompute
 
 ### Can I undo a run?
 
-With `keep_snapshots` set beforehand and a local `output_dir`, yes: `pqflow rollback <model>`. It covers outputs that were replaced whole, not appends. In object storage, use the bucket's versioning.
+With `keep_snapshots` set beforehand, yes: `pqflow rollback <model>`. It covers outputs that were replaced whole, not appends. For those, in object storage, use the bucket's versioning.
 
 ### Can I keep bad rows away from a dashboard?
 

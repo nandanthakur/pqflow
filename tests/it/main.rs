@@ -109,6 +109,7 @@ mod remote_folders;
 mod remote_lock;
 mod remote_outputs;
 mod remote_requests;
+mod remote_snapshots;
 mod remote_state;
 mod results;
 mod run;

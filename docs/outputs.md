@@ -152,9 +152,17 @@ Every run prints `run id: <id>` (a UTC timestamp with microseconds, such as
   fails when no model has a snapshot for the run id.
 
 Run ids and model names are checked before any path is built; one that is empty or
-contains `/`, `\` or `..` is refused. Snapshots are local only: with a remote
-`output_dir` (`s3://`, `gs://`, `az://`), a run that would keep snapshots, `rollback` and `query --as-of` fail with a
-message saying so. `pqflow run` also refuses to start when a source overlaps `.snapshots`.
+contains `/`, `\` or `..` is refused. `pqflow run` also refuses to start when a source overlaps `.snapshots`.
+
+All of this holds for a remote `output_dir` (`s3://`, `gs://`, `az://`) too. There an output can't be moved, so:
+
+- **A run copies the old output before it replaces it.** The store does that itself, so nothing is downloaded, except for an
+  object over 5 GB in S3. The copies are requests and storage that you pay for.
+- **An object `.snapshot` in the folder of each snapshot** names what was copied. It is written last: a folder without it, of
+  a run that was killed, is ignored, and deleted with a later snapshot. If one of the objects it names is gone,
+  `rollback` and `query --as-of` fail and name it.
+- Only objects that belong to the output are copied, no other files in its folder.
+- Don't let a rule of the bucket delete old objects below `.snapshots/`; `keep_snapshots` does that.
 
 ## Compaction
 Each incremental run adds a file, so a directory output slowly fills with small files.
