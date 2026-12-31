@@ -54,7 +54,7 @@ pub(super) struct Starting<'a> {
 
 impl<'a> Run<'a> {
     /// Register the views and what they read, and collect what is to be built. After an error
-    /// none of `models` is.
+    /// none of `models` is. With `--keep-going` a model that fails is left out of the others.
     pub(super) async fn prepare(&mut self, models: &[&'a Model]) -> Result<Batch<'a>> {
         let mut batch = Batch::default();
         let may_build = models.iter().copied().filter(|m| self.may_build(m));
@@ -62,7 +62,7 @@ impl<'a> Run<'a> {
         (self.measured).add(&self.ctx, self.work, may_build).await;
         for &model in models {
             let selected = self.options.selects(&model.name);
-            if selected && self.is_held(model) {
+            if selected && (self.is_held(model) || self.is_left_out(model)) {
                 continue;
             }
             let prepared = match (selected, model.has_output()) {
@@ -73,6 +73,11 @@ impl<'a> Run<'a> {
             if let Err(e) = prepared {
                 if selected {
                     record_failure(self.records, &self.options.events, &model.name, &e, None);
+                    if self.options.keep_going {
+                        self.note_not_built(model);
+                        self.failures.add_model(model, &e);
+                        continue;
+                    }
                 }
                 return Err(e);
             }
@@ -87,6 +92,32 @@ impl<'a> Run<'a> {
         self.options.selects(&model.name)
             && model.has_output()
             && !self.gate.as_ref().is_some_and(is_held)
+    }
+
+    /// Whether a model that failed keeps `model` from being built. Reports it if it does.
+    fn is_left_out(&mut self, model: &'a Model) -> bool {
+        let Some((why, kind)) = self.failures.leaves_out(model) else {
+            return false;
+        };
+        self.note_not_built(model);
+        self.options.events.send(Event::NotBuilt {
+            model: model.name.clone(),
+            why: why.clone(),
+        });
+        if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
+            r.error = Some(why);
+            r.error_kind = Some(kind);
+        }
+        true
+    }
+
+    /// Have the tests that read `model` say that they can't run, and what is published together
+    /// with it wait for the next run.
+    fn note_not_built(&mut self, model: &'a Model) {
+        self.unbuilt.insert(&model.name);
+        if let Some(gate) = &mut self.gate {
+            gate.not_built(&model.name);
+        }
     }
 
     /// Whether a failed test keeps `model` from being built. Reports it if it does.
@@ -117,6 +148,10 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         self.register_read(model).await?;
+        if let Some(e) = self.failures.of_source(model) {
+            self.broken_views.insert(model.name.clone(), e);
+            return Ok(());
+        }
         if let Err(e) = register_view(&self.ctx, model).await {
             self.broken_views.insert(model.name.clone(), e);
         }
@@ -147,7 +182,7 @@ impl<'a> Run<'a> {
     }
 
     async fn prepare_view(&mut self, model: &'a Model, batch: &mut Batch<'a>) -> Result<()> {
-        self.check_views_read(model)?;
+        self.check_read(model)?;
         self.register_read(model).await?;
         self.explain(model).await?;
         let stats = build_view(&self.ctx, &self.root, model).await?;
@@ -164,7 +199,7 @@ impl<'a> Run<'a> {
 
     /// Skip a table or incremental model that is up to date, or add it to `batch`.
     async fn prepare_output(&mut self, model: &'a Model, batch: &mut Batch<'a>) -> Result<()> {
-        self.check_views_read(model)?;
+        self.check_read(model)?;
         let output = self.output(model)?;
         let inputs = (self.measured).inputs(&self.ctx, self.work, model).await?;
         // An incremental model starts again when a variable it uses has a new value.
@@ -242,7 +277,11 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    fn check_views_read(&self, model: &Model) -> Result<()> {
+    /// Fails if a source or a view that `model` names isn't there.
+    fn check_read(&self, model: &Model) -> Result<()> {
+        if let Some(e) = self.failures.of_source(model) {
+            return Err(e);
+        }
         for dep in &model.deps {
             if let Some(e) = self.broken_views.get(dep) {
                 let error = anyhow!("model '{}' reads view '{dep}': {e:#}", model.name);

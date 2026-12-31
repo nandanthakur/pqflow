@@ -442,7 +442,7 @@ SELECT customer_id, name, is_erased, updated_at FROM customers
   through.
 - **Not from anywhere else.** A model that reads this one is built again, but its own snapshots, and the rows of an incremental
   one, still have the person: it needs `erase_when` too, so pass the column on. Backups, the source files, the log of a
-  database and copies made by others aren't reached.
+  database, copies made by others and the old versions that a bucket keeps of its objects aren't reached.
 - The mark must come with a new `updated_at`, as only new rows are read. After adding the setting, run the model once with
   `--full-refresh` to erase what was marked before.
 - **Keep the mark in the source, or remove all rows of the key there.** If an old row is left without it, `--full-refresh` reads

@@ -68,6 +68,15 @@ and use `TRY_CAST` in the model ([the types of CSV columns](sources.md#the-types
 **`source 'x' has no column 'c' to give a type to; its columns are ...`.** `columns` names a column that no file has. Write it as
 the header does, with its capital letters.
 
+**`there is more after the end of the JSON array`**, or `the JSON array has no end; the file may be cut off`. A JSON file that
+starts with `[` must be one whole array. Two exports in one file belong in two files of a folder. Else export the file again.
+
+**`source 'x' has files of two kinds: ... is one JSON array, and ... has a line for each row`.** Put the arrays in a folder and a
+source of their own.
+
+**`invalid utf-8`**, or `Encountered non UTF-8 data`, for a CSV or JSON source. The file is written in another encoding, often
+Windows-1252. Set [`encoding`](sources.md#files-that-arent-utf-8) on the source.
+
 **A CSV source's columns are `column_1`, `column_2`.** The first line was read as data. Either
 the file has no header line (set `has_header = false` to say so), or the header is missing.
 
@@ -144,6 +153,10 @@ was last replaced, so nothing was kept. Set it before the run you may want to un
 
 **`no model has a snapshot for run id '...'`** (from `query --as-of`). Run ids are printed
 by `pqflow run`; old ones are pruned once more than `keep_snapshots` exist.
+
+**`the snapshot ... of model 'x' can't be used: ... is missing`.** Something other than pqflow deleted an object of this
+snapshot in the bucket, such as a lifecycle rule. Bring the object back from the bucket's versions, or delete the
+snapshot's folder, so that `rollback` takes the one before.
 
 **`warning: [models].order is ignored`.** Run order is now worked out from the SQL.
 Delete the old `[models] order = [...]` line.

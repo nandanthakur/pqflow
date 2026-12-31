@@ -331,7 +331,7 @@ impl<'a> Write<'a> {
 
 /// The store and full path of the object at `path` in `directory`. `path` is
 /// as the store lists it, so a partition value is already percent-encoded.
-fn object(
+pub(crate) fn object(
     ctx: &SessionContext,
     directory: &Location,
     path: &str,

@@ -3,7 +3,12 @@
 use crate::common::TempProject;
 use crate::merge::dag_error;
 use datafusion::prelude::*;
+use futures::TryStreamExt;
+use object_store::memory::InMemory;
+use object_store::path::Path as ObjectPath;
+use object_store::{ObjectStore, ObjectStoreExt};
 use pqflow::internals::event::{Event, Events};
+use pqflow::internals::location::{use_store, Scheme};
 use pqflow::internals::remote_output::Stop;
 use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::{load_project, Work};
@@ -148,6 +153,70 @@ async fn a_person_is_in_no_file_after_the_run() {
         assert_eq!(names(&p).await, left, "{settings}");
         let kept = p.path().join("out/.snapshots/m");
         assert_eq!(std::fs::read_dir(kept).unwrap().count(), 1, "{settings}");
+    }
+}
+
+/// The objects of `store` that have `name` in them.
+async fn objects_with(store: &InMemory, name: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for object in store.list(None).try_collect::<Vec<_>>().await.unwrap() {
+        let bytes = store.get(&object.location).await.unwrap().bytes().await;
+        let mut parts = bytes.as_ref().unwrap().windows(name.len());
+        if parts.any(|b| b == name.as_bytes()) {
+            found.push(object.location.to_string());
+        }
+    }
+    found
+}
+
+/// As above with an `output_dir` in object storage, where a copy can be left unfinished, and a
+/// snapshot half deleted.
+#[tokio::test]
+async fn a_person_is_in_no_object_after_the_run() {
+    let partitions = "-- pqflow: partition_by=id\n-- pqflow: keep_history=true\n";
+    for (n, settings) in [HISTORY, "", partitions].into_iter().enumerate() {
+        let (store, bucket) = (Arc::new(InMemory::new()), format!("erase-{n}"));
+        use_store(Scheme::S3, &bucket, store.clone());
+        let p = project(&format!("{settings}{ERASE}"), "");
+        let config = std::fs::read_to_string(p.path().join("pqflow.toml")).unwrap();
+        let remote = format!("output_dir = \"s3://{bucket}/out\"");
+        p.write(
+            "pqflow.toml",
+            &config.replace("output_dir = \"out\"", &remote),
+        );
+        run(&p).await;
+        for day in 2..5 {
+            let ann = format!("1,Annette,false,2026-01-0{day}");
+            source(&p, &[&ann, FIRST[1]]);
+            assert_eq!(run(&p).await, [], "{settings}");
+        }
+        let kept = objects_with(&store, "Ben").await;
+        let kept: Vec<_> = kept.iter().filter(|o| o.contains(".snapshots/")).collect();
+        assert_eq!(kept.len(), 3, "{settings}: {kept:?}");
+        // The first has lost its manifest and the second an object.
+        let snapshot = |path: &str| path.split('/').take(4).collect::<Vec<_>>().join("/");
+        let lost = [
+            format!("{}/.snapshot", snapshot(kept[0])),
+            kept[1].to_string(),
+        ];
+        for path in lost {
+            let path = ObjectPath::parse(path).unwrap();
+            store.delete(&path).await.unwrap();
+        }
+
+        source(&p, &["1,Annette,false,2026-01-05", "2,,true,2026-01-06"]);
+        let options = RunOptions {
+            stop: Some(Stop::AfterErase),
+            ..RunOptions::default()
+        };
+        run_with(&p, options).await.unwrap_err();
+        let left = objects_with(&store, "Ben").await;
+        assert!(!left.is_empty(), "{settings}: the output is as it was");
+        assert!(!left.iter().any(|o| o.contains(".snapshots/")), "{left:?}");
+        assert_eq!(run(&p).await, [(Some(1), 0)], "{settings}");
+        let left = objects_with(&store, "Ben").await;
+        assert!(left.is_empty(), "{settings}: {left:?}");
+        assert!(!objects_with(&store, "Annette").await.is_empty());
     }
 }
 

@@ -669,7 +669,7 @@ async fn every_file_format_gives_the_same_rows() {
         env(BUCKET)
     ));
     models.push(("m_deep".into(), "SELECT * FROM deep".into()));
-    // Declared types reach the workers, for a folder and for one file.
+    // Declared types and the names of the files reach the workers, for a folder and one file.
     std::fs::create_dir(local.path().join("typed")).unwrap();
     for (key, body) in [
         ("typed/a.csv", "id,code\n1,00123\n"),
@@ -679,7 +679,7 @@ async fn every_file_format_gives_the_same_rows() {
         upload(&folder, key, body.into()).await;
     }
     for (name, path) in [("typed", "typed"), ("typed_file", "typed/a.csv")] {
-        let keys = "format = \"csv\", columns = { code = \"text\" }";
+        let keys = "format = \"csv\", columns = { code = \"text\" }, file_name = \"file\"";
         let bucket = env(BUCKET);
         lists[0].push_str(&format!("{name} = {{ path = \"{path}\", {keys} }}\n"));
         lists[1].push_str(&format!(
@@ -687,6 +687,17 @@ async fn every_file_format_gives_the_same_rows() {
         ));
         models.push((format!("m_{name}"), format!("SELECT * FROM {name}")));
     }
+    // An array of more than 10 MB, which a worker must not split.
+    let text = "x".repeat(60);
+    let rows = (0..160_000).map(|id| format!("{{\"id\": {id}, \"text\": \"{text}\"}}"));
+    let array = format!("[{}]", rows.collect::<Vec<_>>().join(","));
+    local.write("array.json", &array);
+    upload(&folder, "array.json", array.into()).await;
+    lists[0].push_str("array = \"array.json\"\n");
+    let bucket = env(BUCKET);
+    lists[1].push_str(&format!("array = \"s3://{bucket}/{folder}/array.json\"\n"));
+    let sql = "SELECT id % 10 AS id, count(*) AS n FROM array GROUP BY 1";
+    models.push(("m_array".into(), sql.into()));
 
     let cluster = Cluster::start();
     let toml = |sources: &str| format!("output_dir = \"out\"\n[sources]\n{sources}");

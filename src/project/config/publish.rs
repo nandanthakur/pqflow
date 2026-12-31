@@ -29,11 +29,18 @@ impl RawPublish {
             let names = types.destinations().map(DestinationType::name);
             format!("type must be {}", quoted_list(names, "or"))
         })?;
-        let settings = Settings::new(format!("a {kind} destination"), table.clone());
+        let mut table = table.clone();
+        let together = match table.remove("together") {
+            None => None,
+            Some(toml::Value::String(name)) if !name.trim().is_empty() => Some(name),
+            Some(_) => return Err("together must be a name, such as \"bi\"".into()),
+        };
+        let settings = Settings::new(format!("a {kind} destination"), table);
         let destination = destination.parse(&settings);
         Ok(Publish {
             kind: kind.clone(),
             destination: destination.map_err(|e| format!("{e:#}"))?,
+            together,
         })
     }
 }
@@ -44,6 +51,8 @@ pub struct Publish {
     /// The `type`.
     pub kind: String,
     pub destination: Arc<dyn Destination>,
+    /// Models with the same name here are published in one transaction, or none of them is.
+    pub together: Option<String>,
 }
 
 // Both can hold a password.
