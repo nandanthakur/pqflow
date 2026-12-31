@@ -39,7 +39,7 @@ Google Sheets and web APIs. A [`freshness`](testing.md#data-tests) check looks a
 opening it, but opens a source [with a `type`](testing.md#freshness-of-databases-web-apis-and-sheets).
 
 ## Sources and formats
-A source can be Parquet, CSV, JSON (one object per line), Arrow (the IPC file format) or an
+A source can be Parquet, CSV, JSON (one object per line, or one array of objects), Arrow (the IPC file format) or an
 [Excel workbook](#excel-workbooks). When
 `format` is absent it comes from the last part of the path, ignoring case and a trailing `/`:
 `.csv` is CSV; `.json`, `.ndjson` and `.jsonl` are JSON; `.arrow` and `.ipc` are Arrow;
@@ -56,6 +56,10 @@ CSV takes two options: `has_header` (default `true`) and `delimiter` (default `,
 character). `has_header` also applies to Excel; setting either on any other source fails when the
 project loads. Column names and types are inferred from the data, unless a CSV source
 [declares them](#the-types-of-csv-columns).
+
+A JSON file that starts with `[` is read as one array of objects, over as many lines as it likes. It is read to its end when a
+command opens it, and fails if the array has no end or if anything comes after it, such as the array of the next export. The
+files of a folder must all be arrays or all have a line for each object.
 
 The columns of a JSON source are in the order of their names, as are the fields of a nested object:
 `{"zebra": 1, "apple": 2}` has the columns `apple`, `zebra`. A column that the first row lacks comes
@@ -140,8 +144,8 @@ pushdown; Parquet and JSON keep theirs. Types come from the first 1,000 rows of 
 remote JSON folder that means every file is downloaded once to find its columns.
 
 A project with an Arrow source on `az://` doesn't split large files between threads, in any
-format: Azure refuses the request that reading part of an Arrow file needs. Separate files are
-still read in parallel.
+format: Azure refuses the request that reading part of an Arrow file needs. The same goes for one with JSON arrays of 10 MB or more
+in a source. Separate files are still read in parallel.
 
 A directory source reads only the files that end in the format's extension: `.parquet`,
 `.csv`, `.json` or `.arrow` (any of the four for Excel). A single file is read whatever it is called. Local and remote

@@ -21,6 +21,8 @@ warning, so cast the numbers first. The outputs can stay.
   **A later version will refuse it**: correct it, or remove it if it is yours ([Configuration](docs/configuration.md))
 
 ### Added
+- A JSON source can be one array, `[{...}, {...}]`, and not only a line for each object. Until now it failed with "Expected
+  JSON record to be an object" ([Sources and formats](docs/sources.md#sources-and-formats))
 - A source can have a column with the file that each row comes from: `file_name = "file"` gives `berlin.csv`, or
   `hamburg/monday.csv` for a file in a subfolder ([The file of each row](docs/sources.md#the-file-of-each-row))
 - SQL can look into JSON in a column of text: `variants->0->>'sku'` as in Postgres, `json_items` for the items of a list and

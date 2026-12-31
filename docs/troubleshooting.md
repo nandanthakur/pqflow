@@ -68,6 +68,12 @@ and use `TRY_CAST` in the model ([the types of CSV columns](sources.md#the-types
 **`source 'x' has no column 'c' to give a type to; its columns are ...`.** `columns` names a column that no file has. Write it as
 the header does, with its capital letters.
 
+**`there is more after the end of the JSON array`**, or `the JSON array has no end; the file may be cut off`. A JSON file that
+starts with `[` must be one whole array. Two exports in one file belong in two files of a folder. Else export the file again.
+
+**`source 'x' has files of two kinds: ... is one JSON array, and ... has a line for each row`.** Put the arrays in a folder and a
+source of their own.
+
 **A CSV source's columns are `column_1`, `column_2`.** The first line was read as data. Either
 the file has no header line (set `has_header = false` to say so), or the header is missing.
 

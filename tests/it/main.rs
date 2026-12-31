@@ -64,6 +64,7 @@ mod http_server;
 mod https;
 mod incremental;
 mod inspect;
+mod json_arrays;
 mod json_text;
 mod keep_going;
 mod large_copies;
