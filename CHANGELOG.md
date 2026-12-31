@@ -9,10 +9,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
-No model is built again after the upgrade, except once those with a source folder that also has files that aren't read, and
-those that use the time (the third and the first entry under "Fixed"). To go back to 0.4.1, first move all models and SQL
-tests out of their subfolders and remove `tags` and `late`: 0.4.1 refuses all of them. It ignores `exact_decimals` without a
-warning, so cast the numbers first. The outputs can stay.
+No model is built again after the upgrade, except once those with a source folder that also has files that aren't read,
+and those that use the time (the third and the first entry under "Fixed"). To go back to 0.4.1, first move all models
+and SQL tests out of their subfolders and remove `tags`, the `columns` of CSV sources and `late`: 0.4.1 refuses all of
+them. It ignores `exact_decimals` without a warning, so cast the numbers first. The outputs can stay.
 
 ### Deprecated
 - A key or a table at the top level of `pqflow.toml` that pqflow doesn't know, such as `[test.orders]` instead of
@@ -20,6 +20,9 @@ warning, so cast the numbers first. The outputs can stay.
   **A later version will refuse it**: correct it, or remove it if it is yours ([Configuration](docs/configuration.md))
 
 ### Added
+- A CSV source can declare the types of its columns: `columns = { postcode = "text" }` keeps the zeros of `00123`, which was
+  always read as `123`. Columns that aren't named are guessed as before
+  ([The types of CSV columns](docs/sources.md#the-types-of-csv-columns))
 - Models and SQL tests can be in subfolders of `models/` and `data_tests/`. The folder isn't part of the name, so moving a
   file builds nothing again. The catalog has the file of each in the new `path` ([Folders](docs/models.md#folders))
 - `run` and `test` can pick a group of models: `--select tag:hourly` those with the new setting `tags`, and

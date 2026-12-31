@@ -669,6 +669,24 @@ async fn every_file_format_gives_the_same_rows() {
         env(BUCKET)
     ));
     models.push(("m_deep".into(), "SELECT * FROM deep".into()));
+    // Declared types reach the workers, for a folder and for one file.
+    std::fs::create_dir(local.path().join("typed")).unwrap();
+    for (key, body) in [
+        ("typed/a.csv", "id,code\n1,00123\n"),
+        ("typed/b.csv", "id,code\n2,D-04567\n"),
+    ] {
+        local.write(key, body);
+        upload(&folder, key, body.into()).await;
+    }
+    for (name, path) in [("typed", "typed"), ("typed_file", "typed/a.csv")] {
+        let keys = "format = \"csv\", columns = { code = \"text\" }";
+        let bucket = env(BUCKET);
+        lists[0].push_str(&format!("{name} = {{ path = \"{path}\", {keys} }}\n"));
+        lists[1].push_str(&format!(
+            "{name} = {{ path = \"s3://{bucket}/{folder}/{path}\", {keys} }}\n"
+        ));
+        models.push((format!("m_{name}"), format!("SELECT * FROM {name}")));
+    }
 
     let cluster = Cluster::start();
     let toml = |sources: &str| format!("output_dir = \"out\"\n[sources]\n{sources}");
