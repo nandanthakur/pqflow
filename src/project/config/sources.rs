@@ -246,6 +246,32 @@ impl Sources {
         }
     }
 
+    /// A source that needs the rows of another needs it to be there, and not to need its own.
+    fn can_open_each_other(&self) -> Result<(), String> {
+        let needs = |name: &str| self.get(name)?.connector()?.source.reads_source();
+        for name in self.keys() {
+            let mut last = name.as_str();
+            // More steps than there are sources come back to one of them.
+            for step in 0.. {
+                let Some(next) = needs(last) else {
+                    break;
+                };
+                if !self.contains_key(next) {
+                    return Err(format!(
+                        "source '{last}' needs the source \"{next}\", which is not in [sources]"
+                    ));
+                }
+                if step == self.len() {
+                    return Err(format!(
+                        "source '{name}' needs its own rows, through '{next}'"
+                    ));
+                }
+                last = next;
+            }
+        }
+        Ok(())
+    }
+
     /// Whether any source sets a `freshness` limit.
     pub(crate) fn any_freshness(&self) -> bool {
         self.values().any(|source| match source {
