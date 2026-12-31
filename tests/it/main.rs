@@ -32,6 +32,7 @@ mod config_env_run;
 mod connections;
 mod connector_example;
 mod connectors;
+mod csv_columns;
 mod cut_connections;
 mod dag;
 mod data_tests;

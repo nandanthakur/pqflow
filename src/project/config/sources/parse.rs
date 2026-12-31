@@ -3,6 +3,8 @@
 use super::file_format::{FileFormat, FileOf};
 use super::{ColumnFreshness, Connector, FileSource, Freshness, Source, Sources};
 use crate::project::connector::{quoted_list, Connectors, Settings, SourceType};
+use crate::util::declared_types::{csv_column_type, declared, table_of};
+use datafusion::arrow::datatypes::DataType;
 use std::collections::BTreeMap;
 
 /// One `[sources]` entry. Errors name the source.
@@ -71,18 +73,20 @@ fn parse_file(table: &toml::Table, types: &Connectors) -> Result<FileSource, Str
         sheet,
         delimiter: file.delimiter,
         compression: file.compression,
+        columns: columns(table)?,
     })
 }
 
 /// The `path` of a file source, once the table is known to describe one.
 fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> {
-    const KEYS: [&str; 10] = [
+    const KEYS: [&str; 11] = [
         "path",
         "freshness",
         "format",
         "has_header",
         "delimiter",
         "compression",
+        "columns",
         "sheet",
         "type",
         "connection",
@@ -91,7 +95,7 @@ fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> 
     if let Some(key) = table.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(format!(
             "unknown key \"{key}\"; expected path, freshness, format, compression, has_header, \
-             delimiter, sheet, type, connection or table"
+             delimiter, columns, sheet, type, connection or table"
         ));
     }
     if table.contains_key("connection") || table.contains_key("table") {
@@ -122,6 +126,17 @@ fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> 
         crate::storage::web::validate(&path).map_err(|e| format!("the source {e}"))?;
     }
     Ok(path)
+}
+
+fn columns(table: &toml::Table) -> Result<BTreeMap<String, DataType>, String> {
+    let Some(columns) = table.get("columns") else {
+        return Ok(BTreeMap::new());
+    };
+    let typed = |(name, text): (&String, &toml::Value)| {
+        Ok((name.clone(), declared(name, text, csv_column_type)?))
+    };
+    let columns = table_of(columns).and_then(|c| c.iter().map(typed).collect());
+    columns.map_err(|e: anyhow::Error| format!("{e:#}"))
 }
 
 fn file_freshness(table: &toml::Table) -> Result<Option<Freshness>, String> {
