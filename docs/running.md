@@ -157,6 +157,8 @@ stg_invoices: registering source 'invoices': could not connect to the server
 - **The run still ends with an error**, with one line for each model that failed, so a scheduler notices. The
   [results file](#results-file) has `failed` for those, and `not_run` with the reason for the ones that read them.
 - The other models are tested and published as usual. The next run builds what is missing and skips the rest.
+- With `--test`, a test that also reads a model that wasn't built isn't run, and
+  [holds nothing back](testing.md#tests-that-compare-models-of-different-days).
 - **The outputs can be of different days**: `sales` is of today, and `finance` of the last run that built it. Without the
   flag that happens too, but only for models that were done before the failure. If a report compares two models that
   don't read each other, add a [test](testing.md#data-tests) for their dates.
@@ -325,8 +327,8 @@ A `tests` entry has `kind` (`unit`, `freshness`, `column` or `sql`), `name`, `st
 `failed` or, in `run --test` only, `not_run` when a model it reads isn't built), `failing_rows` and `error`. The name is the unit test's name, the source's name,
 `<table>.<column> <check>` for a column check, `<table> columns` for the [expected columns](testing.md#expected-columns), or the file name without `.sql` for a SQL test.
 `failing_rows` is set for SQL tests and column checks that ran, but not for the expected columns; `error` holds a failed unit
-test's detail, the columns that are wrong, a failed freshness check's detail (`missing at <path>`) or why a SQL test
-couldn't run. When a source that a column check reads is missing, the column checks
+test's detail, the columns that are wrong, a failed freshness check's detail (`missing at <path>`), why a SQL test
+couldn't run, or why a failure is [only a warning](testing.md#tests-that-compare-models-of-different-days). When a source that a column check reads is missing, the column checks
 can't run, so the file ends after the freshness entries and `error` says why. A warn-severity
 check that finds rows is recorded as `failed`; it doesn't make the command fail.
 

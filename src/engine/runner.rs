@@ -15,6 +15,7 @@ mod failures;
 mod history;
 mod late;
 mod merge;
+mod out_of_date;
 mod partitions;
 mod prepare;
 mod publishing;

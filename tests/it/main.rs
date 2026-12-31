@@ -143,6 +143,7 @@ mod stopped_runs;
 mod structure;
 mod substrait;
 mod test_select;
+mod tests_across_days;
 mod unit_tests;
 mod unknown_keys;
 mod upgrade;

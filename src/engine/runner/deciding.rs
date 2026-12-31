@@ -34,6 +34,8 @@ struct Due {
     test: Test,
     /// Why what it reads could not be opened.
     broken: Option<String>,
+    /// It also reads a model that is out of date, so its failure is only a warning.
+    only_warns: bool,
 }
 
 /// A new output that failed its tests.
@@ -66,18 +68,18 @@ impl Deciding {
         // Nothing reads the model by its name before it is built, and then it is registered anew.
         write.staged().register(ctx, false).await?;
         let mut outcomes = Vec::new();
-        for Due { id, test, broken } in self.tests.iter() {
-            let outcome = match broken {
+        for due in self.tests.iter() {
+            let outcome = match &due.broken {
                 Some(why) => Outcome::CannotRun(why.clone()),
-                None => Outcome::of(test.failing(ctx, &self.loaded).await),
+                None => Outcome::of(due.test.failing(ctx, &self.loaded).await),
             };
-            outcomes.push((*id, outcome));
+            outcomes.push((due.id, outcome));
         }
         let name = write.output.model.name.as_str();
         ctx.deregister_table(name)?;
         let is_rejected = (self.tests.iter())
             .zip(&outcomes)
-            .any(|(due, (_, outcome))| due.test.is_failed_by(outcome));
+            .any(|(due, (_, outcome))| !due.only_warns && due.test.is_failed_by(outcome));
         // A build that starts over tests again.
         *self.outcomes.lock().unwrap_or_else(PoisonError::into_inner) = outcomes;
         stop_at(stop, Stop::AfterDeciding)?;
@@ -113,8 +115,14 @@ impl<'a> Run<'a> {
                 Ok(Some(outcome)) => Some(outcome.why()),
                 Err(e) => Some(format!("{e:#}")),
             };
+            let only_warns = self.note_out_of_date(&planned).await;
             let Planned { id, test, .. } = planned;
-            tests.push(Due { id, test, broken });
+            tests.push(Due {
+                id,
+                test,
+                broken,
+                only_warns,
+            });
         }
         Ok(Some(Deciding {
             loaded: Arc::new(Loaded::clone(self.work)),
