@@ -258,7 +258,9 @@ async fn run_checked(
     cluster::check_supported(work.config())?;
     check_outputs_apart_from_sources(work).of_kind(ErrorKind::InvalidProject)?;
     let root = output_root(work)?;
-    let run = run_locked(work, options, records, tests);
+    // On the heap: every caller up to `watch` holds this future, and by value it takes more
+    // than 100 KB of the stack in each of them, which overflows the 2 MB of a thread.
+    let run = Box::pin(run_locked(work, options, records, tests));
     with_lock(work, &root, &options.events, run).await
 }
 
