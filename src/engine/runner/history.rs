@@ -6,9 +6,13 @@
 //! the keys among them only; with `late` it reads from some days earlier. A version that is there
 //! already is replaced by the one just read.
 //!
+//! A bad version (`outputs/quarantine`) isn't part of the history: the one before it stays valid
+//! until the next good one.
+//!
 //! **An output is never rebuilt**: the source has no copy of the versions it holds. So
 //! `--full-refresh` and a changed variable read the whole SELECT, but merge it like any run.
 
+use crate::engine::runner::bad_rows;
 use crate::engine::runner::erase::{take_marks, Marks};
 use crate::engine::runner::late;
 use crate::engine::runner::merge::{
@@ -17,10 +21,11 @@ use crate::engine::runner::merge::{
 use crate::engine::runner::partitions::RefreshRun;
 use crate::events::event::Events;
 use crate::outputs::output::Output;
+use crate::outputs::quarantine::Aside;
 use crate::outputs::row_cache::cache_rows;
 use crate::outputs::write_checks::check_append_schema;
 use crate::project::dag::Model;
-use crate::project::history::{VALID_FROM, VALID_TO};
+use crate::project::settings::{VALID_FROM, VALID_TO};
 use crate::util::column_types::type_name;
 use crate::util::sql::{newer_than, quote_ident};
 use anyhow::{bail, Context, Result};
@@ -52,6 +57,7 @@ pub(super) async fn all_versions<'a>(
     updated_at: &'a str,
     existing: bool,
     refresh: &RefreshRun,
+    aside: &mut Aside<'_>,
 ) -> Result<(DataFrame, Option<Marks<'a>>)> {
     let model = output.model;
     let fields = select.schema().fields();
@@ -79,8 +85,10 @@ pub(super) async fn all_versions<'a>(
             df = df.filter(newer_than(updated_at, start, true))?;
         }
     }
-    let new = new_versions(model, df, updated_at, refresh).await?;
-    let (new, marks) = take_marks(model, new, updated_at, &refresh.plans).await?;
+    let df = bad_rows::split(aside, model, df).await?;
+    let read = new_versions(model, df, updated_at, refresh).await?;
+    let (new, marks) = take_marks(model, read.clone(), updated_at, &refresh.plans).await?;
+    bad_rows::of_versions(aside, model, updated_at, read, marks.as_ref(), !existing).await?;
     let mut versions = new.clone();
     let mut untouched = None;
     let mut ended = None;

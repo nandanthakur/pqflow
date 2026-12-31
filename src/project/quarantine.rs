@@ -18,6 +18,14 @@ pub struct Quarantine {
     pub(crate) max: Option<Quota>,
 }
 
+impl Quarantine {
+    /// Whether no row with a NULL in `column` gets into the output.
+    pub(crate) fn has_not_null(&self, column: &str) -> bool {
+        let is_it = |rule: &Rule| rule.column == column && matches!(rule.check, Check::NotNull);
+        self.rules.iter().any(is_it)
+    }
+}
+
 /// A check that a row has to pass to get into the output.
 #[derive(Debug, Clone)]
 pub(crate) struct Rule {
@@ -86,10 +94,10 @@ pub(crate) fn quota(name: &str, settings: &ModelSettings) -> Result<Option<Quota
 }
 
 /// The checks of each table that put rows into quarantine. Fails for a check that can't, and
-/// with what `check_table` says of a table that can't.
+/// with what `check_column` says of a table or a column that can't.
 pub(crate) fn rules(
     cfg: &Config,
-    check_table: impl Fn(&str) -> Result<(), String>,
+    check_column: impl Fn(&str, &str) -> Result<(), String>,
 ) -> Result<BTreeMap<String, Vec<Rule>>> {
     let mut rules: BTreeMap<String, Vec<Rule>> = BTreeMap::new();
     for (table, columns) in &cfg.tests {
@@ -99,7 +107,7 @@ pub(crate) fn rules(
                     continue;
                 }
                 let rule = rule(column, &test.check)
-                    .and_then(|rule| check_table(table).map(|()| rule))
+                    .and_then(|rule| check_column(table, column).map(|()| rule))
                     .map_err(|why| {
                         anyhow!(
                             "{table}.{column}: {} can't have severity = \"quarantine\": {why}",

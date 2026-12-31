@@ -342,3 +342,114 @@ fn a_server_that_keeps_the_rows_is_refused() {
     let deletes = "method = \"post\", delete_url = \"https://example.com/gone\"";
     refused(deletes).unwrap();
 }
+
+const QUARANTINE: &str = "[tests.m]\nname = [{ check = \"not_null\", severity = \"quarantine\" }, \
+    { check = { pattern = \"^[A-Z]\" }, severity = \"quarantine\" }]\n";
+
+/// The names in quarantine, by time.
+async fn aside(p: &TempProject) -> Vec<String> {
+    let loaded = load_project(p.path()).unwrap();
+    let sql = "SELECT id, name FROM quarantine.m ORDER BY changed";
+    let rows = runner::query(&Work::on(&loaded), sql).await.unwrap();
+    let batches = rows.collect().await.unwrap();
+    let mut names = Vec::new();
+    for batch in &batches {
+        for row in 0..batch.num_rows() {
+            let name =
+                datafusion::arrow::util::display::array_value_to_string(batch.column(1), row);
+            names.push(name.unwrap());
+        }
+    }
+    names
+}
+
+#[tokio::test]
+async fn a_person_is_not_in_the_quarantine_either() {
+    for (settings, before) in [
+        ("", vec!["Ben", "Annette"]),
+        ("-- pqflow: partition_by=id\n", vec!["Ben", "Annette"]),
+        (HISTORY, vec!["Anna", "Ben", "Annette"]),
+    ] {
+        let mut left = before.clone();
+        left.retain(|name| *name != "Ben");
+        let p = project(&format!("{settings}{ERASE}"), QUARANTINE);
+        run(&p).await;
+        source(&p, &[ANN, "2,ben,false,2026-01-02"]);
+        assert_eq!(run(&p).await, []);
+        assert_eq!(aside(&p).await, ["ben"], "{settings}");
+        assert_eq!(names(&p).await, before, "{settings}");
+
+        // The mark has no name, which would be a bad row, and comes with another one.
+        source(&p, &[ANN, "2,benny,false,2026-01-02", MARK]);
+        assert_eq!(run(&p).await, [(Some(1), 1)], "{settings}");
+        assert!(aside(&p).await.is_empty(), "{settings}");
+        assert_eq!(names(&p).await, left, "{settings}");
+        for name in ["Ben", "ben"] {
+            assert_eq!(in_out(&p, name), 0, "{settings}");
+        }
+        let options = RunOptions {
+            full_refresh: true,
+            ..RunOptions::default()
+        };
+        run_with(&p, options).await.unwrap();
+        assert!(aside(&p).await.is_empty(), "{settings}");
+    }
+}
+
+#[tokio::test]
+async fn a_person_only_in_quarantine_is_reported() {
+    let p = project(ERASE, QUARANTINE);
+    source(&p, &[FIRST[0], "2,ben,false,2026-01-01"]);
+    run(&p).await;
+    run(&p).await;
+    let kept = || {
+        std::fs::read_dir(p.path().join("out/.snapshots/m"))
+            .unwrap()
+            .count()
+    };
+    let before = kept();
+    source(&p, &[FIRST[0], MARK, "2,bea,false,2026-01-04"]);
+    assert_eq!(run(&p).await, [(Some(1), 0)]);
+    // The row after the mark is another one's.
+    assert_eq!(aside(&p).await, ["bea"]);
+    assert_eq!(kept(), before + 1, "the output had nothing to erase");
+}
+
+#[tokio::test]
+async fn a_run_that_dies_after_the_quarantine_still_erases() {
+    let p = project(ERASE, QUARANTINE);
+    run(&p).await;
+    source(&p, &[ANN, FIRST[1], "3,cleo,false,2026-01-02"]);
+    run(&p).await;
+    source(&p, &[ANN, MARK, "3,,true,2026-01-03"]);
+    let options = RunOptions {
+        stop: Some(Stop::AfterQuarantine),
+        ..RunOptions::default()
+    };
+    run_with(&p, options).await.unwrap_err();
+    assert!(in_out(&p, "Ben") > 0);
+    assert_eq!(run(&p).await, [(Some(1), 1)]);
+    assert_eq!(in_out(&p, "Ben"), 0);
+    assert_eq!(in_out(&p, "cleo"), 0);
+    assert!(aside(&p).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_quarantine_that_does_not_say_is_emptied() {
+    let p = project("", QUARANTINE);
+    let table = "SELECT name, id AS number FROM customers";
+    p.write("models/m.sql", table);
+    source(&p, &[FIRST[0], "2,ben,false,2026-01-01"]);
+    run(&p).await;
+    std::fs::remove_file(p.path().join("out/m.parquet")).unwrap();
+    // The file stays, as only its rows from the whole SELECT go.
+    let file = p.path().join("out/.quarantine/m.parquet");
+    let old = std::fs::read(&file).unwrap();
+    p.write("models/m.sql", &format!("{KEY}{ERASE}{SELECT}"));
+    source(&p, &FIRST);
+    run(&p).await;
+    std::fs::write(&file, old).unwrap();
+    source(&p, &[ANN, MARK]);
+    assert_eq!(run(&p).await, [(None, 0)]);
+    assert!(aside(&p).await.is_empty());
+}

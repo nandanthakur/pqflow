@@ -14,7 +14,7 @@ use crate::project::settings::{
     cluster, deletes, erase_when, keep_history, keep_snapshots, late_days, lookback_days,
     materialization, memory_limit, merge, on_vars_change, parse_header, partition_by,
     refresh_tiers, replace, sort_by, tags, unique_key, Deletes, Materialization, ParquetWrite,
-    Tier,
+    Tier, VALID_FROM, VALID_TO,
 };
 use crate::util::clock::{clocks, Clock, Clocks};
 use crate::util::sql::placeholders;
@@ -364,7 +364,9 @@ impl Dag {
 
     /// Give each model its checks that put rows into quarantine. Fails for one that can't.
     pub(crate) fn with_quarantine(self, cfg: &Config) -> Result<Self> {
-        let mut rules = quarantine::rules(cfg, |table| self.can_leave_rows_out(cfg, table))?;
+        let mut rules = quarantine::rules(cfg, |table, column| {
+            self.can_leave_rows_out(cfg, table, column)
+        })?;
         self.map_models(|model| {
             let rules = rules.remove(&model.name).unwrap_or_default();
             if rules.is_empty() && model.quarantine.max.is_some() {
@@ -386,9 +388,8 @@ impl Dag {
         })
     }
 
-    /// Fails unless `table` is a model with an output of its own, of which a run either
-    /// replaces everything or only adds rows.
-    fn can_leave_rows_out(&self, cfg: &Config, table: &str) -> Result<(), String> {
+    /// Fails unless `table` is a model with an output of its own, and its SELECT has `column`.
+    fn can_leave_rows_out(&self, cfg: &Config, table: &str, column: &str) -> Result<(), String> {
         let elsewhere = "put the check on a model that reads it";
         let Some(model) = self.get(table) else {
             return Err(match cfg.sources.contains_key(table) {
@@ -402,17 +403,16 @@ impl Dag {
                  {elsewhere}"
             ));
         }
-        let settings = [
-            ("unique_key", !model.unique_key.is_empty()),
-            ("lookback", model.lookback_days.is_some()),
-            ("refresh", model.refresh.is_some()),
-        ];
-        match settings.iter().find(|(_, is_set)| *is_set) {
-            Some((setting, _)) => Err(format!(
-                "model '{table}' sets {setting}, and only tables and models that append can do it so \
-                 far; use \"error\" or \"warn\", or put the check on a table that '{table}' reads"
-            )),
-            None => Ok(()),
+        match &model.materialization {
+            Materialization::Incremental { updated_at }
+                if model.keep_history && [VALID_FROM, VALID_TO].contains(&column) =>
+            {
+                Err(format!(
+                    "it is a column which keep_history fills in after the checks; check \
+                     '{updated_at}' instead"
+                ))
+            }
+            _ => Ok(()),
         }
     }
 

@@ -59,6 +59,11 @@ impl SortKey {
     }
 }
 
+/// The columns that `keep_history` adds to a model's output: see `project/history`.
+pub(crate) const VALID_FROM: &str = "valid_from";
+/// NULL in the current version of a row.
+pub(crate) const VALID_TO: &str = "valid_to";
+
 /// How a model's output is built.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Materialization {

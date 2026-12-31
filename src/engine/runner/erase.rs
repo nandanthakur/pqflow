@@ -6,7 +6,7 @@
 //!
 //! The order makes a crash safe. The snapshots with the key are deleted once the new output is
 //! staged and before it is put in place: the marks aren't in the output, so until then the next
-//! run reads them again. The output that is replaced isn't kept as a snapshot. A published table
+//! run reads them again. The rows in quarantine go before both. The output that is replaced isn't kept as a snapshot. A published table
 //! is replaced whole, which the next run does too if this one doesn't get there.
 
 use crate::engine::runner::merge::{check_keys, condition};
@@ -100,18 +100,52 @@ impl Marks<'_> {
         Ok(marks.join(rows, kind, &own, &keys, Some(is_before))?)
     }
 
-    /// How many keys of `rows` have something to erase. `None` if its columns don't say, as it is
-    /// from before they had these names.
-    async fn keys_in(&self, rows: DataFrame) -> Result<Option<usize>> {
+    /// Whether the columns of `rows` say what to erase. Those of a file from before they had these
+    /// names don't.
+    pub(super) fn can_look_in(&self, rows: &DataFrame) -> bool {
         let has = |column: &str| rows.schema().has_column_with_unqualified_name(column);
-        let mut keys = self.model.unique_key.iter();
-        if !has(self.updated_at) || !keys.all(|key| has(key)) {
+        has(self.updated_at) && self.model.unique_key.iter().all(|key| has(key))
+    }
+
+    /// How many keys of `rows` have something to erase. `None` if its columns don't say.
+    async fn keys_in(&self, rows: DataFrame) -> Result<Option<usize>> {
+        match self.can_look_in(&rows) {
+            true => Ok(Some(self.erased_keys(rows)?.distinct()?.count().await?)),
+            false => Ok(None),
+        }
+    }
+
+    fn erased_keys(&self, rows: DataFrame) -> Result<DataFrame> {
+        let keys: Vec<&str> = self.model.unique_key.iter().map(String::as_str).collect();
+        Ok(self
+            .join(rows, JoinType::RightSemi)?
+            .select_columns(&keys)?)
+    }
+
+    /// `keys`, the number that `check_output` has found, with those that only the rows in
+    /// quarantine have, `aside`.
+    pub(super) async fn and_keys_aside(
+        &self,
+        ctx: &SessionContext,
+        output: &Output<'_>,
+        keys: Option<usize>,
+        aside: DataFrame,
+    ) -> Result<Option<usize>> {
+        if aside.clone().count().await? == 0 {
+            return Ok(keys);
+        }
+        if !self.can_look_in(&aside) {
             return Ok(None);
         }
-        let keys: Vec<&str> = self.model.unique_key.iter().map(String::as_str).collect();
-        let erased = self.join(rows, JoinType::RightSemi)?;
-        let erased = erased.select_columns(&keys)?.distinct()?;
-        Ok(Some(erased.count().await?))
+        let mut erased = self.erased_keys(aside)?;
+        if keys != Some(0) {
+            let rows = output.read(ctx).await?;
+            if !self.can_look_in(&rows) {
+                return Ok(None);
+            }
+            erased = self.erased_keys(rows)?.union(erased)?;
+        }
+        Ok(Some(erased.distinct()?.count().await?))
     }
 
     /// How many keys of the output, which has rows, the run erases.

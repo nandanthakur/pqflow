@@ -33,7 +33,7 @@ use crate::project::settings::{Materialization, Tier};
 use crate::project::vars;
 use crate::storage::location::Location;
 use crate::util::sql::newer_than;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use datafusion::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -184,17 +184,17 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
     match strategy(model, has_rows, full_refresh) {
         Strategy::Refresh(tiers) => {
             check_append_schema(ctx, output, &df).await?;
-            refresh_partitions(ctx, df, &mut write, tiers, refresh).await
+            refresh_partitions(ctx, df, &mut write, aside, tiers, refresh).await
         }
         Strategy::Lookback(days) => {
             check_append_schema(ctx, output, &df).await?;
-            rewrite_window(ctx, df, &mut write, days, plans).await
+            rewrite_window(ctx, df, &mut write, aside, days, plans).await
         }
         Strategy::Append(updated_at) => {
             let watermark = output.max_value(ctx, updated_at).await?;
             check_append_schema(ctx, output, &df).await?;
             let is_new = newer_than(updated_at, watermark, false);
-            let df = aside.split(df.filter(is_new.clone())?).await?;
+            let df = aside.split(df.filter(is_new.clone())?, None).await?;
             let rows = staged(&write, write.stage_append(df, plans).await).await?;
             // With a day per run the SELECT doesn't read the rows of another day again.
             let written = match model.on_vars_change {
@@ -209,9 +209,8 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
                 is_new,
                 written,
             };
-            if let Err(e) = aside.put_appended(again).await {
-                return Err(write.discard(e).await);
-            }
+            or_discard(&write, aside.keep_appended(again).await).await?;
+            or_discard(&write, aside.put().await).await?;
             write.append().await?;
             Ok(Written::Appended(rows))
         }
@@ -228,8 +227,9 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
                 rows,
                 marks,
                 deleted,
-            } = merge.rows(ctx, output, df, plans).await?;
-            let (rows, erased) = replace_erased(ctx, rows, marks, &write, has_rows, build).await?;
+            } = merge.rows(ctx, output, df, plans, aside).await?;
+            let (rows, erased) =
+                replace_erased(ctx, rows, marks, &write, aside, has_rows, build).await?;
             match existing {
                 true => Ok(Written::Merged {
                     rows,
@@ -240,9 +240,10 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
             }
         }
         Strategy::History { updated_at } => {
-            let versions = all_versions(ctx, output, df, updated_at, has_rows, refresh);
+            let versions = all_versions(ctx, output, df, updated_at, has_rows, refresh, aside);
             let (rows, marks) = versions.await?;
-            let (rows, erased) = replace_erased(ctx, rows, marks, &write, has_rows, build).await?;
+            let (rows, erased) =
+                replace_erased(ctx, rows, marks, &write, aside, has_rows, build).await?;
             match has_rows {
                 true => Ok(Written::Merged {
                     rows,
@@ -254,17 +255,16 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
         }
         Strategy::Rebuild => {
             if let Some(setting) = date_setting(model) {
-                check_no_null_days(&df, model, setting).await?;
+                // A check can take the rows without a date out.
+                if !model.quarantine.has_not_null(&model.partition_by[0]) {
+                    check_no_null_days(&df, model, setting).await?;
+                }
             }
-            let df = aside.split(df).await?;
+            let df = aside.split(df, None).await?;
             let rows = staged(&write, write.stage_whole(df, plans).await).await?;
-            if let Err(e) = aside.check_whole().await {
-                return Err(write.discard(e).await);
-            }
+            or_discard(&write, aside.keep_whole().await).await?;
             decide(ctx, &write, build).await?;
-            if let Err(e) = aside.put_whole().await {
-                return Err(write.discard(e).await);
-            }
+            or_discard(&write, aside.put().await).await?;
             put_in_place(&write, replace.keep).await?;
             match &model.refresh {
                 Some(_) => first_refresh(ctx, rows, &write.current().await, refresh.now).await,
@@ -276,12 +276,19 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
 
 /// What a step returned, such as the rows staged; one that failed leaves nothing behind.
 async fn staged<T>(write: &OutputWrite<'_>, rows: Result<T>) -> Result<T> {
-    match rows {
-        Ok(rows) => Ok(rows),
-        Err(e) => {
-            let e = e.context(format!("writing model '{}'", write.output.model.name));
-            Err(write.discard(e).await)
-        }
+    let name = &write.output.model.name;
+    or_discard(
+        write,
+        rows.with_context(|| format!("writing model '{name}'")),
+    )
+    .await
+}
+
+/// `result`, once nothing is staged any more if it is an error.
+async fn or_discard<T>(write: &OutputWrite<'_>, result: Result<T>) -> Result<T> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(e) => Err(write.discard(e).await),
     }
 }
 
@@ -292,6 +299,7 @@ async fn replace_erased(
     df: DataFrame,
     marks: Option<Marks<'_>>,
     write: &OutputWrite<'_>,
+    aside: &Aside<'_>,
     has_rows: bool,
     build: &Build,
 ) -> Result<(u64, bool)> {
@@ -305,8 +313,15 @@ async fn replace_erased(
         Some(marks) if has_rows => marks.check_output(ctx, &write.output, refresh).await?,
         _ => Some(0),
     };
+    let mut all_keys = keys;
+    if let Some(marks) = &marks {
+        if let Some(rows) = aside.saved_rows().await? {
+            all_keys = marks.and_keys_aside(ctx, &write.output, keys, rows).await?;
+        }
+    }
     let rows = staged(write, write.stage_whole(df, &refresh.plans).await).await?;
     decide(ctx, write, build).await?;
+    or_discard(write, aside.put().await).await?;
     let Some(marks) = marks else {
         put_in_place(write, replace.keep).await?;
         return Ok((rows, false));
@@ -316,10 +331,10 @@ async fn replace_erased(
     stop_at(replace.stop, Stop::AfterErase)?;
     let erased = keys != Some(0);
     put_in_place(write, if erased { 0 } else { replace.keep }).await?;
-    if erased || snapshots > 0 {
+    if all_keys != Some(0) || snapshots > 0 {
         Events::of(ctx).send(Event::Erased {
             model: model.name.clone(),
-            keys,
+            keys: all_keys,
             snapshots,
         });
     }
@@ -331,10 +346,7 @@ async fn decide(ctx: &SessionContext, write: &OutputWrite<'_>, build: &Build) ->
     let Some(deciding) = &build.deciding else {
         return Ok(());
     };
-    match deciding.check(ctx, write, build.replace.stop).await {
-        Ok(()) => Ok(()),
-        Err(e) => Err(write.discard(e).await),
-    }
+    or_discard(write, deciding.check(ctx, write, build.replace.stop).await).await
 }
 
 async fn put_in_place(write: &OutputWrite<'_>, keep: u32) -> Result<()> {

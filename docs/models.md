@@ -232,9 +232,10 @@ A composite key (`unique_key=["a", "b"]`) matches only when every column does.
 - Among rows with the same key, the newest `updated_at` wins; rows identical in every
   column count once. Two different rows with the same key and the same newest
   `updated_at` fail the model, naming the key columns, because pqflow can't tell which
-  wins. A NULL in a key column of a row the run reads fails it too. Both checks also
-  apply to the first run and to `--full-refresh`, which build the whole output from the
-  SELECT. A failed model keeps its previous output.
+  wins. A NULL in a key column of a row the run reads fails it too, unless `not_null` puts it into
+  [quarantine](testing.md#bad-rows-in-quarantine). Both checks also apply to the first run and to
+  `--full-refresh`, which build the whole output from the SELECT. A failed model keeps its previous
+  output.
 - A changed `[vars]` value rebuilds the whole output, as for other incremental models, unless
   [`on_vars_change`](#a-day-per-run-on_vars_change) says otherwise.
 - With `partition_by`, the whole output is rewritten, so a key that moves to another
@@ -436,6 +437,7 @@ SELECT customer_id, name, is_erased, updated_at FROM customers
   newer row of the key is kept.
 - **The snapshots of the model** that have the key are deleted, with everything else in them. The output that the run replaces
   isn't kept as a snapshot either, so `pqflow rollback` has nothing from before that run to go back to.
+- **From [quarantine](testing.md#bad-rows-in-quarantine)**: the bad rows of the key, up to the same `updated_at`.
 - **From where the model is [published](outputs.md#publishing-to-postgres)**: a table or a file is written whole again. A web
   server needs a [`delete_url`](outputs.md#telling-the-server-what-was-deleted), and `method = "post"` without one is an error.
   If the publish fails, or a [test](testing.md#test-during-the-run) holds it back, the old rows stay there until a run gets
@@ -484,7 +486,8 @@ Limitations of `lookback`:
 - rows dated before the window (and changes to them) are not picked up until a
   `--full-refresh`;
 - the window is relative to the newest partition in the output, not to today's date;
-- it needs exactly one `DATE` partition column; a NULL date is an error;
+- it needs exactly one `DATE` partition column; a NULL date is an error, unless `not_null` puts the row into
+  [quarantine](testing.md#bad-rows-in-quarantine);
 - the SELECT runs once and the rows inside the window are held in memory, or in temporary
   files with a [`memory_limit`](running.md#memory-limits), so keep the window small;
 - if moving a partition's new files in fails halfway, that partition briefly holds old and
@@ -553,7 +556,7 @@ Limitations of `refresh`:
 - ages are relative to the newest partition, not today's date, and `every` counts 86400
   seconds per day, ignoring time zones;
 - like `lookback`, the SELECT runs once for the due partitions and their rows are held in
-  memory, and a NULL date is an error;
+  memory, and a NULL date is an error without a `not_null` that puts it into quarantine;
 - an interrupted run leaves some partitions rewritten and no new times; they come due
   again next run.
 

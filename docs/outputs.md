@@ -129,11 +129,13 @@ bucket and says `free` after the command.
 ## Rows in quarantine
 The rows that a model [leaves out of its output](testing.md#bad-rows-in-quarantine) are in `<output_dir>/.quarantine/<model>.parquet`, one
 file per model, local or remote. The file is there while the model has a check with `severity = "quarantine"`, without rows when
-nothing is bad. `pqflow query` reads it as `quarantine.<model>`.
+nothing is bad. `pqflow query` reads it as `quarantine.<model>`. [What stays in it](testing.md#bad-rows-in-quarantine) depends on the kind
+of model.
 
 - It is replaced in one step, just before the output. When a run is killed between the two, the next run reads the same rows
   again and replaces them there, so none is lost or there twice.
 - Snapshots, `rollback` and `query --as-of` don't cover it. After a rollback, the next run replaces what it reads again.
+- [`erase_when`](models.md#erasing-a-person-erase_when) erases a person from it.
 - `pqflow run` refuses to start when a source is in `.quarantine`.
 
 ## Snapshots and rollback

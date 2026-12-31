@@ -1,9 +1,11 @@
 //! `lookback` and `refresh` models: rewriting only the date partitions that changed.
 
+use crate::engine::runner::bad_rows;
 use crate::engine::runner::write::Written;
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::Output;
 use crate::outputs::output_write::OutputWrite;
+use crate::outputs::quarantine::Aside;
 use crate::outputs::row_cache::cache_rows_sized;
 use crate::project::dag::Model;
 use crate::project::session::exhausted;
@@ -102,6 +104,7 @@ pub(super) async fn rewrite_window(
     ctx: &SessionContext,
     df: DataFrame,
     write: &mut OutputWrite<'_>,
+    aside: &mut Aside<'_>,
     days: u32,
     plans: &Plans,
 ) -> Result<Written> {
@@ -113,7 +116,9 @@ pub(super) async fn rewrite_window(
         .last()
         .map_or(Day::MIN, |newest| newest.saturating_sub(days as Day));
     let in_window = ident(column).gt_eq(lit(ScalarValue::Date32(Some(start))));
-    let (rows, bytes) = cache_rows_sized(df.filter(in_window.or(ident(column).is_null()))?, plans)
+    let is_read = in_window.or(ident(column).is_null());
+    let df = aside.split(df.filter(is_read.clone())?, None).await?;
+    let (rows, bytes) = cache_rows_sized(df, plans)
         .await
         .with_context(|| format!("running model '{name}'"))?;
     check_no_null_days(&rows, model, "lookback").await?;
@@ -126,6 +131,8 @@ pub(super) async fn rewrite_window(
         .chain(produced.keys())
         .copied()
         .collect();
+    let replaces = !existing.is_disjoint(&window_days);
+    bad_rows::of_window(aside, is_read, replaces).await?;
     let output = write.output.read(ctx).await?;
     let mut window = Window {
         write,
@@ -155,6 +162,7 @@ pub(super) async fn refresh_partitions(
     ctx: &SessionContext,
     df: DataFrame,
     write: &mut OutputWrite<'_>,
+    aside: &mut Aside<'_>,
     tiers: &[Tier],
     refresh: &RefreshRun,
 ) -> Result<Written> {
@@ -192,7 +200,9 @@ pub(super) async fn refresh_partitions(
     if let Some(reach) = reach {
         wanted = wanted.and(ident(column).gt_eq(date(reach)));
     }
-    let (rows, bytes) = cache_rows_sized(df.filter(wanted.or(ident(column).is_null()))?, plans)
+    let is_read = wanted.or(ident(column).is_null());
+    let df = aside.split(df.filter(is_read.clone())?, None).await?;
+    let (rows, bytes) = cache_rows_sized(df, plans)
         .await
         .with_context(|| format!("running model '{name}'"))?;
     check_no_null_days(&rows, model, "refresh").await?;
@@ -203,6 +213,7 @@ pub(super) async fn refresh_partitions(
         .chain(produced.keys())
         .copied()
         .collect();
+    bad_rows::of_window(aside, is_read, !due_existing.is_empty()).await?;
     let output = write.output.read(ctx).await?;
     let mut window = Window {
         write,

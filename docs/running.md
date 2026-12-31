@@ -374,7 +374,7 @@ These come from some:
 | `no_tests` | `why` |
 | `quarantined` | `model`, `rows`, and `checks`, an object with the number of rows for each: what the model has in [quarantine](testing.md#bad-rows-in-quarantine), also when that is nothing. A model without such a check sends none |
 | `snapshot_kept` | `model`, `path` below the output directory |
-| `erased` | `model`, `keys` that [`erase_when`](models.md#erasing-a-person-erase_when) erased from its output, or null if the output has other columns, and `snapshots`, the number deleted |
+| `erased` | `model`, `keys` that [`erase_when`](models.md#erasing-a-person-erase_when) erased from its output and its [quarantine](testing.md#bad-rows-in-quarantine), or null if one of them has other columns, and `snapshots`, the number deleted |
 | `planned`, `placed`, `analyzed` | `model`, and what `--explain` and `--analyze` print: `plan`; `on_cluster` and `why`; `label` and `plan` |
 | `compacted`, `not_compacted` | `model`, with `files_before`, `files_after` and `rows`, or `why` |
 | `run_failed`, `watching` | `--watch` only: `error`, after which it goes on; it waits for the next change |

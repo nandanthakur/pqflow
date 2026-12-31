@@ -5,15 +5,11 @@
 //! `engine/runner/history` fills them in.
 
 use crate::project::dag::Model;
-use crate::project::settings::Materialization;
+use crate::project::settings::{Materialization, VALID_FROM, VALID_TO};
 use anyhow::{bail, Result};
 use datafusion::functions::expr_fn::nullif;
 use datafusion::prelude::{ident, DataFrame};
 use std::borrow::Cow;
-
-pub(crate) const VALID_FROM: &str = "valid_from";
-/// NULL in the current version of a row.
-pub(crate) const VALID_TO: &str = "valid_to";
 
 /// `select`, a model's SELECT, with the columns that its output has besides. Each row is taken
 /// for a current version.
