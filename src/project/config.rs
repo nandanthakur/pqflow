@@ -24,7 +24,7 @@ pub(crate) use publish::SHAPE as PUBLISH_SHAPE;
 pub use publish::{Publish, RawPublish};
 pub(crate) use sources::FileOf;
 pub use sources::{
-    ColumnFreshness, Compression, Connector, FileFormat, FileSource, Freshness, Source,
+    ColumnFreshness, Compression, Connector, Encoding, FileFormat, FileSource, Freshness, Source,
     SourceFormat, Sources,
 };
 pub use tests::{Bound, Check, Metric, Severity, TestCheck, Tests, UnitTest};

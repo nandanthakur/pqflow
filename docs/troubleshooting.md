@@ -74,6 +74,9 @@ starts with `[` must be one whole array. Two exports in one file belong in two f
 **`source 'x' has files of two kinds: ... is one JSON array, and ... has a line for each row`.** Put the arrays in a folder and a
 source of their own.
 
+**`invalid utf-8`**, or `Encountered non UTF-8 data`, for a CSV or JSON source. The file is written in another encoding, often
+Windows-1252. Set [`encoding`](sources.md#files-that-arent-utf-8) on the source.
+
 **A CSV source's columns are `column_1`, `column_2`.** The first line was read as data. Either
 the file has no header line (set `has_header = false` to say so), or the header is missing.
 

@@ -50,6 +50,7 @@ pub(crate) async fn register_by_name(
     source: &FileSource,
     url: &str,
     compression: Compression,
+    called: &Files,
 ) -> Result<Folder> {
     let files = source_files(ctx, source, url, compression).await?;
     if files.len() < 2 {
@@ -77,7 +78,6 @@ pub(crate) async fn register_by_name(
     if let Some(column) = &source.file_name {
         file_names::check_is_new(name, column, union.iter().map(|f| f.name()))?;
     }
-    let called = Files::new(&ListingTableUrl::parse(url)?, false);
     let mut parts = Vec::with_capacity(files.len());
     for file in &files {
         let mut exprs = union

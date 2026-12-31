@@ -42,6 +42,7 @@ mod doc_links;
 mod docs;
 mod duckdb_sources;
 mod empty_outputs;
+mod encodings;
 mod events;
 mod exact_decimals;
 mod examples;

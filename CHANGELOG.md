@@ -12,8 +12,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 No model is built again after the upgrade, except once those with a source folder that also has files that aren't read,
 and those that use the time (the third and the first entry under "Fixed"). To go back to 0.4.1, first move all models
 and SQL tests out of their subfolders and remove `tags`, the `columns` of CSV sources, the web API sources with `each`,
-`file_name`, and `oauth` and `together` in `publish`: 0.4.1 refuses all of them. It ignores `exact_decimals` without a
-warning, so cast the numbers first. The outputs can stay.
+`file_name`, `encoding`, and `oauth` and `together` in `publish`: 0.4.1 refuses all of them. It ignores `exact_decimals`
+without a warning, so cast the numbers first. The outputs can stay.
 
 ### Deprecated
 - A key or a table at the top level of `pqflow.toml` that pqflow doesn't know, such as `[test.orders]` instead of
@@ -21,6 +21,8 @@ warning, so cast the numbers first. The outputs can stay.
   **A later version will refuse it**: correct it, or remove it if it is yours ([Configuration](docs/configuration.md))
 
 ### Added
+- CSV and JSON files that aren't UTF-8 can be read: `encoding = "latin-1"`, `"windows-1252"` or `"utf-16"`
+  ([Files that aren't UTF-8](docs/sources.md#files-that-arent-utf-8))
 - A JSON source can be one array, `[{...}, {...}]`, and not only a line for each object. Until now it failed with "Expected
   JSON record to be an object" ([Sources and formats](docs/sources.md#sources-and-formats))
 - A source can have a column with the file that each row comes from: `file_name = "file"` gives `berlin.csv`, or

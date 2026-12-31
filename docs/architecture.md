@@ -27,6 +27,7 @@ comment at its top (`dev/run exec cargo doc --no-deps --document-private-items`)
 | a database to read | a module in `connectors/databases/` with its `Database` and its `read.rs`, its line in `with_databases` of `connectors/databases.rs`, its feature in `Cargo.toml` and in `dev/compose.yml` |
 | a database to publish to | the same module: the `WRITE` of its `Database`, and its `write.rs` |
 | another type of source or destination | a file in `connectors/` and its line in `connectors/built_in.rs` |
+| an encoding of text | `project/config/sources/encoding.rs` |
 | a file format | `project/config/sources/file_format.rs`, `inputs/sources.rs` to read it, `connectors/encoded_file.rs` to publish it |
 | a kind of remote storage | `storage/location.rs` |
 | a line that `pqflow` prints | an `Event` in `events/event.rs`, its text in `events/report.rs` and its JSON in `events/json.rs` |
@@ -55,7 +56,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `object_copy.rs` — copying an object, in parts when S3 finds it too large; `azure_copy.rs` — waiting for a copy that Azure finishes later
 
 `project/` — what a project says:
-- `config.rs` + `config/` — `pqflow.toml`, one module per table: `sources` (`sources/parse`, and `sources/file_format`, which destinations share), `models` (the one list of model settings), `header` (`-- pqflow:` lines), `tests`, `cluster`, `publish`, `connections` (puts each named one where it is used, so nothing after it knows of names), `vars`, `values`, `expansion`, `unknown` (warns about a top-level key that isn't known)
+- `config.rs` + `config/` — `pqflow.toml`, one module per table: `sources` (`sources/parse`, `sources/encoding` for text that isn't UTF-8, and `sources/file_format`, which destinations share), `models` (the one list of model settings), `header` (`-- pqflow:` lines), `tests`, `cluster`, `publish`, `connections` (puts each named one where it is used, so nothing after it knows of names), `vars`, `values`, `expansion`, `unknown` (warns about a top-level key that isn't known)
 - `connector.rs` — the traits of a source and a destination type, and `Connectors`, the types a project can name; `connector/settings.rs` — the keys one of them reads
 - `settings.rs` — what a model's settings mean and the rules between them; `dag.rs` — models, their order, stages and what each reads; `selector.rs` — which models `--select` picks; `vars.rs` — `$key` variables in SQL; `history.rs` — the columns that `keep_history` adds to an output
 - `files.rs` — `ProjectFiles`: where the text of the config, the models and the SQL tests comes from, a folder with its subfolders or the program that uses the library
@@ -64,7 +65,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 
 `inputs/` — opening what a project reads:
 - `work.rs` — `Work`: a loaded project and the sources that one command has opened, so that it asks for none twice
-- `sources.rs` — opens the sources a command reads, files and those with a `type`; `source_columns.rs` — folders whose files differ; `file_names.rs` — the column with the file of each row; `json_source.rs` — the order of a JSON file's columns; `json_array.rs` — a JSON file that is one array, as lines; `arrow_source.rs` — remote Arrow files; `excel.rs`
+- `sources.rs` — opens the sources a command reads, files and those with a `type`; `source_columns.rs` — folders whose files differ; `decoded.rs` — files that aren't UTF-8; `file_names.rs` — the column with the file of each row; `json_source.rs` — the order of a JSON file's columns; `json_array.rs` — a JSON file that is one array, as lines; `arrow_source.rs` — remote Arrow files; `excel.rs`
 
 `connectors/` — the types of source and destination, which know nothing of a project:
 - `built_in.rs` — the list of pqflow's own types: a new one is a file here and a line there

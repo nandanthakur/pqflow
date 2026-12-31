@@ -2,6 +2,7 @@
 //! by the traits in `project::connector`.
 
 mod arrow_source;
+mod decoded;
 mod excel;
 pub(crate) mod file_names;
 mod json_array;

@@ -5,6 +5,7 @@ What a model can read, and where files can live.
 - [Which sources a command opens](#which-sources-a-command-opens)
 - [Sources and formats](#sources-and-formats)
   - [The types of CSV columns](#the-types-of-csv-columns)
+  - [Files that aren't UTF-8](#files-that-arent-utf-8)
   - [The file of each row](#the-file-of-each-row)
   - [Files whose columns differ](#files-whose-columns-differ)
   - [Excel workbooks](#excel-workbooks)
@@ -90,6 +91,24 @@ that no file has fails the model.
 A value that doesn't fit its type fails the model. To keep the good rows, declare `text` and convert it in the model:
 `TRY_CAST(quantity AS BIGINT)` is `NULL` for `N/A`.
 
+### Files that aren't UTF-8
+CSV and JSON files have to be UTF-8, or the model fails with `invalid utf-8` or `non UTF-8 data`. Tills, older databases and
+Windows programs often write something else. Say so with `encoding`:
+
+```toml
+[sources]
+tills = { path = "data/tills", format = "csv", encoding = "latin-1" }
+```
+
+| Encoding | Reads |
+|---|---|
+| `utf-8` | the default |
+| `latin-1`, `windows-1252` | western European text in one byte per letter. Both are Windows-1252, which has a `€` and curly quotes where Latin-1 has nothing |
+| `utf-16` | what Windows and Excel call "Unicode". The order of the bytes is taken from the mark at the start of the file, else it is little-endian |
+
+Every file can be read as `latin-1`, so a wrong one gives wrong letters (`MÃ¼ller`) and no error. The files are decoded in memory
+when a command opens the source, so all the text of a source may have 500 MB at most, and a cluster doesn't read it.
+
 ### Subfolders
 A source that is a folder reads the files of its subfolders too, at any depth, in every format:
 
@@ -153,7 +172,7 @@ sources work the same way. Freshness, `pqflow catalog` (which shows each source'
 watch mode and the output guard treat every format like Parquet. **What a source doesn't read counts for nothing**:
 a `.DS_Store`, a `notes.txt`, a `_SUCCESS` marker or a [subfolder that is left out](#subfolders) makes it no fresher and
 builds no model again. Changing a source's `format`,
-`has_header`, `delimiter`, `sheet`, `file_name` or the types in `columns` rebuilds the models that read it. Outputs are always Parquet.
+`has_header`, `delimiter`, `sheet`, `file_name`, `encoding` or the types in `columns` rebuilds the models that read it. Outputs are always Parquet.
 
 **Web sources.** A source can be one file at an `https://` address, in any format:
 

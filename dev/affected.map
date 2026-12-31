@@ -105,6 +105,7 @@ src/util/json_columns.rs                     formats:: source_columns:: https:: 
 src/inputs/json_source.rs                    formats:: source_columns:: https:: compressed_sources:: json_arrays:: storage cluster
 src/inputs/json_array.rs                     json_arrays:: cluster
 src/inputs/source*.rs                        tests storage cluster
+src/inputs/decoded.rs                        encodings:: source_config:: storage
 src/inputs/file_names.rs                     file_names:: excel:: source_config:: cluster
 
 # Connectors: one database, then what several share.
