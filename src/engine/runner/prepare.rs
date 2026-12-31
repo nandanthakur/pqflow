@@ -5,6 +5,7 @@ use crate::engine::cluster::{self, Job};
 use crate::engine::publish::Since;
 use crate::engine::query::explain_model;
 use crate::engine::runner::build::{build_view, Build};
+use crate::engine::runner::deciding::Deciding;
 use crate::engine::runner::partitions::RefreshRun;
 use crate::engine::runner::publishing::{
     is_published, needs_all_rows, needs_deleted, published_watermark, ToPublish,
@@ -46,6 +47,7 @@ pub(super) struct Starting<'a> {
     /// changed next time.
     pub(super) inputs: Inputs,
     pub(super) publish: ToPublish<'a>,
+    pub(super) deciding: Option<Deciding>,
     /// The warning to give once it is built, if a new value of a variable drops its rows.
     pub(super) restarted: Option<String>,
 }
@@ -236,6 +238,7 @@ impl<'a> Run<'a> {
             false => None,
         };
         let finds_deleted = since.is_some() && needs_deleted(model);
+        let deciding = self.deciding(model).await?;
         let publish = ToPublish {
             model,
             out: Some(output.location.clone()),
@@ -245,6 +248,7 @@ impl<'a> Run<'a> {
             model,
             inputs,
             publish,
+            deciding: deciding.clone(),
             restarted,
         };
         batch.starting.insert(model.name.clone(), starting);
@@ -267,6 +271,7 @@ impl<'a> Run<'a> {
                 stop: self.options.stop,
             },
             finds_deleted,
+            deciding,
             job,
         });
         Ok(())

@@ -3,6 +3,7 @@
 //! Each build is a tokio task on the run's `SessionContext`.
 
 use crate::engine::cluster::{query_failure, Job};
+use crate::engine::runner::deciding::Deciding;
 use crate::engine::runner::partitions::RefreshRun;
 use crate::engine::runner::write::{write_model, ReplaceRun, Written};
 use crate::events::event::{Event, Events};
@@ -61,6 +62,8 @@ pub(super) struct Build {
     pub(super) replace: ReplaceRun,
     /// Whether to find out the keys of the rows that the run removes, for a publish.
     pub(super) finds_deleted: bool,
+    /// With `replace = "after_tests"`, what the new output has to pass.
+    pub(super) deciding: Option<Deciding>,
     /// Set when the model's query runs on the cluster.
     pub(super) job: Option<Job>,
 }

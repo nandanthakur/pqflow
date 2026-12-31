@@ -10,6 +10,7 @@ Checks on the data, and tests of the SQL.
 - [Unit tests](#unit-tests)
 - [Test part of the graph](#test-part-of-the-graph)
 - [Test during the run](#test-during-the-run)
+  - [Test before replacing: `replace`](#test-before-replacing-replace)
 
 ## Data tests
 Declare column checks per table (a model or a source) in `pqflow.toml`:
@@ -271,10 +272,41 @@ doesn't look at tests: it publishes the model and builds what reads it.
 Good to know:
 
 - **The model's own Parquet output is replaced before it is tested.** Whoever reads the files directly
-  sees the bad rows until the model is fixed or [rolled back](outputs.md#snapshots-and-rollback).
+  sees the bad rows until the model is fixed or [rolled back](outputs.md#snapshots-and-rollback). To test it first, set
+  [`replace`](#test-before-replacing-replace).
 - **An incremental model keeps the bad rows it appended**, even after the source is fixed. Rebuild it
   with `--full-refresh`, or roll it back.
 - **With `--select mart`, the models `mart` reads aren't tested**, so it can be built from one that failed
   before. `--select +mart` tests them too.
 - A SQL test that reads a model that is neither selected nor built is reported as `not run`. It blocks nothing.
 - Tests run one at a time and count toward the run's [`memory_limit`](running.md#memory-limits).
+
+### Test before replacing: `replace`
+If others read the Parquet files directly, have the model tested before its new output takes the place of the old one:
+
+```sql
+-- pqflow: replace=after_tests
+SELECT sku, cents FROM prices
+```
+
+`pqflow run --test` then builds the new output next to the old one, tests it there, and puts it in place only when it passes:
+
+```
+✗ unique  prices_now.sku  1 failing row
+    SELECT "sku", COUNT(*) FROM "prices_now" WHERE "sku" IS NOT NULL GROUP BY "sku" HAVING COUNT(*) > 1
+- prices_now  not built: its new output failed its tests, so the one before stays
+Error: 1 of 1 tests failed
+```
+
+The old files are untouched, also in a remote `output_dir` and when the run is killed during the tests. What reads the model
+isn't built and it isn't published, as after any failed test. The next run builds and tests it again.
+
+- **Which tests decide.** Those of this model that otherwise read only what is there before it is built: sources, and models
+  that it is made from. A test that also reads another model, such as a `relationships` check with one that this model doesn't
+  read, or a view of this model, runs after the output is replaced, and holds back what it always does.
+- **Only with `--test`.** A plain `pqflow run` replaces the output untested, and warns.
+- **Which models.** Tables, and incremental models with [`unique_key`](models.md#merging-changed-rows-unique_key), as they
+  write their whole output. Any other model with the setting is an error.
+- A check with `severity = "warn"` rejects nothing. One that can't run does.
+- The rejected rows aren't kept. To look at them, run the model's SELECT with `pqflow query`.
+- The disk holds both outputs during the tests, as during any build.

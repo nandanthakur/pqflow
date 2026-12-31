@@ -119,6 +119,7 @@ mod remote_outputs;
 mod remote_requests;
 mod remote_snapshots;
 mod remote_state;
+mod replace_after_tests;
 mod results;
 mod run;
 mod run_queue;

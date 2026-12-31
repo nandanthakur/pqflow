@@ -12,8 +12,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 No model is built again after the upgrade, except once those with a source folder that also has files that aren't read,
 and those that use the time (the third and the first entry under "Fixed"). To go back to 0.4.1, first move all models
 and SQL tests out of their subfolders and remove `tags`, the `columns` of CSV sources, the web API sources with `each`,
-`file_name`, `encoding`, `late`, `erase_when`, `on_vars_change`, and `oauth` and `together` in `publish`: 0.4.1 refuses
-all of them. It ignores `exact_decimals` without a warning, so cast the numbers first. The outputs can stay.
+`file_name`, `encoding`, `late`, `erase_when`, `on_vars_change`, `replace`, and `oauth` and `together` in `publish`:
+0.4.1 refuses all of them. It ignores `exact_decimals` without a warning, so cast the numbers first. The outputs can
+stay.
 
 ### Deprecated
 - A key or a table at the top level of `pqflow.toml` that pqflow doesn't know, such as `[test.orders]` instead of
@@ -59,6 +60,8 @@ all of them. It ignores `exact_decimals` without a warning, so cast the numbers 
   ([Erasing a person](docs/models.md#erasing-a-person-erase_when))
 - `on_vars_change = "append"` on an incremental model adds rows when a variable has a new value, such as the date of the run,
   instead of rebuilding the output without the days before ([A day per run](docs/models.md#a-day-per-run-on_vars_change))
+- `replace = "after_tests"` on a model has `run --test` test its new output before it replaces the old one. If it fails, the
+  Parquet files stay as they were ([Test before replacing](docs/testing.md#test-before-replacing-replace))
 - `publish` can have `together = "<name>"`: the models with the same name are published to one database in one transaction, so
   readers never see new orders with old lines, also not after a failure. For `postgres`, `mysql`, `sqlite`, `duckdb`, `mssql`
   and `oracle` ([Publishing several tables together](docs/outputs.md#publishing-several-tables-together))

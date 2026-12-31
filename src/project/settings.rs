@@ -13,7 +13,7 @@ pub(crate) use crate::project::config::{header_lines, without_tags};
 
 use crate::project::config::{
     bad_memory_limit, ClusterRule, Config, Materialized, MemoryLimit, ModelSettings, OnVarsChange,
-    RawLimit, RawRows, RawText,
+    RawLimit, RawRows, RawText, Replace,
 };
 use crate::util::sql::quote_ident;
 use anyhow::{bail, Context, Result};
@@ -327,6 +327,24 @@ pub fn on_vars_change(name: &str, settings: &ModelSettings) -> Result<OnVarsChan
         );
     }
     Ok(does)
+}
+
+/// When `run --test` replaces the output. A model that adds to its output or changes only some
+/// partitions has no new output that could be tested on its own.
+pub fn replace(name: &str, settings: &ModelSettings) -> Result<Replace> {
+    let replace = settings.replace.unwrap_or_default();
+    let is_whole = match settings.materialized.unwrap_or(Materialized::Table) {
+        Materialized::Table => true,
+        Materialized::Incremental => settings.unique_key.is_some(),
+        Materialized::View => false,
+    };
+    if replace == Replace::AfterTests && !is_whole {
+        bail!(
+            "model '{name}' sets replace = \"after_tests\", which needs a model that writes its \
+             whole output: a table, or an incremental model with a unique_key"
+        );
+    }
+    Ok(replace)
 }
 
 /// The days before the watermark that a merge by `unique_key` reads again.

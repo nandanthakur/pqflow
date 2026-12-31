@@ -28,7 +28,7 @@ With `keep_snapshots` set beforehand, yes: `pqflow rollback <model>`. It covers 
 
 ### Can I keep bad rows away from a dashboard?
 
-Yes. With `pqflow run --test`, a model that fails a column check or a SQL test isn't published, and the models that read it aren't built. Its own Parquet file is replaced before it is tested, so this doesn't protect tools that read the files directly.
+Yes. With `pqflow run --test`, a model that fails a column check or a SQL test isn't published, and the models that read it aren't built. Its own Parquet file is replaced before it is tested, unless the model sets [`replace = "after_tests"`](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md#test-before-replacing-replace). Without that, this doesn't protect tools that read the files directly.
 
 ### Can two runs happen at once?
 

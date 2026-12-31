@@ -212,7 +212,12 @@ impl<'a> Output<'a> {
 
     async fn read_options(&self, ctx: &SessionContext) -> Result<ParquetReadOptions<'static>> {
         let partition_cols = partition_types::read(ctx, self.model, &self.location).await?;
-        Ok(ParquetReadOptions::default().table_partition_cols(partition_cols))
+        let mut options = ParquetReadOptions::default().table_partition_cols(partition_cols);
+        // One file is read by its whole path, and while it is staged it has another ending.
+        if !self.model.writes_directory() {
+            options.file_extension = "";
+        }
+        Ok(options)
     }
 }
 

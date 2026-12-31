@@ -6,6 +6,9 @@
 //! waits for the tests of the model and of all it is made from.
 //!
 //! The run state knows nothing of tests: a model that is up to date is tested again.
+//!
+//! The build of a model with `replace = "after_tests"` runs the tests that need no later model
+//! itself (`deciding`). They are recorded here as the others are.
 
 use crate::engine::checks::{self, ensure_readable, Case, Failing};
 use crate::engine::data_tests::{self, SqlTest};
@@ -21,6 +24,7 @@ use anyhow::{bail, Result};
 use datafusion::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone)]
 pub(super) enum Test {
     Column(Case),
     Sql(SqlTest),
@@ -39,6 +43,14 @@ impl Test {
         match self {
             Test::Column(case) => case.severity,
             Test::Sql(test) => test.severity,
+        }
+    }
+
+    /// Whether `outcome` fails it, and isn't only a warning.
+    pub(super) fn is_failed_by(&self, outcome: &Outcome) -> bool {
+        match outcome {
+            Outcome::Ran(failing) => failing.count() > 0 && self.severity() != Severity::Warn,
+            _ => true,
         }
     }
 
@@ -76,7 +88,7 @@ impl Test {
 
 /// A test that is due.
 pub(super) struct Planned<'a> {
-    id: usize,
+    pub(super) id: usize,
     pub(super) test: Test,
     /// The models it reads, views and what is behind them included, in run order.
     pub(super) reads: Vec<&'a Model>,
@@ -101,6 +113,23 @@ pub(super) enum Outcome {
     Blocked(String),
     /// A model it reads is not selected and was never built. Holds nothing back.
     Unbuilt(String),
+}
+
+impl Outcome {
+    pub(super) fn of(found: Result<Failing>) -> Self {
+        match found {
+            Ok(failing) => Self::Ran(failing),
+            Err(e) => Self::CannotRun(format!("{e:#}")),
+        }
+    }
+
+    /// Why it didn't run.
+    pub(super) fn why(self) -> String {
+        match self {
+            Self::Ran(failing) => failing.summary(),
+            Self::CannotRun(why) | Self::Blocked(why) | Self::Unbuilt(why) => why,
+        }
+    }
 }
 
 struct Held {
@@ -174,6 +203,44 @@ impl<'a> Gate<'a> {
     /// Note that `model` was built or skipped, or won't be built any more.
     pub(super) fn finish(&mut self, model: &'a Model) {
         self.done.insert(&model.name);
+    }
+
+    /// The tests that read `model` and otherwise only what is there before it is built.
+    /// Without `model` among what they read, as its new output isn't in place. None is due
+    /// before `model` is done, and by then `record_decided` has those that ran.
+    pub(super) fn deciding(&self, model: &'a Model) -> Vec<Planned<'a>> {
+        let before = made_of(self.dag, model);
+        let mut deciding = Vec::new();
+        for (id, open) in &self.tests {
+            let (own, others): (Vec<&Model>, Vec<&Model>) =
+                open.reads.iter().partition(|m| m.name == model.name);
+            let is_ready = others.iter().all(|m| before.contains(m.name.as_str()));
+            let Some(test) = open.test.as_ref().filter(|_| !own.is_empty() && is_ready) else {
+                continue;
+            };
+            deciding.push(Planned {
+                id: *id,
+                test: test.clone(),
+                reads: others,
+            });
+        }
+        deciding
+    }
+
+    /// Record the outcome of a test that `deciding` gave.
+    pub(super) fn record_decided(
+        &mut self,
+        id: usize,
+        outcome: Outcome,
+        records: &mut [ModelResult],
+    ) {
+        let taken = self.tests.get_mut(&id).and_then(|open| {
+            let (test, reads) = (open.test.take()?, open.reads.clone());
+            Some(Planned { id, test, reads })
+        });
+        if let Some(planned) = taken {
+            self.record(planned, outcome, records);
+        }
     }
 
     /// Take the first test whose models are all done.
@@ -392,6 +459,18 @@ fn text(test: Test, failing: Failing) -> String {
         }]),
     };
     lines.concat()
+}
+
+/// Every model that `model` is made from.
+fn made_of<'a>(dag: &'a Dag, model: &'a Model) -> BTreeSet<&'a str> {
+    let mut made: BTreeSet<&str> = model.deps.iter().map(String::as_str).collect();
+    // From the last model on, so a model comes before those that it reads.
+    for earlier in dag.models().iter().rev() {
+        if made.contains(earlier.name.as_str()) {
+            made.extend(earlier.deps.iter().map(String::as_str));
+        }
+    }
+    made
 }
 
 /// `models` and every model made from one of them.

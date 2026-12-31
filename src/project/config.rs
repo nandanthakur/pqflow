@@ -19,7 +19,9 @@ pub(crate) mod vars;
 pub use cluster::{Cluster, ClusterRule};
 pub use header::{header_keys, parse_header};
 pub(crate) use header::{header_lines, without_tags};
-pub use models::{Materialized, ModelSettings, Models, OnSchemaChange, OnVarsChange, RefreshTier};
+pub use models::{
+    Materialized, ModelSettings, Models, OnSchemaChange, OnVarsChange, RefreshTier, Replace,
+};
 pub(crate) use publish::SHAPE as PUBLISH_SHAPE;
 pub use publish::{Publish, RawPublish};
 pub(crate) use sources::FileOf;

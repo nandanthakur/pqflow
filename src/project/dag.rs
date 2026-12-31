@@ -5,14 +5,15 @@ pub use crate::project::settings::SortKey;
 
 use crate::project::config::vars::Values;
 use crate::project::config::{
-    ClusterRule, MemoryLimit, ModelSettings, OnSchemaChange, OnVarsChange, Publish,
+    ClusterRule, MemoryLimit, ModelSettings, OnSchemaChange, OnVarsChange, Publish, Replace,
 };
 use crate::project::connector::Connectors;
 use crate::project::files::ProjectFiles;
 use crate::project::settings::{
     cluster, deletes, erase_when, keep_history, keep_snapshots, late_days, lookback_days,
     materialization, memory_limit, merge, on_vars_change, parse_header, partition_by,
-    refresh_tiers, sort_by, tags, unique_key, Deletes, Materialization, ParquetWrite, Tier,
+    refresh_tiers, replace, sort_by, tags, unique_key, Deletes, Materialization, ParquetWrite,
+    Tier,
 };
 use crate::util::clock::{clocks, Clock, Clocks};
 use crate::util::sql::placeholders;
@@ -69,6 +70,8 @@ pub struct Model {
     pub keep_history: bool,
     /// Days before its watermark that a merge reads again. Only with a `unique_key`.
     pub late_days: Option<u32>,
+    /// Whether `run --test` tests the new output before it replaces the old one.
+    pub replace: Replace,
     /// Names for groups of models, for `--select tag:<tag>`.
     pub tags: BTreeSet<String>,
     /// Where every run copies the output; set by `with_destinations`.
@@ -131,6 +134,7 @@ impl Model {
         let erase_when = erase_when(&self.name, &settings)?;
         let keep_history = keep_history(&self.name, &settings)?;
         let late_days = late_days(&self.name, &settings)?;
+        let replace = replace(&self.name, &settings)?;
         let tags = tags(&self.name, &settings)?;
         Ok(Self {
             partition_by,
@@ -150,6 +154,7 @@ impl Model {
             erase_when,
             keep_history,
             late_days,
+            replace,
             tags,
             ..self
         })
@@ -228,6 +233,7 @@ impl Dag {
                 erase_when: None,
                 keep_history: false,
                 late_days: None,
+                replace: Replace::BeforeTests,
                 tags: BTreeSet::new(),
                 publish: None,
                 variables: variables.clone(),

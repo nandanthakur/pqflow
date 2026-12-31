@@ -183,25 +183,27 @@ mod sqlite {
 
     #[tokio::test]
     async fn a_test_that_fails_keeps_the_others_from_being_published() {
-        let p = orders_and_lines();
-        let config = std::fs::read_to_string(p.path().join("pqflow.toml")).unwrap();
-        p.write(
-            "pqflow.toml",
-            &format!("{config}[tests.order_lines]\npieces = [\"not_null\"]\n"),
-        );
-        assert!(run(&p, &["--test"]).0);
-        p.write("data/lines.csv", "id,pieces\n1,5\n2,\n");
-        let (ok, text) = run(&p, &["--test"]);
-        assert!(!ok);
-        assert!(
-            text.contains("it is published together with 'order_lines'"),
-            "{text}"
-        );
-        assert_eq!(both(&p).await, [[1], [1]], "{text}");
-        // The outputs are built, so a run without the test publishes both.
-        let (ok, text) = run(&p, &[]);
-        assert!(ok, "{text}");
-        assert_eq!(both(&p).await, [[1, 2], [1, 2]], "{text}");
+        for replace in ["", "replace = \"after_tests\"\n"] {
+            let p = orders_and_lines();
+            let config = std::fs::read_to_string(p.path().join("pqflow.toml")).unwrap();
+            p.write(
+                "pqflow.toml",
+                &format!("{config}{replace}[tests.order_lines]\npieces = [\"not_null\"]\n"),
+            );
+            assert!(run(&p, &["--test"]).0);
+            p.write("data/lines.csv", "id,pieces\n1,5\n2,\n");
+            let (ok, text) = run(&p, &["--test"]);
+            assert!(!ok);
+            assert!(
+                text.contains("it is published together with 'order_lines'"),
+                "{text}"
+            );
+            assert_eq!(both(&p).await, [[1], [1]], "{text}");
+            // The outputs are built, so a run without the test publishes both.
+            let (ok, text) = run(&p, &[]);
+            assert!(ok, "{text}");
+            assert_eq!(both(&p).await, [[1, 2], [1, 2]], "{text}");
+        }
     }
 
     #[tokio::test]

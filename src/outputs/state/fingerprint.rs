@@ -50,6 +50,8 @@ pub(super) fn fingerprint(model: &Model) -> String {
         on_schema_change: _,
         // Whether new values rebuild the output or add to it. The values are hashed.
         on_vars_change: _,
+        // When the output is replaced, not what it is.
+        replace: _,
         // How the model is run, not what it writes.
         memory_limit: _,
         cluster: _,

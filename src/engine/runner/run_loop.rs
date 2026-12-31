@@ -10,7 +10,8 @@
 //!    state no longer has it when its output is touched (`take_ready`).
 //! 3. What reads it starts after its result is in the state (`built`).
 //! 4. With `--test`, what reads it starts only after its tests, and so does its publish
-//!    (`testing`).
+//!    (`testing`). A model with `replace = "after_tests"` is itself replaced after them
+//!    (`deciding`).
 //! 5. The state is saved by one task at a time, as it is by then (`Commits`).
 //!
 //! A local state is saved after each result. Saving a remote one is a request, so results
@@ -24,6 +25,7 @@
 
 use crate::engine::publish::Since;
 use crate::engine::runner::build::{report_built, Build, Builds, Built, Ended};
+use crate::engine::runner::deciding::is_rejected;
 use crate::engine::runner::failures::Failures;
 use crate::engine::runner::prepare::Starting;
 use crate::engine::runner::publishing::{
@@ -409,6 +411,7 @@ impl<'a> Run<'a> {
                 report_built(&self.options.events, &build, &built);
                 record_built(self.records, &built.stats);
                 self.record_state(&starting, &built);
+                self.decided(&starting, false);
                 // A model that changed nothing leaves its readers' inputs as they were.
                 if !built.unchanged {
                     self.rebuilt.insert(name.clone());
@@ -416,6 +419,10 @@ impl<'a> Run<'a> {
                 self.stats.push(built.stats);
                 let output = Output::recorded(model, &build.out, &self.commits);
                 (true, output.register(&self.ctx, true).await.err())
+            }
+            Err(e) if is_rejected(&e) => {
+                self.decided(&starting, true);
+                (false, None)
             }
             Err(e) => (false, Some(e)),
         };
@@ -547,10 +554,7 @@ impl<'a> Run<'a> {
                 let (ctx, work) = (self.context_beside(), self.work);
                 self.is_testing = true;
                 self.others.push(Box::pin(async move {
-                    let outcome = match planned.test.failing(&ctx, work).await {
-                        Ok(failing) => Outcome::Ran(failing),
-                        Err(e) => Outcome::CannotRun(format!("{e:#}")),
-                    };
+                    let outcome = Outcome::of(planned.test.failing(&ctx, work).await);
                     Done::Tested(planned, outcome)
                 }));
             }
@@ -567,7 +571,7 @@ impl<'a> Run<'a> {
     }
 
     /// Open and register what the test reads. An outcome means that it can't run.
-    async fn prepare_test(&mut self, planned: &Planned<'a>) -> Result<Option<Outcome>> {
+    pub(super) async fn prepare_test(&mut self, planned: &Planned<'a>) -> Result<Option<Outcome>> {
         let gate = self.gate.as_ref();
         if let Some(model) = gate.and_then(|g| g.first_not_built(&planned.reads)) {
             let why = format!("reads '{}', which was not built", model.name);

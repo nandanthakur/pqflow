@@ -9,7 +9,7 @@ use anyhow::Result;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Loaded {
     files: ProjectFiles,
     config: Config,
