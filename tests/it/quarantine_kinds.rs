@@ -422,3 +422,108 @@ async fn a_published_copy_gets_only_the_good_versions() {
     assert_eq!(copy.lines().count(), 3, "{copy}");
     assert!(!copy.contains("bad"), "{copy}");
 }
+
+const HISTORY: &str = "keep_history=true";
+
+/// `id|amount|from|to` of each version, with days for the times.
+async fn versions(shop: &Shop) -> Vec<String> {
+    let day = |time: &str| format!("CAST(extract(epoch FROM {time}) / 86400 AS INT)");
+    let (from, to) = (day("valid_from"), day("valid_to"));
+    shop.query(&format!(
+        "SELECT id, amount, {from}, {to} FROM m ORDER BY id, ts"
+    ))
+    .await
+}
+
+#[tokio::test]
+async fn the_version_before_a_bad_one_stays_valid() {
+    for settings in [
+        HISTORY,
+        "keep_history=true\nlate=1 day",
+        "keep_history=true\ndelete_missing=true",
+    ] {
+        for shop in Shop::both(&by_key(settings), KEYED) {
+            shop.source("(1, 1.0, 'ok', 1), (2, 1.0, 'ok', 1)").await;
+            shop.run().await;
+            shop.source("(1, NULL, 'ok', 2), (2, 1.0, 'ok', 1)").await;
+            for _ in 0..3 {
+                shop.run().await;
+                assert_eq!(
+                    versions(&shop).await,
+                    ["1|1.0|1|", "2|1.0|1|"],
+                    "{settings}"
+                );
+                assert_eq!(bad_days(&shop).await, ["1|2"], "{settings}");
+            }
+            shop.source("(1, 3.0, 'ok', 4), (2, 1.0, 'ok', 1)").await;
+            shop.run().await;
+            let expected = ["1|1.0|1|4", "1|3.0|4|", "2|1.0|1|"];
+            assert_eq!(versions(&shop).await, expected, "{settings}");
+            // The source has only the newest version, so this is the one copy of the other.
+            assert_eq!(bad_days(&shop).await, ["1|2"], "{settings}");
+            let options = RunOptions {
+                full_refresh: true,
+                ..RunOptions::default()
+            };
+            shop.run_with(options).await.unwrap();
+            assert_eq!(versions(&shop).await, expected, "{settings}");
+            assert_eq!(bad_days(&shop).await, ["1|2"], "{settings}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_repaired_version_moves_into_the_history() {
+    for shop in Shop::both(&by_key(HISTORY), KEYED) {
+        shop.source("(1, 1.0, 'ok', 1), (1, NULL, 'ok', 2), (1, NULL, 'ok', 3)")
+            .await;
+        shop.run().await;
+        assert_eq!(bad_days(&shop).await, ["1|2", "1|3"]);
+        shop.source("(1, 1.0, 'ok', 1), (1, 2.0, 'ok', 2), (1, NULL, 'ok', 3)")
+            .await;
+        shop.run().await;
+        assert_eq!(versions(&shop).await, ["1|1.0|1|2", "1|2.0|2|"]);
+        assert_eq!(bad_days(&shop).await, ["1|3"]);
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_row_with_empty_columns_ends_its_version() {
+    let shop = Shop::local(
+        &by_key("keep_history=true\ndelete_when=status = 'gone'"),
+        KEYED,
+    );
+    shop.source("(1, 1.0, 'ok', 1), (2, 1.0, 'ok', 1)").await;
+    shop.run().await;
+    shop.source("(1, NULL, 'gone', 2), (2, NULL, 'ok', 2)")
+        .await;
+    shop.run().await;
+    assert_eq!(versions(&shop).await, ["1|1.0|1|2", "2|1.0|1|"]);
+    assert_eq!(bad_days(&shop).await, ["2|2"]);
+}
+
+#[tokio::test]
+async fn a_history_killed_between_the_two_files_loses_and_doubles_nothing() {
+    for shop in Shop::both(&by_key(HISTORY), KEYED) {
+        shop.source("(1, NULL, 'ok', 1), (2, 1.0, 'ok', 2)").await;
+        shop.run().await;
+        shop.source("(1, 1.0, 'ok', 3), (2, NULL, 'ok', 3)").await;
+        shop.crash(Stop::AfterQuarantine).await;
+        assert_eq!(shop.good().await, ["2"], "the old output");
+        shop.run().await;
+        assert_eq!(versions(&shop).await, ["1|1.0|3|", "2|1.0|2|"]);
+        assert_eq!(bad_days(&shop).await, ["1|1", "2|3"]);
+    }
+}
+
+#[test]
+fn a_check_on_a_column_that_the_history_adds_is_refused() {
+    for column in ["valid_from", "valid_to"] {
+        let config = format!(
+            "[tests.m]\n{column} = [{{ check = \"not_null\", severity = \"quarantine\" }}]\n"
+        );
+        let error = Shop::local(&by_key(HISTORY), &config).loading_error();
+        let expected = "which keep_history fills in after the checks; check 'ts' instead";
+        assert!(error.contains(expected), "{error}");
+    }
+}

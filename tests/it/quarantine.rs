@@ -580,7 +580,6 @@ fn what_can_not_have_the_severity_says_what_to_do() {
         format!("[tests.{table}]\n{column} = [{{ check = {check}, severity = \"quarantine\" }}]\n")
     };
     let error = |model: &str, config: &str| Shop::local(model, config).loading_error();
-    let incremental = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n";
     let relationship = "{ relationships = { table = \"src\", column = \"id\" } }";
     let null = "\"not_null\"";
     for (header, table, check, expected) in [
@@ -589,17 +588,7 @@ fn what_can_not_have_the_severity_says_what_to_do() {
         ("", "src", null, "'src' is a source"),
         ("", "gone", null, "'gone' is neither a model nor a source"),
         ("-- pqflow: materialized=view\n", "m", null, "'m' is a view"),
-        (
-            "unique_key=id\n-- pqflow: keep_history=true",
-            "m",
-            null,
-            "model 'm' sets keep_history",
-        ),
     ] {
-        let header = match header.contains('=') && !header.starts_with("--") {
-            true => format!("{incremental}-- pqflow: {header}\n"),
-            false => header.to_string(),
-        };
         let error = error(&format!("{header}{TABLE}"), &on(table, "id", check));
         let start = format!("{table}.id: ");
         assert!(

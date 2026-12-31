@@ -365,19 +365,25 @@ async fn aside(p: &TempProject) -> Vec<String> {
 
 #[tokio::test]
 async fn a_person_is_not_in_the_quarantine_either() {
-    for settings in ["", "-- pqflow: partition_by=id\n"] {
+    for (settings, before) in [
+        ("", vec!["Ben", "Annette"]),
+        ("-- pqflow: partition_by=id\n", vec!["Ben", "Annette"]),
+        (HISTORY, vec!["Anna", "Ben", "Annette"]),
+    ] {
+        let mut left = before.clone();
+        left.retain(|name| *name != "Ben");
         let p = project(&format!("{settings}{ERASE}"), QUARANTINE);
         run(&p).await;
         source(&p, &[ANN, "2,ben,false,2026-01-02"]);
         assert_eq!(run(&p).await, []);
         assert_eq!(aside(&p).await, ["ben"], "{settings}");
-        assert_eq!(names(&p).await, ["Ben", "Annette"], "{settings}");
+        assert_eq!(names(&p).await, before, "{settings}");
 
         // The mark has no name, which would be a bad row, and comes with another one.
         source(&p, &[ANN, "2,benny,false,2026-01-02", MARK]);
         assert_eq!(run(&p).await, [(Some(1), 1)], "{settings}");
         assert!(aside(&p).await.is_empty(), "{settings}");
-        assert_eq!(names(&p).await, ["Annette"], "{settings}");
+        assert_eq!(names(&p).await, left, "{settings}");
         for name in ["Ben", "ben"] {
             assert_eq!(in_out(&p, name), 0, "{settings}");
         }

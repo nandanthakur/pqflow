@@ -240,7 +240,7 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
             }
         }
         Strategy::History { updated_at } => {
-            let versions = all_versions(ctx, output, df, updated_at, has_rows, refresh);
+            let versions = all_versions(ctx, output, df, updated_at, has_rows, refresh, aside);
             let (rows, marks) = versions.await?;
             let (rows, erased) =
                 replace_erased(ctx, rows, marks, &write, aside, has_rows, build).await?;

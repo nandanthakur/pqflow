@@ -4,6 +4,8 @@
 //! - A window (`lookback`, `refresh`) computes its partitions anew, and with them their bad rows.
 //! - A merge by `unique_key` keeps the newest bad version of a key, for as long as it knows no
 //!   newer one, good or bad, and the key isn't deleted. The output has the last good one.
+//! - A history (`keep_history`) leaves every bad version there. A newer one doesn't take it out:
+//!   the source has often overwritten it, so this may be the only copy.
 //!
 //! A row that a run has read again is back only if it is still bad. Which ones those are depends
 //! on `on_vars_change`: with a day per run, the SELECT may not have the bad rows of another day.
@@ -174,6 +176,47 @@ pub(super) async fn of_keys(
         },
         known_by: version,
         replaces: seen.old.is_none(),
+    };
+    aside.keep(found, keep).await
+}
+
+/// Stage the bad versions that a history leaves in quarantine: all but those that the run has
+/// `read` again.
+pub(super) async fn of_versions(
+    aside: &mut Aside<'_>,
+    model: &Model,
+    updated_at: &str,
+    read: DataFrame,
+    marks: Option<&Marks<'_>>,
+    replaces: bool,
+) -> Result<()> {
+    let Some(found) = aside.found().await? else {
+        return Ok(());
+    };
+    let version = version(model, updated_at);
+    let mut new = aside.new_rows().await?.distinct()?;
+    let read = read.select_columns(&version)?;
+    let read = read.union(new.clone().select_columns(&version)?)?;
+    let mut saved = aside.saved_rows().await?;
+    if let Some(rows) = saved {
+        let mut rest =
+            without_versions(in_types_of(rows.clone(), &new, &version)?, read, &version)?;
+        if let Some(marks) = marks {
+            rest = match marks.can_look_in(&rows) {
+                true => marks.without(rest)?,
+                false => rest.limit(0, Some(0))?,
+            };
+        }
+        saved = Some(rest);
+    }
+    if let Some(marks) = marks {
+        new = marks.without(new)?;
+    }
+    let keep = Keep {
+        new: Some(new),
+        saved,
+        known_by: version,
+        replaces,
     };
     aside.keep(found, keep).await
 }
