@@ -261,7 +261,7 @@ A new value rebuilds an incremental model whole by default (`on_vars_change = "r
 - It also keeps them when a table that it reads was rebuilt for a new value, such as one that reads `stock` for `$today`. An
   incremental model that reads this one doesn't start again either.
 - Only rows with an `updated_at` after the newest one are added, so the same day twice adds nothing, and neither does a day
-  that was missed. Add [`unique_key`](#merging-changed-rows-unique_key)`="day, sku"` to replace a day that is run again, and
+  that was missed. Add [`unique_key`](#merging-changed-rows-unique_key)`=day, sku` to replace a day that is run again, and
   [`late`](#rows-that-arrive-late-late)`="30 days"` to also add a missed one under its own date.
 - Rows that an older value wrote stay as they are. `pqflow run --full-refresh` rebuilds the model from what the source has now.
 - It needs `materialized = "incremental"`, and can't be combined with `refresh`, whose tiers say which partitions get a new

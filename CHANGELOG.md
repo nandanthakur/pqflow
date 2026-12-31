@@ -27,6 +27,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   ([Erasing a person](docs/models.md#erasing-a-person-erase_when))
 - A run took seconds before it started in a project with many sources and models, most of all in a deep folder, also with nothing
   to do: 200 of each took 2 seconds
+- The error about `unique_key="day, sku"`, which is one column of that name, says how to write two. The documentation had it wrong
+  ([A day per run](docs/models.md#a-day-per-run-on_vars_change))
 
 ## 0.4.2
 
