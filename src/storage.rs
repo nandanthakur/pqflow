@@ -4,6 +4,7 @@
 pub(crate) mod azure_copy;
 pub(crate) mod file_schemas;
 pub(crate) mod folder_files;
+pub(crate) mod known_columns;
 pub mod location;
 pub mod lock;
 pub(crate) mod object_copy;

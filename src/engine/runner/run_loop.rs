@@ -41,6 +41,7 @@ use crate::outputs::state::{Measured, StateFile};
 use crate::project::dag::{clock, reads, Model};
 use crate::project::output_paths::output_root;
 use crate::project::session::sharing_context;
+use crate::storage::known_columns;
 use crate::storage::location::Location;
 use crate::util::clock::Clock;
 use crate::util::errors::{kind_of, ErrorKind, ResultExt};
@@ -141,6 +142,7 @@ impl<'a> Run<'a> {
         let now = options.now.unwrap_or_else(unix_now);
         let ctx = output_context(work, work.config().memory_limit.as_ref())?;
         options.events.attach(&ctx);
+        known_columns::attach(&ctx, output_root(work)?);
         // A view that is neither selected nor read by a selected model may not plan
         // without its sources; it is then one of `broken_views`.
         let mut failures = Failures::default();

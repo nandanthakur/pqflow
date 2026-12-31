@@ -267,7 +267,9 @@ async fn source_files(
                 .with_has_header(source.has_header)
                 .with_delimiter(source.delimiter)
                 .with_file_compression_type(compression.to_file_compression());
-            let mut files = format_schemas(ctx, url, &format!(".csv{suffix}"), &format).await?;
+            let kind = format!("csv {} {}", source.has_header, source.delimiter);
+            let suffix = format!(".csv{suffix}");
+            let mut files = format_schemas(ctx, url, &suffix, Some(&kind), &format).await?;
             for file in &mut files {
                 file.schema = Arc::new(with_declared(source, &file.schema));
             }
@@ -275,16 +277,20 @@ async fn source_files(
         }
         SourceFormat::Json => {
             let suffix = format!(".json{suffix}");
-            file_schemas(ctx, url, &suffix, |store, meta| async move {
+            file_schemas(ctx, url, &suffix, Some("json"), |store, meta| async move {
                 json_source::of_object(&store, &meta, compression).await
             })
             .await
         }
         SourceFormat::Arrow => {
             let state = &ctx.state();
-            file_schemas(ctx, url, ".arrow", |store, meta| async move {
-                arrow_source::of_object(state, &store, &meta).await
-            })
+            file_schemas(
+                ctx,
+                url,
+                ".arrow",
+                Some("arrow"),
+                |store, meta| async move { arrow_source::of_object(state, &store, &meta).await },
+            )
             .await
         }
         SourceFormat::Parquet => parquet_file_schemas(ctx, url).await,

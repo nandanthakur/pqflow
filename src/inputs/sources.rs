@@ -394,14 +394,14 @@ async fn register_files(
                 .delimiter(source.delimiter)
                 .file_compression_type(compression.to_file_compression())
                 .file_extension(&extension);
-            // Without declared columns the types are left to DataFusion.
+            // Without declared columns the types of a single file are left to DataFusion.
             let is_declared = !source.columns.is_empty();
             let guessed = if !single_file {
                 match source_columns::register_by_name(ctx, name, source, url, compression, called)
                     .await?
                 {
                     Folder::Registered => return Ok(false),
-                    Folder::OneTable(schema) => schema.filter(|_| is_declared),
+                    Folder::OneTable(schema) => schema,
                 }
             } else if is_declared {
                 let listing =
