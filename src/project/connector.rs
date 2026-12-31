@@ -67,6 +67,21 @@ pub trait Source: Send + Sync {
         false
     }
 
+    /// The name of another source of the project whose rows this one needs. Then pqflow calls
+    /// `open_with` in place of `open`.
+    fn reads_source(&self) -> Option<&str> {
+        None
+    }
+
+    /// As `open`, with the rows of the source that `reads_source` names.
+    fn open_with<'a>(
+        &'a self,
+        opening: Opening<'a>,
+        _rows: &'a DataFrame,
+    ) -> BoxFuture<'a, Result<Arc<dyn TableProvider>>> {
+        self.open(opening)
+    }
+
     /// The local file it reads, relative to the project, so that no output can replace it.
     fn file(&self) -> Option<&str> {
         None
