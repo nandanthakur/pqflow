@@ -10,9 +10,10 @@ Every command and flag. The [README](../README.md) has the short list.
 | `pqflow run -j <N>` | Builds at most N models at once (default: one per CPU) |
 | `pqflow run --watch` | Rebuilds what changes until you press Ctrl-C ([watch mode](running.md#watch-mode)) |
 | `pqflow run --full` | Runs every selected model, even one that is up to date; incremental models still add to their output |
-| `pqflow run --full-refresh` | Rebuilds incremental models from scratch (`refresh` models: refreshes every partition that is not frozen; `keep_history` models: keeps the history) |
+| `pqflow run --full-refresh` | Rebuilds incremental models from scratch, [without the rows that the source no longer has](models.md#incremental-models) (`refresh` models: refreshes every partition that is not frozen; `keep_history` models: keeps the history) |
 | `pqflow run --include-frozen` | Also rebuilds the frozen partitions of `refresh` models ([tiered refresh](models.md#tiered-refresh-refresh)) |
 | `pqflow run --test` | Also runs the tests of the models: one that fails isn't published, and what reads it isn't built ([test during the run](testing.md#test-during-the-run)) |
+| `pqflow run --keep-going` | After a failure, still builds the models that don't read what failed; the run ends with an error as well ([when something fails](running.md#when-something-fails)) |
 | `pqflow run --vars key=value` | Sets a model variable `$key`; repeatable. Also on `compile`, `query` and `test` ([variables](models.md#variables)) |
 | `pqflow run --explain` | Prints each model's physical plan before running it |
 | `pqflow run --analyze` | Prints each built model's executed plan with per-operator metrics after it writes |

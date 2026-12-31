@@ -10,6 +10,11 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+fn counted(count: usize, what: &str) -> String {
+    let end = if count == 1 { "" } else { "s" };
+    format!("{} {what}{end}", thousands(count as u64))
+}
+
 impl ModelStats {
     /// `✓ name   97,994 rows   1.9 MB   133ms  -> path`, or `✓ name   view   133ms`
     /// for a view.
@@ -147,6 +152,15 @@ impl Lines {
                 format!("── analyze: {model} · {label} ──\n{plan}")
             }
             Event::SnapshotKept { model, path } => format!("snapshot {model} -> {path}"),
+            Event::Erased {
+                model,
+                keys,
+                snapshots,
+            } => {
+                let keys = keys.map_or("keys".to_string(), |keys| counted(keys, "key"));
+                let snapshots = counted(*snapshots, "snapshot");
+                format!("⌫ {model}  erased {keys}, deleted {snapshots} with them")
+            }
             Event::Published {
                 model,
                 table,
@@ -168,6 +182,7 @@ impl Lines {
             Event::NoTests { why } => why.clone(),
             // The command's error says how many failed.
             Event::TestsFinished(counts) if counts.failed > 0 => return None,
+            Event::TestsFinished(counts) if counts.ran() == 0 => "no tests defined".to_string(),
             Event::TestsFinished(counts) => {
                 format!("all {} tests passed{}", counts.ran(), counts.warnings())
             }
@@ -340,5 +355,7 @@ mod tests {
         let passed = Line::Out("all 3 tests passed, 1 warning".to_string());
         assert_eq!(finished(counts(2, 1, 0, 0)), Some(passed));
         assert_eq!(finished(counts(2, 0, 1, 0)), None);
+        let none = Line::Out("no tests defined".to_string());
+        assert_eq!(finished(counts(0, 0, 0, 0)), Some(none));
     }
 }

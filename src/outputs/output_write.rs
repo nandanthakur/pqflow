@@ -7,7 +7,7 @@
 
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::local_output;
-use crate::outputs::output::Output;
+use crate::outputs::output::{swap_layout, Output};
 use crate::outputs::parquet_write::{write_empty, write_staged};
 use crate::outputs::partition_case::check_appended;
 use crate::outputs::remote_output::{is_stop, Commits, Stop, Write};
@@ -101,6 +101,11 @@ impl<'a> OutputWrite<'a> {
         Ok(rows)
     }
 
+    /// What is staged, as an output. Only right for a whole one.
+    pub(crate) fn staged(&self) -> Output<'a> {
+        Output::new(self.output.model, self.stage_in.clone(), None)
+    }
+
     pub(crate) async fn has_staged(&self) -> Result<bool> {
         self.stage_in.exists(self.ctx).await
     }
@@ -128,11 +133,36 @@ impl<'a> OutputWrite<'a> {
         }
     }
 
-    /// Put the staged output in place of the whole output, of which a local
-    /// one stays as one of `keep` snapshots.
+    /// Put the staged output in place of the whole output, which stays as one of
+    /// `keep` snapshots.
     pub(crate) async fn replace(&self, keep: u32) -> Result<()> {
         let model = self.output.model;
+        let (ctx, root, snapshot) = (self.ctx, self.root, (self.run_id, keep));
+        let listed = self.commits.and_then(|commits| commits.list(&model.name));
+        let copied =
+            snapshot::copy_old(ctx, root, &model.name, listed.as_deref(), snapshot).await?;
+        self.swap(keep).await?;
+        if copied {
+            snapshot::finish(ctx, root, &model.name, snapshot).await;
+        }
+        Ok(())
+    }
+
+    async fn swap(&self, keep: u32) -> Result<()> {
+        let model = self.output.model;
         match &self.remote {
+            // One file in object storage. What it replaces is copied already.
+            None if self.root.local_path().is_none() => {
+                swap_layout(
+                    self.ctx,
+                    self.root,
+                    &model.name,
+                    model.writes_directory(),
+                    &self.stage_in,
+                    None,
+                )
+                .await
+            }
             Some(write) => write.replace(&self.stage_in, self.root).await,
             None => {
                 snapshot::replace(

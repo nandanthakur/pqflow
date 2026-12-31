@@ -28,7 +28,9 @@ pub(super) fn fingerprint(model: &Model) -> String {
         sort_by,
         unique_key,
         deletes,
+        erase_when,
         keep_history,
+        late_days,
         quarantine:
             Quarantine {
                 rules,
@@ -37,6 +39,7 @@ pub(super) fn fingerprint(model: &Model) -> String {
                 max: _,
             },
         needed_vars,
+        exact_decimals,
         // The key the fingerprint is saved under.
         name: _,
         // A model that moves to another folder is the same.
@@ -46,12 +49,17 @@ pub(super) fn fingerprint(model: &Model) -> String {
         // They follow from the SQL. What the tables hold is compared by `Inputs`.
         deps: _,
         sources: _,
+        clocks: _,
         // This model's part of `needed_vars`.
         variables: _,
         vars: _,
         // Whether an append with new columns fails or adds them. One that failed has no
         // entry, so it runs again, and what a finished one wrote is right with either.
         on_schema_change: _,
+        // Whether new values rebuild the output or add to it. The values are hashed.
+        on_vars_change: _,
+        // When the output is replaced, not what it is.
+        replace: _,
         // How the model is run, not what it writes.
         memory_limit: _,
         cluster: _,
@@ -104,8 +112,14 @@ pub(super) fn fingerprint(model: &Model) -> String {
     if deletes.any() {
         format!("{deletes:?}").hash(&mut hasher);
     }
+    if let Some(when) = erase_when {
+        format!("erase {when}").hash(&mut hasher);
+    }
     if *keep_history {
         "history".hash(&mut hasher);
+    }
+    if let Some(days) = late_days {
+        format!("late {days}").hash(&mut hasher);
     }
     if !rules.is_empty() {
         // The condition follows from the other two.
@@ -116,6 +130,10 @@ pub(super) fn fingerprint(model: &Model) -> String {
     }
     if !needed_vars.is_empty() {
         format!("{:?}", canonical_vars(model)).hash(&mut hasher);
+    }
+    // It can change any model's numbers, and those of the views it reads. Every model has it.
+    if *exact_decimals {
+        "exact decimals".hash(&mut hasher);
     }
     format!("{:016x}", hasher.finish())
 }

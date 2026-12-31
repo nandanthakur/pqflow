@@ -12,6 +12,9 @@ memory_limit = "2GB"
 # Optional: one run at a time on a remote output_dir (see "Locking a remote output_dir")
 # remote_lock = true
 
+# Optional: calculate amounts with numbers such as 1.19 exactly (see "Exact amounts")
+# exact_decimals = true
+
 # Optional: compute large models on a Ballista cluster (see "Large models on a cluster")
 # [cluster]
 # scheduler = "${PQFLOW_SCHEDULER}"
@@ -67,8 +70,8 @@ revenue = [{ range = { min = 0 } }]
 model = "stg_orders"
 ```
 
-A source is a path string or a table with `path` and the optional keys `freshness`, `format`,
-`compression` (CSV and JSON), `has_header` (CSV and Excel), `delimiter` (CSV) and `sheet` (Excel);
+A source is a path string or a table with `path` and the optional keys `freshness`, `format`, [`file_name`](sources.md#the-file-of-each-row),
+`compression` and [`encoding`](sources.md#files-that-arent-utf-8) (CSV and JSON), `has_header` (CSV and Excel), `delimiter` and [`columns`](sources.md#the-types-of-csv-columns) (CSV) and `sheet` (Excel);
 no other key is allowed ([formats](sources.md#sources-and-formats)). A table with `type = "google_sheet"` is
 a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet` and `freshness`; one with `type = "http_api"` is a [web API](sources.md#web-apis); one with `type =
 "postgres"`, `"mysql"`, `"sqlite"`, `"duckdb"`, `"clickhouse"`, `"mssql"`, `"oracle"`, `"flight_sql"`, `"odbc"`, `"adbc"`, `"mongodb"` or `"cassandra"` is a [database table](sources.md#databases) and takes only `type`,
@@ -79,6 +82,13 @@ a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet`
 `remote_lock` is `true` or `false`, the default: whether commands lock a remote `output_dir` while they write to it
 ([locking a remote output_dir](outputs.md#locking-a-remote-output_dir)).
 
+`exact_decimals` is `true` or `false`, the default: whether a number with a point is a `DECIMAL` where it is calculated with
+one ([exact amounts](models.md#for-the-whole-project-exact_decimals)). Changing it builds every table once.
+
+A key or a table at the top level that pqflow doesn't know is ignored with a warning, which names the known one that is
+nearest: `[test.stg_orders]` instead of `[tests.stg_orders]` would otherwise pass for a project whose checks run. A later
+version will refuse it, so don't keep settings of your own there. Further down, an unknown key is an error already.
+
 | Model setting | Values | Default |
 |---------------|--------|---------|
 | `partition_by` | column names ([some characters](models.md#partitioned-output) can't be in them) | none: one `.parquet` file |
@@ -88,6 +98,7 @@ a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet`
 | `refresh` | `[{ within = "N days", every = "run" or "N days" }, ...]`: age tiers for a date partition ([tiered refresh](models.md#tiered-refresh-refresh)) | none; not with `lookback` |
 | `target_rows_per_file` | most rows in one file (directory outputs only) | none: DataFusion decides |
 | `on_schema_change` | `fail` or `append_new_columns`: whether an incremental append may add columns | `fail` |
+| `on_vars_change` | `rebuild` or `append`: whether a new value of a variable rebuilds an incremental model or [adds to it](models.md#a-day-per-run-on_vars_change) | `rebuild`; not with `refresh` |
 | `memory_limit` | a quoted size in MB or GB, such as `"512MB"`: this model's own memory pool ([memory limits](running.md#memory-limits)) | none: the run-wide limit, if any; not with `view` |
 | `keep_snapshots` | whole number: replaced outputs to keep ([snapshots](outputs.md#snapshots-and-rollback)) | the top-level `keep_snapshots`, else 0; not with `view` |
 | `compression` | a Parquet codec: `uncompressed`, `snappy`, `gzip(n)`, `brotli(n)`, `lz4`, `zstd(n)`, `lz4_raw` ([Parquet write options](outputs.md#parquet-write-options)) | the top-level value, else DataFusion's (`zstd(3)`); not with `view` |
@@ -101,11 +112,14 @@ a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet`
 | `unique_key` | non-empty list of output columns that identify a row ([merging changed rows](models.md#merging-changed-rows-unique_key)) | none: plain append; incremental only, not with `lookback` or `refresh` |
 | `delete_when` | an SQL condition on the output's columns, such as `"deleted_at IS NOT NULL"`: a key whose newest row meets it leaves the output ([removing deleted rows](models.md#removing-deleted-rows)) | none: deleted rows stay; only with `unique_key` |
 | `delete_missing` | `true`: a key that the SELECT doesn't have any more leaves the output ([removing deleted rows](models.md#removing-deleted-rows)) | `false`; only with `unique_key` |
+| `erase_when` | an SQL condition like `delete_when`: a key with a row that meets it is removed from the output with all versions, and the snapshots that have it are deleted ([erasing a person](models.md#erasing-a-person-erase_when)) | none; only with `unique_key` |
 | `keep_history` | `true`: the versions of a row that newer ones replace stay, with `valid_from` and `valid_to` ([keeping the history of a row](models.md#keeping-the-history-of-a-row-keep_history)) | `false`; only with `unique_key` |
+| `late` | `"N days"`: how far before its newest row a merge reads again, for rows that arrive after newer ones ([rows that arrive late](models.md#rows-that-arrive-late-late)) | none: from the newest row on; only with `unique_key` |
+| `replace` | `before_tests` or `after_tests`: whether `run --test` tests a new output [before it replaces the old one](testing.md#test-before-replacing-replace) | `before_tests`; `after_tests` only for a table or with `unique_key` |
 | `max_quarantined` | how many bad rows a run accepts, a number or a share such as `"5%"` of the rows it read ([when too much is bad](testing.md#bad-rows-in-quarantine)) | none: only a build whose rows are all bad fails; only with a check that has `severity = "quarantine"` |
 | `cluster` | `always` or `never`: whether a Ballista cluster computes the model, whatever its input size ([large models](running.md#large-models-on-a-cluster)) | the size decides, when there is a `[cluster]`; not with `view` |
 | `tags` | non-empty list of names for groups of models, for `--select tag:hourly` ([tags](models.md#tags)) | none |
-| `publish` | `{ type = "postgres", connection, table }` ([publishing to Postgres](outputs.md#publishing-to-postgres)), the same for `"mysql"`, `"sqlite"`, `"duckdb"`, `"mssql"`, `"oracle"`, `"clickhouse"` and `"mongodb"`, and `{ type = "adbc", driver, connection, options, table }` ([to other databases](outputs.md#publishing-to-other-databases)), `{ type = "file", path, format, compression, has_header, delimiter }` ([to a file](outputs.md#publishing-to-a-file)), `{ type = "google_sheet", url, sheet }` ([to a Google Sheet](outputs.md#publishing-to-a-google-sheet)), or `{ type = "http", url, method, token, headers, batch_rows, only_new, delete_url }` with the format keys of a file ([over HTTP](outputs.md#publishing-over-http)); not in a model header | none |
+| `publish` | `{ type = "postgres", connection, table }` ([publishing to Postgres](outputs.md#publishing-to-postgres)), the same for `"mysql"`, `"sqlite"`, `"duckdb"`, `"mssql"`, `"oracle"`, `"clickhouse"` and `"mongodb"`, and `{ type = "adbc", driver, connection, options, table }` ([to other databases](outputs.md#publishing-to-other-databases)), `{ type = "file", path, format, compression, has_header, delimiter }` ([to a file](outputs.md#publishing-to-a-file)), `{ type = "google_sheet", url, sheet }` ([to a Google Sheet](outputs.md#publishing-to-a-google-sheet)), or `{ type = "http", url, method, token, headers, batch_rows, only_new, delete_url }` with the format keys of a file ([over HTTP](outputs.md#publishing-over-http)); for some databases also `together`, a name, to publish [several tables in one transaction](outputs.md#publishing-several-tables-together); not in a model header | none |
 
 ## Connections
 `[connections]` gives a database a name, so its address is written once, however many tables of it the project
@@ -139,7 +153,7 @@ publish = { connection = "bi", table = "bi.daily_revenue" }
 ## Environment variables
 `output_dir`, each source `path` (short or table form), `url` and `connection`, the `token`, `user`, `password`, `headers`,
 `oauth` and `body` of a [web API](sources.md#web-apis), the `driver` and `options` of an [ADBC](sources.md#adbc) source, the top-level
-`memory_limit`, the `connection`, `driver` and `options` of [`[connections]`](#connections), and each `[models.<name>]` `memory_limit` and `publish` `connection`, `driver`, `options`, `path`, `url`, `token` or text of `headers`, and the `[cluster]` `scheduler` expand environment variables, so one `pqflow.toml` can serve
+`memory_limit`, the `connection`, `driver` and `options` of [`[connections]`](#connections), and each `[models.<name>]` `memory_limit` and `publish` `connection`, `driver`, `options`, `path`, `url`, `token` or text of `headers` or `oauth`, and the `[cluster]` `scheduler` expand environment variables, so one `pqflow.toml` can serve
 every environment:
 
 ```toml

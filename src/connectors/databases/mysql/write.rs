@@ -61,24 +61,31 @@ impl Writer for Mysql {
 
     async fn connect(to: &DatabaseTable<Self::Of>, _: &Path) -> Result<Self> {
         let connection = mysql::connect(&to.at).await?.connect_direct().await?;
-        let (schema, table) = match to.table.split_once('.') {
-            Some((schema, table)) => (Some(schema), table),
-            None => (None, to.table.as_str()),
-        };
         let mut writer = Self {
             connection,
-            schema: schema.map_or("DATABASE()".to_string(), |s| format!("'{s}'")),
-            table: table.to_string(),
-            target: match schema {
-                Some(schema) => format!("`{schema}`.`{table}`"),
-                None => format!("`{table}`"),
-            },
+            schema: String::new(),
+            table: String::new(),
+            target: String::new(),
         };
+        writer.turn_to(&to.table);
         // Without it MySQL may cut a value that doesn't fit its column.
         writer
             .run("SET SESSION sql_mode = 'STRICT_ALL_TABLES'")
             .await?;
         Ok(writer)
+    }
+
+    fn turn_to(&mut self, table: &str) {
+        let (schema, table) = match table.split_once('.') {
+            Some((schema, table)) => (Some(schema), table),
+            None => (None, table),
+        };
+        self.schema = schema.map_or("DATABASE()".to_string(), |s| format!("'{s}'"));
+        self.table = table.to_string();
+        self.target = match schema {
+            Some(schema) => format!("`{schema}`.`{table}`"),
+            None => format!("`{table}`"),
+        };
     }
 
     fn clean(to: &DatabaseTable<Self::Of>, _: &Path, error: &str) -> String {

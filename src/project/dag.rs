@@ -5,16 +5,18 @@ pub use crate::project::settings::SortKey;
 
 use crate::project::config::vars::Values;
 use crate::project::config::{
-    ClusterRule, Config, MemoryLimit, ModelSettings, OnSchemaChange, Publish,
+    ClusterRule, Config, MemoryLimit, ModelSettings, OnSchemaChange, OnVarsChange, Publish, Replace,
 };
 use crate::project::connector::Connectors;
 use crate::project::files::ProjectFiles;
 use crate::project::quarantine::{self, Quarantine};
 use crate::project::settings::{
-    cluster, deletes, keep_history, keep_snapshots, lookback_days, materialization, memory_limit,
-    merge, parse_header, partition_by, refresh_tiers, sort_by, tags, unique_key, Deletes,
-    Materialization, ParquetWrite, Tier,
+    cluster, deletes, erase_when, keep_history, keep_snapshots, late_days, lookback_days,
+    materialization, memory_limit, merge, on_vars_change, parse_header, partition_by,
+    refresh_tiers, replace, sort_by, tags, unique_key, Deletes, Materialization, ParquetWrite,
+    Tier,
 };
+use crate::util::clock::{clocks, Clock, Clocks};
 use crate::util::sql::placeholders;
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::common::TableReference;
@@ -46,6 +48,7 @@ pub struct Model {
     pub target_rows_per_file: Option<usize>,
     /// Whether an incremental append may add columns to the output.
     pub on_schema_change: OnSchemaChange,
+    pub on_vars_change: OnVarsChange,
     /// The model's own memory pool; `None` uses the run-wide one.
     pub memory_limit: Option<MemoryLimit>,
     /// Whether the model must or must not use the cluster; `None` lets its size decide.
@@ -62,8 +65,14 @@ pub struct Model {
     pub unique_key: Vec<String>,
     /// Only with a `unique_key`.
     pub deletes: Deletes,
+    /// The condition of a row whose key is erased, from the snapshots too. Only with a `unique_key`.
+    pub erase_when: Option<String>,
     /// The output has every version of a row; see `project/history`. Only with a `unique_key`.
     pub keep_history: bool,
+    /// Days before its watermark that a merge reads again. Only with a `unique_key`.
+    pub late_days: Option<u32>,
+    /// Whether `run --test` tests the new output before it replaces the old one.
+    pub replace: Replace,
     /// The rows it leaves out of its output; the checks are set by `with_quarantine`.
     pub quarantine: Quarantine,
     /// Names for groups of models, for `--select tag:<tag>`.
@@ -77,6 +86,10 @@ pub struct Model {
     /// `vars` of this model and of every view it reads, transitively: what
     /// decides its output besides its SQL.
     pub needed_vars: Values,
+    /// Whether numbers with a point are read as `exact_decimals` says.
+    pub exact_decimals: bool,
+    /// What its own SQL asks of the clock; `clock` adds that of the views it reads.
+    pub(crate) clocks: Clocks,
     /// Settings from the model's `-- pqflow:` header, kept so config
     /// settings can be merged in later.
     pub(crate) header: ModelSettings,
@@ -113,6 +126,7 @@ impl Model {
         let partition_by = partition_by(&self.name, &settings)?;
         let lookback_days = lookback_days(&self.name, &settings)?;
         let refresh = refresh_tiers(&self.name, &settings)?;
+        let on_vars_change = on_vars_change(&self.name, &settings)?;
         let memory_limit = memory_limit(&self.name, &settings)?;
         let cluster = cluster(&self.name, &settings)?;
         let keep_snapshots = keep_snapshots(&self.name, &settings)?;
@@ -120,7 +134,10 @@ impl Model {
         let sort_by = sort_by(&self.name, &settings)?;
         let unique_key = unique_key(&self.name, &settings)?;
         let deletes = deletes(&self.name, &settings)?;
+        let erase_when = erase_when(&self.name, &settings)?;
         let keep_history = keep_history(&self.name, &settings)?;
+        let late_days = late_days(&self.name, &settings)?;
+        let replace = replace(&self.name, &settings)?;
         let max = quarantine::quota(&self.name, &settings)?;
         let tags = tags(&self.name, &settings)?;
         Ok(Self {
@@ -130,6 +147,7 @@ impl Model {
             refresh,
             target_rows_per_file: settings.target_rows_per_file,
             on_schema_change: settings.on_schema_change.unwrap_or_default(),
+            on_vars_change,
             memory_limit,
             cluster,
             keep_snapshots,
@@ -137,7 +155,10 @@ impl Model {
             sort_by,
             unique_key,
             deletes,
+            erase_when,
             keep_history,
+            late_days,
+            replace,
             quarantine: Quarantine {
                 max,
                 ..Quarantine::default()
@@ -209,6 +230,7 @@ impl Dag {
                 refresh: None,
                 target_rows_per_file: None,
                 on_schema_change: OnSchemaChange::Fail,
+                on_vars_change: OnVarsChange::Rebuild,
                 memory_limit: None,
                 cluster: None,
                 keep_snapshots: None,
@@ -216,13 +238,18 @@ impl Dag {
                 sort_by: Vec::new(),
                 unique_key: Vec::new(),
                 deletes: Deletes::default(),
+                erase_when: None,
                 keep_history: false,
+                late_days: None,
+                replace: Replace::BeforeTests,
                 quarantine: Quarantine::default(),
                 tags: BTreeSet::new(),
                 publish: None,
                 variables: variables.clone(),
                 vars: Values::new(),
                 needed_vars: Values::new(),
+                exact_decimals: false,
+                clocks: clocks(text)?,
                 header: header.clone(),
             }
             .resolve(&ModelSettings::default())?;
@@ -300,6 +327,14 @@ impl Dag {
             parquet: model.parquet.or(defaults),
             ..model
         }
+    }
+
+    /// Whether `pqflow.toml` sets `exact_decimals`: it is for the whole project.
+    pub fn with_exact_decimals(mut self, on: bool) -> Self {
+        for model in &mut self.models {
+            model.exact_decimals = on;
+        }
+        self
     }
 
     /// Give each model the values of its variables, and the values it
@@ -529,6 +564,15 @@ pub(crate) fn reads<'a>(dag: &'a Dag, model: &'a Model) -> Reads<'a> {
         }
     }
     Reads { sources, tables }
+}
+
+/// How soon the output of `model` is another one although nothing it reads has changed.
+pub(crate) fn clock(dag: &Dag, model: &Model) -> Option<Clock> {
+    let read = model.deps.iter().cloned().collect();
+    let views = models_read(dag, &read).into_iter();
+    let views = views.filter(|m| !m.has_output());
+    let asked = views.map(|view| view.clocks.anywhere);
+    asked.fold(model.clocks.in_a_table, Option::max)
 }
 
 /// The models that reading `tables` reads, in run order: those named and, for a view,

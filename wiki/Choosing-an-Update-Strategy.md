@@ -108,12 +108,14 @@ SELECT id, ts, status, CAST(ts AS DATE) AS day FROM events
 |----------|--------------|----------------|
 | table | the whole SELECT, but only when something changed | only a file changed without a new time or size |
 | incremental | adds one small file; run `pqflow compact` now and then | late rows, updates in place, deletes |
-| `unique_key` | rewrites the **whole output**, so it grows with the output | rows older than the watermark, and deletes unless it sets `delete_when` or `delete_missing` |
+| `unique_key` | rewrites the **whole output**, so it grows with the output | rows older than the watermark, unless `late` says how far back to read, and deletes unless it sets `delete_when` or `delete_missing` |
 | `unique_key` with `keep_history` | the same, and the output has every version | several changes between two runs, unless the source has them all |
 | `lookback` | compares the newest N days, rewrites the days that differ | changes before the window |
 | `refresh` | compares the partitions that are due, rewrites those that differ | changes to frozen partitions, without `--include-frozen` |
 
-`keep_history` is for questions about the past, such as where a customer lived when they ordered: a changed row then ends its old version instead of replacing it. Its output can't be rebuilt from the source, so back it up.
+`keep_history` is for questions about the past, such as where a customer lived when they ordered: a changed row then ends its old version instead of replacing it. If changes can arrive after newer ones, set `late`, or the history lacks them for good. If people can ask to be forgotten, set `erase_when`: it takes them out of the history and the snapshots. Its output can't be rebuilt from the source, so back it up.
+
+If the source has only today's state and the date comes from the scheduler, set `on_vars_change = "append"`. A new value of a variable rebuilds an incremental model otherwise, and the days before are gone: see [A day per run](https://github.com/nandanthakur/pqflow/blob/main/docs/models.md#a-day-per-run-on_vars_change).
 
 `unique_key`, `lookback` and `refresh` exclude each other. The last two need exactly one `DATE` partition column, and count age from the newest partition in the output, not from today.
 

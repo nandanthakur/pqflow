@@ -4,7 +4,8 @@
 #![cfg(feature = "cluster")]
 
 use crate::common::TempProject;
-use datafusion::arrow::array::{ArrayRef, Int64Array, RecordBatch};
+use datafusion::arrow::array::{ArrayRef, AsArray, Int64Array, RecordBatch};
+use datafusion::arrow::datatypes::Int64Type;
 use datafusion::arrow::ipc::writer::{FileWriter, IpcWriteOptions};
 use datafusion::arrow::ipc::MetadataVersion;
 use datafusion::arrow::row::{RowConverter, SortField};
@@ -430,6 +431,44 @@ async fn the_production_example_gives_the_same_rows() {
     assert_same(&remote, &local).await;
 }
 
+/// The model's SQL is planned in a session of the cluster's, apart from pqflow's own.
+#[tokio::test]
+#[ignore]
+async fn exact_decimals_gives_the_same_rows() {
+    let folder = folder();
+    upload(
+        &folder,
+        "orders.csv",
+        b"id,amount\n1,2.50\n2,7.50\n".to_vec(),
+    )
+    .await;
+    let cluster = Cluster::start();
+    let project = TempProject::new();
+    let sources = sources(&folder, &[("orders", "orders.csv")]);
+    let config = cluster.config();
+    project.write(
+        "pqflow.toml",
+        &format!("output_dir = \"out\"\nexact_decimals = true\n[sources]\n{sources}{config}"),
+    );
+    let gross = "SELECT id, CAST(amount AS DECIMAL(10, 2)) * 1.19 AS gross FROM orders";
+    let view = format!("-- pqflow: materialized=view\n{gross}");
+    write_models(&project, "", &[("local", gross), ("rates", &view)]);
+    write_models(
+        &project,
+        ALWAYS,
+        &[("big", gross), ("read", "SELECT * FROM rates")],
+    );
+
+    let stats = run(&project).await.unwrap();
+
+    assert_eq!(stats.iter().filter(|s| s.cluster).count(), 2, "{stats:?}");
+    let loaded = load_project(project.path()).unwrap();
+    let ctx = context_with_models(&Work::on(&loaded)).await.unwrap();
+    let expected = summary(&ctx, "local").await;
+    assert_eq!(summary(&ctx, "big").await, expected);
+    assert_eq!(summary(&ctx, "read").await, expected);
+}
+
 /// 40 days of orders; `changed` corrects recent ones and adds a day.
 async fn write_orders(dir: &Path, changed: bool) -> Vec<u8> {
     let (days, bump) = if changed { (41, 1) } else { (40, 0) };
@@ -657,6 +696,50 @@ async fn every_file_format_gives_the_same_rows() {
         env(BUCKET)
     ));
     models.push(("m_mixed".into(), "SELECT * FROM mixed".into()));
+    // Files with the same columns, so that the workers get one table over two folders.
+    std::fs::create_dir_all(local.path().join("deep/x")).unwrap();
+    for (key, body) in [
+        ("deep/a.csv", "id,label\n1,x\n"),
+        ("deep/x/a.csv", "id,label\n2,y\n"),
+    ] {
+        local.write(key, body);
+        upload(&folder, key, body.into()).await;
+    }
+    lists[0].push_str("deep = { path = \"deep\", format = \"csv\" }\n");
+    lists[1].push_str(&format!(
+        "deep = {{ path = \"s3://{}/{folder}/deep\", format = \"csv\" }}\n",
+        env(BUCKET)
+    ));
+    models.push(("m_deep".into(), "SELECT * FROM deep".into()));
+    // Declared types and the names of the files reach the workers, for a folder and one file.
+    std::fs::create_dir(local.path().join("typed")).unwrap();
+    for (key, body) in [
+        ("typed/a.csv", "id,code\n1,00123\n"),
+        ("typed/b.csv", "id,code\n2,D-04567\n"),
+    ] {
+        local.write(key, body);
+        upload(&folder, key, body.into()).await;
+    }
+    for (name, path) in [("typed", "typed"), ("typed_file", "typed/a.csv")] {
+        let keys = "format = \"csv\", columns = { code = \"text\" }, file_name = \"file\"";
+        let bucket = env(BUCKET);
+        lists[0].push_str(&format!("{name} = {{ path = \"{path}\", {keys} }}\n"));
+        lists[1].push_str(&format!(
+            "{name} = {{ path = \"s3://{bucket}/{folder}/{path}\", {keys} }}\n"
+        ));
+        models.push((format!("m_{name}"), format!("SELECT * FROM {name}")));
+    }
+    // An array of more than 10 MB, which a worker must not split.
+    let text = "x".repeat(60);
+    let rows = (0..160_000).map(|id| format!("{{\"id\": {id}, \"text\": \"{text}\"}}"));
+    let array = format!("[{}]", rows.collect::<Vec<_>>().join(","));
+    local.write("array.json", &array);
+    upload(&folder, "array.json", array.into()).await;
+    lists[0].push_str("array = \"array.json\"\n");
+    let bucket = env(BUCKET);
+    lists[1].push_str(&format!("array = \"s3://{bucket}/{folder}/array.json\"\n"));
+    let sql = "SELECT id % 10 AS id, count(*) AS n FROM array GROUP BY 1";
+    models.push(("m_array".into(), sql.into()));
 
     let cluster = Cluster::start();
     let toml = |sources: &str| format!("output_dir = \"out\"\n[sources]\n{sources}");
@@ -771,4 +854,50 @@ async fn kill_workers_at(moments: &[u32]) {
     }
     println!("{right} runs were right, {kept} kept the old output");
     assert!(right > 0);
+}
+
+/// The text and the times are converted when they are written, which must not lose the order.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_table_keeps_the_order_of_its_select() {
+    let cluster = Cluster::start();
+    let (folder, project) = (folder(), TempProject::new());
+    let file = project.path().join("numbers.parquet");
+    let sql = format!(
+        "COPY (SELECT (value * 7919) % 100000 AS n FROM range(0, 100000)) TO '{}' STORED AS PARQUET",
+        file.display()
+    );
+    let ctx = SessionContext::new();
+    ctx.sql(&sql).await.unwrap().collect().await.unwrap();
+    upload(&folder, "numbers.parquet", std::fs::read(file).unwrap()).await;
+    project.write(
+        "pqflow.toml",
+        &format!(
+            "output_dir = \"s3://{}/{folder}/out\"\n[sources]\n{}{}",
+            env(BUCKET),
+            sources(&folder, &[("numbers", "numbers.parquet")]),
+            cluster.config()
+        ),
+    );
+    let select = "SELECT n, arrow_cast(CAST(n AS VARCHAR), 'Utf8View') AS text, \
+                  to_timestamp_seconds(n) AS at FROM numbers ORDER BY n";
+    write_models(&project, ALWAYS, &[("sorted", select)]);
+    let stats = run(&project).await.unwrap();
+    assert!(stats[0].cluster, "{stats:?}");
+
+    let loaded = load_project(project.path()).unwrap();
+    let ctx = context_with_models(&Work::on(&loaded)).await.unwrap();
+    // One reader takes the rows as the file has them.
+    ctx.sql("SET datafusion.execution.target_partitions = 1")
+        .await
+        .unwrap();
+    let rows = ctx.sql("SELECT n FROM sorted").await.unwrap();
+    let written: Vec<i64> = rows
+        .collect()
+        .await
+        .unwrap()
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
+        .collect();
+    assert!(written.iter().copied().eq(0..100_000), "not in order");
 }

@@ -14,6 +14,7 @@ pub(crate) mod partition_types;
 pub(crate) mod published_keys;
 pub(crate) mod quarantine;
 pub mod remote_output;
+pub(crate) mod remote_snapshot;
 pub(crate) mod row_cache;
 pub mod snapshot;
 pub mod state;

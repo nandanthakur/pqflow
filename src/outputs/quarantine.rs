@@ -5,10 +5,11 @@
 //! staged file and only the good ones on to the output. So the SELECT runs once, and no more
 //! than a row group of bad rows is in memory. A batch without a bad row passes as it is.
 //!
-//! `Aside::put` puts the staged file in place, always before the output changes. An append
+//! `Aside::put_whole` and `put_appended` put the staged file in place, always before the output
+//! changes, and after the tests that decide about it (`replace = "after_tests"`). An append
 //! finds its new rows by the newest `updated_at` of the output. Were the output first, a run
 //! that is killed in between would leave bad rows behind that no later run reads. This way
-//! round, the next run reads the same rows again, and `put` replaces those that the quarantine
+//! round, the next run reads the same rows again, and replaces those that the quarantine
 //! has from after that newest `updated_at`.
 //!
 //! The file is there while the model has a check with this severity, also without a row.
@@ -42,7 +43,6 @@ use datafusion::parquet::basic::{Compression, ZstdLevel};
 use datafusion::parquet::file::properties::WriterProperties;
 use datafusion::prelude::*;
 use object_store::buffered::BufWriter;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use tokio::io::AsyncWrite;
 
@@ -56,8 +56,18 @@ pub(crate) struct Aside<'a> {
     file: Location,
     staged: Location,
     split: Option<Arc<Split>>,
-    /// What the file holds, once `put` is done.
+    /// What the file holds, once it is in place.
     held: Option<Quarantined>,
+}
+
+/// Which rows of the quarantine an append has read again.
+pub(crate) struct Again<'m> {
+    pub(crate) updated_at: &'m str,
+    /// The condition of a row that is new to the output.
+    pub(crate) is_new: Expr,
+    /// `None` if the SELECT reads every new row each time. Otherwise, as with a day per run, what
+    /// it wrote to the output, if anything: only rows with an `updated_at` that it read are replaced.
+    pub(crate) written: Option<Option<DataFrame>>,
 }
 
 impl<'a> Aside<'a> {
@@ -150,24 +160,49 @@ impl<'a> Aside<'a> {
         )?)
     }
 
-    /// Put the bad rows in place, once all rows are staged and before the output changes. They
-    /// replace the ones there are, or those of them that meet `read_again`, a condition on the
-    /// rows that this run read. Fails, and changes nothing, when too many are bad.
-    pub(crate) async fn put(&mut self, read_again: Option<Expr>) -> Result<()> {
+    /// Fail if too many rows are bad for a build of the whole output, once all are staged.
+    /// Nothing is in place yet: the new output may still fail its tests (`put_whole`).
+    pub(crate) async fn check_whole(&mut self) -> Result<()> {
         let Some(split) = self.split.take() else {
             return Ok(());
         };
         let (read, bad) = split.finish().await?;
-        let saved = match &read_again {
-            Some(_) if self.file.is_file(self.ctx).await? => Some(self.read(&self.file).await?),
-            _ => None,
+        self.check_amount(read, &bad, bad.rows, true)?;
+        self.held = Some(bad);
+        Ok(())
+    }
+
+    /// Put the bad rows in place of all that there are, after `check_whole` and before the
+    /// output changes.
+    pub(crate) async fn put_whole(&self) -> Result<()> {
+        match self.held {
+            Some(_) => self.replace().await,
+            None => Ok(()),
+        }
+    }
+
+    /// Put the bad rows of an append in place, once all rows are staged and before the output
+    /// changes. They replace those that this run read `again`. Fails, and changes nothing, when
+    /// too many are bad.
+    pub(crate) async fn put_appended(&mut self, again: Again<'_>) -> Result<()> {
+        let Some(split) = self.split.take() else {
+            return Ok(());
         };
-        let (Some(saved), Some(read_again)) = (saved, &read_again) else {
-            self.check_amount(read, &bad, bad.rows, read_again.is_none())?;
+        let (read, bad) = split.finish().await?;
+        if !self.file.is_file(self.ctx).await? {
+            self.check_amount(read, &bad, bad.rows, false)?;
             self.held = Some(bad);
             return self.replace().await;
+        }
+        let saved = self.read(&self.file).await?;
+        let rest = match &again.written {
+            None => saved.clone().filter(again.is_new.clone().is_not_true())?,
+            Some(written) => {
+                let bad = self.read(&self.staged).await?;
+                let read = written.iter().cloned().chain([bad]);
+                without_read(saved.clone(), read, &again)?
+            }
         };
-        let rest = saved.clone().filter(read_again.clone().is_not_true())?;
         let kept = counted(rest.clone())
             .await
             .with_context(|| self.reading())?;
@@ -176,9 +211,9 @@ impl<'a> Aside<'a> {
         // A bad row is read each time until a good one is newer. It counts when it is new.
         let old = match self.model.quarantine.max {
             Some(_) if known > 0 && bad.rows > 0 => {
-                let saved = saved.filter(read_again.clone())?;
+                let saved = saved.filter(again.is_new.clone())?;
                 let staged = self.read(&self.staged).await?;
-                in_both(saved, staged, read_again)
+                in_both(saved, staged, again.updated_at)
                     .await
                     .with_context(|| self.reading())?
             }
@@ -298,14 +333,29 @@ async fn read(ctx: &SessionContext, file: &Location) -> Result<DataFrame> {
     Ok(read_output(ctx, &file.url(), ParquetReadOptions::default()).await?)
 }
 
-/// How many rows of `new` are in `old` too, by the columns of `is_new`: the condition of an
-/// append is on what makes a row new. The others can differ for the same row, as `now()` does.
-/// A row that is there twice counts twice.
-async fn in_both(old: DataFrame, new: DataFrame, is_new: &Expr) -> Result<u64> {
+/// The rows of `saved` but those that are new to the output and have the `updated_at` of one that
+/// was `read`.
+fn without_read(
+    saved: DataFrame,
+    read: impl Iterator<Item = DataFrame>,
+    again: &Again<'_>,
+) -> Result<DataFrame> {
+    let time = "__pqflow_updated_at";
+    read.map(|df| Ok(df.select(vec![ident(again.updated_at).alias(time)])?))
+        .try_fold(saved, |saved, times: Result<DataFrame>| {
+            let is_new = Some(again.is_new.clone());
+            let on = [again.updated_at];
+            Ok(saved.join(times?, JoinType::LeftAnti, &on, &[time], is_new)?)
+        })
+}
+
+/// How many rows of `new` are in `old` too, by their `updated_at`, which is what makes a row new
+/// to an append. The other columns can differ for the same row, as `now()` does. A row that is
+/// there twice counts twice.
+async fn in_both(old: DataFrame, new: DataFrame, updated_at: &str) -> Result<u64> {
     // No column of a model has these names.
     let (in_old, in_new) = (CHECKS, RUN_ID);
-    let by: BTreeSet<&str> = is_new.column_refs().iter().map(|c| c.name()).collect();
-    let by: Vec<Expr> = by.into_iter().map(ident).collect();
+    let by = vec![ident(updated_at)];
     let marked = |df: DataFrame, is_old: i64| {
         let marks = [lit(is_old).alias(in_old), lit(1 - is_old).alias(in_new)];
         df.select(by.iter().cloned().chain(marks).collect::<Vec<_>>())

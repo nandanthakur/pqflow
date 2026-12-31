@@ -98,6 +98,9 @@ model_settings! {
         /// What an incremental append does when its SELECT adds columns.
         #[serde(default)]
         pub on_schema_change: Option<OnSchemaChange>,
+        /// What a new value of a variable does to the output of an incremental model.
+        #[serde(default)]
+        pub on_vars_change: Option<OnVarsChange>,
         /// Memory limit for this model's own pool; validated in `settings`.
         #[serde(default)]
         pub memory_limit: Option<RawLimit>,
@@ -130,9 +133,20 @@ model_settings! {
         /// The condition of a row that a merge drops; validated in `settings`.
         #[serde(default)]
         pub delete_when: Option<String>,
+        /// The condition of a row whose key a merge erases, from the snapshots too; validated in
+        /// `settings`.
+        #[serde(default)]
+        pub erase_when: Option<String>,
         /// Whether a merge keeps the versions that a changed row replaces.
         #[serde(default)]
         pub keep_history: Option<bool>,
+        /// `"N days"`: how far before the newest row a merge reads again, for rows that arrive
+        /// after newer ones; validated in `settings`.
+        #[serde(default)]
+        pub late: Option<String>,
+        /// Whether the output is replaced before or after its tests in a run with `--test`.
+        #[serde(default)]
+        pub replace: Option<Replace>,
         /// Most rows, or the largest share, that a run may put into quarantine; validated in
         /// `quarantine`.
         #[serde(default)]
@@ -219,4 +233,27 @@ pub enum OnSchemaChange {
     Fail,
     /// An added column is written; older rows read it as NULL.
     AppendNewColumns,
+}
+
+/// When `run --test` puts the new output of a model in place of the old one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Replace {
+    /// Once it is built. The tests keep it from other models and from being published.
+    #[default]
+    BeforeTests,
+    /// Once it has passed the tests that need no later model.
+    AfterTests,
+}
+
+/// What an incremental model does when a variable that it uses has another value than in its
+/// last run, or a table that it reads was rebuilt for that reason.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnVarsChange {
+    /// It is built whole, from the rows that the source has now.
+    #[default]
+    Rebuild,
+    /// It keeps its rows and adds the new ones, as with the same value.
+    Append,
 }

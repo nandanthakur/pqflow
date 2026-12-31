@@ -10,7 +10,8 @@
 //!    state no longer has it when its output is touched (`take_ready`).
 //! 3. What reads it starts after its result is in the state (`built`).
 //! 4. With `--test`, what reads it starts only after its tests, and so does its publish
-//!    (`testing`).
+//!    (`testing`). A model with `replace = "after_tests"` is itself replaced after them
+//!    (`deciding`).
 //! 5. Its bad rows are in quarantine before its output changes (`outputs/quarantine`).
 //! 6. The state is saved by one task at a time, as it is by then (`Commits`).
 //!
@@ -25,14 +26,18 @@
 
 use crate::engine::publish::Since;
 use crate::engine::runner::build::{report_built, Build, Builds, Built, Ended};
+use crate::engine::runner::deciding::is_rejected;
+use crate::engine::runner::failures::Failures;
 use crate::engine::runner::prepare::Starting;
-use crate::engine::runner::publishing::{publish_failed, publish_model, Published, ToPublish};
+use crate::engine::runner::publishing::{
+    needs_all_after_erasing, publish_failed, publish_models, Published, ToPublish,
+};
 use crate::engine::runner::schedule::Schedule;
 use crate::engine::runner::testing::{Gate, Outcome, Planned};
 use crate::engine::runner::{
     check_upstream_built, record_built, record_failure, record_quarantined, RunOptions,
 };
-use crate::events::event::{Event, Events};
+use crate::events::event::Event;
 use crate::events::outcomes::{ModelResult, ModelStats};
 use crate::inputs::sources::{self, output_context, reads_of};
 use crate::inputs::work::Work;
@@ -40,11 +45,14 @@ use crate::outputs::output::{register_view, Output};
 use crate::outputs::remote_output::{stop_at, Commits, Stop};
 use crate::outputs::snapshot;
 use crate::outputs::state::{Measured, StateFile};
-use crate::project::dag::{reads, Model};
+use crate::project::dag::{clock, reads, Model};
 use crate::project::output_paths::output_root;
 use crate::project::session::sharing_context;
+use crate::storage::known_columns;
 use crate::storage::location::Location;
-use crate::util::errors::{ErrorKind, ResultExt};
+use crate::util::clock::Clock;
+use crate::util::errors::{kind_of, ErrorKind, ResultExt};
+use crate::util::time::date;
 use anyhow::{anyhow, Context, Result};
 use datafusion::prelude::*;
 use futures::future::BoxFuture;
@@ -94,13 +102,17 @@ pub(super) struct Run<'a> {
     is_publishing: bool,
     /// The saved state doesn't have the latest result.
     has_unsaved_build: bool,
-    /// The first failure. Nothing starts after it but the tests and publishes of what is
-    /// built.
+    /// What failed so far with `--keep-going`.
+    pub(super) failures: Failures<'a>,
+    /// The first failure that stops the run. Nothing starts after it but the tests and
+    /// publishes of what is built.
     failure: Option<anyhow::Error>,
     /// The state could not be saved. Nothing at all starts after it.
     save_failure: Option<anyhow::Error>,
     /// The models to publish once the tests that can hold them back have run.
-    waiting: Vec<ToPublish<'a>>,
+    pub(super) waiting: Vec<ToPublish<'a>>,
+    /// The models of this run that failed, or that `--keep-going` left out because of one.
+    pub(super) unbuilt: BTreeSet<&'a str>,
     /// Why each failed publish failed.
     unpublished: Vec<String>,
     /// Set by `--test`.
@@ -110,7 +122,7 @@ pub(super) struct Run<'a> {
 enum Done<'a> {
     Built(Box<Ended>),
     Tested(Planned<'a>, Outcome),
-    Published(Published<'a>),
+    Published(Vec<Published<'a>>),
 }
 
 impl<'a> Run<'a> {
@@ -137,9 +149,18 @@ impl<'a> Run<'a> {
         let now = options.now.unwrap_or_else(unix_now);
         let ctx = output_context(work, work.config().memory_limit.as_ref())?;
         options.events.attach(&ctx);
+        known_columns::attach(&ctx, output_root(work)?);
         // A view that is neither selected nor read by a selected model may not plan
         // without its sources; it is then one of `broken_views`.
-        sources::open(&ctx, work, &reads_of(selected())).await?;
+        let mut failures = Failures::default();
+        let tables = reads_of(selected());
+        if options.keep_going {
+            for (name, e) in sources::open_each(&ctx, work, &tables).await {
+                failures.add_source(&name, &e);
+            }
+        } else {
+            sources::open(&ctx, work, &tables).await?;
+        }
 
         let root = output_root(work)?;
         // A reset starts empty, but a remote state's version is still read, so the
@@ -182,9 +203,11 @@ impl<'a> Run<'a> {
             is_testing: false,
             is_publishing: false,
             has_unsaved_build: false,
+            failures,
             failure: None,
             save_failure: None,
             waiting: Vec::new(),
+            unbuilt: BTreeSet::new(),
             unpublished: Vec::new(),
             gate,
         })
@@ -384,7 +407,8 @@ impl<'a> Run<'a> {
             Ok((build, mut built)) => {
                 // Without the keys that it asked for, a publish would keep their rows.
                 let deleted = built.deleted.take();
-                let is_known = deleted.is_some() || !build.finds_deleted;
+                let is_known = (deleted.is_some() || !build.finds_deleted)
+                    && !(built.erased && needs_all_after_erasing(model));
                 let since = starting.publish.since.take().filter(|_| is_known);
                 starting.publish.since = since.map(|since| Since { deleted, ..since });
                 report_built(&self.options.events, &build, &built);
@@ -392,6 +416,7 @@ impl<'a> Run<'a> {
                 let quarantined = built.quarantined.take();
                 record_quarantined(self.records, &self.options.events, &name, quarantined);
                 self.record_state(&starting, &built);
+                self.decided(&starting, false);
                 // A model that changed nothing leaves its readers' inputs as they were.
                 if !built.unchanged {
                     self.rebuilt.insert(name.clone());
@@ -400,11 +425,18 @@ impl<'a> Run<'a> {
                 let output = Output::recorded(model, &build.out, &self.commits);
                 (true, output.register(&self.ctx, true).await.err())
             }
+            Err(e) if is_rejected(&e) => {
+                self.decided(&starting, true);
+                (false, None)
+            }
             Err(e) => (false, Some(e)),
         };
         if let Some(e) = failure {
             record_failure(self.records, &self.options.events, &name, &e, Some(took));
-            self.failed(e);
+            match self.options.keep_going {
+                true => self.failures.add_model(model, &e),
+                false => self.failed(e),
+            }
         }
         if !is_built {
             return self.not_built(model);
@@ -418,14 +450,25 @@ impl<'a> Run<'a> {
         let model = starting.model;
         let mut state = self.commits.state();
         state.record(model, starting.inputs.clone(), built.refreshed.clone());
+        if clock(self.work.dag(), model) == Some(Clock::Day) {
+            // The day the run began: one that goes past midnight builds the model once more.
+            state.record_day(&model.name, date(self.now));
+        }
         let has_old_rows = built.keeps_rows && state.sql_changed(model);
         // Recorded here, so a change is warned about once.
         state.record_sql(model);
         state.record_vars(model);
         drop(state);
         self.has_unsaved_build = true;
-        if has_old_rows {
-            warn_of_old_rows(&self.options.events, self.records, model);
+        let warning = match has_old_rows {
+            true => Some(old_rows(model)),
+            false => starting.restarted.clone(),
+        };
+        if let Some(warning) = warning {
+            self.options.events.warn(&warning);
+            if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
+                r.warning = Some(warning);
+            }
         }
         if self.values_changed.contains(&model.name) {
             self.mark_readers(&model.name);
@@ -445,6 +488,7 @@ impl<'a> Run<'a> {
     /// A model that did not finish loses its entry, so it is rebuilt next time.
     fn not_built(&mut self, model: &'a Model) -> bool {
         self.commits.state().forget(&model.name);
+        self.unbuilt.insert(&model.name);
         if let Some(gate) = &mut self.gate {
             gate.not_built(&model.name);
         }
@@ -515,10 +559,7 @@ impl<'a> Run<'a> {
                 let (ctx, work) = (self.context_beside(), self.work);
                 self.is_testing = true;
                 self.others.push(Box::pin(async move {
-                    let outcome = match planned.test.failing(&ctx, work).await {
-                        Ok(failing) => Outcome::Ran(failing),
-                        Err(e) => Outcome::CannotRun(format!("{e:#}")),
-                    };
+                    let outcome = Outcome::of(planned.test.failing(&ctx, work).await);
                     Done::Tested(planned, outcome)
                 }));
             }
@@ -535,7 +576,7 @@ impl<'a> Run<'a> {
     }
 
     /// Open and register what the test reads. An outcome means that it can't run.
-    async fn prepare_test(&mut self, planned: &Planned<'a>) -> Result<Option<Outcome>> {
+    pub(super) async fn prepare_test(&mut self, planned: &Planned<'a>) -> Result<Option<Outcome>> {
         let gate = self.gate.as_ref();
         if let Some(model) = gate.and_then(|g| g.first_not_built(&planned.reads)) {
             let why = format!("reads '{}', which was not built", model.name);
@@ -563,13 +604,8 @@ impl<'a> Run<'a> {
         Ok(None)
     }
 
-    fn wait_to_publish(&mut self, models: Vec<ToPublish<'a>>) {
-        let published = models.into_iter().filter(|p| p.model.publish.is_some());
-        self.waiting.extend(published);
-    }
-
-    /// Start to publish the first model that no test can hold back any more, or report that
-    /// one did. Says whether there was one.
+    /// Start to publish the first model that no test can hold back any more, with those that
+    /// go together with it, or report that one did. Says whether there was one.
     fn start_publish(&mut self) -> bool {
         if self.is_publishing {
             return false;
@@ -577,7 +613,7 @@ impl<'a> Run<'a> {
         let gate = self.gate.as_ref();
         let waiting = self.waiting.iter().enumerate();
         let next = waiting
-            .filter(|(_, p)| gate.is_none_or(|g| g.is_settled(&p.model.name)))
+            .filter(|(_, p)| self.may_publish(p.model))
             .min_by_key(|(_, p)| self.schedule.place(p.model));
         let Some((n, _)) = next else {
             return false;
@@ -591,60 +627,64 @@ impl<'a> Run<'a> {
             }
             return true;
         }
+        if let Some(why) = self.held_with(publish.model) {
+            self.not_published(publish.model, &why);
+            return true;
+        }
+        let models = self.with_its_group(publish);
         let (ctx, commits) = (self.context_beside(), self.commits.clone());
         let (project, root) = (self.work.root(), self.root.clone());
         self.is_publishing = true;
         self.others.push(Box::pin(async move {
-            Done::Published(publish_model((project, &root), ctx, commits, publish).await)
+            Done::Published(publish_models((project, &root), ctx, commits, models).await)
         }));
         true
     }
 
-    async fn published(&mut self, published: Published<'a>) -> Result<()> {
-        let Published {
+    async fn published(&mut self, published: Vec<Published<'a>>) -> Result<()> {
+        let mut is_news = false;
+        for Published {
             model,
             outcome,
             record,
-        } = published;
-        match outcome {
-            Ok(None) => return Ok(()),
-            Ok(Some(event)) => {
-                self.options.events.send(event);
-                if let Some(record) = record {
-                    self.commits.state().record_published(&model.name, record);
+        } in published
+        {
+            match outcome {
+                Ok(None) => continue,
+                Ok(Some(event)) => {
+                    self.options.events.send(event);
+                    if let Some(record) = record {
+                        self.commits.state().record_published(&model.name, record);
+                    }
+                }
+                Err(e) => {
+                    let error = publish_failed(model, &e, self.records, &self.options.events);
+                    // Those of one transaction fail with one error.
+                    if !self.unpublished.contains(&error) {
+                        self.unpublished.push(error);
+                    }
                 }
             }
-            Err(e) => {
-                let error = publish_failed(model, &e, self.records, &self.options.events);
-                self.unpublished.push(error);
-            }
+            is_news = true;
+        }
+        if !is_news {
+            return Ok(());
         }
         stop_at(self.options.stop, Stop::AfterPublish)?;
         self.save_results(false).await
-    }
-
-    fn not_published(&mut self, model: &Model, why: &str) {
-        self.options.events.send(Event::NotPublished {
-            model: model.name.clone(),
-            why: why.to_string(),
-        });
-        let warning = format!("not published: {why}");
-        if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
-            r.warning = Some(match r.warning.take() {
-                Some(earlier) => format!("{earlier}; {warning}"),
-                None => warning,
-            });
-        }
     }
 
     /// The error of a run that `e` ended, with what else went wrong before it. `why` is what
     /// kept the models from being published that still wait for it.
     fn stopped(mut self, e: anyhow::Error, why: &str) -> anyhow::Error {
         for left in std::mem::take(&mut self.waiting) {
-            self.not_published(left.model, why);
+            let with = self.held_with(left.model);
+            self.not_published(left.model, with.as_deref().unwrap_or(why));
         }
         let tests = self.gate.as_ref().and_then(Gate::failure);
-        let earlier: Vec<String> = tests.into_iter().chain(self.unpublished).collect();
+        let models = self.failures.error().map(|e| e.to_string());
+        let earlier = models.into_iter().chain(tests).chain(self.unpublished);
+        let earlier: Vec<String> = earlier.collect();
         match earlier.is_empty() {
             true => e,
             false => e.context(earlier.join("\n")),
@@ -671,6 +711,11 @@ impl<'a> Run<'a> {
             problems.append(&mut self.unpublished);
             problems.push("the models are built; the next run publishes them again".to_string());
         }
+        if let Some(e) = self.failures.error() {
+            problems.insert(0, e.to_string());
+            let kind = kind_of(&e).unwrap_or(ErrorKind::Other);
+            return Err(kind.error(anyhow!(problems.join("\n"))));
+        }
         if !problems.is_empty() {
             return Err(kind.error(anyhow!(problems.join("\n"))));
         }
@@ -678,8 +723,8 @@ impl<'a> Run<'a> {
     }
 }
 
-/// Say that `model` still has rows its SQL as it was before wrote.
-fn warn_of_old_rows(events: &Events, records: &mut [ModelResult], model: &Model) {
+/// The warning that `model` still has rows its SQL as it was before wrote.
+fn old_rows(model: &Model) -> String {
     // `--full-refresh` leaves the frozen partitions of a `refresh` model alone.
     let (rows, flag) = match model.refresh {
         Some(_) => ("frozen partitions", "--include-frozen"),
@@ -688,16 +733,12 @@ fn warn_of_old_rows(events: &Events, records: &mut [ModelResult], model: &Model)
     let name = &model.name;
     let effect = match model.keep_history {
         true => "write those again that the source still has",
-        false => "rebuild them",
+        false => "rebuild them from what the source still has",
     };
-    let warning = format!(
+    format!(
         "the SQL of model '{name}' has changed, but its {rows} were written by the old SQL; \
          run `pqflow run --select {name} {flag}` to {effect}"
-    );
-    events.warn(&warning);
-    if let Some(r) = records.iter_mut().find(|r| r.name == *name) {
-        r.warning = Some(warning);
-    }
+    )
 }
 
 fn unix_now() -> i64 {

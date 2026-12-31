@@ -4,7 +4,7 @@ What `pqflow run` does from start to finish, and what is left behind if it stops
 flowchart TD
   load[Load the project<br/>config, DAG, settings] --> guard[Check that no output overlaps a source]
   guard --> lock[Lock output_dir]
-  lock --> check[Check variables, snapshots,<br/>destinations and SQL tests]
+  lock --> check[Check variables,<br/>destinations and SQL tests]
   check --> open[Open the sources the selected models read<br/>and the run state]
   open --> ready
   subgraph loop [For each model, up to --jobs at a time]
@@ -21,29 +21,30 @@ flowchart TD
 
 ## Before anything is written
 
-Loading a project checks all of it: every setting, the rules between settings, the graph, the tests and metrics. A typo in one model fails before another is built.
+Loading a project checks all of it: every setting, the rules between settings, the graph, the tests and metrics. A typo in one model fails before another is built. Only a key at the top level of `pqflow.toml` that pqflow doesn't know gets by, with a warning.
 
 Then, in this order, `run`:
 
 1. refuses to start if an output would land on or inside a source, so a mistyped `output_dir` can't delete raw data;
 2. locks `output_dir` (a remote one only with `remote_lock = true`), so a second `run`, `compact` or `rollback` fails instead of interfering;
 3. checks that every `$key` the selected models use has a value;
-4. refuses `keep_snapshots` with a remote `output_dir`, and a `publish` to a type that this build has no feature for;
+4. refuses a `publish` to a type that this build has no feature for;
 5. with `--test`, reads the SQL tests, and stops if one can't be parsed;
-6. opens the sources those models read, and only those, up to eight at the same time;
+6. opens the sources those models read, and only those, up to eight at the same time. Of a folder in remote storage it
+   downloads only the files that no run has seen, to find their columns;
 7. checks that the unselected models they read have been built.
 
 ## Which model runs when
 
-A model starts as soon as every model it reads is built or skipped, so a slow one holds up only what reads it. Up to `--jobs` things happen at a time: builds, one test and one publish. Of several that are ready, those with the fewest models before them start first; with `-j 1` the run goes through the graph stage by stage.
+A model starts as soon as every model it reads is built or skipped, so a slow one holds up only what reads it. Up to `--jobs` things happen at a time: builds, one test and one publish. Of several that are ready, those with the fewest models before them start first; with `-j 1` the run goes through the graph stage by stage. Models that are published `together` wait for the last of them, and count as one publish.
 
 ## Deciding what to skip
 
 A model is up to date when its fingerprint matches the run state, its source files and upstream outputs are the same as last time, nothing it reads was changed by this run, and its output still exists. An incremental model that ran but added no rows, or a `lookback` or `refresh` model that rewrote no partition, changed nothing, so its readers are still skipped.
 
-Files are compared by **modification time and size**, plus the ETag in object storage. Contents aren't read. That makes the check quick, and it is why a file changed without a new time or size goes unnoticed. `--full` is the way around it. The state keeps one hash per source or model read, not the list of files, so a source of thousands of files doesn't make it large.
+Of a source that is a folder, only the files that it reads count, so a `.DS_Store` or a marker file builds nothing again. Files are compared by **modification time and size**, plus the ETag in object storage. Contents aren't read. That makes the check quick, and it is why a file changed without a new time or size goes unnoticed. `--full` is the way around it. The state keeps one hash per source or model read, not the list of files, so a source of thousands of files doesn't make it large.
 
-Some models can't be judged from outside, so they are never skipped: those that read a database, a Google Sheet, a web API or an `https://` file, and `refresh` models, whose partitions come due with time.
+Some models can't be judged from outside, so they are never skipped: those that read a database, a Google Sheet, a web API or an `https://` file, and `refresh` models, whose partitions come due with time. A model that uses `now()` is built on every run and one that uses `current_date` once a day: see [Models that ask for the time](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md#models-that-ask-for-the-time).
 
 Inputs are measured **before** a model is built. A file that changes while the model runs therefore looks changed next time, and the model is built again. Each is measured once in a run, before the first model that reads it, so a source that ten models read is listed once.
 
@@ -98,19 +99,22 @@ The two files can't change in one step, so the quarantine goes first. An append 
 tests: 4 passed, 1 failed
 ```
 
-The failing model's own Parquet output has already been replaced by then, so whoever reads the files directly sees the bad rows. The run state knows nothing of tests: a model that is up to date is tested again on the next `run --test`, and stays held back until it passes. [Test during the run](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md#test-during-the-run) has the details.
+The failing model's own Parquet output has already been replaced by then, so whoever reads the files directly sees the bad rows. A model with [`replace = "after_tests"`](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md#test-before-replacing-replace) is tested between its last staged row and the first change to its output, so a failure leaves the old one in place. The run state knows nothing of tests: a model that is up to date is tested again on the next `run --test`, and stays held back until it passes. [Test during the run](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md#test-during-the-run) has the details.
 
 ## If something stops halfway
 
 | What happened | What is left |
 |---------------|--------------|
-| A model's SQL fails | its previous output. Models already running finish, and nothing new starts |
+| A model's SQL fails | its previous output. Models already running finish, and nothing new starts. With `--keep-going` only what reads the model isn't built |
+| A source can't be opened | everything, as no model has started. With `--keep-going` only what reads the source isn't built |
 | A database hangs up while a model reads it | the previous output, while the model is built again, up to three more times. [Databases](https://github.com/nandanthakur/pqflow/blob/main/docs/sources.md#databases) says which ones |
 | The process is killed while writing | staged files, removed the next time that model runs |
 | The process is killed between the quarantine and the output | the new bad rows, next to the old output. The next run of the model replaces them |
 | A model fails its tests with `--test` | its new output, but the old rows where it is published and in the models that read it |
+| The same, with `replace = "after_tests"` | its old output, everywhere. The next run builds and tests it again |
 | The process is killed while others are built | the outputs that were done, recorded in the state, so the next run skips them |
 | A `lookback` or `refresh` run fails between partitions of a local output | some partitions new, some old; the next run compares again and finishes |
+| The process is killed while `erase_when` erases a key | the old output, perhaps without its snapshots, or the new one. The next run finishes, the published copy included |
 | Publishing fails | the Parquet output is in place, and a Postgres table keeps its old rows; the next run only repeats the copy. [Publishing](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md#publishing-to-postgres) says what each other destination keeps |
 | Publishing over HTTP fails between two requests | what the server took. The next run sends all rows again, and with `delete_url` the keys of all rows that are gone: pqflow keeps those that the server may have |
 | Azure gives up on a copy it had accepted | a directory output keeps its rows; a single file stays empty until the next run builds it again |

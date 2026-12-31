@@ -62,6 +62,7 @@ macro_rules! transactions {
             a_history_has_all_versions_in_the_table,
             adds_a_column_and_refuses_a_removed_or_retyped_one,
             refuses_a_changed_key,
+            several_tables_change_together_or_not_at_all,
         );
     };
 }
@@ -591,6 +592,48 @@ mod servers {
     }
 }
 
+async fn several_tables_change_together_or_not_at_all(kind: &'static str) {
+    // The first only drops its table, if a server still has it.
+    let first = Db::start(kind, "together_l", "", "SELECT 1 AS id")
+        .await
+        .table;
+    let mut db = Db::start(kind, "together_m", "", "SELECT id, n FROM t").await;
+    db.p.write("models/l.sql", "SELECT id, n FROM t");
+    let second = db.table.clone();
+    let publish = |model: &str, table: &str| {
+        format!(
+            "[models.{model}]\npublish = {{ type = \"{kind}\", connection = \"${{BI_DB}}\", \
+             table = \"{table}\", together = \"bi\" }}\n"
+        )
+    };
+    let (l, m) = (publish("l", &first), publish("m", &second));
+    let config = format!("output_dir = \"out\"\n[sources]\nt = \"data/t.csv\"\n{l}{m}");
+    db.p.write("pqflow.toml", &config);
+    db.run(&[]);
+    db.exec(&format!("CREATE UNIQUE INDEX together_n ON {second} (n)"))
+        .await;
+
+    // The first table takes these rows, and the second doesn't.
+    db.p.write("data/t.csv", "id,n\n1,11\n2,11\n");
+    let error = db.fails();
+    assert!(error.contains("'l', 'm' together"), "{error}");
+    assert!(error.contains(&format!("table {second}")), "{error}");
+    for table in [&first, &second] {
+        db.table = table.clone();
+        assert_eq!(db.rows().await, ["1|10", "2|20"], "{kind} {table}");
+    }
+
+    db.p.write("data/t.csv", "id,n\n1,11\n2,21\n");
+    let text = db.run(&[]);
+    assert_eq!(text.matches("published").count(), 2, "{text}");
+    for table in [&first, &second] {
+        db.table = table.clone();
+        assert_eq!(db.rows().await, ["1|11", "2|21"], "{kind} {table}");
+    }
+    let text = db.run(&[]);
+    assert!(!text.contains("published"), "{text}");
+}
+
 async fn creates_the_table_then_replaces_its_rows(kind: &'static str) {
     let db = Db::start(kind, "replaced", "", "SELECT * FROM t").await;
     let o = db.run(&[]);
@@ -935,6 +978,57 @@ async fn a_version_that_ends_before_the_watermark_is_published() {
     assert!(o.contains("updated 2 rows"), "{o}");
     let ended = "SELECT id, valid_to IS NULL AS now FROM t ORDER BY id";
     assert_eq!(db.read(ended).await, ["1|false", "2|true"]);
+}
+
+/// `late` changes rows from before the newest one, in the table too.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_row_reaches_the_table() {
+    let sql = "SELECT id, CAST(n AS TIMESTAMP) AS at FROM t";
+    let csv = |rows: &[(u32, u32)]| {
+        let row = |(id, day): &(u32, u32)| format!("{id},2026-01-{day}T00:00:00\n");
+        format!("id,n\n{}", rows.iter().map(row).collect::<String>())
+    };
+    for (name, history, updated, expected) in [
+        ("late_rows", "", 1, vec!["1|10", "2|25"]),
+        (
+            "late_versions",
+            "keep_history = true\n",
+            3,
+            vec!["1|10", "2|15", "2|20", "2|25"],
+        ),
+    ] {
+        let settings = format!("{MERGE}{history}late = \"7 days\"\n").replace("\"n\"", "\"at\"");
+        let db = Db::start("sqlite", name, &settings, sql).await;
+        db.p.write("data/t.csv", &csv(&[(1, 10), (2, 15), (2, 25)]));
+        db.run(&[]);
+        db.p.write("data/t.csv", &csv(&[(2, 20)]));
+        let o = db.run(&[]);
+        assert!(
+            o.contains(&format!("updated {updated} rows")),
+            "{name}: {o}"
+        );
+        let days = "SELECT id, substr(at, 9, 2) AS day FROM t ORDER BY id, at";
+        assert_eq!(db.read(days).await, expected, "{name}");
+    }
+}
+
+/// All versions of the key go, also those that the run didn't read.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_erased_key_leaves_the_table() {
+    for (name, history) in [("erased", ""), ("erased_versions", "keep_history = true\n")] {
+        let settings = format!("{MERGE}{history}erase_when = \"n > 90\"\n");
+        let db = Db::start("sqlite", name, &settings, "SELECT id, n FROM t").await;
+        db.run(&[]);
+        db.p.write("data/t.csv", "id,n\n1,30\n2,25\n3,30\n");
+        db.run(&[]);
+        db.p.write("data/t.csv", "id,n\n2,99\n");
+        let o = db.run(&[]);
+        assert!(o.contains("erased 1 key, deleted 0 snapshots"), "{o}");
+        let ids = db.read("SELECT DISTINCT id FROM t ORDER BY id").await;
+        assert_eq!(ids, ["1", "3"], "{name}");
+    }
 }
 
 async fn keys_differ_by_case(kind: &'static str) {

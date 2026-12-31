@@ -5,6 +5,7 @@ use crate::engine::cluster::{self, Job};
 use crate::engine::publish::Since;
 use crate::engine::query::explain_model;
 use crate::engine::runner::build::{build_view, Build};
+use crate::engine::runner::deciding::Deciding;
 use crate::engine::runner::partitions::RefreshRun;
 use crate::engine::runner::publishing::{
     is_published, needs_all_rows, needs_deleted, published_watermark, ToPublish,
@@ -20,9 +21,12 @@ use crate::outputs::output::{register_view, Output};
 use crate::outputs::quarantine;
 use crate::outputs::snapshot;
 use crate::outputs::state::Inputs;
-use crate::project::dag::{reads, Model};
+use crate::project::config::OnVarsChange;
+use crate::project::dag::{clock, reads, Model};
 use crate::project::settings::Materialization;
+use crate::util::clock::Clock;
 use crate::util::errors::{kind_of, ErrorKind};
+use crate::util::time::date;
 use anyhow::{anyhow, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,11 +48,14 @@ pub(super) struct Starting<'a> {
     /// changed next time.
     pub(super) inputs: Inputs,
     pub(super) publish: ToPublish<'a>,
+    pub(super) deciding: Option<Deciding>,
+    /// The warning to give once it is built, if a new value of a variable drops its rows.
+    pub(super) restarted: Option<String>,
 }
 
 impl<'a> Run<'a> {
     /// Register the views and what they read, and collect what is to be built. After an error
-    /// none of `models` is.
+    /// none of `models` is. With `--keep-going` a model that fails is left out of the others.
     pub(super) async fn prepare(&mut self, models: &[&'a Model]) -> Result<Batch<'a>> {
         let mut batch = Batch::default();
         let may_build = models.iter().copied().filter(|m| self.may_build(m));
@@ -56,7 +63,7 @@ impl<'a> Run<'a> {
         (self.measured).add(&self.ctx, self.work, may_build).await;
         for &model in models {
             let selected = self.options.selects(&model.name);
-            if selected && self.is_held(model) {
+            if selected && (self.is_held(model) || self.is_left_out(model)) {
                 continue;
             }
             let prepared = match (selected, model.has_output()) {
@@ -67,6 +74,11 @@ impl<'a> Run<'a> {
             if let Err(e) = prepared {
                 if selected {
                     record_failure(self.records, &self.options.events, &model.name, &e, None);
+                    if self.options.keep_going {
+                        self.note_not_built(model);
+                        self.failures.add_model(model, &e);
+                        continue;
+                    }
                 }
                 return Err(e);
             }
@@ -81,6 +93,32 @@ impl<'a> Run<'a> {
         self.options.selects(&model.name)
             && model.has_output()
             && !self.gate.as_ref().is_some_and(is_held)
+    }
+
+    /// Whether a model that failed keeps `model` from being built. Reports it if it does.
+    fn is_left_out(&mut self, model: &'a Model) -> bool {
+        let Some((why, kind)) = self.failures.leaves_out(model) else {
+            return false;
+        };
+        self.note_not_built(model);
+        self.options.events.send(Event::NotBuilt {
+            model: model.name.clone(),
+            why: why.clone(),
+        });
+        if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
+            r.error = Some(why);
+            r.error_kind = Some(kind);
+        }
+        true
+    }
+
+    /// Have the tests that read `model` say that they can't run, and what is published together
+    /// with it wait for the next run.
+    fn note_not_built(&mut self, model: &'a Model) {
+        self.unbuilt.insert(&model.name);
+        if let Some(gate) = &mut self.gate {
+            gate.not_built(&model.name);
+        }
     }
 
     /// Whether a failed test keeps `model` from being built. Reports it if it does.
@@ -111,6 +149,10 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         self.register_read(model).await?;
+        if let Some(e) = self.failures.of_source(model) {
+            self.broken_views.insert(model.name.clone(), e);
+            return Ok(());
+        }
         if let Err(e) = register_view(&self.ctx, model).await {
             self.broken_views.insert(model.name.clone(), e);
         }
@@ -141,7 +183,7 @@ impl<'a> Run<'a> {
     }
 
     async fn prepare_view(&mut self, model: &'a Model, batch: &mut Batch<'a>) -> Result<()> {
-        self.check_views_read(model)?;
+        self.check_read(model)?;
         self.register_read(model).await?;
         self.explain(model).await?;
         let stats = build_view(&self.ctx, &self.root, model).await?;
@@ -158,7 +200,7 @@ impl<'a> Run<'a> {
 
     /// Skip a table or incremental model that is up to date, or add it to `batch`.
     async fn prepare_output(&mut self, model: &'a Model, batch: &mut Batch<'a>) -> Result<()> {
-        self.check_views_read(model)?;
+        self.check_read(model)?;
         let output = self.output(model)?;
         let inputs = (self.measured).inputs(&self.ctx, self.work, model).await?;
         // An incremental model starts again when a variable it uses has a new value.
@@ -193,7 +235,13 @@ impl<'a> Run<'a> {
             now: self.now,
             deleted: None,
         });
+        let loses_rows = restart && !self.options.full_refresh && drops_old_rows(model);
+        let restarted = match loses_rows && output.has_rows(&self.ctx).await? {
+            true => Some(self.why_restarted(model)),
+            false => None,
+        };
         let finds_deleted = since.is_some() && needs_deleted(model);
+        let deciding = self.deciding(model).await?;
         let publish = ToPublish {
             model,
             out: Some(output.location.clone()),
@@ -203,6 +251,8 @@ impl<'a> Run<'a> {
             model,
             inputs,
             publish,
+            deciding: deciding.clone(),
+            restarted,
         };
         batch.starting.insert(model.name.clone(), starting);
         batch.build.push(Build {
@@ -224,12 +274,17 @@ impl<'a> Run<'a> {
                 stop: self.options.stop,
             },
             finds_deleted,
+            deciding,
             job,
         });
         Ok(())
     }
 
-    fn check_views_read(&self, model: &Model) -> Result<()> {
+    /// Fails if a source or a view that `model` names isn't there.
+    fn check_read(&self, model: &Model) -> Result<()> {
+        if let Some(e) = self.failures.of_source(model) {
+            return Err(e);
+        }
         for dep in &model.deps {
             if let Some(e) = self.broken_views.get(dep) {
                 let error = anyhow!("model '{}' reads view '{dep}': {e:#}", model.name);
@@ -240,14 +295,35 @@ impl<'a> Run<'a> {
     }
 
     /// Whether a variable the model uses, or one that a model it reads uses,
-    /// has another value than in the last build.
+    /// has another value than in the last build. A model that appends all the same has the
+    /// rows of the old value too, so neither it nor its readers start again.
     fn note_changed_values(&mut self, model: &Model) -> bool {
+        if model.on_vars_change == OnVarsChange::Append {
+            return false;
+        }
         let changed =
             self.commits.state().vars_changed(model) || self.reads_any(model, &self.values_changed);
         if changed {
             self.values_changed.insert(model.name.clone());
         }
         changed
+    }
+
+    /// The warning about a model that a new value rebuilds without its old rows.
+    fn why_restarted(&self, model: &Model) -> String {
+        let name = &model.name;
+        let why = match self.commits.state().changed_vars(model).as_slice() {
+            [] => format!("model '{name}' reads a table that was rebuilt for a changed variable"),
+            [one] => format!("variable '{one}' of model '{name}' has changed"),
+            many => format!(
+                "variables '{}' of model '{name}' have changed",
+                many.join("', '")
+            ),
+        };
+        format!(
+            "{why}, so its output was rebuilt from what the source still has; to keep the rows \
+             and add the new ones, set on_vars_change = \"append\""
+        )
     }
 
     fn reads_any(&self, model: &Model, names: &BTreeSet<String>) -> bool {
@@ -262,8 +338,20 @@ impl<'a> Run<'a> {
         Ok(self.options.skip_up_to_date
             && !restart
             && !self.reads_any(model, &self.rebuilt)
+            && self.is_of_now(model)
             && self.commits.state().is_up_to_date(model, inputs)
             && output.is_built(&self.ctx).await?)
+    }
+
+    /// Whether the time since the last build can't have changed the output.
+    fn is_of_now(&self, model: &Model) -> bool {
+        match clock(self.work.dag(), model) {
+            None => true,
+            Some(Clock::Day) => {
+                self.commits.state().built_on(&model.name) == Some(date(self.now).as_str())
+            }
+            Some(Clock::Moment) => false,
+        }
     }
 
     fn skip(&mut self, model: &'a Model) {
@@ -307,6 +395,11 @@ impl<'a> Run<'a> {
         let state = self.commits.state().clone();
         Job::new(ctx, work, &state, model).await.map(Some)
     }
+}
+
+/// Whether a build that starts again drops the rows that the source no longer has.
+fn drops_old_rows(model: &Model) -> bool {
+    model.refresh.is_none() && !model.keep_history
 }
 
 fn is_incremental(model: &Model) -> bool {

@@ -13,7 +13,8 @@ mod remote;
 #[cfg(not(feature = "cluster"))]
 use crate::outputs::state::State;
 use crate::project::config::{ClusterRule, Config, Source, SourceFormat};
-use crate::project::dag::{reads, Dag, Model};
+use crate::project::dag::{models_read, reads, Dag, Model};
+use crate::project::json_text;
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::model_output;
 use crate::storage::location::{Location, Scheme};
@@ -149,12 +150,21 @@ fn decide(model: &Model, min_input: (u64, &str), inputs: &[Input]) -> Result<Dec
 /// What `model` reads, through views.
 async fn inputs(ctx: &SessionContext, loaded: &Loaded, model: &Model) -> Result<Vec<Input>> {
     let mut inputs = Vec::new();
-    let reads = reads(loaded.dag(), model);
+    let dag = loaded.dag();
+    let views = models_read(dag, &model.deps.iter().cloned().collect());
+    let views = views.into_iter().filter(|m| !m.has_output());
+    if let Some(sql) = views.chain([model]).find(|m| json_text::is_used(&m.sql)) {
+        let label = format!("the JSON text in '{}'", sql.name);
+        let size = Err("needs a function that only pqflow has");
+        inputs.push(Input { label, size });
+    }
+    let reads = reads(dag, model);
     for name in reads.sources {
         let label = format!("source '{name}'");
         let size = match &loaded.config().sources[name] {
             Source::Connector(_) => Err("is not a file source"),
             Source::File(file) if file.format == SourceFormat::Excel => Err("is an Excel workbook"),
+            Source::File(file) if file.encoding.is_some() => Err("has an encoding"),
             Source::File(file) => {
                 size(ctx, &Location::parse(loaded.root(), &file.path)?, &label).await?
             }

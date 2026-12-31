@@ -6,10 +6,11 @@
 //! readers take columns by position, so `register_by_name` reads each file on its own
 //! and registers a view over them all.
 
+use crate::inputs::file_names::{self, Files};
 use crate::inputs::{arrow_source, json_source};
 use crate::project::config::{Compression, FileSource, SourceFormat};
 use crate::storage::file_schemas::{
-    file_schemas, format_schemas, parquet_file_schemas, FileSchema,
+    file_schemas, format_schemas, parquet_file_schemas, FileSchema, Found,
 };
 use crate::util::column_types::comparable;
 use datafusion::arrow::array::{new_null_array, RecordBatch};
@@ -20,6 +21,7 @@ use datafusion::arrow::datatypes::{
 use datafusion::common::{plan_err, Column, ScalarValue};
 use datafusion::datasource::file_format::csv::CsvFormat;
 use datafusion::datasource::file_format::options::ArrowReadOptions;
+use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::error::Result;
 use datafusion::logical_expr::Expr;
 use datafusion::prelude::*;
@@ -48,6 +50,7 @@ pub(crate) async fn register_by_name(
     source: &FileSource,
     url: &str,
     compression: Compression,
+    called: &Files,
 ) -> Result<Folder> {
     let files = source_files(ctx, source, url, compression).await?;
     if files.len() < 2 {
@@ -55,7 +58,10 @@ pub(crate) async fn register_by_name(
     }
     if source.format == SourceFormat::Csv && !source.has_header {
         check_same_count(name, &files)?;
-        return Ok(Folder::OneTable(None));
+        return match source.columns.is_empty() {
+            true => Ok(Folder::OneTable(None)),
+            false => one_table(&files),
+        };
     }
     // Files that agree in names, order and types are read as one listing table.
     let columns = |f: &FileSchema| -> Vec<(String, DataType)> {
@@ -68,9 +74,13 @@ pub(crate) async fn register_by_name(
         return one_table(&files);
     }
     let union = union_columns(name, &files)?;
+    check_declared(name, source, &union)?;
+    if let Some(column) = &source.file_name {
+        file_names::check_is_new(name, column, union.iter().map(|f| f.name()))?;
+    }
     let mut parts = Vec::with_capacity(files.len());
     for file in &files {
-        let exprs = union
+        let mut exprs = union
             .iter()
             .map(|field| {
                 let (column, data_type) = (field.name(), field.data_type());
@@ -87,6 +97,10 @@ pub(crate) async fn register_by_name(
                 .alias(column))
             })
             .collect::<Result<Vec<_>>>()?;
+        if let Some(column) = &source.file_name {
+            let path = ListingTableUrl::parse(&file.url)?;
+            exprs.push(lit(called.name(path.prefix())).alias(column));
+        }
         let frame = read_file(ctx, source, file, compression).await?;
         parts.push(frame.select(exprs)?);
     }
@@ -97,6 +111,42 @@ pub(crate) async fn register_by_name(
     }
     ctx.register_table(name, frame.into_view())?;
     Ok(Folder::Registered)
+}
+
+/// `guessed` with the types that the source declares.
+fn with_declared(source: &FileSource, guessed: &Schema) -> Schema {
+    let fields = guessed.fields().iter().map(|field| {
+        let field = field.as_ref().clone();
+        match source.columns.get(field.name()) {
+            Some(data_type) => field.with_data_type(data_type.clone()),
+            None => field,
+        }
+    });
+    Schema::new(fields.collect::<Vec<_>>())
+}
+
+/// The columns of a CSV source that one table reads: those it declares, and the others as
+/// `guessed` has them.
+pub(crate) fn declared_schema(name: &str, source: &FileSource, guessed: &Schema) -> Result<Schema> {
+    let schema = with_declared(source, guessed);
+    let fields: Vec<Field> = schema.fields().iter().map(|f| f.as_ref().clone()).collect();
+    check_declared(name, source, &fields)?;
+    Ok(schema)
+}
+
+/// A declared column that isn't there is misspelled, or its file has changed.
+fn check_declared(name: &str, source: &FileSource, fields: &[Field]) -> Result<()> {
+    let is_there = |column: &str| fields.iter().any(|f| f.name() == column);
+    match source.columns.keys().find(|column| !is_there(column)) {
+        Some(column) => {
+            let columns: Vec<&str> = fields.iter().map(|f| f.name().as_str()).collect();
+            plan_err!(
+                "source '{name}' has no column '{column}' to give a type to; its columns are {}",
+                columns.join(", ")
+            )
+        }
+        None => Ok(()),
+    }
 }
 
 /// Merged the way DataFusion merges the files of one table.
@@ -131,15 +181,15 @@ async fn read_file(
     ctx.read_csv(&file.url, options).await
 }
 
-/// The schema that reads every file of the Parquet or JSON folder `url`. Both
-/// readers match columns by name and convert each file's values to it.
+/// What reads every file of the Parquet or JSON folder `url` as one table. Both readers match
+/// columns by name and convert each file's values to the schema.
 pub(crate) async fn folder_schema(
     ctx: &SessionContext,
     name: &str,
     source: &FileSource,
     url: &str,
     compression: Compression,
-) -> Result<Option<Schema>> {
+) -> Result<Option<Found>> {
     let files = source_files(ctx, source, url, compression).await?;
     // DataFusion infers one Parquet file as well as this does, but not the order
     // of a JSON file's columns: see `json_source`.
@@ -147,7 +197,10 @@ pub(crate) async fn folder_schema(
     if files.is_empty() || is_own {
         return Ok(None);
     }
-    Ok(Some(Schema::new(union_columns(name, &files)?)))
+    Ok(Some(Found {
+        is_array: json_source::are_arrays(ctx, name, &files)?,
+        schema: Arc::new(Schema::new(union_columns(name, &files)?)),
+    }))
 }
 
 /// The rows of a folder's files, read already, as batches of one schema.
@@ -164,6 +217,8 @@ pub(crate) fn combine(
                 url: path.clone(),
                 path,
                 schema: batch.schema(),
+                size: 0,
+                is_array: false,
             };
             (file, batch)
         })
@@ -212,20 +267,30 @@ async fn source_files(
                 .with_has_header(source.has_header)
                 .with_delimiter(source.delimiter)
                 .with_file_compression_type(compression.to_file_compression());
-            format_schemas(ctx, url, &format!(".csv{suffix}"), &format).await
+            let kind = format!("csv {} {}", source.has_header, source.delimiter);
+            let suffix = format!(".csv{suffix}");
+            let mut files = format_schemas(ctx, url, &suffix, Some(&kind), &format).await?;
+            for file in &mut files {
+                file.schema = Arc::new(with_declared(source, &file.schema));
+            }
+            Ok(files)
         }
         SourceFormat::Json => {
             let suffix = format!(".json{suffix}");
-            file_schemas(ctx, url, &suffix, |store, meta| async move {
+            file_schemas(ctx, url, &suffix, Some("json"), |store, meta| async move {
                 json_source::of_object(&store, &meta, compression).await
             })
             .await
         }
         SourceFormat::Arrow => {
             let state = &ctx.state();
-            file_schemas(ctx, url, ".arrow", |store, meta| async move {
-                arrow_source::of_object(state, &store, &meta).await
-            })
+            file_schemas(
+                ctx,
+                url,
+                ".arrow",
+                Some("arrow"),
+                |store, meta| async move { arrow_source::of_object(state, &store, &meta).await },
+            )
             .await
         }
         SourceFormat::Parquet => parquet_file_schemas(ctx, url).await,

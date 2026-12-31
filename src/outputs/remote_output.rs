@@ -62,8 +62,12 @@ pub enum Stop {
     BeforeBuild,
     /// The saved state no longer has those models, if it is a remote one.
     AfterForget,
+    /// A new output is tested; the old one is still in place.
+    AfterDeciding,
     /// A model's new rows in quarantine are in place; its output is still the old one.
     AfterQuarantine,
+    /// The snapshots with erased keys are deleted; the output still has these keys.
+    AfterErase,
     /// A model is built; the state doesn't say so yet.
     AfterBuild,
     /// The state says that a model is built; its tests and its publish are still to come.
@@ -329,7 +333,7 @@ impl<'a> Write<'a> {
 
 /// The store and full path of the object at `path` in `directory`. `path` is
 /// as the store lists it, so a partition value is already percent-encoded.
-fn object(
+pub(crate) fn object(
     ctx: &SessionContext,
     directory: &Location,
     path: &str,

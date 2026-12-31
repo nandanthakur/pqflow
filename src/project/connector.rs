@@ -67,6 +67,21 @@ pub trait Source: Send + Sync {
         false
     }
 
+    /// The name of another source of the project whose rows this one needs. Then pqflow calls
+    /// `open_with` in place of `open`.
+    fn reads_source(&self) -> Option<&str> {
+        None
+    }
+
+    /// As `open`, with the rows of the source that `reads_source` names.
+    fn open_with<'a>(
+        &'a self,
+        opening: Opening<'a>,
+        _rows: &'a DataFrame,
+    ) -> BoxFuture<'a, Result<Arc<dyn TableProvider>>> {
+        self.open(opening)
+    }
+
     /// The local file it reads, relative to the project, so that no output can replace it.
     fn file(&self) -> Option<&str> {
         None
@@ -149,6 +164,12 @@ pub trait Destination: Send + Sync {
         false
     }
 
+    /// Whether rows that an earlier `write` sent stay there, whatever this one does. pqflow then
+    /// refuses a model that has to erase rows for good.
+    fn keeps_old_rows(&self) -> bool {
+        false
+    }
+
     /// Where the keys of deleted rows go, if a write that fails can leave some of its rows there: a
     /// text like `target`, which no other model may have either. It needs a `unique_key`, and
     /// `deletes` has to say yes. pqflow then remembers every key that the destination may have,
@@ -174,6 +195,23 @@ pub trait Destination: Send + Sync {
     /// The one exception is `http`, whose server decides both; its docs say so.
     /// pqflow adds the model and the table to the error, which must not hold a secret.
     fn write<'a>(&'a self, rows: Rows<'a>) -> BoxFuture<'a, Result<Written>>;
+
+    /// A text that is the same for all tables that one `write_together` can write, such as those
+    /// of one database and login, for models with the same `together`. It must not hold a
+    /// secret. `None` if the type can't write several tables in one step.
+    fn transaction(&self) -> Option<String> {
+        None
+    }
+
+    /// As `write`, for several tables: readers see the new rows of all of them or the old ones of
+    /// all, and a failure leaves every table as it was. Each has the name that `table` gives,
+    /// and the same `transaction` as this one. Returns what was written in the same order.
+    fn write_together<'a>(
+        &'a self,
+        _tables: Vec<(&'a str, Rows<'a>)>,
+    ) -> BoxFuture<'a, Result<Vec<Written>>> {
+        Box::pin(async { bail!("it can't write several tables in one step") })
+    }
 }
 
 /// What a destination is given to write.

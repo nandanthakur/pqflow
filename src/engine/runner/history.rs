@@ -3,13 +3,16 @@
 //! A version is a row with its `unique_key` and `updated_at`. It ends where the next one of its
 //! key starts, at a row that meets `delete_when`, or when `delete_missing` finds its key gone.
 //! The run reads the rows at or after the output's watermark, and works out the ends again for
-//! the keys among them only. A version that is there already is replaced by the one just read.
+//! the keys among them only; with `late` it reads from some days earlier. A version that is there
+//! already is replaced by the one just read.
 //!
 //! **An output is never rebuilt**: the source has no copy of the versions it holds. So
 //! `--full-refresh` and a changed variable read the whole SELECT, but merge it like any run.
 
+use crate::engine::runner::erase::{take_marks, Marks};
+use crate::engine::runner::late;
 use crate::engine::runner::merge::{
-    check_no_null, deleted_condition, existing_rows, whole_output, SelectKeys,
+    check_keys, check_no_null, deleted_condition, existing_rows, whole_output, SelectKeys,
 };
 use crate::engine::runner::partitions::RefreshRun;
 use crate::events::event::Events;
@@ -35,17 +38,21 @@ const IS_DELETE: &str = "__pqflow_is_delete";
 const NEXT: &str = "__pqflow_next";
 /// Whether the SELECT still has the key.
 const IS_FOUND: &str = "__pqflow_is_found";
+/// The newest end that the versions up to this one had before the run.
+const KEPT_END: &str = "__pqflow_kept_end";
+/// Whether the row is a version as it was before the run.
+const IS_OLD: &str = "__pqflow_is_old";
 
 /// The rows of a `keep_history` model's whole new output. `select` has the columns of
 /// `project::history::with_versions`; `existing` says whether there is an output with rows.
-pub(super) async fn all_versions(
+pub(super) async fn all_versions<'a>(
     ctx: &SessionContext,
-    output: &Output<'_>,
+    output: &Output<'a>,
     select: DataFrame,
-    updated_at: &str,
+    updated_at: &'a str,
     existing: bool,
     refresh: &RefreshRun,
-) -> Result<DataFrame> {
+) -> Result<(DataFrame, Option<Marks<'a>>)> {
     let model = output.model;
     let fields = select.schema().fields();
     if let Some(field) = fields.iter().find(|f| f.name().starts_with(OWN)) {
@@ -68,14 +75,20 @@ pub(super) async fn all_versions(
         }
         if !refresh.full_refresh && !refresh.restart {
             let watermark = output.max_value(ctx, updated_at).await?;
-            df = df.filter(newer_than(updated_at, watermark, true))?;
+            let start = late::start(model, watermark)?;
+            df = df.filter(newer_than(updated_at, start, true))?;
         }
     }
     let new = new_versions(model, df, updated_at, refresh).await?;
+    let (new, marks) = take_marks(model, new, updated_at, &refresh.plans).await?;
     let mut versions = new.clone();
     let mut untouched = None;
+    let mut ended = None;
     if existing {
         let mut old = existing_rows(ctx, output, &select).await?;
+        if let Some(marks) = &marks {
+            old = marks.without(old)?;
+        }
         let keys = names(&model.unique_key);
         if had_history {
             let changed = new.clone().select_columns(&keys)?;
@@ -86,6 +99,10 @@ pub(super) async fn all_versions(
             // Rows from before the setting: each is the first version of its key.
             old = old.with_column(VALID_FROM, ident(updated_at))?;
         }
+        // With `delete_missing`, a key that the SELECT has again is there again.
+        if model.late_days.is_some() && !model.deletes.missing {
+            ended = Some(old.clone());
+        }
         let version = [keys, vec![updated_at]].concat();
         let again = new.clone().filter(not(ident(IS_DELETE)))?;
         let again = again.select_columns(&version)?;
@@ -93,13 +110,16 @@ pub(super) async fn all_versions(
         versions = old.with_column(IS_DELETE, lit(false))?.union(versions)?;
     }
     let mut versions = with_ends(model, versions, updated_at, &select)?;
+    if let Some(ended) = ended {
+        versions = with_kept_ends(model, versions, ended, &select)?;
+    }
     if let Some(untouched) = untouched {
         versions = versions.union(untouched)?;
     }
     if existing && model.deletes.missing {
         versions = end_missing(model, versions, select, new, refresh).await?;
     }
-    whole_output(model, versions)
+    Ok((whole_output(model, versions)?, marks))
 }
 
 /// Check the output's columns against those of `select`, and say whether it has a history: one
@@ -133,11 +153,7 @@ async fn new_versions(
     let rows = cache_rows(df, &refresh.plans)
         .await
         .with_context(|| format!("running model '{name}'"))?;
-    check_no_null(&rows, &model.unique_key, || {
-        let keys = model.unique_key.join(", ");
-        format!("model '{name}' has rows with a NULL in unique_key ({keys}); keys cannot be NULL")
-    })
-    .await?;
+    check_keys(model, &rows).await?;
     check_no_null(&rows, &[updated_at.to_string()], || {
         format!(
             "model '{name}' has rows with a NULL in {updated_at}, so keep_history can't say from \
@@ -191,6 +207,38 @@ fn with_ends(
     in_columns_of(select, ended)
 }
 
+/// `versions` where one that comes late ends when the version that it splits did, if that was
+/// deleted. `old` has the versions of the same keys as they were before the run, so that one which
+/// is read again keeps its end too.
+fn with_kept_ends(
+    model: &Model,
+    versions: DataFrame,
+    old: DataFrame,
+    select: &DataFrame,
+) -> Result<DataFrame> {
+    let none = cast(lit(ScalarValue::Null), end_type(select)?);
+    let old = old
+        .with_column(KEPT_END, ident(VALID_TO))?
+        .with_column(IS_OLD, lit(true))?;
+    let versions = versions
+        .with_column(KEPT_END, none)?
+        .with_column(IS_OLD, lit(false))?
+        .union(old)?;
+    let keys: Vec<String> = model.unique_key.iter().map(|k| quote_ident(k)).collect();
+    // The ends of a key only grow, so the newest one is the end of the version before this one.
+    let kept = versions.parse_sql_expr(&format!(
+        "MAX({KEPT_END}) OVER (PARTITION BY {} ORDER BY {VALID_FROM})",
+        keys.join(", "),
+    ))?;
+    let is_after = ident(KEPT_END).gt(ident(VALID_FROM));
+    let kept_end = when(is_after, ident(KEPT_END)).end()?;
+    let ended = versions
+        .with_column(KEPT_END, kept)?
+        .filter(not(ident(IS_OLD)))?
+        .with_column(VALID_TO, least(vec![ident(VALID_TO), kept_end]))?;
+    in_columns_of(select, ended)
+}
+
 /// End the current versions whose key the model's whole SELECT doesn't have any more, at the
 /// time of the run.
 async fn end_missing(
@@ -200,11 +248,7 @@ async fn end_missing(
     new: DataFrame,
     refresh: &RefreshRun,
 ) -> Result<DataFrame> {
-    let data_type = select
-        .schema()
-        .field_with_unqualified_name(VALID_TO)?
-        .data_type()
-        .clone();
+    let data_type = end_type(&select)?;
     let is_time = matches!(
         data_type,
         DataType::Timestamp(..) | DataType::Date32 | DataType::Date64
@@ -243,6 +287,11 @@ async fn end_missing(
     let is_gone = ident(IS_FOUND).is_null().and(ident(VALID_TO).is_null());
     let end = when(is_gone, now).otherwise(ident(VALID_TO))?;
     in_columns_of(&select, joined.with_column(VALID_TO, end)?)
+}
+
+fn end_type(select: &DataFrame) -> Result<DataType> {
+    let field = select.schema().field_with_unqualified_name(VALID_TO)?;
+    Ok(field.data_type().clone())
 }
 
 /// `rows` with the columns of `select` only, in its order and types.

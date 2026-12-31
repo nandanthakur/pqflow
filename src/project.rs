@@ -4,8 +4,10 @@
 pub mod config;
 pub mod connector;
 pub mod dag;
+pub(crate) mod exact_decimals;
 pub mod files;
 pub(crate) mod history;
+pub(crate) mod json_text;
 pub mod loaded;
 pub(crate) mod output_paths;
 pub mod quarantine;

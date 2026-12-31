@@ -36,8 +36,9 @@ pub(crate) async fn of_file(ctx: &SessionContext, url: &str) -> Result<SchemaRef
 
 /// Stop `ctx` from splitting large files (over 10 MB) between threads. To read
 /// part of an Arrow file DataFusion asks for "the last n bytes", which Azure
-/// refuses. The setting is the session's, so its other formats don't split
-/// either; separate files are still read in parallel.
+/// refuses, and a part of a JSON array it refuses itself. The setting is the
+/// session's, so its other formats don't split either; separate files are still
+/// read in parallel.
 pub(crate) fn read_files_whole(ctx: &SessionContext) {
     let state = ctx.state_ref();
     let mut state = state.write();

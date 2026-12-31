@@ -4,6 +4,9 @@ What a model can read, and where files can live.
 
 - [Which sources a command opens](#which-sources-a-command-opens)
 - [Sources and formats](#sources-and-formats)
+  - [The types of CSV columns](#the-types-of-csv-columns)
+  - [Files that aren't UTF-8](#files-that-arent-utf-8)
+  - [The file of each row](#the-file-of-each-row)
   - [Files whose columns differ](#files-whose-columns-differ)
   - [Excel workbooks](#excel-workbooks)
   - [Databases](#databases)
@@ -37,7 +40,7 @@ Google Sheets and web APIs. A [`freshness`](testing.md#data-tests) check looks a
 opening it, but opens a source [with a `type`](testing.md#freshness-of-databases-web-apis-and-sheets).
 
 ## Sources and formats
-A source can be Parquet, CSV, JSON (one object per line), Arrow (the IPC file format) or an
+A source can be Parquet, CSV, JSON (one object per line, or one array of objects), Arrow (the IPC file format) or an
 [Excel workbook](#excel-workbooks). When
 `format` is absent it comes from the last part of the path, ignoring case and a trailing `/`:
 `.csv` is CSV; `.json`, `.ndjson` and `.jsonl` are JSON; `.arrow` and `.ipc` are Arrow;
@@ -52,11 +55,90 @@ events = { path = "data/events.dat", format = "csv", delimiter = ";", has_header
 
 CSV takes two options: `has_header` (default `true`) and `delimiter` (default `,`, one ASCII
 character). `has_header` also applies to Excel; setting either on any other source fails when the
-project loads. Column names and types are inferred from the data.
+project loads. Column names and types are inferred from the data, unless a CSV source
+[declares them](#the-types-of-csv-columns).
+
+A JSON file that starts with `[` is read as one array of objects, over as many lines as it likes. It is read to its end when a
+command opens it, and fails if the array has no end or if anything comes after it, such as the array of the next export. The
+files of a folder must all be arrays or all have a line for each object.
 
 The columns of a JSON source are in the order of their names, as are the fields of a nested object:
 `{"zebra": 1, "apple": 2}` has the columns `apple`, `zebra`. A column that the first row lacks comes
 after those of the rows before it.
+
+### The types of CSV columns
+The type of a CSV column is guessed from the first 1,000 rows of its file. That goes wrong without an error for a postcode:
+`00123` looks like a number and is read as `123`, and no SQL brings the zeros back. A column with an `N/A` after row 1,000 fails
+the model. So declare the types that matter:
+
+```toml
+[sources]
+tills = { path = "data/tills.csv", columns = { postcode = "text", quantity = "text" } }
+```
+
+The other columns are guessed as before. In a folder, a declared column has its type in every file, and is `NULL` where a file
+lacks it. Write each name as in the header; with `has_header = false` the names are `column_1`, `column_2` and so on. A column
+that no file has fails the model.
+
+| Type | Reads |
+|---|---|
+| `text` | every value as it is written. An empty one is `NULL` |
+| `bigint`, `double`, `boolean` | whole numbers; numbers; `true` and `false` |
+| `decimal(p, s)`, or `decimal` for `decimal(38, 20)` | numbers. **More than `s` decimals are rounded**: `1.999` in a `decimal(10, 2)` is 2.00 |
+| `date` | `2026-01-31`. A time after it is dropped |
+| `timestamp` | `2026-01-31T10:00:00` or `2026-01-31 10:00:00`, without a time zone. One with an offset, such as `+02:00`, is converted to UTC |
+
+A value that doesn't fit its type fails the model. To keep the good rows, declare `text` and convert it in the model:
+`TRY_CAST(quantity AS BIGINT)` is `NULL` for `N/A`.
+
+### Files that aren't UTF-8
+CSV and JSON files have to be UTF-8, or the model fails with `invalid utf-8` or `non UTF-8 data`. Tills, older databases and
+Windows programs often write something else. Say so with `encoding`:
+
+```toml
+[sources]
+tills = { path = "data/tills", format = "csv", encoding = "latin-1" }
+```
+
+| Encoding | Reads |
+|---|---|
+| `utf-8` | the default |
+| `latin-1`, `windows-1252` | western European text in one byte per letter. Both are Windows-1252, which has a `€` and curly quotes where Latin-1 has nothing |
+| `utf-16` | what Windows and Excel call "Unicode". The order of the bytes is taken from the mark at the start of the file, else it is little-endian |
+
+Every file can be read as `latin-1`, so a wrong one gives wrong letters (`MÃ¼ller`) and no error. The files are decoded in memory
+when a command opens the source, so all the text of a source may have 500 MB at most, and a cluster doesn't read it.
+
+### Subfolders
+A source that is a folder reads the files of its subfolders too, at any depth, in every format:
+
+| In the folder of the source | |
+|---|---|
+| `monday.csv`, `_monday.csv` | read |
+| `hamburg/monday.csv`, `hamburg/2026/monday.csv` | read |
+| `day=2026-07-01/a.csv` | read. The name of the folder gives no column |
+| `.ipynb_checkpoints/monday.csv`, `_old/monday.csv` | left out, with everything below |
+
+A subfolder whose name starts with `.` or `_` is left out, unless it has a `=` in its name. Other tools keep there what
+isn't data, such as the `_delta_log` of a Delta table. In object storage, each subfolder with files costs one more request
+to list it.
+
+### The file of each row
+Sometimes only the name of a file says what is in it, such as the shop or the day. `file_name` adds a last column of that name,
+in every format:
+
+```toml
+[sources]
+tills = { path = "data/tills", format = "csv", file_name = "file" }
+```
+
+```sql
+SELECT replace(file, '.csv', '') AS shop, amount FROM tills
+```
+
+Each row has the path of its file from the source's folder down: `berlin.csv`, or `hamburg/2026/monday.csv` in a subfolder. For
+a source that is one file it is the file's name. A file that already has a column of that name fails the model. Another
+`file_name`, or a file that gets another name, rebuilds the models that read the source.
 
 ### Files whose columns differ
 The files of one source folder may add, drop, reorder and widen columns, in every format:
@@ -69,25 +151,35 @@ The files of one source folder may add, drop, reorder and widen columns, in ever
   `DECIMAL` that holds both exactly.
 - **A column with no values** in a CSV or JSON file takes the other files' type.
 - **Any other type difference fails**, for example text in one file and a number in another. The
-  error names the source, the column, and a file (as a full path or URL) for each type.
+  error names the source, the column, and a file (as a full path or URL) for each type. For a CSV source,
+  [declare the column](#the-types-of-csv-columns) as `text`.
 
 A CSV header that repeats a column name fails, naming the file, and a zero-byte file is ignored.
 CSV with `has_header = false` is **positional**: files must have the same number of columns, and
 one with a different count fails, naming it.
 
 CSV and Arrow folders whose files differ are read file by file, without projection or filter
-pushdown; Parquet and JSON keep theirs. Types come from the first 1,000 rows of each file. For a
-remote JSON folder that means every file is downloaded once to find its columns.
+pushdown; Parquet and JSON keep theirs. Types come from the first 1,000 rows of each file.
+
+**The columns of remote files are remembered.** To find them, pqflow downloads each file of a CSV, JSON or Arrow folder in
+S3, Google Cloud or Azure once. A run keeps what it found in `<output_dir>/.columns/`, a small file for each folder, so
+the next one downloads only files that are new or changed, and none when nothing is new. A model that is built still
+reads all the rows it needs. You can delete `.columns` at any time: the next run finds the columns again. When it can't be
+written, the run warns and goes on. Not remembered
+are those of a single file, of files with an `encoding`, of CSV without a header, and of Excel; of Parquet only the ends of
+the files are read.
 
 A project with an Arrow source on `az://` doesn't split large files between threads, in any
-format: Azure refuses the request that reading part of an Arrow file needs. Separate files are
-still read in parallel.
+format: Azure refuses the request that reading part of an Arrow file needs. The same goes for one with JSON arrays of 10 MB or more
+in a source. Separate files are still read in parallel.
 
 A directory source reads only the files that end in the format's extension: `.parquet`,
 `.csv`, `.json` or `.arrow` (any of the four for Excel). A single file is read whatever it is called. Local and remote
 sources work the same way. Freshness, `pqflow catalog` (which shows each source's `format`),
-watch mode and the output guard treat every format like Parquet. Changing a source's `format`,
-`has_header`, `delimiter` or `sheet` rebuilds the models that read it. Outputs are always Parquet.
+watch mode and the output guard treat every format like Parquet. **What a source doesn't read counts for nothing**:
+a `.DS_Store`, a `notes.txt`, a `_SUCCESS` marker or a [subfolder that is left out](#subfolders) makes it no fresher and
+builds no model again. Changing a source's `format`,
+`has_header`, `delimiter`, `sheet`, `file_name`, `encoding` or the types in `columns` rebuilds the models that read it. Outputs are always Parquet.
 
 **Web sources.** A source can be one file at an `https://` address, in any format:
 
@@ -594,7 +686,7 @@ all of them must be of one kind. A folder that holds several kinds (`orders.csv`
 `orders.csv.gz`) fails when it is read, naming a file of each kind; set `compression` to read
 one kind and ignore the rest. Folder matching still covers `.json` only, not `.ndjson` or
 `.jsonl`. `has_header`, `delimiter` and the by-name column matching work on compressed CSV.
-Freshness reads the newest file under the path. `pqflow catalog` shows each source's
+Freshness takes the newest of the files that the source reads. `pqflow catalog` shows each source's
 `compression`. Changing a source's `compression` rebuilds the models that read it.
 
 ## Google Sheets
@@ -704,6 +796,7 @@ country = { type = "text", from = "/address/country" }
 | `max_pages` | how many pages to read before giving up (1000) |
 | `columns` | the columns and their types |
 | `incremental` | how to ask for [new rows only](#only-the-new-rows-of-a-web-api) |
+| `each` | the other source that has [a value for the address](#a-request-for-each-row-of-another-source) |
 
 `${NAME}` works in `url`, `path`, `token`, `user`, `password`, `headers`, `oauth` and `body`. `rows`, and `from` and `more` below, are
 [JSON pointers](https://www.rfc-editor.org/rfc/rfc6901): `/meta/next` is the field `next` of the field `meta`, and
@@ -789,7 +882,8 @@ scope = "accounts:read"
   the command ends, but can't keep it, so the next run fails with `the refresh_token is not valid any more`. Choose
   `client_credentials` or a refresh token that doesn't change, if the service has one.
 - pqflow can't open a browser for someone to give access, or sign a request with a key (JWT).
-- It is for sources. [Publishing over HTTP](outputs.md#publishing-over-http) takes a `token` or `headers`.
+- [Publishing over HTTP](outputs.md#publishing-over-http) takes the same `oauth`. A source and a destination each get
+  a token of their own.
 
 ### Only the new rows of a web API
 Many services can leave out what is older than a time. `incremental` names the parameter for that, and the column that
@@ -840,6 +934,45 @@ nothing else to keep or to reset.
 - The value goes into a parameter of its own. A service that takes the time inside a text or a nested filter, such as the
   JQL of Jira or a search of HubSpot, can't be asked this way.
 
+### A request for each row of another source
+Some services give out the rows of one thing at a time, such as the messages of a ticket. `each` names the source that
+has the things, and the column whose values go into the address, in `{}`:
+
+```toml
+[sources.tickets]
+type = "http_api"
+url = "https://desk.example.com/api/tickets"
+token = "${DESK_TOKEN}"
+columns = { id = "bigint", subject = "text" }
+
+[sources.messages]
+type = "http_api"
+url = "https://desk.example.com/api/tickets/{id}/messages"
+token = "${DESK_TOKEN}"
+each = { source = "tickets", column = "id" }
+columns = { message_id = { type = "bigint", from = "/id" }, body = "text" }
+```
+
+`messages` has the column `id` of `tickets` first, then its own, so a model can join the two:
+
+```sql
+SELECT t.subject, m.body FROM messages m JOIN tickets t ON m.id = t.id
+```
+
+- **Every value is a request, or as many as it has pages**, one after another, in every run that reads the source. With
+  10,000 tickets and a tenth of a second for each that is 17 minutes. When the service has an address for all the rows
+  at once, use that.
+- The other source can be a file, a database or another web API, also one with `each`. It can't be a model. All its
+  rows count, also when a model reads only some of them.
+- The column is a text or a whole number. Each value is asked for once, and NULL not at all. A value can't leave its
+  place in the address: a `/` in it is sent as `%2F`, and one that is empty, `.` or `..` is an error.
+- `{}` can be in the path or the query of `url` or `path`, not in `body`.
+- `columns` is needed, and can't have the name of the column of `each`: read that field under another name, as
+  `message_id` above.
+- `max_pages` is for each value. When one request fails, such as with a 404 for a ticket that was just deleted, the
+  source fails: `value 17 of 340` is the 17th in the order of the column.
+- It can't be used together with `incremental`.
+
 ### Known services
 `service` fills in what is the same for every address of a service: where it is, the headers it needs, where the rows
 are and how it pages. `path` says what to read, with its query:
@@ -885,6 +1018,6 @@ Everything works the same on all three, and a project can mix them. Each bucket 
 container gets one store, built only from its own cloud's environment variables;
 `pqflow.toml` has no place for secrets. `abfss://` and other Azure forms are not
 supported. A remote `output_dir` keeps its run state in `.pqflow-state.toml` at its root
-(see [skipping up-to-date models](running.md#skipping-up-to-date-models)) but no snapshots. A crash never
+(see [skipping up-to-date models](running.md#skipping-up-to-date-models)). A crash never
 leaves pqflow a mix of old and new rows, but another tool reading the folder during a run can
 see one (see [output safety](outputs.md#output-safety)).

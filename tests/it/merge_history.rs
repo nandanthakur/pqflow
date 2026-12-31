@@ -19,7 +19,7 @@ fn model(settings: &str) -> String {
 }
 
 /// `id|val|from|to` of every version, by id and start; the times are days of January 2026.
-async fn versions(p: &TempProject) -> Vec<String> {
+pub async fn versions(p: &TempProject) -> Vec<String> {
     select(
         p,
         "SELECT id, val, date_part('day', valid_from), coalesce(date_part('day', valid_to), 0) \

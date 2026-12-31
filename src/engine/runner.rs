@@ -8,7 +8,11 @@
 //! from their own modules.
 
 mod build;
+mod deciding;
+mod erase;
+mod failures;
 mod history;
+mod late;
 mod merge;
 mod partitions;
 mod prepare;
@@ -16,6 +20,7 @@ mod publishing;
 mod run_loop;
 mod schedule;
 mod testing;
+mod together;
 mod write;
 
 pub use crate::engine::query::{context_with_models, context_with_models_for, explain, query};
@@ -43,7 +48,6 @@ use crate::project::output_paths::{
 };
 use crate::project::selector::Selector;
 use crate::project::vars;
-use crate::storage::location::Location;
 use crate::util::errors::{kind_of, ErrorKind, ResultExt};
 use anyhow::{bail, Result};
 use datafusion::prelude::*;
@@ -78,6 +82,8 @@ pub struct RunOptions<'a> {
     /// Run the tests of the selected models, and neither publish nor build on a model
     /// that fails one.
     pub test: bool,
+    /// After a failure, still build the models that don't read what failed.
+    pub keep_going: bool,
     /// What is told of the run while it goes on.
     pub events: Events,
     /// Fail at this point, for tests that look at the outputs as a crash there would
@@ -252,7 +258,7 @@ async fn run_checked(
     cluster::check_supported(work.config())?;
     check_outputs_apart_from_sources(work).of_kind(ErrorKind::InvalidProject)?;
     let root = output_root(work)?;
-    let run = run_locked(work, options, records, tests, &root);
+    let run = run_locked(work, options, records, tests);
     with_lock(work, &root, &options.events, run).await
 }
 
@@ -261,7 +267,6 @@ async fn run_locked(
     options: &RunOptions<'_>,
     records: &mut [ModelResult],
     tests: &mut Vec<TestResult>,
-    root: &Location,
 ) -> Result<Vec<ModelStats>> {
     let selected = || {
         work.dag()
@@ -272,8 +277,6 @@ async fn run_locked(
     for model in selected() {
         vars::check(work.dag(), model)?;
     }
-    snapshot::check_run_local(work.config(), root, selected())
-        .of_kind(ErrorKind::InvalidProject)?;
     publish::check(selected())?;
     let gate = match options.test {
         true => Some(Gate::new(work, options, tests)?),

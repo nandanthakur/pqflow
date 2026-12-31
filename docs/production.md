@@ -66,6 +66,8 @@ people, not something pqflow checks.
 | only ever grows (events, logs) | `incremental` with `updated_at` | appends new rows only |
 | changes rows in place and has a key (orders, customers) | `incremental` with `updated_at` and `unique_key` | merges changed rows into the output by key; rewrites the whole output each run |
 | changes rows in place, and you ask how they were (a customer's address then) | the same with `keep_history` | keeps every version with the time it was valid; back the output up, as it [can't be rebuilt](models.md#keeping-the-history-of-a-row-keep_history) |
+| is only today's state, and each run should add a day (stock, balances) | `incremental` with `updated_at` and [`on_vars_change = "append"`](models.md#a-day-per-run-on_vars_change) | keeps the days before when `--vars today=…` changes |
+| has a key, and changes can arrive after newer ones | add [`late = "7 days"`](models.md#rows-that-arrive-late-late) to either | reads the last days again; without it such a change is missed |
 | gets late corrections within a few days | `incremental` + `partition_by` a date + `lookback = "3 days"` | rewrites the recent partitions that changed |
 | is long history with rare old corrections | `incremental` + `partition_by` a date + `refresh` tiers | checks recent days every run, older ones less often, freezes the oldest |
 
@@ -207,6 +209,8 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
   the longest run.
 - **Run `test` after every `run`**, even when the run succeeded: the tests are what catch
   wrong data in a source.
+- **Set [`replace = "after_tests"`](testing.md#test-before-replacing-replace) on the models whose Parquet files others read**,
+  so that a new output is in place only once it has passed. It needs `run --test`.
 - **Schedule `pqflow run --test && pqflow test` when you publish to Postgres.** The first stops bad rows
   before they are published. The second adds what `--test` leaves out: `freshness`, checks on sources and
   unit tests. It runs the model tests a second time.
@@ -227,13 +231,13 @@ Jobs and [Apache Airflow](../deploy/airflow.md) ([deploying](deploying.md)).
 ## 8. Choose local or remote outputs
 
 This is the most important choice in a deployment. Run state, and so skipping, works with
-either, and so does replacing an output all at once; snapshots need a local `output_dir`.
+either, and so do snapshots and replacing an output all at once.
 
 | | Local `output_dir` (a disk or a mounted volume) | Remote `output_dir` (`s3://`, `gs://`, `az://`) |
 |---|---|---|
 | Skips unchanged models | yes | yes: the state is the object `<output_dir>/.pqflow-state.toml`, saved with a conditional write, so a run that finds it changed by another run fails with `two runs overlapped` |
 | `refresh` remembers when each partition was refreshed | yes | yes, in the same state object |
-| Snapshots, `rollback`, `query --as-of` | yes (`keep_snapshots`) | no: use the bucket's object versioning |
+| Snapshots, `rollback`, `query --as-of` | yes (`keep_snapshots`) | yes; the store [copies](outputs.md#snapshots-and-rollback) each output that is replaced whole |
 | Replacing a directory output | an atomic rename | all at once for pqflow, through the list of objects in the state; a tool that lists the folder itself can see old and new files together during a run ([output safety](outputs.md#output-safety)) |
 | Run lock (`.pqflow.lock`) | yes, on one machine; a network filesystem may not enforce it between machines | with [`remote_lock = true`](outputs.md#locking-a-remote-output_dir), also between machines; a killed run holds it for two more minutes. Without it, overlapping runs are only detected on the state file |
 | Who can read the outputs | the machine with the disk | anything with access to the bucket |
@@ -254,8 +258,8 @@ speaks S3 but doesn't, set `AWS_CONDITIONAL_PUT=disabled`.
   - unchanged models are skipped as locally, and a run that dies never leaves pqflow a mix of
     old and new rows, but let those systems read between runs: during one they can see old and
     new files together;
-  - turn on object versioning for the output bucket, which is your rollback (snapshots and
-    `rollback` are unsupported);
+  - set `keep_snapshots`, to be able to roll back. Object versioning of the bucket also covers
+    appends and a lost state file;
   - never delete `.pqflow-state.toml`, which says which files are the output; to rebuild
     everything use `pqflow run --full --full-refresh` (`--full` alone still adds to
     incremental models);
@@ -292,9 +296,10 @@ that share a table overwrite each other's rows.
 | You need to… | Run | What happens |
 |--------------|-----|--------------|
 | rebuild one model and what depends on it | `pqflow run --select model+ --full` | only those models, ignoring the run state; incremental ones still add to their output |
-| restart incremental models after changing their SQL | `pqflow run --full-refresh` | each incremental model is rebuilt whole (a `refresh` model refreshes every partition that isn't frozen, and a `keep_history` model keeps its history) |
-| reprocess a different date range | `pqflow run --vars start_date=2026-06-01` | an incremental model whose values changed is rebuilt whole |
+| restart incremental models after changing their SQL | `pqflow run --full-refresh` | each incremental model is rebuilt whole, [without the rows that the source no longer has](models.md#incremental-models) (a `refresh` model refreshes every partition that isn't frozen, and a `keep_history` model keeps its history) |
+| reprocess a different date range | `pqflow run --vars start_date=2026-06-01` | an incremental model whose values changed is rebuilt whole, as with `--full-refresh`, and the run warns; one with [`on_vars_change = "append"`](models.md#a-day-per-run-on_vars_change) adds to its output |
 | … on a `refresh` model | add `--include-frozen` | without it, only partitions due under the tiers see the new value; frozen ones keep the old rows |
+| forget a person | mark the row in the source, then `pqflow run` | with [`erase_when`](models.md#erasing-a-person-erase_when), the person leaves the output, its snapshots and its published copy; set it on each model that keeps rows or snapshots |
 | pick up corrections to old partitions of a `refresh` model | `pqflow run --include-frozen` | frozen partitions are compared and rewritten if they changed |
 
 - **Bound history with a variable.** A `$start_date` in the fact table's `WHERE`, with a
@@ -326,7 +331,7 @@ that share a table overwrite each other's rows.
   only when every reader supports it ([which options help](outputs.md#which-write-options-help)).
 - **Watch the file count.** `pqflow compact` merges small files; `target_rows_per_file` caps
   file size on every write.
-- **Snapshots use disk.** `keep_snapshots = 2` keeps two extra copies of every table that is
+- **Snapshots use space.** `keep_snapshots = 2` keeps two extra copies of every table that is
   replaced whole, and downstream of an incremental model
   (without `unique_key`) those tables are replaced only when its rows changed.
 
@@ -396,16 +401,17 @@ time.
 
 **A model failed its tests in `run --test`.** The output names the test and prints its query. The model's
 table still has its old rows, and the models that read it still have their old output. Its own
-Parquet output is the new, bad one: `pqflow query "<the printed query>"` shows the rows. Fix the source, the SQL or the
+Parquet output is the new, bad one: `pqflow query "<the printed query>"` shows the rows. With
+[`replace = "after_tests"`](testing.md#test-before-replacing-replace) it is the old one too. Fix the source, the SQL or the
 test, and run again with `--test`: only what changed is rebuilt, and what was held back is built and
 published once the tests pass. If the rows are right after all, `pqflow run` without `--test`
 publishes them.
 
 **A bad output was published.**
-- Local `output_dir` with `keep_snapshots`: `pqflow rollback <model>` restores the previous
+- With `keep_snapshots`: `pqflow rollback <model>` restores the previous
   output. Models downstream rebuild from it on the next run. Use
   `pqflow query --as-of <run-id> "<sql>"` to compare runs first; every run prints its run id.
-- Remote `output_dir`: restore the previous object versions from the bucket, then run
+- Without it, on a remote `output_dir` with object versioning: restore the previous object versions from the bucket, then run
   `pqflow run --select <model>+ --full`.
 - Either way, deploy the previous image tag if a code change caused it.
 
@@ -424,7 +430,7 @@ open partition buffers a row group, and the files get only slightly larger.
 
 **An incremental append failed a schema check.** The SELECT's columns no longer match the
 existing output. Nothing was written. Either run `pqflow run --select <model> --full-refresh`
-to rebuild it, or, if the change only adds columns, set
+to rebuild it, which drops the rows that the source no longer has, or, if the change only adds columns, set
 `on_schema_change = "append_new_columns"` ([adding columns](models.md#adding-columns-on_schema_change)).
 
 **The state file is unreadable.** `pqflow run` stops before building anything. Run

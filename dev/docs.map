@@ -22,6 +22,8 @@ src/project/settings.rs                docs/models.md docs/configuration.md docs
 src/project/dag.rs                     docs/models.md docs/running.md
 src/project/selector.rs                docs/running.md
 src/project/vars.rs                    docs/models.md
+src/project/exact_decimals.rs          docs/models.md
+src/project/json_text.rs               docs/models.md
 src/project/history.rs                 docs/models.md
 src/project/loaded.rs                  docs/architecture.md
 src/project/files.rs                   docs/library.md docs/architecture.md
@@ -46,6 +48,9 @@ src/engine/publish.rs                  docs/outputs.md
 src/engine/runner/publishing.rs        docs/outputs.md
 src/engine/runner/testing.rs           docs/testing.md wiki/How-a-Run-Works.md
 src/engine/runner/merge.rs             docs/models.md wiki/Choosing-an-Update-Strategy.md
+src/engine/runner/deciding.rs          docs/testing.md wiki/How-a-Run-Works.md
+src/engine/runner/erase.rs             docs/models.md wiki/How-a-Run-Works.md
+src/engine/runner/late.rs              docs/models.md wiki/Choosing-an-Update-Strategy.md
 src/engine/runner/partitions.rs        docs/models.md wiki/Choosing-an-Update-Strategy.md
 src/engine/runner*                     docs/running.md docs/models.md wiki/How-a-Run-Works.md
 src/engine/watch.rs                    docs/running.md

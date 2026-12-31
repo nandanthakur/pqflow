@@ -12,8 +12,8 @@ pub use crate::project::config::{header_keys, parse_header};
 pub(crate) use crate::project::config::{header_lines, without_tags};
 
 use crate::project::config::{
-    bad_memory_limit, ClusterRule, Config, Materialized, MemoryLimit, ModelSettings, RawLimit,
-    RawRows, RawText,
+    bad_memory_limit, ClusterRule, Config, Materialized, MemoryLimit, ModelSettings, OnVarsChange,
+    RawLimit, RawRows, RawText, Replace,
 };
 use crate::util::sql::quote_ident;
 use anyhow::{bail, Context, Result};
@@ -280,13 +280,27 @@ pub fn deletes(name: &str, settings: &ModelSettings) -> Result<Deletes> {
         bail!("model '{name}' sets {key} but no unique_key, which says what row is meant");
     }
     let when = settings.delete_when.clone();
-    if when.as_ref().is_some_and(|when| when.trim().is_empty()) {
-        bail!("model '{name}' sets delete_when with no condition");
-    }
+    check_condition(name, "delete_when", when.as_deref())?;
     Ok(Deletes {
         missing: settings.delete_missing.unwrap_or_default(),
         when,
     })
+}
+
+fn check_condition(name: &str, key: &str, when: Option<&str>) -> Result<()> {
+    if when.is_some_and(|when| when.trim().is_empty()) {
+        bail!("model '{name}' sets {key} with no condition");
+    }
+    Ok(())
+}
+
+/// The SQL condition of a row whose key a merge by `unique_key` erases.
+pub fn erase_when(name: &str, settings: &ModelSettings) -> Result<Option<String>> {
+    if settings.erase_when.is_some() && settings.unique_key.is_none() {
+        bail!("model '{name}' sets erase_when but no unique_key, which says what row is meant");
+    }
+    check_condition(name, "erase_when", settings.erase_when.as_deref())?;
+    Ok(settings.erase_when.clone())
 }
 
 /// Whether a merge by `unique_key` keeps the versions that it replaces (`project/history`).
@@ -295,6 +309,55 @@ pub fn keep_history(name: &str, settings: &ModelSettings) -> Result<bool> {
         bail!("model '{name}' sets keep_history but no unique_key, which says what row is meant");
     }
     Ok(settings.keep_history.unwrap_or_default())
+}
+
+/// What a new value of a variable does. Only an incremental model has rows to keep, and one
+/// with `refresh` keeps them anyway.
+pub fn on_vars_change(name: &str, settings: &ModelSettings) -> Result<OnVarsChange> {
+    let Some(does) = settings.on_vars_change else {
+        return Ok(OnVarsChange::default());
+    };
+    if settings.materialized != Some(Materialized::Incremental) {
+        bail!("model '{name}' sets on_vars_change but is not materialized = incremental");
+    }
+    if settings.refresh.is_some() {
+        bail!(
+            "model '{name}' sets on_vars_change and refresh, whose tiers say which partitions \
+             get a new value"
+        );
+    }
+    Ok(does)
+}
+
+/// When `run --test` replaces the output. A model that adds to its output or changes only some
+/// partitions has no new output that could be tested on its own.
+pub fn replace(name: &str, settings: &ModelSettings) -> Result<Replace> {
+    let replace = settings.replace.unwrap_or_default();
+    let is_whole = match settings.materialized.unwrap_or(Materialized::Table) {
+        Materialized::Table => true,
+        Materialized::Incremental => settings.unique_key.is_some(),
+        Materialized::View => false,
+    };
+    if replace == Replace::AfterTests && !is_whole {
+        bail!(
+            "model '{name}' sets replace = \"after_tests\", which needs a model that writes its \
+             whole output: a table, or an incremental model with a unique_key"
+        );
+    }
+    Ok(replace)
+}
+
+/// The days before the watermark that a merge by `unique_key` reads again.
+pub fn late_days(name: &str, settings: &ModelSettings) -> Result<Option<u32>> {
+    let Some(text) = &settings.late else {
+        return Ok(None);
+    };
+    if settings.unique_key.is_none() {
+        bail!("model '{name}' sets late but no unique_key, which says what row is meant");
+    }
+    whole_days(text).map(Some).with_context(|| {
+        format!("model '{name}' has late '{text}'; expected a whole number of days like \"7 days\"")
+    })
 }
 
 /// The model's `tags`. A `+` or a space would make `--select tag:<tag>` hard to write.

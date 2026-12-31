@@ -1,8 +1,10 @@
 //! DataFusion sessions, and how a `memory_limit` shapes them: the spilling pool,
 //! the partitions each operator gets, and the error that names the limit.
 
-use crate::project::config::MemoryLimit;
+use crate::project::config::{Config, MemoryLimit};
 use crate::project::dag::Model;
+use crate::project::exact_decimals;
+use crate::project::json_text;
 use crate::storage::parquet_footer::FIRST_READ_BYTES;
 use crate::util::errors::causes;
 use anyhow::Result;
@@ -14,9 +16,23 @@ use datafusion::execution::SessionStateBuilder;
 use datafusion::prelude::*;
 use std::sync::Arc;
 
-/// A SessionContext with no tables and no object stores registered.
+/// A SessionContext with no tables and no object stores registered, for what reads no SQL of the
+/// project. One that does needs `project_session`.
 pub(crate) fn session() -> Result<SessionContext> {
     session_with(None)
+}
+
+/// One that reads SQL as the project's settings say.
+pub(crate) fn project_session(
+    config: &Config,
+    limit: Option<&MemoryLimit>,
+) -> Result<SessionContext> {
+    let mut ctx = session_with(limit)?;
+    json_text::turn_on(&mut ctx)?;
+    if config.exact_decimals {
+        exact_decimals::turn_on(&mut ctx)?;
+    }
+    Ok(ctx)
 }
 
 /// The most different keys of a join that a scan gets one by one, and not as a range.
@@ -29,7 +45,7 @@ const JOIN_KEYS: usize = 1000;
 /// parts has one for 8,192 rows in each: with 8 CPUs its own 128 KB is too little for any key.
 const JOIN_KEYS_SIZE: usize = 4 * 1024 * 1024;
 
-pub(crate) fn session_with(limit: Option<&MemoryLimit>) -> Result<SessionContext> {
+fn session_with(limit: Option<&MemoryLimit>) -> Result<SessionContext> {
     let runtime = runtime_builder(limit).build_arc()?;
     let mut config = SessionConfig::new();
     let optimizer = &mut config.options_mut().optimizer;

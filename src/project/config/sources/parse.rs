@@ -1,8 +1,10 @@
 //! Reads a `[sources]` entry: a file here, and a connector with the type that it names.
 
 use super::file_format::{FileFormat, FileOf};
-use super::{ColumnFreshness, Connector, FileSource, Freshness, Source, Sources};
+use super::{ColumnFreshness, Connector, Encoding, FileSource, Freshness, Source, Sources};
 use crate::project::connector::{quoted_list, Connectors, Settings, SourceType};
+use crate::util::declared_types::{csv_column_type, declared, table_of};
+use datafusion::arrow::datatypes::DataType;
 use std::collections::BTreeMap;
 
 /// One `[sources]` entry. Errors name the source.
@@ -63,6 +65,11 @@ fn parse_file(table: &toml::Table, types: &Connectors) -> Result<FileSource, Str
         Some(toml::Value::String(sheet)) if !sheet.is_empty() => Some(sheet.clone()),
         Some(_) => return Err("sheet must be the name of a sheet".into()),
     };
+    let file_name = match table.get("file_name") {
+        None => None,
+        Some(toml::Value::String(column)) if !column.is_empty() => Some(column.clone()),
+        Some(_) => return Err("file_name must be the name for a column".into()),
+    };
     Ok(FileSource {
         path,
         freshness,
@@ -71,18 +78,24 @@ fn parse_file(table: &toml::Table, types: &Connectors) -> Result<FileSource, Str
         sheet,
         delimiter: file.delimiter,
         compression: file.compression,
+        columns: columns(table)?,
+        file_name,
+        encoding: encoding(table)?,
     })
 }
 
 /// The `path` of a file source, once the table is known to describe one.
 fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> {
-    const KEYS: [&str; 10] = [
+    const KEYS: [&str; 13] = [
         "path",
         "freshness",
         "format",
         "has_header",
         "delimiter",
         "compression",
+        "columns",
+        "file_name",
+        "encoding",
         "sheet",
         "type",
         "connection",
@@ -91,7 +104,7 @@ fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> 
     if let Some(key) = table.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(format!(
             "unknown key \"{key}\"; expected path, freshness, format, compression, has_header, \
-             delimiter, sheet, type, connection or table"
+             delimiter, columns, file_name, encoding, sheet, type, connection or table"
         ));
     }
     if table.contains_key("connection") || table.contains_key("table") {
@@ -122,6 +135,29 @@ fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> 
         crate::storage::web::validate(&path).map_err(|e| format!("the source {e}"))?;
     }
     Ok(path)
+}
+
+fn encoding(table: &toml::Table) -> Result<Option<Encoding>, String> {
+    let written = match table.get("encoding") {
+        None => return Ok(None),
+        Some(toml::Value::String(text)) => text.clone(),
+        Some(other) => other.to_string(),
+    };
+    Encoding::parse(&written).ok_or_else(|| {
+        let names = Encoding::NAMES;
+        format!("encoding \"{written}\" is not supported; use {names}")
+    })
+}
+
+fn columns(table: &toml::Table) -> Result<BTreeMap<String, DataType>, String> {
+    let Some(columns) = table.get("columns") else {
+        return Ok(BTreeMap::new());
+    };
+    let typed = |(name, text): (&String, &toml::Value)| {
+        Ok((name.clone(), declared(name, text, csv_column_type)?))
+    };
+    let columns = table_of(columns).and_then(|c| c.iter().map(typed).collect());
+    columns.map_err(|e: anyhow::Error| format!("{e:#}"))
 }
 
 fn file_freshness(table: &toml::Table) -> Result<Option<Freshness>, String> {
@@ -177,5 +213,7 @@ pub(in crate::project::config) fn sources(
         .into_iter()
         .map(|(name, value)| parse_source(&name, value, types).map(|source| (name, source)))
         .collect::<Result<_, _>>()?;
-    Ok(Sources { all })
+    let sources = Sources { all };
+    sources.can_open_each_other()?;
+    Ok(sources)
 }

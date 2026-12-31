@@ -13,7 +13,7 @@ use crate::project::config::{Config, Source, UnitTest};
 use crate::project::dag::{Dag, Model};
 use crate::project::loaded::Loaded;
 use crate::project::selector::Selector;
-use crate::project::session::session;
+use crate::project::session::project_session;
 use crate::project::vars;
 use crate::storage::location::Location;
 use anyhow::{anyhow, bail, Context, Result};
@@ -154,7 +154,8 @@ async fn schemas(loaded: &Loaded) -> Result<HashMap<String, Known>> {
             if loc.is_web() {
                 return Ok(None);
             }
-            if !loc.exists(&ctx).await? || loc.newest_modified(&ctx).await?.is_none() {
+            let newest = loc.newest_modified(&ctx, |below| file.reads(below));
+            if !loc.exists(&ctx).await? || newest.await?.is_none() {
                 return Ok(None);
             }
             let single_file = loc.is_file(&ctx).await?;
@@ -200,7 +201,7 @@ pub async fn run(loaded: &Loaded) -> Result<Vec<Outcome>> {
             .dag()
             .get(test.model.as_deref().unwrap_or_default())
             .ok_or_else(|| anyhow!("unit test '{name}': unknown model"))?;
-        let failure = match run_case(test, model, &known).await {
+        let failure = match run_case(loaded, test, model, &known).await {
             Ok(failure) => failure,
             Err(e) => Some(format!(
                 "{:#}",
@@ -365,11 +366,12 @@ fn render_rows(names: &[String], arrays: &[ArrayRef], count: usize) -> Result<Ve
 
 /// `Ok(None)` when the case passes, `Ok(Some(detail))` when the rows differ.
 async fn run_case(
+    loaded: &Loaded,
     test: &UnitTest,
     model: &Model,
     known: &HashMap<String, Known>,
 ) -> Result<Option<String>> {
-    let ctx = session()?;
+    let ctx = project_session(loaded.config(), None)?;
     for table in model.deps.iter().chain(&model.sources) {
         let Some(rows) = test.given.get(table) else {
             bail!("no given rows for table '{table}'");

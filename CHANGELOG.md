@@ -9,10 +9,39 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
-No model is built again after the upgrade. To go back to 0.4.1, first move all models and SQL tests out of their subfolders and
-remove `tags`, `max_quarantined` and each `severity = "quarantine"`: 0.4.1 refuses them. The outputs can stay.
+No model is built again after the upgrade, except once those with a source folder that also has files that aren't read,
+and those that use the time (the third and the first entry under "Fixed"). To go back to 0.4.1, first move all models
+and SQL tests out of their subfolders and remove `tags`, the `columns` of CSV sources, the web API sources with `each`,
+`file_name`, `encoding`, `late`, `erase_when`, `on_vars_change`, `replace`, `max_quarantined`, each `severity =
+"quarantine"`, and `oauth` and `together` in `publish`: 0.4.1 refuses all of them. It ignores `exact_decimals` without a
+warning, so cast the numbers first. The outputs can stay.
+
+### Deprecated
+- A key or a table at the top level of `pqflow.toml` that pqflow doesn't know, such as `[test.orders]` instead of
+  `[tests.orders]`, was ignored without a word, so its checks never ran. Now a warning names it and the nearest known one.
+  **A later version will refuse it**: correct it, or remove it if it is yours ([Configuration](docs/configuration.md))
 
 ### Added
+- CSV and JSON files that aren't UTF-8 can be read: `encoding = "latin-1"`, `"windows-1252"` or `"utf-16"`
+  ([Files that aren't UTF-8](docs/sources.md#files-that-arent-utf-8))
+- A JSON source can be one array, `[{...}, {...}]`, and not only a line for each object. Until now it failed with "Expected
+  JSON record to be an object" ([Sources and formats](docs/sources.md#sources-and-formats))
+- A source can have a column with the file that each row comes from: `file_name = "file"` gives `berlin.csv`, or
+  `hamburg/monday.csv` for a file in a subfolder ([The file of each row](docs/sources.md#the-file-of-each-row))
+- SQL can look into JSON in a column of text: `variants->0->>'sku'` as in Postgres, `json_items` for the items of a list and
+  `is_json` ([JSON in a column of text](docs/models.md#json-in-a-column-of-text))
+- A CSV source can declare the types of its columns: `columns = { postcode = "text" }` keeps the zeros of `00123`, which was
+  always read as `123`. Columns that aren't named are guessed as before
+  ([The types of CSV columns](docs/sources.md#the-types-of-csv-columns))
+- `publish = { type = "http" }` can log in with `oauth`, as a web API source can: pqflow gets a token when it publishes, and a
+  new one when it runs out ([Publishing over HTTP](docs/outputs.md#publishing-over-http))
+- `run --keep-going` builds all it can after a failure: a source that is down or a model that fails holds back only the models
+  that read it. The run still ends with an error, which names all that failed
+  ([When something fails](docs/running.md#when-something-fails))
+- A web API can be read for each row of another source, such as the messages of every ticket:
+  `each = { source = "tickets", column = "id" }` with `{id}` in the address
+  ([A request for each row of another source](docs/sources.md#a-request-for-each-row-of-another-source)). A source of
+  another program can do the same with `reads_source` ([Your own sources and destinations](docs/connectors.md#a-source))
 - Models and SQL tests can be in subfolders of `models/` and `data_tests/`. The folder isn't part of the name, so moving a
   file builds nothing again. The catalog has the file of each in the new `path` ([Folders](docs/models.md#folders))
 - `run` and `test` can pick a group of models: `--select tag:hourly` those with the new setting `tags`, and
@@ -20,17 +49,65 @@ remove `tags`, `max_quarantined` and each `severity = "quarantine"`: 0.4.1 refus
   ([Run part of the graph](docs/running.md#run-part-of-the-graph), [Tags](docs/models.md#tags))
 - `publish` can have the type `adbc`, to publish through an ADBC driver. So far only PostgreSQL's is tested, and others
   are refused ([Publishing through ADBC](docs/outputs.md#publishing-through-adbc))
+- `exact_decimals = true` in `pqflow.toml` calculates a `DECIMAL` with a number such as `1.19` exactly. Without it the result
+  is a `DOUBLE`, as before, and some amounts get another cent when they are rounded. Turning it on builds every table once
+  ([Exact amounts](docs/models.md#exact-amounts))
+- `late = "7 days"` on a model with `unique_key` also reads the rows from a week before its newest one. Without it, a change
+  that arrives after a newer one is missed, and a history with `keep_history` stays wrong. Models that don't set it work as
+  before ([Rows that arrive late](docs/models.md#rows-that-arrive-late-late))
+- `erase_when = "is_erased"` on a model with `unique_key` forgets a person: the output loses every row of the key, also with
+  `keep_history`, the snapshots that have it are deleted, and the published copy is written again
+  ([Erasing a person](docs/models.md#erasing-a-person-erase_when))
+- `on_vars_change = "append"` on an incremental model adds rows when a variable has a new value, such as the date of the run,
+  instead of rebuilding the output without the days before ([A day per run](docs/models.md#a-day-per-run-on_vars_change))
+- `replace = "after_tests"` on a model has `run --test` test its new output before it replaces the old one. If it fails, the
+  Parquet files stay as they were ([Test before replacing](docs/testing.md#test-before-replacing-replace))
+- `publish` can have `together = "<name>"`: the models with the same name are published to one database in one transaction, so
+  readers never see new orders with old lines, also not after a failure. For `postgres`, `mysql`, `sqlite`, `duckdb`, `mssql`
+  and `oracle` ([Publishing several tables together](docs/outputs.md#publishing-several-tables-together))
+- `keep_snapshots`, `pqflow rollback` and `query --as-of` work with an `output_dir` in object storage, where a run with
+  `keep_snapshots` was refused. The store copies the old output before it is replaced
+  ([Snapshots and rollback](docs/outputs.md#snapshots-and-rollback))
 - A check can have `severity = "quarantine"`: `pqflow run` then leaves the rows that fail it out of the output, and keeps them in a
   file of their own that `pqflow query` reads as `quarantine.<model>`. The model setting `max_quarantined` limits how many. For
   tables and models that append ([Bad rows in quarantine](docs/testing.md#bad-rows-in-quarantine))
 
 ### Changed
+- A run downloads only new and changed files of a CSV, JSON or Arrow folder in remote storage to find its columns, and none
+  when nothing is new. Before, every run downloaded each file for that, and those of a CSV folder twice. What it found is
+  in the new folder `.columns` of `output_dir`, which can be deleted at any time
+  ([Files whose columns differ](docs/sources.md#files-whose-columns-differ))
 - A link in `models/` or `data_tests/` to a folder with `.sql` files gives a warning, as they aren't read
   ([Folders](docs/models.md#folders))
+- `pqflow test` prints `no tests defined` instead of `all 0 tests passed` when a project has none. It still exits with 0
+  ([Data tests](docs/testing.md#data-tests))
+- The warning about an incremental model whose SQL changed says that `--full-refresh` and `--include-frozen` rebuild it from
+  what the source still has. Rows that are gone there are dropped ([Incremental models](docs/models.md#incremental-models))
+- A run warns when a new value of a variable rebuilds an incremental model that has rows, and names both. The results file has
+  the warning too ([A day per run](docs/models.md#a-day-per-run-on_vars_change))
 
 ### Fixed
+- A mistake in the syntax of a line of `pqflow.toml` with a `client_secret`, a `refresh_token` or a `password` showed the line,
+  and so the secret. Now the error has only its number, as it had for tokens. One of `oauth` that is written in the file, not
+  in an environment variable, gives a warning ([Configuration](docs/configuration.md#environment-variables))
+- A model that uses `now()` or `current_date` was skipped while its sources stayed the same, so an invoice that became
+  overdue overnight was missing. Now one with `now()` is built on **every run**, with what reads it, and one with
+  `current_date` on the first run of each day. A column that is just `now()`, such as `now() AS loaded_at`, builds nothing
+  again in the outermost `SELECT` of a table, but does in a view or a `WITH`: move it out if such a model needn't be built
+  each time ([Models that ask for the time](docs/running.md#models-that-ask-for-the-time))
+- A source that is a folder left out the files in its subfolders without a word, except where the columns of CSV files
+  differed. Now it reads them, in every format. **This can add rows.** A model that is up to date gets them when its source
+  changes; to have them at once, run `pqflow run --full`. An incremental model needs `--full-refresh`, which drops rows that
+  the source no longer has. Subfolders whose name starts with `.` or `_` are left out, now also for Excel
+  ([Subfolders](docs/sources.md#subfolders))
+- A file that a source folder doesn't read, such as `.DS_Store` or `notes.txt`, made the source fresh and its models build
+  again, also in watch mode. Now only the files that are read count. **`freshness` can fail where it passed**, also where a
+  program touches a marker such as `_SUCCESS` each time it ran, as that isn't read ([Data tests](docs/testing.md#data-tests))
 - `run --watch` printed a warning about the project, such as one about a password written in `pqflow.toml`, every second. Now
   it does so only when it builds ([Watch mode](docs/running.md#watch-mode))
+- A model whose SELECT ends with `ORDER BY` was often written with its rows out of order when it had a column of text,
+  binary or timestamps in seconds. Build such a model again with `run --full` to correct its file
+  ([Sorted outputs](docs/outputs.md#sorted-outputs-sort_by))
 
 ## 0.4.1
 

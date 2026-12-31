@@ -10,13 +10,20 @@ Every `.sql` file in `models/` is a model, also in subfolders at any depth ([Fol
 - [Partitioned output](#partitioned-output)
 - [Incremental models](#incremental-models)
   - [Adding columns: `on_schema_change`](#adding-columns-on_schema_change)
+  - [A day per run: `on_vars_change`](#a-day-per-run-on_vars_change)
   - [Merging changed rows: `unique_key`](#merging-changed-rows-unique_key)
   - [Removing deleted rows](#removing-deleted-rows)
   - [Keeping the history of a row: `keep_history`](#keeping-the-history-of-a-row-keep_history)
+  - [Rows that arrive late: `late`](#rows-that-arrive-late-late)
+  - [Erasing a person: `erase_when`](#erasing-a-person-erase_when)
 - [Late-arriving data: `lookback`](#late-arriving-data-lookback)
 - [Tiered refresh: `refresh`](#tiered-refresh-refresh)
 - [Views](#views)
 - [Variables](#variables)
+- [Exact amounts](#exact-amounts)
+  - [For the whole project: `exact_decimals`](#for-the-whole-project-exact_decimals)
+- [JSON in a column of text](#json-in-a-column-of-text)
+- [Names in a UNION](#names-in-a-union)
 
 ## Names
 A model has the name of its file, and SQL reads it by that name: `FROM Top` reads `models/Top.sql`. Without quotes,
@@ -129,11 +136,16 @@ By default this is append-only, like dbt's basic incremental mode:
   fails before writing anything, naming the column, if they don't. To let a model grow
   new columns instead, see `on_schema_change` below.
 
+**`--full-refresh` drops the rows that the source no longer has.** The output then has only what the SELECT returns today. If
+the source keeps only the newest rows, as a log that is rotated does, the older ones are gone. Set
+[`keep_snapshots`](outputs.md#snapshots-and-rollback) first, so that you can go back, or keep them for good with
+[`keep_history`](#keeping-the-history-of-a-row-keep_history), which needs a `unique_key`.
+
 When the SQL has changed since the model's last run and older rows stay, the run says so once and
 goes on:
 
 ```
-warning: the SQL of model 'fct' has changed, but its existing rows were written by the old SQL; run `pqflow run --select fct --full-refresh` to rebuild them
+warning: the SQL of model 'fct' has changed, but its existing rows were written by the old SQL; run `pqflow run --select fct --full-refresh` to rebuild them from what the source still has
 ```
 
 It is also in the [results file](running.md#results-file). `lookback` models warn when they have
@@ -167,6 +179,39 @@ Limits:
 - On a model that is not incremental the setting has no effect, and `--full-refresh`
   rebuilds with the new columns under either value.
 
+### A day per run: `on_vars_change`
+A source often has only today's state, such as the stock of a warehouse, and each run should add a day. The scheduler
+passes the date as a [variable](#variables):
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=day
+-- pqflow: on_vars_change=append
+SELECT CAST($today AS DATE) AS day, sku, pieces FROM stock
+```
+
+```bash
+pqflow run --vars today=2026-01-02
+```
+
+A new value rebuilds an incremental model whole by default (`on_vars_change = "rebuild"`), which is right for a
+`$start_date` but would drop all days before this one. With `append` the model keeps its rows and adds those that are newer.
+
+- It also keeps them when a table that it reads was rebuilt for a new value, such as one that reads `stock` for `$today`. An
+  incremental model that reads this one doesn't start again either.
+- Only rows with an `updated_at` after the newest one are added, so the same day twice adds nothing, and neither does a day
+  that was missed. Add [`unique_key`](#merging-changed-rows-unique_key)`="day, sku"` to replace a day that is run again, and
+  [`late`](#rows-that-arrive-late-late)`="30 days"` to also add a missed one under its own date.
+- Rows that an older value wrote stay as they are. `pqflow run --full-refresh` rebuilds the model from what the source has now.
+- It needs `materialized = "incremental"`, and can't be combined with `refresh`, whose tiers say which partitions get a new
+  value.
+
+Without it, a run in which a new value drops rows says so, also in the [results file](running.md#results-file):
+
+```
+warning: variable 'today' of model 'stock_days' has changed, so its output was rebuilt from what the source still has; to keep the rows and add the new ones, set on_vars_change = "append"
+```
+
 ### Merging changed rows: `unique_key`
 Set `unique_key` (header, or `[models.<name>]`; not both) to the columns that identify a
 row, and an incremental run merges instead of appending, like dbt's `merge` strategy:
@@ -190,7 +235,8 @@ A composite key (`unique_key=["a", "b"]`) matches only when every column does.
   wins. A NULL in a key column of a row the run reads fails it too. Both checks also
   apply to the first run and to `--full-refresh`, which build the whole output from the
   SELECT. A failed model keeps its previous output.
-- A changed `[vars]` value rebuilds the whole output, as for other incremental models.
+- A changed `[vars]` value rebuilds the whole output, as for other incremental models, unless
+  [`on_vars_change`](#a-day-per-run-on_vars_change) says otherwise.
 - With `partition_by`, the whole output is rewritten, so a key that moves to another
   partition ends up once, in the new one. `sort_by`, the Parquet write options and
   `target_rows_per_file` apply as for a table. `on_schema_change` works as for appends.
@@ -208,8 +254,8 @@ Limits:
   already in the output stay for keys that are not read again, until
   `pqflow run --full-refresh`.
 - A correction whose `updated_at` is older than the watermark is missed: only rows at or
-  after the newest `updated_at` already in the output are read. Use `lookback` or
-  `refresh` for late corrections, or `--full-refresh`.
+  after the newest `updated_at` already in the output are read, whichever key has it. Set
+  [`late`](#rows-that-arrive-late-late), or run with `--full-refresh`.
 
 ### Removing deleted rows
 A model with `unique_key` can also drop the rows that were deleted in the source. How depends on what the source does
@@ -291,15 +337,34 @@ FROM orders o JOIN customer_history c ON c.customer_id = o.customer_id
   AND o.ordered_at >= c.valid_from AND (o.ordered_at < c.valid_to OR c.valid_to IS NULL)
 ```
 
+**This leaves out an order from before the customer's first version**, which begins at the `updated_at` that the row had on
+the first run. A customer who last changed in March has no version for an order of February. Nobody knows where they lived
+then, so choose: a `LEFT JOIN` keeps the order with an empty city, and this counts the first version for the time before it:
+
+```sql
+SELECT o.order_id, c.city
+FROM orders o
+JOIN (
+  SELECT *, valid_from = min(valid_from) OVER (PARTITION BY customer_id) AS is_first FROM customer_history
+) c ON c.customer_id = o.customer_id
+  AND (o.ordered_at >= c.valid_from OR c.is_first) AND (o.ordered_at < c.valid_to OR c.valid_to IS NULL)
+```
+
 - **The output is never rebuilt**, as the source doesn't have the old versions any more. `--full-refresh` and a changed
   `[vars]` value read the whole SELECT, write the versions that it has again, add those that are missing, and keep all
   others. To start a new history, delete the output, or move it away. **It is the only copy**, so have a backup or set
   [`keep_snapshots`](outputs.md#snapshots-and-rollback).
+- **`--full-refresh` can change the past.** If the source now has another value under the `updated_at` of an old version, it
+  replaces what the version had. So does a changed `[vars]` value. A normal run reads only rows from the newest `updated_at`
+  on, so it leaves older versions alone.
 - **Deleted rows** end instead of leaving the output. With `delete_when`, the last version ends at the `updated_at` of the row
   that meets the condition, and that row isn't kept. With `delete_missing`, it ends at the time of the run, in UTC, for which
   `updated_at` has to be a timestamp or a date. A row that comes back with a newer `updated_at` starts a new version.
+  To remove the versions too, use [`erase_when`](#erasing-a-person-erase_when).
 - **Only what a run reads is kept.** A table with the newest row of each key shows one of several changes between two runs.
   A log with all of them gives all versions, also on the first run.
+- **A change that arrives after a newer one is missed**, also when the newer one is of another key: the history then lacks that
+  version, and stays wrong. Set [`late`](#rows-that-arrive-late-late) if the source can deliver rows late.
 - A row with a new `updated_at` is a new version, even if nothing else in it changed.
 - Two different rows with the same key and the same `updated_at` fail the model. If they come in different runs, the later
   one replaces the version. A NULL in `updated_at` fails it too.
@@ -312,6 +377,80 @@ FROM orders o JOIN customer_history c ON c.customer_id = o.customer_id
 - `unique` in `[tests]` on the key alone fails, as the key has several versions. Write an
   [SQL test](testing.md#tests-written-in-sql) on the current ones instead. [Unit tests](testing.md#unit-tests) see the SELECT, without the two columns.
 - Each run rewrites the whole output, which only grows.
+
+### Rows that arrive late: `late`
+A model with `unique_key` reads the rows from the newest `updated_at` of its output on. A row that arrives after a newer one,
+such as the change of a shop that was offline, is older than that and never read. `late` says how many days before the newest
+one a run starts to read:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=updated_at
+-- pqflow: unique_key=customer_id
+-- pqflow: keep_history=true
+-- pqflow: late="7 days"
+SELECT customer_id, city, updated_at FROM customers
+```
+
+The history has Berlin from January and Hamburg from March 1. On March 3 the move to Munich on February 26 arrives:
+
+| city | valid_from | valid_to |
+|---|---|---|
+| Berlin | 2026-01-01 | 2026-02-26 |
+| Munich | 2026-02-26 | 2026-03-01 |
+| Hamburg | 2026-03-01 | |
+
+- **Without `keep_history`**, a late row replaces an older one, and never a newer one. The same goes for a late row that meets
+  `delete_when`.
+- The days count from the newest `updated_at` in the output, not from today. A row that is later than that is still missed;
+  `--full-refresh` reads it, if the source still has it.
+- `updated_at` has to be a timestamp or a date.
+- **A deleted key stays deleted** when an older row of it arrives. In a history, that version ends when the key was deleted.
+  Without one nothing remembers the delete, so the source must still have the row that meets `delete_when`. With
+  `delete_missing` a key that the SELECT has again is there again.
+- Rows that are read again and haven't changed change nothing. In a history, one that now has another value under the same
+  `updated_at` replaces that version, for as many days back as `late` says.
+- The rows of those days are held in memory, or in temporary files with a `memory_limit`.
+- Adding the setting builds nothing from the start: the next run reads from that many days back.
+- It needs `unique_key`. For a model that is partitioned by a date, use [`lookback`](#late-arriving-data-lookback).
+
+### Erasing a person: `erase_when`
+A person can ask to be forgotten, as the GDPR allows. `delete_when` isn't enough for that: a history keeps the old versions,
+and [snapshots](outputs.md#snapshots-and-rollback) keep the old outputs. `erase_when` is a condition on the columns of the
+model, like `delete_when`. When a run reads a row that meets it, everything about its key goes:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=updated_at
+-- pqflow: unique_key=customer_id
+-- pqflow: keep_history=true
+-- pqflow: erase_when="is_erased"
+SELECT customer_id, name, is_erased, updated_at FROM customers
+```
+
+```
+⌫ customer_history  erased 1 key, deleted 2 snapshots with them
+```
+
+- **From the output**: all rows of the key up to the `updated_at` of the row that meets the condition, and that row itself. A
+  newer row of the key is kept.
+- **The snapshots of the model** that have the key are deleted, with everything else in them. The output that the run replaces
+  isn't kept as a snapshot either, so `pqflow rollback` has nothing from before that run to go back to.
+- **From where the model is [published](outputs.md#publishing-to-postgres)**: a table or a file is written whole again. A web
+  server needs a [`delete_url`](outputs.md#telling-the-server-what-was-deleted), and `method = "post"` without one is an error.
+  If the publish fails, or a [test](testing.md#test-during-the-run) holds it back, the old rows stay there until a run gets
+  through.
+- **Not from anywhere else.** A model that reads this one is built again, but its own snapshots, and the rows of an incremental
+  one, still have the person: it needs `erase_when` too, so pass the column on. Backups, the source files, the log of a
+  database, copies made by others and the old versions that a bucket keeps of its objects aren't reached.
+- The mark must come with a new `updated_at`, as only new rows are read. After adding the setting, run the model once with
+  `--full-refresh` to erase what was marked before.
+- **Keep the mark in the source, or remove all rows of the key there.** If an old row is left without it, `--full-refresh` reads
+  the person again.
+- A run that is stopped halfway is finished by the next one. The snapshots go before the output is replaced.
+- A condition that would erase every key of an output with several fails the model and changes nothing, as it is more often
+  wrong than right. With `--full-refresh` it does so.
+- A snapshot from before the model had these column names is deleted too, as it can't be compared.
 
 ## Late-arriving data: `lookback`
 Add `lookback` to an incremental model partitioned by one date column and each run
@@ -401,7 +540,8 @@ whole days (`"1 day"` works); `every` can also be `"run"`. The `within` values m
 - **`--full-refresh`** refreshes every partition that is not frozen, due or not, and
   never rebuilds the whole output or removes frozen partitions (the first run is the only
   full build). **`--include-frozen`** makes frozen partitions due too, so one that
-  changed is rewritten and one that did not keeps its files; it can be combined with
+  changed is rewritten, one that did not keeps its files, and one that the source no longer
+  has is removed; it can be combined with
   `--full-refresh`, and has no effect on models without `refresh`.
 
 The run line reports `checked 9, rewrote 2, 7 unchanged`: due partitions (including new
@@ -470,9 +610,11 @@ other commands use the `[vars]` defaults only.
 - **State.** The values a model uses (its own, and those of the views it reads) are part
   of its fingerprint, so changing one rebuilds that model and everything downstream; a
   model that doesn't use it stays skipped. An *incremental* model whose values changed
-  is rebuilt whole, as `--full-refresh` would, so `--vars start=2026-01-01` backfills
+  is rebuilt whole, as `--full-refresh` would, which [drops the rows that the source no longer has](#incremental-models).
+  So `--vars start=2026-01-01` backfills
   instead of appending after the old watermark, also when the first run with them failed; the same goes for an incremental model
-  that reads a table rebuilt for that reason. Values are written to `.pqflow-state.toml` and shown in errors, so
+  that reads a table rebuilt for that reason. The run warns when an output is rebuilt so, and
+  [`on_vars_change = "append"`](#a-day-per-run-on_vars_change) adds to it instead. Values are written to `.pqflow-state.toml` and shown in errors, so
   don't pass secrets through `--vars`. A `refresh` model is never rebuilt whole:
   a changed value reaches the partitions its tiers rebuild, and older frozen partitions
   keep the old value until `--include-frozen` rebuilds them.
@@ -480,3 +622,72 @@ other commands use the `[vars]` defaults only.
   `pqflow.toml`.
 - **Compile.** `compile` prints each plan with the values bound; `--substrait` writes
   the bound plan.
+
+## Exact amounts
+A number with a point in SQL, such as `1.19`, is a `DOUBLE`, and a `DECIMAL` calculated with a `DOUBLE` is one too. A
+`DOUBLE` can't hold most amounts exactly, so some get another cent when they are rounded:
+
+```sql
+SELECT CAST(2.50 AS DECIMAL(10, 2)) * 1.19                         -- 2.9749999999999996, rounded 2.97
+SELECT CAST(2.50 AS DECIMAL(10, 2)) * CAST(1.19 AS DECIMAL(4, 2))  -- 2.9750, rounded 2.98
+```
+
+So cast each number that an amount is calculated with. A whole number needs no cast: `amount * 2` and `amount / 3` are
+`DECIMAL` already. A [variable](#variables) with a point is a `DOUBLE` as well: write `CAST($rate AS DECIMAL(4, 2))`.
+
+### For the whole project: `exact_decimals`
+With `exact_decimals = true` at the top of `pqflow.toml`, a number with a point is a `DECIMAL` where it is added to,
+subtracted from, multiplied with or divided by one, or the other way round. Then `amount * 1.19` is 2.9750 without a cast.
+It holds for models, checks, metrics, unit tests and `pqflow query`.
+
+- **What stays a `DOUBLE`.** A number anywhere else: beside a `DOUBLE` or a whole number, in a comparison, or in a function
+  such as `coalesce(price, 0.0)`. So does a rate from a column, a variable, or a function or division of numbers, as in
+  `amount * (19 / 100.0)`. Cast those. To keep a `DOUBLE`, write `amount * CAST(1.19 AS DOUBLE)`.
+- **Digits.** A product has the decimals of both sides, and a quotient four more than the amount: `amount / 1.19` is
+  2.100840. A `DECIMAL` has 38 digits. A result that needs more fails the model with `Arithmetic overflow` or
+  `would exceed max scale`, where a `DOUBLE` lost digits without a word. A Postgres `numeric` without a precision is
+  `DECIMAL(38, 20)`: times 1.19 it has 16 digits left before the point, and times 0.3333333333333333 only two. Cast it to
+  the digits that it needs, such as `DECIMAL(18, 2)`. Dividing by `0.0` fails too, as by `0`, and isn't infinite.
+- **Turning it on or off** builds every table once, as the numbers of any can change. An incremental model keeps the rows it
+  has. If the type of a column changes, it fails and asks for `--full-refresh`, which needs all rows to be in the source
+  still; to keep the type instead, cast the column to `DOUBLE`.
+
+## JSON in a column of text
+A database, a web API or a CSV file often gives a list or an object as text. The operators `->` and `->>` look into it, as in
+Postgres:
+
+```sql
+SELECT id, variants->0->>'sku' AS first_sku
+FROM products
+```
+
+| | Gives |
+|---|---|
+| `text->'key'`, `text->0` | the value at a key, or at a place in a list, as JSON: `"S"` with its quotes. Places count from 0, and from the end with `-1` |
+| `text->>'key'`, `text->>0` | the same as plain text: `S`. A `null` in the JSON is `NULL` |
+| `json_items(text)` | the items of a list, each as JSON; `UNNEST` makes a row of each |
+| `is_json(text)` | whether the text is JSON |
+
+What isn't there is `NULL`, and so is a key of a list. Everything comes as text, so convert it:
+
+```sql
+SELECT id, item->>'sku' AS sku, CAST(item->>'stock' AS BIGINT) AS stock
+FROM (SELECT id, UNNEST(json_items(variants)) AS item FROM products)
+```
+
+A text that isn't JSON fails the model. To leave such rows empty, write `CASE WHEN is_json(j) THEN j->>'a' END`. An object in a
+[JSON file](sources.md#sources-and-formats) needs none of this: its columns have fields, as in `address['city']`. A model that
+uses these runs on this machine and [not on a cluster](running.md#large-models-on-a-cluster).
+
+## Names in a UNION
+In a `UNION`, name the columns of every part, not only of the first:
+
+```sql
+SELECT day, euros, 0 AS earned FROM paid
+UNION ALL
+SELECT day, 0 AS euros, euros AS earned FROM earned
+```
+
+Without the names, `SELECT day, 0, euros FROM earned` fails with `Schema contains qualified field name earned.euros and
+unqualified field name euros which would be ambiguous`: DataFusion gives the `0` the name that the first part has at that
+place, and `earned` has a column `euros` already. `EXCEPT` does the same.

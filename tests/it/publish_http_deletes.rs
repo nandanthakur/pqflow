@@ -41,6 +41,24 @@ fn rows(ids: &[u64]) -> (String, Vec<u64>) {
 
 const THREE: &str = "id,n\n1,10\n2,20\n3,30\n";
 
+/// Every version of an erased key, and no row that is there already.
+#[test]
+fn posts_the_versions_of_an_erased_key() {
+    let server = Server::start();
+    let p = removing(&server, "");
+    let erasing = "-- pqflow: keep_history=true\n-- pqflow: erase_when=\"n > 90\"\n";
+    let sql = std::fs::read_to_string(p.path().join("models/m.sql")).unwrap();
+    let sql = sql.replace("-- pqflow: delete_missing=true\n", erasing);
+    p.write("models/m.sql", &sql);
+    p.write("data/t.csv", "id,n\n1,10\n2,20\n2,25\n3,30\n");
+    succeeds(&p, &["run"]);
+    server.take();
+    p.write("data/t.csv", "id,n\n2,99\n4,40\n");
+    succeeds(&p, &["run"]);
+    // At the newest time that the server has, 3 may have changed.
+    assert_eq!(sent(&server), [gone(&[2, 2]), rows(&[3, 4])]);
+}
+
 #[test]
 fn posts_the_keys_of_deleted_rows_before_the_changed_rows() {
     let server = Server::start();

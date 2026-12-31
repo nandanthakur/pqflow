@@ -6,8 +6,8 @@
 //! `tests/it/model_settings.rs`.
 
 use super::{
-    ClusterRule, Materialized, ModelSettings, OnSchemaChange, RawLimit, RawPublish, RawQuota,
-    RawRows, RawText, RefreshTier,
+    ClusterRule, Materialized, ModelSettings, OnSchemaChange, OnVarsChange, RawLimit, RawPublish,
+    RawQuota, RawRows, RawText, RefreshTier, Replace,
 };
 use anyhow::{bail, Context, Result};
 use serde::de::DeserializeOwned;
@@ -33,7 +33,7 @@ pub fn header_keys() -> Vec<&'static str> {
 }
 
 /// `a, b, c or d`
-fn one_of(names: &[&str]) -> String {
+pub(super) fn one_of(names: &[&str]) -> String {
     match names.split_last() {
         Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
         None => String::new(),
@@ -234,6 +234,29 @@ impl HeaderValue for OnSchemaChange {
             &[
                 ("fail", Self::Fail),
                 ("append_new_columns", Self::AppendNewColumns),
+            ],
+        )
+    }
+}
+
+impl HeaderValue for OnVarsChange {
+    fn read(key: &str, text: &str) -> Result<Self> {
+        choice(
+            key,
+            text,
+            &[("rebuild", Self::Rebuild), ("append", Self::Append)],
+        )
+    }
+}
+
+impl HeaderValue for Replace {
+    fn read(key: &str, text: &str) -> Result<Self> {
+        choice(
+            key,
+            text,
+            &[
+                ("before_tests", Self::BeforeTests),
+                ("after_tests", Self::AfterTests),
             ],
         )
     }

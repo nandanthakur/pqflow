@@ -22,7 +22,7 @@ use crate::project::history::with_versions;
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
 use crate::project::quarantine::Quota;
-use crate::project::session::session;
+use crate::project::session::project_session;
 use crate::project::settings::{Every, Materialization};
 use crate::project::vars;
 use crate::storage::location::{register_object_stores, Location};
@@ -196,7 +196,9 @@ struct Settings {
     unique_key: Option<Vec<String>>,
     delete_missing: Option<bool>,
     delete_when: Option<String>,
+    erase_when: Option<String>,
     keep_history: Option<bool>,
+    late: Option<u32>,
     max_quarantined: Option<String>,
     cluster: Option<&'static str>,
     tags: Option<BTreeSet<String>>,
@@ -494,7 +496,7 @@ async fn plan_lineage(
     work: &Work<'_>,
     locations: &[Location],
 ) -> Result<BTreeMap<String, ModelLineage>> {
-    let ctx = session()?;
+    let ctx = project_session(work.config(), None)?;
     register_object_stores(&ctx, locations.iter())?;
     let ctx = &ctx;
     let sources = work
@@ -617,7 +619,9 @@ fn settings_entry(model: &Model) -> Settings {
         unique_key: (!model.unique_key.is_empty()).then(|| model.unique_key.clone()),
         delete_missing: model.deletes.missing.then_some(true),
         delete_when: model.deletes.when.clone(),
+        erase_when: model.erase_when.clone(),
         keep_history: model.keep_history.then_some(true),
+        late: model.late_days,
         max_quarantined: model.quarantine.max.map(Quota::text),
         cluster: model.cluster.map(ClusterRule::name),
         tags: (!model.tags.is_empty()).then(|| model.tags.clone()),
@@ -691,7 +695,7 @@ pub async fn catalog(work: &Work<'_>) -> Result<Catalog> {
         .filter_map(|(name, file)| file_location(work.root(), name, file).ok())
         .chain([root.clone()])
         .collect();
-    let ctx = session()?;
+    let ctx = project_session(work.config(), None)?;
     register_object_stores(&ctx, locations.iter())?;
     let state = read_saved(&ctx, &root).await?;
 

@@ -94,6 +94,9 @@ project.run(&pqflow::RunOptions::default()).await?;
 query needs is better than a `MemTable` for a large table; leave out `reads_on_open` then. With it,
 pqflow opens the source once in a command, however many models read it, and `SHOW TABLES` leaves it out.
 
+A source that needs the rows of another one, such as the ids to ask for, names it in `reads_source`. pqflow then
+calls `open_with` in place of `open`, with those rows as a DataFrame.
+
 Two more methods matter to some sources: `file` names the local file it reads, so that no output
 replaces it, and `target` says which destination is the same table, so that no model publishes to it.
 
@@ -107,8 +110,11 @@ A `DestinationType` reads the settings of a model's `publish`, and a `Destinatio
 | `check()` | whether a run can publish at all; an error stops the run before it builds anything |
 | `write(rows)` | writes the output of one model, and returns how many rows it wrote |
 | `deletes()` | whether `write` deletes the rows in `deleted`; `false` unless you write it |
+| `keeps_old_rows()` | whether rows from an earlier `write` stay whatever this one does; pqflow then refuses a model with `erase_when`. `false` unless you write it |
 | `deletes_apart()` | where the keys of deleted rows go, when a write that fails can leave some of its rows; `None` unless you write it |
 | `only_new()` | whether the settings ask for only the rows in `appended`; `false` unless you write it. `load` then refuses a model that doesn't only append |
+| `transaction()` | the same text for all tables that one `write_together` can write; `None` unless you write it. `load` then refuses [`together`](outputs.md#publishing-several-tables-together) |
+| `write_together(tables)` | as `write`, for the tables of several models in one step |
 
 Two more methods matter to a destination that writes a file: `file` names it, as a path relative to the
 project or a URL such as `s3://bucket/key`. A path that the project needs, such as a source or an

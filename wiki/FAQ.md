@@ -8,11 +8,11 @@ One machine does the work, and sorts and aggregates [spill to disk](https://gith
 
 ### Why was my model skipped?
 
-Its SQL, settings and inputs are the same as in the last run, going by file times and sizes. `pqflow run --full` runs it regardless. [[How a Run Works]] has the exact rule.
+Its SQL, settings and inputs are the same as in the last run, going by file times and sizes, and it doesn't ask for the time with `now()`. `pqflow run --full` runs it regardless. [[How a Run Works]] has the exact rule.
 
 ### Why is my model never skipped?
 
-It reads something pqflow can't check from outside (a database, a Google Sheet, a web API, an `https://` file), it uses `refresh`, or it is a view.
+It reads something pqflow can't check from outside (a database, a Google Sheet, a web API, an `https://` file), it uses `refresh`, it asks for the time with `now()`, or it is a view.
 
 ### My incremental model has the same row twice. Why?
 
@@ -20,15 +20,15 @@ A plain incremental model appends. A changed row with a newer `updated_at` is ad
 
 ### I changed an incremental model's SQL. What now?
 
-Run `pqflow run --select <model> --full-refresh`. Existing rows aren't recomputed otherwise, and `--full` doesn't do it either. The run after the change warns when rows written by the old SQL stay.
+Run `pqflow run --select <model> --full-refresh`. Existing rows aren't recomputed otherwise, and `--full` doesn't do it either. The run after the change warns when rows written by the old SQL stay. The rebuilt output has only what the source still has: if older rows are gone there, set `keep_snapshots` first, or don't rebuild.
 
 ### Can I undo a run?
 
-With `keep_snapshots` set beforehand and a local `output_dir`, yes: `pqflow rollback <model>`. It covers outputs that were replaced whole, not appends. In object storage, use the bucket's versioning.
+With `keep_snapshots` set beforehand, yes: `pqflow rollback <model>`. It covers outputs that were replaced whole, not appends. For those, in object storage, use the bucket's versioning.
 
 ### Can I keep bad rows away from a dashboard?
 
-Yes. With `pqflow run --test`, a model that fails a column check or a SQL test isn't published, and the models that read it aren't built. Its own Parquet file is replaced before it is tested, so this doesn't protect tools that read the files directly.
+Yes. With `pqflow run --test`, a model that fails a column check or a SQL test isn't published, and the models that read it aren't built. Its own Parquet file is replaced before it is tested, unless the model sets [`replace = "after_tests"`](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md#test-before-replacing-replace). Without that, this doesn't protect tools that read the files directly.
 
 To leave out only the bad rows, give the check `severity = "quarantine"`. They go into a file of their own, and the output, the published table and later models get the good ones: [Bad rows in quarantine](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md#bad-rows-in-quarantine).
 

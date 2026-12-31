@@ -4,7 +4,9 @@ What `pqflow run` builds, in what order, with how much memory, and what it repor
 
 - [Run part of the graph](#run-part-of-the-graph)
 - [Skipping up-to-date models](#skipping-up-to-date-models)
+- [Models that ask for the time](#models-that-ask-for-the-time)
 - [Parallel runs](#parallel-runs)
+- [When something fails](#when-something-fails)
 - [Memory limits](#memory-limits)
 - [Large models on a cluster](#large-models-on-a-cluster)
 - [Watch mode](#watch-mode)
@@ -53,12 +55,13 @@ skips a model (printing `- name  up to date`) when all of this still holds:
 
 - its SQL, the variable values it uses and the settings that decide its output are the same:
   `partition_by`, `materialized` with `updated_at`, `lookback`, `refresh`, `target_rows_per_file`,
-  `sort_by`, `unique_key`, `delete_when`, `delete_missing`, `keep_history` and the [Parquet write options](outputs.md#parquet-write-options),
+  `sort_by`, `unique_key`, `delete_when`, `delete_missing`, `erase_when`, `keep_history`, `late` and the [Parquet write options](outputs.md#parquet-write-options),
   and its checks with [`severity = "quarantine"`](testing.md#bad-rows-in-quarantine).
-  Changing `on_schema_change`, `memory_limit`, `keep_snapshots`, `max_quarantined`, `cluster`, `tags` or `publish` rebuilds nothing;
-- every source it reads has the same path in `pqflow.toml` and the same files, each
-  with the same modification time and size (a remote source's objects are listed, and their
-  ETags are compared too);
+  [`exact_decimals`](models.md#for-the-whole-project-exact_decimals) is one for all models.
+  Changing `on_schema_change`, `on_vars_change`, `memory_limit`, `keep_snapshots`, `max_quarantined`, `cluster`, `tags`, `replace` or `publish` rebuilds nothing;
+- every source has the same path and [settings](sources.md#sources-and-formats) in `pqflow.toml`, and [the files that it reads](sources.md#subfolders)
+  are the same, each with the same modification time and size (a remote source's objects are
+  listed, and their ETags are compared too);
 - the outputs of the models it reads have the same files, modification times and sizes,
   and none of them was rebuilt in this run (an incremental model that added no rows, or a
   `lookback` or `refresh` model that rewrote no partition, does not count as rebuilt);
@@ -68,7 +71,8 @@ A view is never skipped: it is planned on every run, and the models that read it
 skipped or rebuilt by what is under it. A `refresh` model is never skipped either: its
 partitions come due as time passes. A model downstream of an incremental model is skipped
 when a run of that model changed nothing, and rebuilt when it added rows or changed a
-partition. A `unique_key` model rewrites its whole output, so its readers are always rebuilt
+partition. A model that [asks for the time](#models-that-ask-for-the-time) isn't skipped either, or only on the same day.
+A `unique_key` model rewrites its whole output, so its readers are always rebuilt
 after it runs. The file also keeps, for each `refresh` model, when
 each of its partitions was last refreshed (a `refreshed` table of date to unix seconds), and a
 hash of the SQL each model was last built with, for the
@@ -111,11 +115,53 @@ Good to know:
   `--full` after that.
 - `--full` is separate from `--full-refresh`, which only restarts incremental models.
 
+## Models that ask for the time
+A model such as `SELECT id, due < now() AS late FROM invoices` has another result later, although no file has changed. So
+the functions that ask for the time decide too whether a model is skipped:
+
+| In the model's SQL, or in a view that it reads | The model is built |
+|---|---|
+| `now()`, `current_timestamp`, `current_time` | on every run |
+| `current_date`, `today()`, `CAST(now() AS DATE)`, `date_trunc('month', now())` (also `day`, `week`, `quarter`, `year`) | on the first run of each day |
+| a column that is just `now()`, as in `SELECT *, now() AS loaded_at FROM orders` | as any other: it says when the table was built, which stays true |
+
+- A table that is built again also builds the models that read it, and is [published](outputs.md) again. If a day is exact
+  enough, ask for `current_date` and not for `now()`.
+- `now() AS loaded_at` counts as such a column only in the outermost `SELECT` of a table. In a `WITH`, a subquery or a view,
+  the rest of the SQL can compare it, so the model is built on every run. Move it to the outermost `SELECT`.
+- The day changes at midnight UTC, as `current_date` does.
+- An incremental model looks for new rows on such a run. If it adds none, what reads it is skipped.
+- `random()` and `uuid()` don't count. Nor does a time in `delete_when`, which is only compared with new rows.
+- `run --watch` waits for files, not for the time.
+
 ## Parallel runs
 A model starts as soon as the models it reads are done, and up to `--jobs` run at the same
 time (`-j`, default one per CPU). A test and a publish count as one each. Their lines can
-print in any order. If a model fails, the models already running finish, nothing new starts,
-and you get the first error. Use `-j 1` to run one model at a time. To cap their memory, see [Memory limits](#memory-limits).
+print in any order. Use `-j 1` to run one model at a time. To cap their memory, see [Memory limits](#memory-limits).
+
+## When something fails
+If a model fails, the models already running finish, nothing new starts, and you get the first error. A source that can't
+be opened stops the run before the first model. Every model that wasn't built keeps its output.
+
+With `--keep-going` a failure holds back only the models that read it, through others too:
+
+```console
+$ pqflow run --keep-going
+✓ stg_orders     1000 rows    24.0 KB     12ms  -> target/pqflow/stg_orders.parquet
+- finance        not built: reads 'stg_invoices', which failed
+✓ sales            31 rows     2.1 KB      8ms  -> target/pqflow/sales.parquet
+Error: 1 model failed; not built because of that: finance
+stg_invoices: registering source 'invoices': could not connect to the server
+```
+
+- **The run still ends with an error**, with one line for each model that failed, so a scheduler notices. The
+  [results file](#results-file) has `failed` for those, and `not_run` with the reason for the ones that read them.
+- The other models are tested and published as usual. The next run builds what is missing and skips the rest.
+- **The outputs can be of different days**: `sales` is of today, and `finance` of the last run that built it. Without the
+  flag that happens too, but only for models that were done before the failure. If a report compares two models that
+  don't read each other, add a [test](testing.md#data-tests) for their dates.
+- What isn't about one model still stops the run: a wrong setting, a lock, or a run state that can't be saved.
+- `--watch` doesn't take it.
 
 ## Memory limits
 `memory_limit = "2GB"` at the top of `pqflow.toml` caps the memory `pqflow run` gives
@@ -165,7 +211,8 @@ It needs a pqflow built with `--features cluster` (the release image isn't) and 
 
 **Which models run there.** Those whose input files add up to `min_input` or more, counted
 through views. Everything the model reads must be on `s3://`: a local file, `gs://`, `az://`,
-`https://`, a database, a Google Sheet, a web API or an Excel workbook keeps it on this machine.
+`https://`, a database, a Google Sheet, a web API, an Excel workbook or a source with an `encoding` keeps it on this machine.
+So does [JSON in a column of text](models.md#json-in-a-column-of-text), whose functions only pqflow has.
 `cluster = "always"` skips the size check and fails when workers can't read an input;
 `"never"` keeps the model here. A view has no setting: it is computed where the model reading
 it runs. `run` ends a cluster model's line with `(cluster)`, and `run --explain` says which
@@ -175,7 +222,8 @@ rule decided. `query`, `test`, `metric` and `compile` always work on this machin
 output itself, so a worker that dies can't leave files or duplicates behind. The scheduler
 plans lost work again; if the query still fails, pqflow runs the model once more, then fails
 the run and keeps the previous output. A scheduler that can't be reached fails the run and
-names the address: pqflow never falls back to this machine.
+names the address: pqflow never falls back to this machine. A table whose SELECT ends
+with `ORDER BY` is written in that order, [as without a cluster](outputs.md#sorted-outputs-sort_by).
 
 Before you set one up:
 
@@ -205,7 +253,7 @@ ballista-scheduler@56.0.0 ballista-executor@56.0.0` installs both programs.
 |------------|---------------|
 | a model, or add a new one | that model and everything downstream |
 | only the folder of a model | nothing |
-| a local source file | the models that read it, and everything downstream |
+| a local file that a source reads | the models that read the source, and everything downstream |
 | `pqflow.toml`, or delete a model | everything |
 
 Watch mode never skips a model, but it records what it builds in `.pqflow-state.toml`,
@@ -265,7 +313,8 @@ model failed or the run stopped first). `rows` (the rows the output holds after 
 too) and `bytes` are set for a built table only (a view is `built` with both null),
 `elapsed_ms` for a built model and for a failed one that was being built, `error` and its `error_kind` for a
 failed one, `warning` for a model whose [old rows were written by other
-SQL](models.md#incremental-models). `quarantined` is the number of rows that the model has in [quarantine](testing.md#bad-rows-in-quarantine), also when
+SQL](models.md#incremental-models) or that lost its old rows to
+[a new value of a variable](models.md#a-day-per-run-on_vars_change). `quarantined` is the number of rows that the model has in [quarantine](testing.md#bad-rows-in-quarantine), also when
 it was skipped, and null for a model without such a check. A model that built but couldn't be [published](outputs.md#publishing-to-postgres) is `failed`
 with all of them set, or without `rows` and `bytes` if it was up to date. `run --test` makes a model
 that was built or skipped `tests_failed`, with the tests in `error`; the models it keeps from being built
@@ -320,11 +369,12 @@ These come from some:
 | `warning`, `waiting` | `text`; `waiting` names a step that takes long |
 | `retrying` | `model`, `why`: its build is tried once more. A lost [database](sources.md#databases) can send it three times for a model, a lost cluster query once |
 | `tested` | `kind`, `name`, `status`, `failing_rows`, `error`, as in the results file |
-| `not_built`, `not_published` | `model`, and `why`: a [failed test](testing.md#test-during-the-run) holds it back |
-| `tests_finished` | `passed`, `warned`, `failed`, `not_run`: the end of `pqflow test` |
+| `not_built`, `not_published` | `model`, and `why`: a [failed test](testing.md#test-during-the-run) or, with `--keep-going`, a model that failed holds it back |
+| `tests_finished` | `passed`, `warned`, `failed`, `not_run`: the end of `pqflow test`. All are 0 in a project without tests |
 | `no_tests` | `why` |
 | `quarantined` | `model`, `rows`, and `checks`, an object with the number of rows for each: what the model has in [quarantine](testing.md#bad-rows-in-quarantine), also when that is nothing. A model without such a check sends none |
 | `snapshot_kept` | `model`, `path` below the output directory |
+| `erased` | `model`, `keys` that [`erase_when`](models.md#erasing-a-person-erase_when) erased from its output, or null if the output has other columns, and `snapshots`, the number deleted |
 | `planned`, `placed`, `analyzed` | `model`, and what `--explain` and `--analyze` print: `plan`; `on_cluster` and `why`; `label` and `plan` |
 | `compacted`, `not_compacted` | `model`, with `files_before`, `files_after` and `rows`, or `why` |
 | `run_failed`, `watching` | `--watch` only: `error`, after which it goes on; it waits for the next change |

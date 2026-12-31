@@ -6,9 +6,10 @@ use crate::inputs::sources::{self, output_context, reads_of};
 use crate::inputs::work::Work;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::output_types::register_output;
-use crate::outputs::snapshot::{check_name, entries, require_local, snapshot_dir};
+use crate::outputs::snapshot::{check_name, snapshot_dir, stored};
+use crate::outputs::state::read_saved;
 use crate::project::dag::Model;
-use crate::project::output_paths::{model_output, output_root};
+use crate::project::output_paths::output_root;
 use crate::project::vars;
 use crate::storage::location::Location;
 use anyhow::{bail, Context, Result};
@@ -30,19 +31,19 @@ async fn context_as_of_for(
 ) -> Result<SessionContext> {
     check_name("run id", run_id)?;
     let root = output_root(work)?;
-    require_local(&root, "read a snapshot")?;
     let ctx = output_context(work, None)?;
+    let state = read_saved(&ctx, &root).await?;
     sources::open(&ctx, work, tables).await?;
     let mut found = false;
     for model in work.dag().models().iter().filter(|m| m.has_output()) {
         let snapshot = snapshot_dir(&root, &model.name, run_id);
-        if let [(entry, stored)] = entries(&snapshot, &model.name).as_slice() {
+        if let [(entry, stored)] = stored(&ctx, &snapshot, &model.name).await?.as_slice() {
             register_stored(&ctx, model, entry, stored).await?;
             found = true;
             continue;
         }
-        let out = model_output(work, model)?;
-        Output::new(model, out, None).register(&ctx, false).await?;
+        let output = Output::saved(work, &state, model)?;
+        output.register(&ctx, false).await?;
     }
     if !found {
         bail!("no model has a snapshot for run id '{run_id}'");

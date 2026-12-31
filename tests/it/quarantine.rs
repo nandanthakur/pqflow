@@ -492,6 +492,49 @@ async fn an_append_counts_the_new_bad_rows_next_to_a_repaired_one() {
     }
 }
 
+/// With a day per run, a run doesn't read the rows of the one before again, not even those that
+/// are newer than what the output has.
+#[tokio::test]
+async fn an_append_keeps_the_bad_rows_of_another_day() {
+    let day = "FROM src WHERE CAST(ts AS DATE) = CAST($day AS DATE)";
+    let model = APPEND.replace("FROM src", day);
+    let model = format!("-- pqflow: on_vars_change=append\n{model}");
+    // Day 1 of the source is the second of January.
+    let config = |day: u32| format!("[vars]\nday = \"1970-01-{:02}\"\n{CHECKS}", day + 1);
+    for shop in Shop::both(&model, &config(1)) {
+        shop.source(
+            "(1, 5.0, 'ok', 1), (2, NULL, 'ok', 2), (3, NULL, 'ok', 2), (4, NULL, 'ok', 3)",
+        )
+        .await;
+        for (day, bad) in [
+            (1, vec![]),
+            (2, vec!["2", "3"]),
+            (3, vec!["2", "3", "4"]),
+            // Nothing of this day is good, so the output is as it was the time before.
+            (3, vec!["2", "3", "4"]),
+        ] {
+            shop.config(&config(day));
+            shop.run().await;
+            let bad: Vec<_> = bad
+                .iter()
+                .map(|id| format!("{id}|amount not_null"))
+                .collect();
+            assert_eq!(shop.bad().await, bad, "day {day}");
+        }
+        // One of the second day is good now, and the other is there once.
+        shop.source("(2, 3.0, 'ok', 2), (3, NULL, 'ok', 2)").await;
+        shop.config(&config(2));
+        shop.run().await;
+        assert_eq!(shop.good().await, ["1", "2"]);
+        assert_eq!(shop.bad().await, ["3|amount not_null", "4|amount not_null"]);
+        shop.source("(4, 1.0, 'ok', 3)").await;
+        shop.config(&config(3));
+        shop.run().await;
+        assert_eq!(shop.good().await, ["1", "2", "4"]);
+        assert_eq!(shop.bad().await, ["3|amount not_null"]);
+    }
+}
+
 #[tokio::test]
 async fn an_append_may_have_only_bad_rows() {
     let shop = Shop::local(APPEND, CHECKS);

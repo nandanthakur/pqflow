@@ -33,7 +33,7 @@ pub enum Event {
     },
     /// A model was skipped: nothing it depends on has changed.
     UpToDate { model: String },
-    /// A model was held back by a test that failed.
+    /// A model was held back by a test that failed, or by a model that did (`keep_going`).
     NotBuilt { model: String, why: String },
     /// A model's build starts. It ends with `Built` or `ModelFailed`.
     Building { model: String },
@@ -50,7 +50,8 @@ pub enum Event {
         checks: BTreeMap<String, u64>,
     },
     /// A model could not be built, or was built and could not be published. The run stops
-    /// after the models that are being built, except when it was only the publishing.
+    /// after the models that are being built, except when it was only the publishing, or with
+    /// `keep_going`.
     ModelFailed {
         model: String,
         error: String,
@@ -64,6 +65,13 @@ pub enum Event {
     },
     /// A model's old output was kept as a snapshot, at `path` below the output directory.
     SnapshotKept { model: String, path: String },
+    /// A run erased keys from a model's output (`erase_when`) and deleted the snapshots that had
+    /// them. `keys` is `None` when the output doesn't say, as it had other columns.
+    Erased {
+        model: String,
+        keys: Option<usize>,
+        snapshots: usize,
+    },
     /// A model's output was copied to its database table.
     Published {
         model: String,

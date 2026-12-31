@@ -3,6 +3,7 @@
 //! Each build is a tokio task on the run's `SessionContext`.
 
 use crate::engine::cluster::{query_failure, Job};
+use crate::engine::runner::deciding::Deciding;
 use crate::engine::runner::partitions::RefreshRun;
 use crate::engine::runner::write::{write_model, ReplaceRun, Written};
 use crate::events::event::{Event, Events};
@@ -65,6 +66,8 @@ pub(super) struct Build {
     pub(super) replace: ReplaceRun,
     /// Whether to find out the keys of the rows that the run removes, for a publish.
     pub(super) finds_deleted: bool,
+    /// With `replace = "after_tests"`, what the new output has to pass.
+    pub(super) deciding: Option<Deciding>,
     /// Set when the model's query runs on the cluster.
     pub(super) job: Option<Job>,
 }
@@ -78,6 +81,8 @@ pub(super) struct Built {
     pub(super) unchanged: bool,
     /// The output still holds rows this run didn't compute again.
     pub(super) keeps_rows: bool,
+    /// Whether `erase_when` erased keys that the output had.
+    pub(super) erased: bool,
     /// With `finds_deleted`, the keys of the rows that the output had and no longer has.
     pub(super) deleted: Option<DataFrame>,
     /// `None` for a model without a check that puts rows there.
@@ -236,13 +241,16 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
     let mut refreshed = BTreeMap::new();
     let mut unchanged = false;
     let mut keeps_rows = false;
+    let mut erased = false;
     let mut deleted = None;
     let (rows_written, total_rows) = match written {
         Written::Rebuilt(rows) => (rows, None),
         Written::Merged {
             rows,
+            erased: has_erased,
             deleted: keys,
         } => {
+            erased = has_erased;
             deleted = keys;
             // `--full-refresh` leaves a history only the rows that the source can't give again.
             keeps_rows = !refresh.full_refresh;
@@ -302,6 +310,7 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
         refreshed,
         unchanged,
         keeps_rows,
+        erased,
         deleted,
         quarantined,
     })

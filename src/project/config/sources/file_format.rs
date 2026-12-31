@@ -121,6 +121,7 @@ fn format(
 /// Refuse a key that means nothing for `format`.
 fn check_keys_apply(table: &toml::Table, format: SourceFormat, of: FileOf) -> Result<(), String> {
     let (csv, excel) = (format == SourceFormat::Csv, format == SourceFormat::Excel);
+    let json = format == SourceFormat::Json;
     let with_header = match of {
         FileOf::Source => "csv and excel",
         FileOf::Destination => "csv",
@@ -128,6 +129,8 @@ fn check_keys_apply(table: &toml::Table, format: SourceFormat, of: FileOf) -> Re
     for (key, applies, to) in [
         ("has_header", csv || excel, with_header),
         ("delimiter", csv, "csv"),
+        ("columns", csv, "csv"),
+        ("encoding", csv || json, "csv and json"),
         ("sheet", excel, "excel"),
     ] {
         if table.contains_key(key) && !applies {

@@ -21,6 +21,12 @@ fn to_the_second(time: SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}")
 }
 
+/// `YYYY-MM-DD` for seconds since the epoch.
+pub(crate) fn date(secs: i64) -> String {
+    let (year, month, day, ..) = utc_parts(secs);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 /// `(year, month, day, hour, minute, second)` in UTC for seconds since the epoch.
 pub(crate) fn utc_parts(secs: i64) -> (i64, i64, i64, i64, i64, i64) {
     let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
