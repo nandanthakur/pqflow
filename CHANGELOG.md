@@ -33,6 +33,9 @@ ignores `exact_decimals` without a warning, so cast the numbers first. The outpu
 - `exact_decimals = true` in `pqflow.toml` calculates a `DECIMAL` with a number such as `1.19` exactly. Without it the result
   is a `DOUBLE`, as before, and some amounts get another cent when they are rounded. Turning it on builds every table once
   ([Exact amounts](docs/models.md#exact-amounts))
+- `publish` can have `together = "<name>"`: the models with the same name are published to one database in one transaction, so
+  readers never see new orders with old lines, also not after a failure. For `postgres`, `mysql`, `sqlite`, `duckdb`, `mssql`
+  and `oracle` ([Publishing several tables together](docs/outputs.md#publishing-several-tables-together))
 
 ### Changed
 - A link in `models/` or `data_tests/` to a folder with `.sql` files gives a warning, as they aren't read

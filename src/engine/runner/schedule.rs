@@ -70,6 +70,10 @@ impl<'a> Schedule<'a> {
         *left == 0
     }
 
+    pub(super) fn is_finished(&self, model: &Model) -> bool {
+        self.done.contains(model.name.as_str())
+    }
+
     pub(super) fn stage(&self, model: &Model) -> usize {
         self.stage_of[model.name.as_str()]
     }

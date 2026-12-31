@@ -14,6 +14,7 @@ How outputs are written, kept, tuned and copied elsewhere.
 - [Exact money](#exact-money)
 - [Publishing to Postgres](#publishing-to-postgres)
 - [Publishing to other databases](#publishing-to-other-databases)
+  - [Publishing several tables together](#publishing-several-tables-together)
 - [Publishing to a file](#publishing-to-a-file)
 - [Publishing over HTTP](#publishing-over-http)
 - [Publishing to a Google Sheet](#publishing-to-a-google-sheet)
@@ -421,6 +422,29 @@ Everything said for [Postgres](#publishing-to-postgres) holds, except:
   characters in MySQL, 450 in SQL Server and 1,000 bytes in Oracle.
 - **The login** needs to create, alter, read and write tables in that database or schema, and nothing
   else.
+
+### Publishing several tables together
+Each model is published by itself, so readers can see a new `orders` next to old `order_lines`, and if one of the two
+fails, that stays until the next run. Models with the same `together` are published in one transaction:
+
+```toml
+[models.orders]
+publish = { connection = "bi", table = "bi.orders", together = "shop" }
+
+[models.order_lines]
+publish = { connection = "bi", table = "bi.order_lines", together = "shop" }
+```
+
+- **Readers see all of the new tables or none.** A failure in one leaves every table as it was, and the next run tries
+  again. The name is yours; it only says which models belong together.
+- **pqflow waits for all of them.** They are published once the last is built, and with `--test` once it is tested. If one
+  isn't built or is held back by a test, the others aren't published either, and the run says which it was.
+- **Only the models of the run count.** `--select orders` publishes `orders` without the others, so select them
+  together. A table that is up to date already isn't written again.
+- **They need the same `type` and `connection`**, login included, because a transaction has one connection. It works with
+  `postgres`, `mysql`, `sqlite`, `duckdb`, `mssql` and `oracle`; any other type is refused.
+- In MySQL and Oracle a table that is created or gets a column stays so after a failure, as
+  [with one table](#publishing-to-other-databases).
 
 ### Publishing to ClickHouse and MongoDB
 These two can't replace a table's rows in one transaction. pqflow fills a second table,

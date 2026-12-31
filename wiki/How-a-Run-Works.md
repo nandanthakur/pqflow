@@ -35,7 +35,7 @@ Then, in this order, `run`:
 
 ## Which model runs when
 
-A model starts as soon as every model it reads is built or skipped, so a slow one holds up only what reads it. Up to `--jobs` things happen at a time: builds, one test and one publish. Of several that are ready, those with the fewest models before them start first; with `-j 1` the run goes through the graph stage by stage.
+A model starts as soon as every model it reads is built or skipped, so a slow one holds up only what reads it. Up to `--jobs` things happen at a time: builds, one test and one publish. Of several that are ready, those with the fewest models before them start first; with `-j 1` the run goes through the graph stage by stage. Models that are published `together` wait for the last of them, and count as one publish.
 
 ## Deciding what to skip
 

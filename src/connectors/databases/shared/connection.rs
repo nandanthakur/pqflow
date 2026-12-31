@@ -20,7 +20,7 @@ pub struct ServerUrl {
 }
 
 /// Never printed: `Debug` hides every field.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Connection {
     pub host: String,
     pub port: u16,

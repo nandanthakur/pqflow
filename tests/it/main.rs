@@ -99,6 +99,7 @@ mod publish_file;
 mod publish_http;
 mod publish_http_deletes;
 mod publish_sheet;
+mod publish_together;
 mod refresh;
 mod remote_arrow;
 mod remote_folders;

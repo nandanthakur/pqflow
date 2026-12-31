@@ -143,6 +143,7 @@ src/outputs/*                                tests storage cluster upgrade
 src/engine/cluster*                          cluster_rules:: cluster
 src/engine/publish.rs                        tests storage databases upgrade
 src/engine/runner/publishing.rs              tests storage databases upgrade
+src/engine/runner/together.rs                publish_together:: publish_databases:: structure:: layers:: databases
 src/engine/runner*                           tests storage cluster databases upgrade
 src/engine/freshness.rs                      tests databases
 src/engine/*                                 tests
