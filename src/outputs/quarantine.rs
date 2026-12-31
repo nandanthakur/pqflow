@@ -5,7 +5,8 @@
 //! staged file and only the good ones on to the output. So the SELECT runs once, and no more
 //! than a row group of bad rows is in memory. A batch without a bad row passes as it is.
 //!
-//! `Aside::put_whole` and `put_appended` put the staged file in place, always before the output
+//! `Aside::keep` stages what will be in quarantine, which depends on the kind of model, and
+//! `Aside::put` puts the staged file in place: always before the output
 //! changes, and after the tests that decide about it (`replace = "after_tests"`). An append
 //! finds its new rows by the newest `updated_at` of the output. Were the output first, a run
 //! that is killed in between would leave bad rows behind that no later run reads. This way
@@ -58,6 +59,28 @@ pub(crate) struct Aside<'a> {
     split: Option<Arc<Split>>,
     /// What the file holds, once it is in place.
     held: Option<Quarantined>,
+    /// Whether `keep` staged something to put there.
+    is_changed: bool,
+}
+
+/// What a query took out.
+pub(crate) struct Found {
+    /// The rows that it read, with the bad ones.
+    read: u64,
+    bad: Quarantined,
+}
+
+/// What will be in quarantine after a run, as the kind of model says.
+pub(crate) struct Keep<'k> {
+    /// The bad rows of the run; `None` for all of them, which are staged already.
+    pub(crate) new: Option<DataFrame>,
+    /// The rows of earlier runs that stay; `None` if there are none, or all go.
+    pub(crate) saved: Option<DataFrame>,
+    /// The columns by which a bad row is known from an earlier run: it doesn't count for
+    /// `max_quarantined` again. With none, every bad row counts.
+    pub(crate) known_by: Vec<&'k str>,
+    /// Whether the good rows replace some that are there: without any, the run fails.
+    pub(crate) replaces: bool,
 }
 
 /// Which rows of the quarantine an append has read again.
@@ -89,6 +112,7 @@ impl<'a> Aside<'a> {
             dir,
             split: None,
             held: None,
+            is_changed: false,
         }
     }
 
@@ -160,89 +184,121 @@ impl<'a> Aside<'a> {
         )?)
     }
 
-    /// Fail if too many rows are bad for a build of the whole output, once all are staged.
-    /// Nothing is in place yet: the new output may still fail its tests (`put_whole`).
-    pub(crate) async fn check_whole(&mut self) -> Result<()> {
+    /// What the query took out, once it has run. `None` for a model without such a check.
+    pub(crate) async fn found(&mut self) -> Result<Option<Found>> {
         let Some(split) = self.split.take() else {
-            return Ok(());
+            return Ok(None);
         };
         let (read, bad) = split.finish().await?;
-        self.check_amount(read, &bad, bad.rows, true)?;
-        self.held = Some(bad);
-        Ok(())
+        Ok(Some(Found { read, bad }))
     }
 
-    /// Put the bad rows in place of all that there are, after `check_whole` and before the
-    /// output changes.
-    pub(crate) async fn put_whole(&self) -> Result<()> {
-        match self.held {
-            Some(_) => self.replace().await,
-            None => Ok(()),
+    /// The bad rows of this run, after `found`.
+    pub(crate) async fn new_rows(&self) -> Result<DataFrame> {
+        self.read(&self.staged).await
+    }
+
+    /// The bad rows that earlier runs left; `None` without a file.
+    pub(crate) async fn saved_rows(&self) -> Result<Option<DataFrame>> {
+        match self.file.is_file(self.ctx).await? {
+            true => Ok(Some(self.read(&self.file).await?)),
+            false => Ok(None),
         }
     }
 
-    /// Put the bad rows of an append in place, once all rows are staged and before the output
-    /// changes. They replace those that this run read `again`. Fails, and changes nothing, when
-    /// too many are bad.
-    pub(crate) async fn put_appended(&mut self, again: Again<'_>) -> Result<()> {
-        let Some(split) = self.split.take() else {
-            return Ok(());
+    /// Fail if too many rows are bad. Otherwise stage what will be in quarantine. Nothing is in
+    /// place yet: the new output may still fail its tests (`put`).
+    pub(crate) async fn keep(&mut self, found: Found, keep: Keep<'_>) -> Result<()> {
+        let Found { read, bad } = found;
+        let bad = match &keep.new {
+            Some(new) => self.counted(new.clone()).await?,
+            None => bad,
         };
-        let (read, bad) = split.finish().await?;
-        if !self.file.is_file(self.ctx).await? {
-            self.check_amount(read, &bad, bad.rows, false)?;
-            self.held = Some(bad);
-            return self.replace().await;
+        let mut kept = Quarantined::default();
+        let (mut gone, mut old) = (0, 0);
+        if let Some(rest) = &keep.saved {
+            kept = self.counted(rest.clone()).await?;
+            let saved = self.saved_rows().await?.context("the rows are from it")?;
+            let all = saved.clone().count().await;
+            gone = all.with_context(|| self.reading())? as u64 - kept.rows;
+            // A bad row can be read many times. It counts when it is new.
+            if self.model.quarantine.max.is_some() && bad.rows > 0 && !keep.known_by.is_empty() {
+                let new = match &keep.new {
+                    Some(new) => new.clone(),
+                    None => self.new_rows().await?,
+                };
+                let both = in_both(saved, new, &keep.known_by).await;
+                old = both.with_context(|| self.reading())?;
+            }
         }
-        let saved = self.read(&self.file).await?;
-        let rest = match &again.written {
-            None => saved.clone().filter(again.is_new.clone().is_not_true())?,
-            Some(written) => {
-                let bad = self.read(&self.staged).await?;
-                let read = written.iter().cloned().chain([bad]);
-                without_read(saved.clone(), read, &again)?
-            }
-        };
-        let kept = counted(rest.clone())
-            .await
-            .with_context(|| self.reading())?;
-        let all = saved.clone().count().await;
-        let known = all.with_context(|| self.reading())? as u64 - kept.rows;
-        // A bad row is read each time until a good one is newer. It counts when it is new.
-        let old = match self.model.quarantine.max {
-            Some(_) if known > 0 && bad.rows > 0 => {
-                let saved = saved.filter(again.is_new.clone())?;
-                let staged = self.read(&self.staged).await?;
-                in_both(saved, staged, again.updated_at)
-                    .await
-                    .with_context(|| self.reading())?
-            }
-            _ => 0,
-        };
-        self.check_amount(read - old, &bad, bad.rows - old, false)?;
-        let changes = bad.rows + known > 0;
+        self.check_amount(read - old, &bad, bad.rows - old, keep.replaces)?;
+        self.is_changed = keep.saved.is_none() || bad.rows + gone > 0;
         let has_rest = kept.rows > 0;
         self.held = Some(kept.and(bad));
-        if !changes {
+        if !self.is_changed {
             return self.staged.remove(self.ctx).await;
         }
-        if has_rest {
-            let added = self.read(&self.staged).await?;
-            let merged = self.merged();
-            let format = Arc::new(ParquetFormatFactory::new());
-            let rows = rest.union_by_name(added)?;
-            copy_to(
-                rows,
-                &merged.url(),
-                format_as_file_type(format),
-                Some(true),
-                vec![],
-            )
+        let rows = match (keep.saved.filter(|_| has_rest), keep.new) {
+            (None, None) => return Ok(()),
+            (None, Some(new)) => new,
+            (Some(rest), Some(new)) => rest.union_by_name(new)?,
+            (Some(rest), None) => rest.union_by_name(self.new_rows().await?)?,
+        };
+        let merged = self.merged();
+        let format = format_as_file_type(Arc::new(ParquetFormatFactory::new()));
+        copy_to(rows, &merged.url(), format, Some(true), vec![])
             .await
             .with_context(|| format!("adding to the quarantine of '{}'", self.model.name))?;
-            merged.rename_to(self.ctx, &self.staged).await?;
+        merged.rename_to(self.ctx, &self.staged).await
+    }
+
+    /// Put what `keep` staged in place, after the tests that decide about the new output and
+    /// before the output changes.
+    pub(crate) async fn put(&self) -> Result<()> {
+        if !self.is_changed {
+            return Ok(());
         }
-        self.replace().await
+        self.staged
+            .rename_to(self.ctx, &self.file)
+            .await
+            .with_context(|| format!("replacing the quarantine of model '{}'", self.model.name))?;
+        stop_at(self.stop, Stop::AfterQuarantine)
+    }
+
+    /// For a build of the whole output: its bad rows are all that there will be.
+    pub(crate) async fn keep_whole(&mut self) -> Result<()> {
+        let Some(found) = self.found().await? else {
+            return Ok(());
+        };
+        let keep = Keep {
+            new: None,
+            saved: None,
+            known_by: vec![],
+            replaces: true,
+        };
+        self.keep(found, keep).await
+    }
+
+    /// For an append: its bad rows replace those that it read `again`.
+    pub(crate) async fn keep_appended(&mut self, again: Again<'_>) -> Result<()> {
+        let Some(found) = self.found().await? else {
+            return Ok(());
+        };
+        let saved = match (self.saved_rows().await?, &again.written) {
+            (None, _) => None,
+            (Some(saved), None) => Some(saved.filter(again.is_new.clone().is_not_true())?),
+            (Some(saved), Some(written)) => {
+                let read = written.iter().cloned().chain([self.new_rows().await?]);
+                Some(without_read(saved, read, &again)?)
+            }
+        };
+        let keep = Keep {
+            new: None,
+            saved,
+            known_by: vec![again.updated_at],
+            replaces: false,
+        };
+        self.keep(found, keep).await
     }
 
     /// The rows that stay and the new ones, before they are the staged file.
@@ -251,26 +307,12 @@ impl<'a> Aside<'a> {
             .join(&format!(".{}.merged.parquet", self.model.name))
     }
 
-    async fn replace(&self) -> Result<()> {
-        self.staged
-            .rename_to(self.ctx, &self.file)
-            .await
-            .with_context(|| format!("replacing the quarantine of model '{}'", self.model.name))?;
-        stop_at(self.stop, Stop::AfterQuarantine)
-    }
-
-    /// Fail if `new` of the `read` rows, or all when that leaves the output without any
-    /// (`replaces_all`), are more than the model accepts.
-    fn check_amount(
-        &self,
-        read: u64,
-        bad: &Quarantined,
-        new: u64,
-        replaces_all: bool,
-    ) -> Result<()> {
+    /// Fail if `new` of the `read` rows, or all when that takes rows out of the output
+    /// (`replaces`), are more than the model accepts.
+    fn check_amount(&self, read: u64, bad: &Quarantined, new: u64, replaces: bool) -> Result<()> {
         let name = &self.model.name;
         let before = "its output and its quarantine are as they were before";
-        if replaces_all && read > 0 && new == read {
+        if replaces && read > 0 && new == read {
             bail!(
                 "every row of model '{name}' would go into quarantine ({}); {before}",
                 bad.text()
@@ -324,6 +366,10 @@ impl<'a> Aside<'a> {
         read(self.ctx, file).await.with_context(|| self.reading())
     }
 
+    async fn counted(&self, rows: DataFrame) -> Result<Quarantined> {
+        counted(rows).await.with_context(|| self.reading())
+    }
+
     fn reading(&self) -> String {
         format!("reading the quarantine of model '{}'", self.model.name)
     }
@@ -349,13 +395,12 @@ fn without_read(
         })
 }
 
-/// How many rows of `new` are in `old` too, by their `updated_at`, which is what makes a row new
-/// to an append. The other columns can differ for the same row, as `now()` does. A row that is
-/// there twice counts twice.
-async fn in_both(old: DataFrame, new: DataFrame, updated_at: &str) -> Result<u64> {
+/// How many rows of `new` are in `old` too, by the columns that say which row it is. The others can
+/// differ for the same row, as `now()` does. A row that is there twice counts twice.
+async fn in_both(old: DataFrame, new: DataFrame, by: &[&str]) -> Result<u64> {
     // No column of a model has these names.
     let (in_old, in_new) = (CHECKS, RUN_ID);
-    let by = vec![ident(updated_at)];
+    let by: Vec<Expr> = by.iter().map(|column| ident(*column)).collect();
     let marked = |df: DataFrame, is_old: i64| {
         let marks = [lit(is_old).alias(in_old), lit(1 - is_old).alias(in_new)];
         df.select(by.iter().cloned().chain(marks).collect::<Vec<_>>())

@@ -33,7 +33,7 @@ use crate::project::settings::{Materialization, Tier};
 use crate::project::vars;
 use crate::storage::location::Location;
 use crate::util::sql::newer_than;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use datafusion::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -209,9 +209,8 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
                 is_new,
                 written,
             };
-            if let Err(e) = aside.put_appended(again).await {
-                return Err(write.discard(e).await);
-            }
+            or_discard(&write, aside.keep_appended(again).await).await?;
+            or_discard(&write, aside.put().await).await?;
             write.append().await?;
             Ok(Written::Appended(rows))
         }
@@ -258,13 +257,9 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
             }
             let df = aside.split(df).await?;
             let rows = staged(&write, write.stage_whole(df, plans).await).await?;
-            if let Err(e) = aside.check_whole().await {
-                return Err(write.discard(e).await);
-            }
+            or_discard(&write, aside.keep_whole().await).await?;
             decide(ctx, &write, build).await?;
-            if let Err(e) = aside.put_whole().await {
-                return Err(write.discard(e).await);
-            }
+            or_discard(&write, aside.put().await).await?;
             put_in_place(&write, replace.keep).await?;
             match &model.refresh {
                 Some(_) => first_refresh(ctx, rows, &write.current().await, refresh.now).await,
@@ -276,12 +271,19 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
 
 /// What a step returned, such as the rows staged; one that failed leaves nothing behind.
 async fn staged<T>(write: &OutputWrite<'_>, rows: Result<T>) -> Result<T> {
-    match rows {
-        Ok(rows) => Ok(rows),
-        Err(e) => {
-            let e = e.context(format!("writing model '{}'", write.output.model.name));
-            Err(write.discard(e).await)
-        }
+    let name = &write.output.model.name;
+    or_discard(
+        write,
+        rows.with_context(|| format!("writing model '{name}'")),
+    )
+    .await
+}
+
+/// `result`, once nothing is staged any more if it is an error.
+async fn or_discard<T>(write: &OutputWrite<'_>, result: Result<T>) -> Result<T> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(e) => Err(write.discard(e).await),
     }
 }
 
@@ -331,10 +333,7 @@ async fn decide(ctx: &SessionContext, write: &OutputWrite<'_>, build: &Build) ->
     let Some(deciding) = &build.deciding else {
         return Ok(());
     };
-    match deciding.check(ctx, write, build.replace.stop).await {
-        Ok(()) => Ok(()),
-        Err(e) => Err(write.discard(e).await),
-    }
+    or_discard(write, deciding.check(ctx, write, build.replace.stop).await).await
 }
 
 async fn put_in_place(write: &OutputWrite<'_>, keep: u32) -> Result<()> {
