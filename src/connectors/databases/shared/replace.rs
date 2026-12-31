@@ -7,6 +7,7 @@
 use crate::connectors::databases::destination::DatabaseTable;
 use crate::connectors::databases::Database;
 use crate::project::connector::{Rows, Written};
+use anyhow::Context;
 use datafusion::arrow::array::{Array, ArrayRef, RecordBatch};
 use datafusion::arrow::compute::{cast_with_options, CastOptions};
 use datafusion::arrow::datatypes::{DataType, SchemaRef};
@@ -42,6 +43,9 @@ pub(crate) trait Writer: Send + Sized {
         to: &DatabaseTable<Self::Of>,
         project: &Path,
     ) -> impl Future<Output = Result<Self>> + Send;
+
+    /// Write to `table` from here on, a name as a model's `publish` has it.
+    fn turn_to(&mut self, table: &str);
 
     /// An error's text with nothing of the connection in it.
     fn clean(to: &DatabaseTable<Self::Of>, project: &Path, error: &str) -> String;
@@ -121,8 +125,17 @@ pub(crate) async fn write_rows<W: Writer>(
     to: &DatabaseTable<W::Of>,
     rows: Rows<'_>,
 ) -> anyhow::Result<Written> {
-    let project = rows.project;
-    write::<W>(to, rows)
+    let written = write_tables::<W>(to, vec![(&to.table, rows)]).await?;
+    written.into_iter().next().context("nothing was written")
+}
+
+/// Write several tables in one transaction, all of them in the database of `to`.
+pub(crate) async fn write_tables<W: Writer>(
+    to: &DatabaseTable<W::Of>,
+    tables: Vec<(&str, Rows<'_>)>,
+) -> anyhow::Result<Vec<Written>> {
+    let project = tables.first().context("no table to write")?.1.project;
+    write::<W>(to, project, tables)
         .await
         .map_err(|e| anyhow::anyhow!(W::clean(to, project, &message(e.as_ref()))))
 }
@@ -141,14 +154,52 @@ pub(crate) fn message(error: &(dyn std::error::Error + 'static)) -> String {
     text
 }
 
-async fn write<W: Writer>(to: &DatabaseTable<W::Of>, rows: Rows<'_>) -> Result<Written> {
-    let schema = rows.all.schema().inner();
-    let mut columns = columns(to, schema, rows.unique_key, W::column_type)?;
-    for column in &mut columns {
-        column.name = W::stored_name(&column.name);
+/// The rows of one table, and how it stores them.
+struct Table<'a> {
+    name: &'a str,
+    columns: Vec<Column>,
+    keys: Vec<String>,
+    mark: String,
+    rows: Rows<'a>,
+}
+
+impl<'a> Table<'a> {
+    fn of<W: Writer>(
+        to: &DatabaseTable<W::Of>,
+        name: &'a str,
+        rows: Rows<'a>,
+    ) -> Result<Self, String> {
+        let schema = rows.all.schema().inner();
+        let mut columns = columns(to, schema, rows.unique_key, W::column_type)?;
+        for column in &mut columns {
+            column.name = W::stored_name(&column.name);
+        }
+        Ok(Self {
+            name,
+            columns,
+            keys: rows.unique_key.iter().map(|k| W::stored_name(k)).collect(),
+            mark: mark(rows.model),
+            rows,
+        })
     }
-    let mut writer = W::connect(to, rows.project).await?;
-    let written = write_with(&mut writer, &columns, rows).await;
+}
+
+async fn write<W: Writer>(
+    to: &DatabaseTable<W::Of>,
+    project: &Path,
+    tables: Vec<(&str, Rows<'_>)>,
+) -> Result<Vec<Written>> {
+    let is_alone = tables.len() == 1;
+    let named = |name: &str, e: LibraryError| match is_alone {
+        true => e,
+        false => format!("table {name}: {}", message(e.as_ref())).into(),
+    };
+    let tables = tables
+        .into_iter()
+        .map(|(name, rows)| Table::of::<W>(to, name, rows).map_err(|e| named(name, e.into())))
+        .collect::<Result<Vec<_>>>()?;
+    let mut writer = W::connect(to, project).await?;
+    let written = write_with(&mut writer, tables, named).await;
     if written.is_err() {
         // What failed may be the connection; then closing it rolls back.
         let _ = writer.rollback().await;
@@ -158,22 +209,34 @@ async fn write<W: Writer>(to: &DatabaseTable<W::Of>, rows: Rows<'_>) -> Result<W
 
 async fn write_with<W: Writer>(
     writer: &mut W,
-    columns: &[Column],
-    rows: Rows<'_>,
-) -> Result<Written> {
-    let keys: Vec<String> = rows.unique_key.iter().map(|k| W::stored_name(k)).collect();
-    let (keys, mark) = (keys.as_slice(), mark(rows.model));
-    let exists = match W::DDL_COMMITS {
-        true => {
-            let exists = prepare(writer, columns, keys, &mark).await?;
-            writer.begin().await?;
-            exists
-        }
-        false => {
-            writer.begin().await?;
-            prepare(writer, columns, keys, &mark).await?
-        }
-    };
+    tables: Vec<Table<'_>>,
+    named: impl Fn(&str, LibraryError) -> LibraryError + Send + Sync,
+) -> Result<Vec<Written>> {
+    if !W::DDL_COMMITS {
+        writer.begin().await?;
+    }
+    let mut prepared = Vec::with_capacity(tables.len());
+    for table in tables {
+        writer.turn_to(table.name);
+        let exists = prepare(writer, &table.columns, &table.keys, &table.mark).await;
+        prepared.push((exists.map_err(|e| named(table.name, e))?, table));
+    }
+    if W::DDL_COMMITS {
+        writer.begin().await?;
+    }
+    let mut written = Vec::with_capacity(prepared.len());
+    for (exists, table) in prepared {
+        let name = table.name;
+        writer.turn_to(name);
+        let wrote = write_table(writer, table, exists).await;
+        written.push(wrote.map_err(|e| named(name, e))?);
+    }
+    writer.commit().await?;
+    Ok(written)
+}
+
+async fn write_table<W: Writer>(writer: &mut W, table: Table<'_>, exists: bool) -> Result<Written> {
+    let (columns, keys, rows) = (&table.columns, table.keys.as_slice(), table.rows);
     let (rows, deleted, replaced) = match rows.changed.or(rows.appended) {
         Some(newer) if exists => (newer, rows.deleted, false),
         _ => (rows.all, None, true),
@@ -189,7 +252,6 @@ async fn write_with<W: Writer>(
     written += writer
         .insert(columns, keys, rows.execute_stream().await?)
         .await?;
-    writer.commit().await?;
     Ok(Written {
         rows: written,
         replaced,

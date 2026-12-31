@@ -7,7 +7,7 @@ mod read;
 #[cfg(feature = "postgres")]
 mod write;
 
-use super::destination::Writable;
+use super::destination::{server_login, Together, Writable};
 #[cfg(feature = "postgres")]
 use super::shared::replace;
 #[cfg(feature = "postgres")]
@@ -39,6 +39,15 @@ impl Database for Postgres {
         write: Some(|to, rows| Box::pin(replace::write_rows::<write::Postgres>(to, rows))),
         #[cfg(not(feature = "postgres"))]
         write: None,
+        together: Some(Together {
+            reaches: server_login,
+            #[cfg(feature = "postgres")]
+            write: Some(|to, tables| {
+                Box::pin(replace::write_tables::<write::Postgres>(to, tables))
+            }),
+            #[cfg(not(feature = "postgres"))]
+            write: None,
+        }),
     });
 
     type At = Connection;

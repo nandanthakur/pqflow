@@ -88,8 +88,53 @@ pub(crate) fn validate(loaded: &Loaded) -> Result<()> {
         }
     }
     check_appends_or_keys(&models)?;
+    check_together(&models)?;
     check_alone(loaded, &models)?;
     check_files(loaded, &models)
+}
+
+/// One transaction is of one database and one login, so that is what models with the same
+/// `together` have to share.
+fn check_together(models: &[(&Model, &Publish)]) -> Result<()> {
+    let mut groups: BTreeMap<&str, Vec<&(&Model, &Publish)>> = BTreeMap::new();
+    for entry in models {
+        if let Some(name) = &entry.1.together {
+            groups.entry(name).or_default().push(entry);
+        }
+    }
+    for (name, group) in groups {
+        let mut first: Option<(&Model, String)> = None;
+        for (model, publish) in &group {
+            let destination = &publish.destination;
+            let transaction = destination.transaction();
+            let is_apart = destination.deletes_apart().is_some();
+            let Some(transaction) = transaction.filter(|_| !is_apart) else {
+                bail!(
+                    "{}: a {} destination can't be written in one step with others, so it can't \
+                     have together = \"{name}\"",
+                    at(model),
+                    publish.kind
+                );
+            };
+            match &first {
+                None => first = Some((model, transaction)),
+                Some((_, wanted)) if *wanted == transaction => {}
+                Some((other, _)) => bail!(
+                    "models '{}' and '{}' both have together = \"{name}\" in publish, but not the \
+                     same type and connection, which one transaction needs",
+                    other.name,
+                    model.name
+                ),
+            }
+        }
+        if let [(model, _)] = group.as_slice() {
+            bail!(
+                "{}: no other model has together = \"{name}\"; correct the name, or remove it",
+                at(model)
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The table, or the file or web address, for messages.
@@ -230,20 +275,7 @@ pub(crate) async fn publish(
         let to = named(&*publish.destination);
         format!("publishing model '{}' to {to}", model.name)
     };
-    let all = output_rows(ctx, model).await.with_context(failed)?;
-    // Those at the watermark are read again by a merge, but not by an append.
-    let is_merged = !model.unique_key.is_empty();
-    let (newer, deleted) = match (&model.materialization, since) {
-        (Materialization::Incremental { updated_at }, Some(since)) => {
-            let is_newer = match model.keep_history {
-                true => changed_versions(model, &all, &since).with_context(failed)?,
-                false => newer_than(updated_at, since.watermark, is_merged),
-            };
-            let newer = all.clone().filter(is_newer).with_context(failed)?;
-            (Some(newer), since.deleted)
-        }
-        _ => (None, None),
-    };
+    let (all, newer, deleted) = read(ctx, model, since).await.with_context(failed)?;
     let key = output_key(model);
     let published = match publish.destination.deletes_apart() {
         Some(_) => {
@@ -262,10 +294,7 @@ pub(crate) async fn publish(
     rows.unique_key = &key;
     rows.version = version;
     rows.deleted = deleted;
-    match is_merged {
-        true => rows.changed = newer,
-        false => rows.appended = newer,
-    }
+    set_newer(&mut rows, model, newer);
     let written = publish.destination.write(rows).await.with_context(failed)?;
     if let (Some(published), Some(gone)) = (&published, &gone) {
         published.settle(gone).await.with_context(failed)?;
@@ -277,6 +306,96 @@ pub(crate) async fn publish(
         replaced: written.replaced,
         elapsed: started.elapsed(),
     })
+}
+
+/// All rows of the model's output, those that are new since `since`, and the keys of those that
+/// went away.
+async fn read(
+    ctx: &SessionContext,
+    model: &Model,
+    since: Option<Since>,
+) -> Result<(DataFrame, Option<DataFrame>, Option<DataFrame>)> {
+    let all = output_rows(ctx, model).await?;
+    let (Materialization::Incremental { updated_at }, Some(since)) =
+        (&model.materialization, since)
+    else {
+        return Ok((all, None, None));
+    };
+    let is_newer = match model.keep_history {
+        true => changed_versions(model, &all, &since)?,
+        // Those at the watermark are read again by a merge, but not by an append.
+        false => newer_than(updated_at, since.watermark, is_merged(model)),
+    };
+    let newer = all.clone().filter(is_newer)?;
+    Ok((all, Some(newer), since.deleted))
+}
+
+fn is_merged(model: &Model) -> bool {
+    !model.unique_key.is_empty()
+}
+
+fn set_newer(rows: &mut Rows<'_>, model: &Model, newer: Option<DataFrame>) {
+    match is_merged(model) {
+        true => rows.changed = newer,
+        false => rows.appended = newer,
+    }
+}
+
+/// One of the models that `publish_together` writes.
+pub(crate) struct Member<'a> {
+    pub(crate) model: &'a Model,
+    pub(crate) publish: &'a Publish,
+    /// As `version` of `publish`.
+    pub(crate) version: Option<String>,
+    pub(crate) since: Option<Since>,
+}
+
+/// `publish` for several models at once: either all of their tables change, or none.
+pub(crate) async fn publish_together(
+    project: &Path,
+    ctx: &SessionContext,
+    mut members: Vec<Member<'_>>,
+) -> Result<Vec<Event>> {
+    let started = Instant::now();
+    let names: Vec<String> = members
+        .iter()
+        .map(|m| format!("'{}'", m.model.name))
+        .collect();
+    let failed = || format!("publishing the models {} together", names.join(", "));
+    let keys: Vec<_> = members.iter().map(|m| output_key(m.model)).collect();
+    let (mut models, mut tables) = (Vec::new(), Vec::new());
+    for (member, key) in members.iter_mut().zip(&keys) {
+        let (model, destination) = (member.model, &member.publish.destination);
+        let read = read(ctx, model, member.since.take()).await;
+        let (all, newer, deleted) = read
+            .with_context(|| format!("reading model '{}'", model.name))
+            .with_context(failed)?;
+        let mut rows = Rows::new(project, &model.name, all);
+        rows.unique_key = key;
+        rows.version = member.version.as_deref();
+        rows.deleted = deleted;
+        set_newer(&mut rows, model, newer);
+        models.push((model, destination));
+        tables.push((destination.table(), rows));
+    }
+    let Some((_, first)) = models.first() else {
+        return Ok(Vec::new());
+    };
+    let written = first.write_together(tables).await.with_context(failed)?;
+    if written.len() != models.len() {
+        bail!("{}: not every table was written", failed());
+    }
+    let events = models
+        .iter()
+        .zip(written)
+        .map(|((model, destination), written)| Event::Published {
+            model: model.name.clone(),
+            table: destination.table().to_string(),
+            rows: written.rows,
+            replaced: written.replaced,
+            elapsed: started.elapsed(),
+        });
+    Ok(events.collect())
 }
 
 /// The versions of a history that a run added or ended. A version ends when the next one starts or

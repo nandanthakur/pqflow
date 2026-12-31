@@ -4,7 +4,7 @@ What `pqflow run` does from start to finish, and what is left behind if it stops
 flowchart TD
   load[Load the project<br/>config, DAG, settings] --> guard[Check that no output overlaps a source]
   guard --> lock[Lock output_dir]
-  lock --> check[Check variables, snapshots,<br/>destinations and SQL tests]
+  lock --> check[Check variables,<br/>destinations and SQL tests]
   check --> open[Open the sources the selected models read<br/>and the run state]
   open --> ready
   subgraph loop [For each model, up to --jobs at a time]
@@ -28,14 +28,15 @@ Then, in this order, `run`:
 1. refuses to start if an output would land on or inside a source, so a mistyped `output_dir` can't delete raw data;
 2. locks `output_dir` (a remote one only with `remote_lock = true`), so a second `run`, `compact` or `rollback` fails instead of interfering;
 3. checks that every `$key` the selected models use has a value;
-4. refuses `keep_snapshots` with a remote `output_dir`, and a `publish` to a type that this build has no feature for;
+4. refuses a `publish` to a type that this build has no feature for;
 5. with `--test`, reads the SQL tests, and stops if one can't be parsed;
-6. opens the sources those models read, and only those, up to eight at the same time;
+6. opens the sources those models read, and only those, up to eight at the same time. Of a folder in remote storage it
+   downloads only the files that no run has seen, to find their columns;
 7. checks that the unselected models they read have been built.
 
 ## Which model runs when
 
-A model starts as soon as every model it reads is built or skipped, so a slow one holds up only what reads it. Up to `--jobs` things happen at a time: builds, one test and one publish. Of several that are ready, those with the fewest models before them start first; with `-j 1` the run goes through the graph stage by stage.
+A model starts as soon as every model it reads is built or skipped, so a slow one holds up only what reads it. Up to `--jobs` things happen at a time: builds, one test and one publish. Of several that are ready, those with the fewest models before them start first; with `-j 1` the run goes through the graph stage by stage. Models that are published `together` wait for the last of them, and count as one publish.
 
 ## Deciding what to skip
 
@@ -98,7 +99,8 @@ The failing model's own Parquet output has already been replaced by then, so who
 
 | What happened | What is left |
 |---------------|--------------|
-| A model's SQL fails | its previous output. Models already running finish, and nothing new starts |
+| A model's SQL fails | its previous output. Models already running finish, and nothing new starts. With `--keep-going` only what reads the model isn't built |
+| A source can't be opened | everything, as no model has started. With `--keep-going` only what reads the source isn't built |
 | A database hangs up while a model reads it | the previous output, while the model is built again, up to three more times. [Databases](https://github.com/nandanthakur/pqflow/blob/main/docs/sources.md#databases) says which ones |
 | The process is killed while writing | staged files, removed the next time that model runs |
 | A model fails its tests with `--test` | its new output, but the old rows where it is published and in the models that read it |

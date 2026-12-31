@@ -42,7 +42,7 @@ flowchart LR
 
 **Fingerprint.** A hash of a model's SQL, the settings that decide its output and the variable values it uses. A new fingerprint means a rebuild.
 
-**Snapshot.** A replaced output that was kept, with `keep_snapshots`. `pqflow rollback` restores one, and `pqflow query --as-of <run-id>` reads one. Local outputs only.
+**Snapshot.** A replaced output that was kept, with `keep_snapshots`. `pqflow rollback` restores one, and `pqflow query --as-of <run-id>` reads one.
 
 **Variable.** A `$key` in SQL with a value from `[vars]` or `--vars`. Values are bound as query parameters, not pasted into the text.
 

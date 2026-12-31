@@ -95,22 +95,29 @@ impl Writer for Oracle {
     async fn connect(to: &DatabaseTable<Self::Of>, _: &Path) -> Result<Self> {
         let login = to.at.clone();
         let connection = blocking(move || server::connect(&login)).await?;
-        let name = to.table.to_ascii_uppercase();
-        let (owner, table) = match name.split_once('.') {
-            Some((owner, table)) => (format!("'{owner}'"), table),
+        let mut writer = Self {
+            connection: Arc::new(connection),
+            target: String::new(),
+            owner: String::new(),
+            table: String::new(),
+        };
+        writer.turn_to(&to.table);
+        writer.run(FORMATS).await?;
+        Ok(writer)
+    }
+
+    fn turn_to(&mut self, table: &str) {
+        let name = table.to_ascii_uppercase();
+        let (owner, name) = match name.split_once('.') {
+            Some((owner, name)) => (format!("'{owner}'"), name),
             None => (
                 "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')".to_string(),
                 name.as_str(),
             ),
         };
-        let mut writer = Self {
-            connection: Arc::new(connection),
-            target: quoted(&to.table),
-            owner,
-            table: table.to_string(),
-        };
-        writer.run(FORMATS).await?;
-        Ok(writer)
+        self.owner = owner;
+        self.table = name.to_string();
+        self.target = quoted(table);
     }
 
     fn clean(to: &DatabaseTable<Self::Of>, _: &Path, error: &str) -> String {

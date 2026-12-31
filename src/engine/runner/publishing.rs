@@ -1,7 +1,8 @@
 //! Publishing what a run built or skipped, when its table is behind.
 
-use crate::engine::publish::{self, Since};
+use crate::engine::publish::{self, Member, Since};
 use crate::engine::runner::late;
+use crate::engine::runner::run_loop::Run;
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::{ModelResult, ModelStatus};
 use crate::outputs::output::Output;
@@ -12,7 +13,7 @@ use crate::project::dag::Model;
 use crate::project::settings::Materialization;
 use crate::storage::location::Location;
 use crate::util::errors::{kind_of, ErrorKind, ResultExt};
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use datafusion::common::ScalarValue;
 use datafusion::prelude::*;
 use std::path::Path;
@@ -24,6 +25,29 @@ pub(super) struct ToPublish<'a> {
     pub(super) out: Option<Location>,
     /// Set when only what changed is needed.
     pub(super) since: Option<Since>,
+}
+
+impl<'a> Run<'a> {
+    /// Have those of `models` wait that are published.
+    pub(super) fn wait_to_publish(&mut self, models: Vec<ToPublish<'a>>) {
+        let published = models.into_iter().filter(|p| p.model.publish.is_some());
+        self.waiting.extend(published);
+    }
+
+    /// Report that `model` isn't published, and `why`.
+    pub(super) fn not_published(&mut self, model: &Model, why: &str) {
+        self.options.events.send(Event::NotPublished {
+            model: model.name.clone(),
+            why: why.to_string(),
+        });
+        let warning = format!("not published: {why}");
+        if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
+            r.warning = Some(match r.warning.take() {
+                Some(earlier) => format!("{earlier}; {warning}"),
+                None => warning,
+            });
+        }
+    }
 }
 
 /// Whether the model's table holds its current output, as far as the state knows.
@@ -97,8 +121,87 @@ pub(super) struct Published<'a> {
     pub(super) record: Option<PublishRecord>,
 }
 
+/// Publish models: one, or several in one transaction.
+pub(super) async fn publish_models<'a>(
+    at: (&Path, &Location),
+    ctx: SessionContext,
+    commits: Commits,
+    mut models: Vec<ToPublish<'a>>,
+) -> Vec<Published<'a>> {
+    match (models.pop(), models.is_empty()) {
+        (None, _) => Vec::new(),
+        (Some(model), true) => vec![publish_model(at, ctx, commits, model).await],
+        (Some(last), false) => {
+            models.push(last);
+            publish_group(at.0, ctx, commits, models).await
+        }
+    }
+}
+
+/// Publish those of `models` whose table doesn't hold their current output in one transaction.
+async fn publish_group<'a>(
+    project: &Path,
+    ctx: SessionContext,
+    commits: Commits,
+    models: Vec<ToPublish<'a>>,
+) -> Vec<Published<'a>> {
+    let (mut members, mut records) = (Vec::new(), Vec::new());
+    for ToPublish { model, out, since } in models {
+        let Some(publish) = &model.publish else {
+            continue;
+        };
+        let record = record(&ctx, model, publish, out.as_ref()).await;
+        let is_current = |r| commits.state().is_published(&model.name, r);
+        if record.as_ref().is_some_and(is_current) {
+            continue;
+        }
+        members.push(Member {
+            model,
+            publish,
+            version: record.as_ref().map(|r| r.output.clone()),
+            since,
+        });
+        records.push((model, record));
+    }
+    let published = publish::publish_together(project, &ctx, members).await;
+    match published.of_kind(ErrorKind::Publish) {
+        Ok(events) => records
+            .into_iter()
+            .zip(events)
+            .map(|((model, record), event)| Published {
+                model,
+                outcome: Ok(Some(event)),
+                record,
+            })
+            .collect(),
+        Err(e) => {
+            let (kind, error) = (kind_of(&e).unwrap_or(ErrorKind::Publish), format!("{e:#}"));
+            records
+                .into_iter()
+                .map(|(model, _)| Published {
+                    model,
+                    outcome: Err(kind.error(anyhow!(error.clone()))),
+                    record: None,
+                })
+                .collect()
+        }
+    }
+}
+
+/// What the state would keep of publishing the output `out`; nothing for a view, which has no
+/// output to compare, so it is published every time.
+async fn record(
+    ctx: &SessionContext,
+    model: &Model,
+    publish: &Publish,
+    out: Option<&Location>,
+) -> Option<PublishRecord> {
+    let id = state::output_id(ctx, out?).await?;
+    Some(publish.record(model, id))
+}
+
 /// Publish a model, unless its table holds its current output.
-pub(super) async fn publish_model<'a>(
+async fn publish_model<'a>(
     (project, root): (&Path, &Location),
     ctx: SessionContext,
     commits: Commits,
@@ -112,13 +215,7 @@ pub(super) async fn publish_model<'a>(
     let Some(publish) = &model.publish else {
         return nothing;
     };
-    // A view has no output to compare, so it is published every time.
-    let record = match &out {
-        Some(out) => state::output_id(&ctx, out)
-            .await
-            .map(|id| publish.record(model, id)),
-        None => None,
-    };
+    let record = record(&ctx, model, publish, out.as_ref()).await;
     let is_current = |r| commits.state().is_published(&model.name, r);
     if record.as_ref().is_some_and(is_current) {
         return nothing;

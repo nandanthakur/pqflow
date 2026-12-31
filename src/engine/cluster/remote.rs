@@ -1,6 +1,7 @@
 //! Running a model's SELECT on the cluster, through the Ballista client.
 
 use super::QueryFailed;
+use crate::inputs::file_names::Named;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::remote_output::objects;
 use crate::outputs::state::State;
@@ -8,6 +9,7 @@ use crate::project::dag::{reads, Model};
 use crate::project::exact_decimals;
 use crate::project::loaded::Loaded;
 use crate::project::vars;
+use crate::storage::folder_files::url_of;
 use crate::util::column_types::portable_type;
 use crate::util::errors::{ErrorKind, ResultExt};
 use anyhow::{Context, Result};
@@ -47,6 +49,8 @@ pub(crate) struct Job {
     model: Model,
     tables: Vec<(String, Arc<dyn TableProvider>)>,
     views: Vec<Model>,
+    /// Off for files that can't be read in parts (`read_files_whole`).
+    splits_files: bool,
 }
 
 impl Job {
@@ -63,7 +67,7 @@ impl Job {
         for name in read.sources {
             tables.push((
                 name.to_string(),
-                plain_text(ctx.table_provider(name).await?)?,
+                plain_source(ctx, ctx.table_provider(name).await?).await?,
             ));
         }
         for (name, table) in read.tables {
@@ -98,6 +102,11 @@ impl Job {
             model: model.clone(),
             tables,
             views: views.cloned().collect(),
+            splits_files: ctx
+                .copied_config()
+                .options()
+                .optimizer
+                .repartition_file_scans,
         })
     }
 
@@ -110,6 +119,10 @@ impl Job {
         let config = SessionConfig::new_with_ballista()
             // The adaptive planner recovers from fewer lost workers.
             .set_bool("ballista.planner.adaptive.enabled", false)
+            .set_bool(
+                "datafusion.optimizer.repartition_file_scans",
+                self.splits_files,
+            )
             .set_str("ballista.job.name", name);
         let state = SessionStateBuilder::new()
             .with_default_features()
@@ -145,6 +158,49 @@ impl Job {
             scheduler: self.scheduler.clone(),
         }))
     }
+}
+
+/// `plain_text` of a source. The scheduler doesn't know the table with the names of the files.
+async fn plain_source(
+    ctx: &SessionContext,
+    provider: Arc<dyn TableProvider>,
+) -> Result<Arc<dyn TableProvider>> {
+    match provider.downcast_ref::<Named>() {
+        Some(named) => file_by_file(ctx, named).await,
+        None => plain_text(provider),
+    }
+}
+
+/// `named` as a view that reads each file on its own and has its name in the SQL.
+async fn file_by_file(ctx: &SessionContext, named: &Named) -> Result<Arc<dyn TableProvider>> {
+    let (table, state) = (&named.table, ctx.state());
+    let listed = table.list_files_for_scan(&state, &[], None).await?;
+    // A large file may be there in parts.
+    let files: BTreeSet<_> = (listed.file_groups.iter())
+        .flat_map(|group| group.iter().map(|file| &file.object_meta.location))
+        .collect();
+    let schema = file_schema(table);
+    let mut whole: Option<DataFrame> = None;
+    for file in files {
+        let url = ListingTableUrl::parse(url_of(&table.table_paths()[0], file.as_ref()))?;
+        let part = listing(vec![url], table.options().clone(), schema.clone())?;
+        let mut exprs = columns_of(&schema);
+        exprs.push(lit(named.files.name(file)).alias(named.column().name()));
+        let part = ctx.read_table(part)?.select(exprs)?;
+        whole = Some(match whole {
+            Some(whole) => whole.union(part)?,
+            None => part,
+        });
+    }
+    let whole = whole.context("the source has no files any more")?;
+    Ok(whole.into_view())
+}
+
+fn columns_of(schema: &Schema) -> Vec<Expr> {
+    let fields = schema.fields().iter();
+    fields
+        .map(|f| Expr::Column(Column::new_unqualified(f.name())))
+        .collect()
 }
 
 /// `provider` with its text read as plain strings: Arrow IPC, which workers
@@ -227,10 +283,7 @@ fn listed_only(
     for (directory, files) in partitions {
         let options = table.options().clone().with_table_partition_cols(vec![]);
         let part = ctx.read_table(listing(files, options, schema.clone())?)?;
-        let stored = schema.fields().iter();
-        let mut exprs: Vec<Expr> = stored
-            .map(|f| Expr::Column(Column::new_unqualified(f.name())))
-            .collect();
+        let mut exprs = columns_of(&schema);
         for ((name, data_type), segment) in columns.iter().zip(directory.split('/')) {
             let value = segment.split_once('=').map_or("", |(_, value)| value);
             let value = match value {
