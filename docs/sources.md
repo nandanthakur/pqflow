@@ -140,6 +140,15 @@ Each row has the path of its file from the source's folder down: `berlin.csv`, o
 a source that is one file it is the file's name. A file that already has a column of that name fails the model. Another
 `file_name`, or a file that gets another name, rebuilds the models that read the source.
 
+**A filter on the name saves reading the other files.** pqflow opens only the files whose name can match, also when the filter is on
+something calculated from the name alone. In remote storage the others aren't downloaded. So a model can read
+[only the new files](models.md#only-the-new-files-of-a-folder) of a folder, or those of the last days.
+
+- The folder is still listed, and new files are read once [to find their columns](#files-whose-columns-differ).
+- A filter that needs another column too, such as `file = 'a.csv' OR id = 1`, reads every file.
+- Excel files and those with an `encoding` are all read before the filter.
+- If the filter fails for a name, such as a cast to a date for `notes/a.csv`, the model fails: use `TRY_CAST` there.
+
 ### Files whose columns differ
 The files of one source folder may add, drop, reorder and widen columns, in every format:
 
@@ -164,7 +173,7 @@ pushdown; Parquet and JSON keep theirs. Types come from the first 1,000 rows of 
 **The columns of remote files are remembered.** To find them, pqflow downloads each file of a CSV, JSON or Arrow folder in
 S3, Google Cloud or Azure once. A run keeps what it found in `<output_dir>/.columns/`, a small file for each folder, so
 the next one downloads only files that are new or changed, and none when nothing is new. A model that is built still
-reads all the rows it needs. You can delete `.columns` at any time: the next run finds the columns again. When it can't be
+reads all the rows it needs, which a [filter on the file's name](#the-file-of-each-row) can limit. You can delete `.columns` at any time: the next run finds the columns again. When it can't be
 written, the run warns and goes on. Not remembered
 are those of a single file, of files with an `encoding`, of CSV without a header, and of Excel; of Parquet only the ends of
 the files are read.

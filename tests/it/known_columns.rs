@@ -1,5 +1,6 @@
 //! A run reads only the new files of a remote CSV or JSON folder to find their columns, and
-//! none when nothing changed. Against an in-memory store that counts.
+//! none when nothing changed. With `file_name`, a filter on the name saves reading the rows of
+//! the other files too. Against an in-memory store that counts.
 
 use crate::common::fake_store::FakeStore;
 use crate::common::TempProject;
@@ -55,8 +56,12 @@ impl Remote {
     }
 
     async fn rows(&self) -> String {
+        self.rows_in("out/m.parquet").await
+    }
+
+    async fn rows_in(&self, output: &str) -> String {
         let ctx = SessionContext::new();
-        let path = self.project.path().join("out/m.parquet");
+        let path = self.project.path().join(output);
         let table = ctx.read_parquet(path.to_str().unwrap(), ParquetReadOptions::default());
         let rows = table.await.unwrap().collect().await.unwrap();
         pretty_format_batches(&rows).unwrap().to_string()
@@ -197,4 +202,77 @@ async fn one_that_cannot_be_written_does_not_stop_the_run() {
     remote.project.write("out/.columns", "a file, not a folder");
     assert_eq!(remote.run().await, (1, 2));
     assert_eq!(remote.run().await, (0, 1));
+}
+
+/// The folder `in/` with a file for each of `days`, whose only row has the day as its `id`.
+/// With `differ`, each file has a column of its own, so a CSV folder is a view over its files.
+async fn put_days(remote: &Remote, extension: &str, days: &[u32], differ: bool) {
+    for day in days {
+        let own = if differ {
+            format!("a{day}")
+        } else {
+            "a".into()
+        };
+        let text = match extension {
+            "csv" => format!("id,{own}\n{day},x\n"),
+            _ => format!("{{\"id\": {day}, \"{own}\": \"x\"}}\n"),
+        };
+        let name = format!("dt=2026-07-{day:02}/a.{extension}");
+        remote.put(&name, &text).await;
+    }
+}
+
+fn named(settings: &str) -> String {
+    settings.replace("\" }", "\", file_name = \"file\" }")
+}
+
+#[tokio::test]
+async fn an_append_by_file_name_reads_only_the_new_files() {
+    for (settings, extension) in [(CSV, "csv"), (JSON, "json")] {
+        for differ in [false, true] {
+            let case = format!("{extension}, differ: {differ}");
+            let remote = Remote::new(&named(settings));
+            remote.project.write(
+                "models/m.sql",
+                "-- pqflow: materialized=incremental\n-- pqflow: updated_at=file\n\
+                 SELECT id, file FROM rows",
+            );
+            put_days(&remote, extension, &[1, 2, 3, 4], differ).await;
+            // Each file once for its columns and once for its rows.
+            assert_eq!(remote.run().await, (1, 8), "{case}");
+            put_days(&remote, extension, &[5], differ).await;
+            assert_eq!(remote.run().await, (1, 2), "{case}");
+            assert_eq!(remote.run().await, (0, 0), "{case}");
+            let rows = remote.rows_in("out/m").await;
+            for day in 1..=5 {
+                let row = format!("| {day}  | dt=2026-07-{day:02}/a.{extension}");
+                assert_eq!(rows.matches(&row).count(), 1, "{case}: {rows}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_lookback_by_folder_name_reads_only_the_folders_of_its_window() {
+    for (settings, extension) in [(CSV, "csv"), (JSON, "json")] {
+        for differ in [false, true] {
+            let case = format!("{extension}, differ: {differ}");
+            let remote = Remote::new(&named(settings));
+            remote.project.write(
+                "models/m.sql",
+                "-- pqflow: materialized=incremental\n-- pqflow: updated_at=day\n\
+                 -- pqflow: partition_by=day\n-- pqflow: lookback=\"1 days\"\n\
+                 SELECT id, CAST(substr(file, 4, 10) AS DATE) AS day FROM rows",
+            );
+            put_days(&remote, extension, &[1, 2, 3, 4, 5, 6], differ).await;
+            assert_eq!(remote.run().await, (1, 12), "{case}");
+            put_days(&remote, extension, &[7], differ).await;
+            // The new one for its columns, and the rows of the 5th, the 6th and the 7th.
+            assert_eq!(remote.run().await, (1, 4), "{case}");
+            let rows = remote.rows_in("out/m").await;
+            for day in 1..=7 {
+                assert!(rows.contains(&format!("| {day}  |")), "{case}: {rows}");
+            }
+        }
+    }
 }

@@ -6,17 +6,25 @@
 //! gives each its name as such a value. A view over `input_file_name()` would be less code, but
 //! DataFusion 56 often leaves the function above the scan, where it only gives an error.
 //!
+//! **A file whose name can't match is not opened.** CSV and JSON files have no statistics, so this
+//! is what lets a model with `updated_at` or `lookback` on the name read only the new files.
+//! `Named` tries each filter that needs nothing but the name on every name. One that fails for a
+//! name, such as a cast to a date, leaves its file in: the query then says what is wrong, or
+//! never gets to that row. The plan still filters the rows. Where a folder's files differ, its
+//! view has each name as a constant (`source_columns`), and DataFusion does the same by itself.
+//!
 //! The scheduler of a cluster knows only DataFusion's own tables, so it gets
 //! a view instead (`engine/cluster/remote.rs`).
 //!
-//! Tests: `tests/it/file_names.rs`.
+//! Tests: `tests/it/file_names.rs`, and `tests/it/known_columns.rs` for what is read.
 
 use crate::storage::location::below;
 use datafusion::arrow::array::{ArrayRef, RecordBatch, StringArray};
 use datafusion::arrow::datatypes::{DataType, Field, FieldRef, Schema, SchemaRef};
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::stats::ColumnStatistics;
-use datafusion::common::{plan_err, project_schema, ScalarValue};
+use datafusion::common::{plan_err, project_schema, DFSchema, ScalarValue};
+use datafusion::datasource::listing::helpers::{expr_applicable_for_cols, filter_partitioned_file};
 use datafusion::datasource::listing::{ListingTable, ListingTableUrl, PartitionedFile};
 use datafusion::datasource::physical_plan::{FileGroup, FileScanConfigBuilder};
 use datafusion::datasource::table_schema::TableSchema;
@@ -109,13 +117,10 @@ impl Named {
         &self,
         state: &dyn Session,
         projection: Option<Vec<usize>>,
+        filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         let listed = self.table.list_files_for_scan(state, &[], limit).await?;
-        if listed.file_groups.is_empty() {
-            let schema = project_schema(&self.schema, projection.as_ref())?;
-            return Ok(Arc::new(EmptyExec::new(schema)));
-        }
         let mut statistics = listed.statistics;
         statistics
             .column_statistics
@@ -124,18 +129,48 @@ impl Named {
             let files = group.into_inner().into_iter().map(|file| self.named(file));
             FileGroup::new(files.collect())
         });
+        let mut groups: Vec<FileGroup> = groups.collect();
+        let count = |groups: &[FileGroup]| groups.iter().map(FileGroup::len).sum::<usize>();
+        let matching = self.matching(&groups, filters)?;
+        if matching.len() < count(&groups) {
+            // Those left may all be of one group, which one thread would read.
+            groups = FileGroup::new(matching).split_files(groups.len());
+            statistics = statistics.to_inexact();
+        }
+        if groups.is_empty() {
+            let schema = project_schema(&self.schema, projection.as_ref())?;
+            return Ok(Arc::new(EmptyExec::new(schema)));
+        }
         let format = &self.table.options().format;
         let schema = TableSchema::builder(self.table.schema())
             .with_table_partition_cols(vec![Arc::clone(self.column())])
             .build();
         let store = self.table.table_paths()[0].object_store();
         let config = FileScanConfigBuilder::new(store, format.file_source(schema))
-            .with_file_groups(groups.collect())
+            .with_file_groups(groups)
             .with_statistics(statistics)
             .with_projection_indices(projection)?
             .with_limit(limit)
             .build();
         format.create_physical_plan(state, config).await
+    }
+
+    /// The files whose name may match all of `filters`.
+    fn matching(&self, groups: &[FileGroup], filters: &[Expr]) -> Result<Vec<PartitionedFile>> {
+        let column = self.column();
+        let on_name: Vec<&Expr> = (filters.iter())
+            .filter(|filter| expr_applicable_for_cols(&[column.name()], filter))
+            .collect();
+        let schema = DFSchema::try_from(Schema::new(vec![Arc::clone(column)]))?;
+        let may_match = |file: &&PartitionedFile| {
+            on_name.iter().all(|filter| {
+                let filter = std::slice::from_ref(*filter);
+                let kept = filter_partitioned_file((*file).clone(), filter, &schema);
+                !matches!(kept, Ok(None))
+            })
+        };
+        let files = groups.iter().flat_map(FileGroup::iter);
+        Ok(files.filter(may_match).cloned().collect())
     }
 
     pub(crate) fn column(&self) -> &FieldRef {
@@ -168,7 +203,8 @@ impl TableProvider for Named {
         &self,
         filters: &[&Expr],
     ) -> Result<Vec<TableProviderFilterPushDown>> {
-        // They reach the files later, through the plan, as those of DataFusion's table do.
+        // `matching` only leaves files out, and the others reach the files later, through the plan,
+        // as those of DataFusion's table do.
         Ok(vec![TableProviderFilterPushDown::Inexact; filters.len()])
     }
 
@@ -189,7 +225,7 @@ impl TableProvider for Named {
     {
         // The first rows may be those that a filter leaves out.
         let limit = limit.filter(|_| filters.is_empty());
-        Box::pin(self.plan(state, projection.map(<[usize]>::to_vec), limit))
+        Box::pin(self.plan(state, projection.map(<[usize]>::to_vec), filters, limit))
     }
 }
 
