@@ -80,7 +80,7 @@ A run that dies before the save leaves the old rows. One that dies after it leav
 
 A check with `severity = "quarantine"` takes the rows that fail it out of the SELECT's result as they pass, and writes them to `.quarantine/<model>.parquet`. The SELECT runs once.
 
-The two files can't change in one step, so the quarantine goes first. An append finds its new rows by the newest `updated_at` of the output. Were the output first and the run killed in between, no later run would read the bad rows again. This way round, the next run reads the same rows and replaces them in the quarantine. [Bad rows in quarantine](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md#bad-rows-in-quarantine) says which checks and models can do this.
+The two files can't change in one step, so the quarantine goes first. An append finds its new rows by the newest `updated_at` of the output. Were the output first and the run killed in between, no later run would read the bad rows again. This way round, the next run reads the same rows and replaces them in the quarantine. The rows are taken out before a merge looks for the newest of each key, so a bad new version doesn't replace the last good one. What a run replaces in the quarantine follows what it reads: a table all of it, a `lookback` or `refresh` the bad rows of the partitions it computes, a merge those of the keys for which it knows a newer version. A history keeps each bad version until it is read again and is good. [Bad rows in quarantine](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md#bad-rows-in-quarantine) has the rules, and says which checks can do this.
 
 ## Testing on the way
 
@@ -114,7 +114,7 @@ The failing model's own Parquet output has already been replaced by then, so who
 | The same, with `replace = "after_tests"` | its old output, everywhere. The next run builds and tests it again |
 | The process is killed while others are built | the outputs that were done, recorded in the state, so the next run skips them |
 | A `lookback` or `refresh` run fails between partitions of a local output | some partitions new, some old; the next run compares again and finishes |
-| The process is killed while `erase_when` erases a key | the old output, perhaps without its snapshots, or the new one. The next run finishes, the published copy included |
+| The process is killed while `erase_when` erases a key | the old output, perhaps without its snapshots, or the new one. The quarantine may have lost the key already. The next run finishes, the published copy included |
 | Publishing fails | the Parquet output is in place, and a Postgres table keeps its old rows; the next run only repeats the copy. [Publishing](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md#publishing-to-postgres) says what each other destination keeps |
 | Publishing over HTTP fails between two requests | what the server took. The next run sends all rows again, and with `delete_url` the keys of all rows that are gone: pqflow keeps those that the server may have |
 | Azure gives up on a copy it had accepted | a directory output keeps its rows; a single file stays empty until the next run builds it again |

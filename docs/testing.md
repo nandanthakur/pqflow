@@ -201,7 +201,7 @@ project is loaded:
 | `unique`, which can't say which of two rows is the bad one | a [`unique_key`](models.md#merging-changed-rows-unique_key) keeps the newest |
 | `relationships`, which looks at another table | join that table in the model, and check a column that comes from it with `not_null` |
 | a check on a source or a view, which have no output to leave rows out of | the check on a table that reads it |
-| a check on a model with `unique_key`, `lookback` or `refresh` | `error` or `warn`, or the check on a table that the model reads |
+| a check on `valid_from` or `valid_to`, which [`keep_history`](models.md#keeping-the-history-of-a-row-keep_history) fills in after the checks | the check on the `updated_at` column |
 
 For a rule about several columns, give the model a column with the result, such as `amount >= discount AS is_valid`, and check
 that it is one of `["true"]`. NULL passes every check but `not_null`.
@@ -221,13 +221,25 @@ model setting `max_quarantined` sets a lower limit, a number of rows or a share 
 max_quarantined = "5%"
 ```
 
-**A table and a model that appends** differ in what stays in quarantine:
+**What stays there** after a run depends on the kind of model:
 
-- **A table** has the bad rows of its last build. A row that was repaired in the source is gone from there after the next one.
-- **An incremental model** has the bad rows of all runs. Those with a newer `updated_at` than the newest row of the output are read
-  again by the next run, which replaces them. An older one that is repaired comes back only with a new `updated_at`, or with
-  `--full-refresh`. With [a day per run](models.md#a-day-per-run-on_vars_change), the bad rows of other days stay. `max_quarantined` counts the rows that are new in quarantine: a bad row with the
-  `updated_at` of one that is there already isn't. A run whose new rows are all bad succeeds.
+| Model | In quarantine |
+|---|---|
+| a table | the bad rows of its last build. A row that was repaired in the source is gone from there after the next one |
+| an incremental model | the bad rows of all runs. Those with a newer `updated_at` than the newest row of the output are read again by the next run, which replaces them. An older one that is repaired comes back only with a new `updated_at`, or with `--full-refresh` |
+| with [`lookback`](models.md#late-arriving-data-lookback) or [`refresh`](models.md#tiered-refresh-refresh) | the bad rows of each partition, from the last run that computed it |
+| with [`unique_key`](models.md#merging-changed-rows-unique_key) | the newest version of a key, while that is bad. The output keeps the last good one. A newer version takes it out of quarantine, good or bad, and so does deleting or erasing the key |
+| with [`keep_history`](models.md#keeping-the-history-of-a-row-keep_history) | every bad version, until the same version is read again and is good. A newer one, a deletion and `--full-refresh` leave it there, as the source may have overwritten it. In the history, the version before it stays valid until the next good one |
+
+- With [a day per run](models.md#a-day-per-run-on_vars_change), the bad rows of other days stay.
+- **`max_quarantined` counts** every bad row of the run for a table, `lookback` and `refresh`. The others count those that are new
+  in quarantine: a bad row with the `updated_at`, and the `unique_key` if there is one, of a row that is there already isn't.
+- **A run whose rows are all bad** fails only if it would replace something: a table, a first build, `--full-refresh`, or partitions
+  of a `lookback` or `refresh`. An append or a merge succeeds, as the output keeps what it had.
+- A row that meets [`delete_when`](models.md#removing-deleted-rows) or [`erase_when`](models.md#erasing-a-person-erase_when) isn't
+  checked, as it often has empty columns. It deletes or erases its key as always.
+- A row without a value in its `unique_key`, or in the date column of a `lookback` or `refresh`, fails the model. With `not_null` on that
+  column it goes into quarantine instead, and stays there until it is read again.
 
 Good to know:
 
@@ -238,7 +250,8 @@ Good to know:
 - After the last such check of a table is removed, its next build deletes the file. An incremental model warns about the rows that
   were left out, and takes `--full-refresh` to read them again.
 - Other models can't read `quarantine.<model>`, and it can't be published. [Unit tests](#unit-tests) test the SELECT, so they still see bad rows.
-- It is a second copy of your data: whoever has to delete a person's rows has to look there too.
+- It is a second copy of your data. [`erase_when`](models.md#erasing-a-person-erase_when) erases a person there too. In a model without it,
+  whoever has to delete a person's rows has to look there.
 
 ## Unit tests
 A unit test runs one model's SQL on rows you write in `pqflow.toml` and compares the output

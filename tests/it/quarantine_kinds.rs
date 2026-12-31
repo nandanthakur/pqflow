@@ -1,6 +1,6 @@
-//! `severity = "quarantine"` for the models that replace some of their rows: `lookback` and
-//! `refresh`. Which bad rows a run replaces, and which stay. Locally and in an in-memory object
-//! store.
+//! `severity = "quarantine"` for the models that replace some of their rows: `lookback`,
+//! `refresh`, `unique_key` and `keep_history`. Which bad rows a run replaces, and which stay.
+//! Locally and in an in-memory object store.
 
 use crate::common::shop::Shop;
 use pqflow::internals::remote_output::Stop;
