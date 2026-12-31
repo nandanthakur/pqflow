@@ -28,6 +28,9 @@ first. The outputs can stay.
   ([The types of CSV columns](docs/sources.md#the-types-of-csv-columns))
 - `publish = { type = "http" }` can log in with `oauth`, as a web API source can: pqflow gets a token when it publishes, and a
   new one when it runs out ([Publishing over HTTP](docs/outputs.md#publishing-over-http))
+- `run --keep-going` builds all it can after a failure: a source that is down or a model that fails holds back only the models
+  that read it. The run still ends with an error, which names all that failed
+  ([When something fails](docs/running.md#when-something-fails))
 - A web API can be read for each row of another source, such as the messages of every ticket:
   `each = { source = "tickets", column = "id" }` with `{id}` in the address
   ([A request for each row of another source](docs/sources.md#a-request-for-each-row-of-another-source)). A source of

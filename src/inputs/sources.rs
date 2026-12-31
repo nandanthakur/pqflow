@@ -21,14 +21,14 @@ use crate::storage::folder_files::{folders, list, read_files};
 use crate::storage::location::{register_object_stores, Location, Scheme};
 use crate::util::errors::{ErrorKind, ResultExt};
 use crate::util::requests::in_order;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Context, Error, Result};
 use datafusion::arrow::datatypes::Schema;
 use datafusion::common::TableReference;
 use datafusion::datasource::file_format::options::{ArrowReadOptions, ReadOptions};
 use datafusion::datasource::listing::{ListingTable, ListingTableConfig, ListingTableUrl};
 use datafusion::error::DataFusionError;
 use datafusion::prelude::*;
-use futures::TryStreamExt;
+use futures::{StreamExt, TryStreamExt};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -119,6 +119,22 @@ pub(crate) async fn open(
         .try_collect::<()>()
         .await
         .of_kind(ErrorKind::SourceUnavailable)
+}
+
+/// As `open`, but one that fails doesn't stop the others. Returns those that did, by name.
+pub(crate) async fn open_each(
+    ctx: &SessionContext,
+    work: &Work<'_>,
+    tables: &BTreeSet<String>,
+) -> Vec<(String, Error)> {
+    let needed = needed(work.config(), work.dag(), tables);
+    let opening = needed.into_iter().map(|(name, source)| async move {
+        let opened = register(ctx, work, name, source).await;
+        let e = opened.of_kind(ErrorKind::SourceUnavailable).err()?;
+        Some((name.to_string(), e))
+    });
+    let failed = in_order(opening.collect());
+    failed.filter_map(|failed| async { failed }).collect().await
 }
 
 async fn register(
