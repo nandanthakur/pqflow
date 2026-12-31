@@ -225,13 +225,13 @@ Jobs and [Apache Airflow](../deploy/airflow.md) ([deploying](deploying.md)).
 ## 8. Choose local or remote outputs
 
 This is the most important choice in a deployment. Run state, and so skipping, works with
-either, and so does replacing an output all at once; snapshots need a local `output_dir`.
+either, and so do snapshots and replacing an output all at once.
 
 | | Local `output_dir` (a disk or a mounted volume) | Remote `output_dir` (`s3://`, `gs://`, `az://`) |
 |---|---|---|
 | Skips unchanged models | yes | yes: the state is the object `<output_dir>/.pqflow-state.toml`, saved with a conditional write, so a run that finds it changed by another run fails with `two runs overlapped` |
 | `refresh` remembers when each partition was refreshed | yes | yes, in the same state object |
-| Snapshots, `rollback`, `query --as-of` | yes (`keep_snapshots`) | no: use the bucket's object versioning |
+| Snapshots, `rollback`, `query --as-of` | yes (`keep_snapshots`) | yes; the store [copies](outputs.md#snapshots-and-rollback) each output that is replaced whole |
 | Replacing a directory output | an atomic rename | all at once for pqflow, through the list of objects in the state; a tool that lists the folder itself can see old and new files together during a run ([output safety](outputs.md#output-safety)) |
 | Run lock (`.pqflow.lock`) | yes, on one machine; a network filesystem may not enforce it between machines | with [`remote_lock = true`](outputs.md#locking-a-remote-output_dir), also between machines; a killed run holds it for two more minutes. Without it, overlapping runs are only detected on the state file |
 | Who can read the outputs | the machine with the disk | anything with access to the bucket |
@@ -252,8 +252,8 @@ speaks S3 but doesn't, set `AWS_CONDITIONAL_PUT=disabled`.
   - unchanged models are skipped as locally, and a run that dies never leaves pqflow a mix of
     old and new rows, but let those systems read between runs: during one they can see old and
     new files together;
-  - turn on object versioning for the output bucket, which is your rollback (snapshots and
-    `rollback` are unsupported);
+  - set `keep_snapshots`, to be able to roll back. Object versioning of the bucket also covers
+    appends and a lost state file;
   - never delete `.pqflow-state.toml`, which says which files are the output; to rebuild
     everything use `pqflow run --full --full-refresh` (`--full` alone still adds to
     incremental models);
@@ -325,7 +325,7 @@ that share a table overwrite each other's rows.
   only when every reader supports it ([which options help](outputs.md#which-write-options-help)).
 - **Watch the file count.** `pqflow compact` merges small files; `target_rows_per_file` caps
   file size on every write.
-- **Snapshots use disk.** `keep_snapshots = 2` keeps two extra copies of every table that is
+- **Snapshots use space.** `keep_snapshots = 2` keeps two extra copies of every table that is
   replaced whole, and downstream of an incremental model
   (without `unique_key`) those tables are replaced only when its rows changed.
 
@@ -401,10 +401,10 @@ published once the tests pass. If the rows are right after all, `pqflow run` wit
 publishes them.
 
 **A bad output was published.**
-- Local `output_dir` with `keep_snapshots`: `pqflow rollback <model>` restores the previous
+- With `keep_snapshots`: `pqflow rollback <model>` restores the previous
   output. Models downstream rebuild from it on the next run. Use
   `pqflow query --as-of <run-id> "<sql>"` to compare runs first; every run prints its run id.
-- Remote `output_dir`: restore the previous object versions from the bucket, then run
+- Without it, on a remote `output_dir` with object versioning: restore the previous object versions from the bucket, then run
   `pqflow run --select <model>+ --full`.
 - Either way, deploy the previous image tag if a code change caused it.
 

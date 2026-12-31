@@ -44,6 +44,7 @@ impl Database for Mongodb {
         write: Some(|to, rows| Box::pin(swap::write_rows::<write::Mongo>(to, rows))),
         #[cfg(not(feature = "mongodb"))]
         write: None,
+        together: None,
     });
 
     type At = RawConnection;

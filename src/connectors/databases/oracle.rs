@@ -7,7 +7,7 @@ mod read;
 #[cfg(feature = "oracle")]
 mod write;
 
-use super::destination::{server_target, Writable};
+use super::destination::{server_login, server_target, Together, Writable};
 #[cfg(feature = "oracle")]
 use super::shared::replace;
 #[cfg(feature = "oracle")]
@@ -31,6 +31,13 @@ impl Database for Oracle {
         write: Some(|to, rows| Box::pin(replace::write_rows::<write::Oracle>(to, rows))),
         #[cfg(not(feature = "oracle"))]
         write: None,
+        together: Some(Together {
+            reaches: server_login,
+            #[cfg(feature = "oracle")]
+            write: Some(|to, tables| Box::pin(replace::write_tables::<write::Oracle>(to, tables))),
+            #[cfg(not(feature = "oracle"))]
+            write: None,
+        }),
     });
 
     type At = Connection;

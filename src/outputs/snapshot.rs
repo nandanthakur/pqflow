@@ -1,22 +1,25 @@
 //! Output snapshots: when a run replaces a model's whole output, the old one
-//! moves to `<output_dir>/.snapshots/<model>/<run-id>/` (local outputs only),
+//! moves to `<output_dir>/.snapshots/<model>/<run-id>/`,
 //! `pqflow rollback` restores the newest, and `pqflow query --as-of <run-id>`
 //! reads them (`as_of`). Each snapshot directory holds the old output as it was, a
 //! `<model>.parquet` file or a `<model>/` directory.
 //!
-//! The old output moves only once the new one is staged.
+//! The old output moves only once the new one is staged. In object storage it is copied
+//! there instead (`remote_snapshot`).
 
 use crate::events::event::{Event, Events};
 use crate::outputs::local_output::{self, move_to_keep};
 use crate::outputs::output::swap_layout;
-use crate::outputs::state::State;
+use crate::outputs::remote_output::{Commits, Write};
+use crate::outputs::remote_snapshot;
+use crate::outputs::state::{State, StateFile};
 use crate::project::config::Config;
 use crate::project::dag::Model;
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::{output_root, staging_output};
 use crate::project::session::session;
-use crate::storage::location::Location;
-use crate::storage::lock;
+use crate::storage::location::{register_object_stores, Location};
+use crate::storage::{lock, object_copy};
 use crate::util::time::utc_parts;
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::SessionContext;
@@ -107,56 +110,26 @@ pub(crate) fn guarded_paths<'a>(
     paths
 }
 
-/// "Google Cloud Storage" for a remote location.
-fn label(root: &Location) -> &'static str {
-    root.scheme().map_or("local disk", |scheme| scheme.label())
-}
-
-/// Fail unless `output_dir` is local: snapshots are never kept on remote storage.
-pub(crate) fn require_local(root: &Location, action: &str) -> Result<()> {
-    if root.local_path().is_none() {
-        bail!(
-            "cannot {action}: output_dir {root} is on {} and snapshots are local only",
-            label(root)
-        );
-    }
-    Ok(())
-}
-
-/// Fail before a run writes anything when a model that would be built keeps
-/// snapshots on a remote `output_dir`.
-pub(crate) fn check_run_local<'a>(
-    cfg: &Config,
-    root: &Location,
-    models: impl Iterator<Item = &'a Model>,
-) -> Result<()> {
-    if root.local_path().is_some() {
-        return Ok(());
-    }
-    if let Some(model) = models.filter(|m| m.has_output()).find(|m| keep(cfg, m) > 0) {
-        bail!(
-            "model '{}' sets keep_snapshots but output_dir {root} is on {}; \
-             snapshots are local only. Nothing was written",
-            model.name,
-            label(root)
-        );
-    }
-    Ok(())
-}
-
 fn local_path(loc: &Location) -> Result<&Path> {
     loc.local_path()
         .with_context(|| format!("{loc} is not a local path"))
 }
 
 /// The run ids of a model's snapshots, oldest first.
-pub(crate) fn snapshot_ids(root: &Location, name: &str) -> Result<Vec<String>> {
-    let dir = local_path(&model_snapshots(root, name))?.to_path_buf();
+pub(crate) async fn snapshot_ids(
+    ctx: &SessionContext,
+    root: &Location,
+    name: &str,
+) -> Result<Vec<String>> {
+    let snapshots = model_snapshots(root, name);
+    let Some(dir) = snapshots.local_path() else {
+        return remote_snapshot::ids(ctx, &snapshots).await;
+    };
     if !dir.is_dir() {
         return Ok(Vec::new());
     }
     let mut ids = Vec::new();
-    for entry in std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))? {
+    for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let entry = entry?;
         if entry.path().is_dir() {
             ids.push(entry.file_name().to_string_lossy().into_owned());
@@ -166,9 +139,35 @@ pub(crate) fn snapshot_ids(root: &Location, name: &str) -> Result<Vec<String>> {
     Ok(ids)
 }
 
-/// The output entries a model has in `dir`: its `.parquet` file and its
+/// Delete what is left in object storage of snapshots that can't be read: copies that never got
+/// finished, and those that a run died while it deleted. They may still have any row.
+pub(crate) async fn remove_unusable(
+    ctx: &SessionContext,
+    root: &Location,
+    name: &str,
+) -> Result<()> {
+    match root.local_path() {
+        Some(_) => Ok(()),
+        None => remote_snapshot::remove_unusable(ctx, &model_snapshots(root, name)).await,
+    }
+}
+
+/// What the snapshot `dir` holds of a model, as `entries`. A `dir` that is no snapshot, or
+/// doesn't exist, holds nothing.
+pub(crate) async fn stored(
+    ctx: &SessionContext,
+    dir: &Location,
+    name: &str,
+) -> Result<Vec<(String, Location)>> {
+    match dir.local_path() {
+        Some(_) => Ok(entries(dir, name)),
+        None => remote_snapshot::entries(ctx, dir, name).await,
+    }
+}
+
+/// The output entries a model has in the local `dir`: its `.parquet` file and its
 /// directory, whichever exist, with the entry name.
-pub(crate) fn entries(dir: &Location, name: &str) -> Vec<(String, Location)> {
+fn entries(dir: &Location, name: &str) -> Vec<(String, Location)> {
     [format!("{name}.parquet"), name.to_string()]
         .into_iter()
         .map(|entry| (entry.clone(), dir.join(&entry)))
@@ -184,7 +183,44 @@ async fn put_back(ctx: &SessionContext, moved: &[(Location, Location)]) -> Resul
     Ok(())
 }
 
-/// Replace a model's output by the staged one. With `keep` above zero the old
+/// In object storage, copy the output that is about to be replaced into the snapshot of
+/// `run_id`. Whether it did; then `finish` follows once the output is replaced. `listed`
+/// are the objects of a directory output, if the state has them.
+pub(crate) async fn copy_old(
+    ctx: &SessionContext,
+    root: &Location,
+    name: &str,
+    listed: Option<&[String]>,
+    (run_id, keep): (&str, u32),
+) -> Result<bool> {
+    if keep == 0 || root.local_path().is_some() {
+        return Ok(false);
+    }
+    let to = (&model_snapshots(root, name), run_id);
+    remote_snapshot::copy_output(ctx, root, name, listed, to).await
+}
+
+/// Say that the snapshot of `run_id` is kept, and delete those that are too many. The new
+/// output is in place, so a failure to delete them is reported, not fatal.
+pub(crate) async fn finish(
+    ctx: &SessionContext,
+    root: &Location,
+    name: &str,
+    (run_id, keep): (&str, u32),
+) {
+    let events = Events::of(ctx);
+    events.send(Event::SnapshotKept {
+        model: name.to_string(),
+        path: relative(name, run_id),
+    });
+    if let Err(e) = prune(ctx, root, name, keep).await {
+        events.warn(format!(
+            "could not prune the snapshots of model '{name}': {e:#}"
+        ));
+    }
+}
+
+/// Replace a model's local output by the staged one. With `keep` above zero the old
 /// output (either layout) first moves to the snapshot of `run_id`, and only the
 /// newest `keep` snapshots stay. A failure leaves the old output in place; the
 /// staging is the caller's to clean up. A first build has nothing to snapshot.
@@ -223,17 +259,7 @@ pub(crate) async fn replace(
         let e = e.context(format!("replacing the output of model '{name}'"));
         return Err(undo(ctx, &moved, &dest, e).await);
     }
-    let events = Events::of(ctx);
-    events.send(Event::SnapshotKept {
-        model: name.to_string(),
-        path: relative(name, run_id),
-    });
-    // The new output is in place; a failure to prune is reported, not fatal.
-    if let Err(e) = prune(ctx, root, name, keep).await {
-        events.warn(format!(
-            "could not prune the snapshots of model '{name}': {e:#}"
-        ));
-    }
+    finish(ctx, root, name, (run_id, keep)).await;
     Ok(())
 }
 
@@ -254,14 +280,17 @@ async fn undo(
 
 /// Delete all but the newest `keep` snapshots of a model.
 async fn prune(ctx: &SessionContext, root: &Location, name: &str, keep: u32) -> Result<()> {
-    let ids = snapshot_ids(root, name)?;
+    let ids = snapshot_ids(ctx, root, name).await?;
     let excess = ids
         .len()
         .saturating_sub(usize::try_from(keep).unwrap_or(usize::MAX));
     for id in &ids[..excess] {
         snapshot_dir(root, name, id).remove(ctx).await?;
     }
-    Ok(())
+    match root.local_path() {
+        Some(_) => Ok(()),
+        None => remote_snapshot::remove_unfinished(ctx, &model_snapshots(root, name)).await,
+    }
 }
 
 /// Restore the newest snapshot of `name` as its output. The output it
@@ -278,54 +307,15 @@ pub async fn rollback(loaded: &Loaded, name: &str, events: &Events) -> Result<St
         bail!("model '{name}' is a view and has no output to roll back");
     }
     let root = output_root(loaded)?;
-    require_local(&root, "roll back")?;
-    let _lock = lock::acquire(&root, events).await?;
-    let ids = snapshot_ids(&root, name)?;
-    let Some(restored) = ids.last() else {
-        bail!("model '{name}' has no snapshots to roll back to");
-    };
-    let snapshot = snapshot_dir(&root, name, restored);
-    let [(entry, stored)] = entries(&snapshot, name).try_into().map_err(|_| {
-        anyhow::anyhow!("snapshot {snapshot} of model '{name}' does not hold exactly one output")
-    })?;
-    let directory = entry == name;
     let ctx = session()?;
     events.attach(&ctx);
-    let staging = staging_output(&root, name);
-    local_output::recover(&ctx, &root, name).await?;
-    stored
-        .rename_to(&ctx, &staging)
-        .await
-        .with_context(|| format!("restoring model '{name}' from snapshot {restored}"))?;
-    // Out of the way before pruning, which must not count it.
-    snapshot.remove(&ctx).await?;
-    let replaced = (new_run_id(), keep(loaded.config(), model));
-    let result = replace(
-        &ctx,
-        &root,
-        name,
-        directory,
-        &staging,
-        (&replaced.0, replaced.1),
-    )
-    .await;
-    if let Err(e) = result {
-        // The snapshot goes back where it was; the current output was never lost.
-        let e = e.context(format!("rolling back model '{name}'"));
-        let put_back = match std::fs::create_dir_all(local_path(&snapshot)?) {
-            Ok(()) => staging.rename_to(&ctx, &stored).await,
-            Err(c) => Err(c.into()),
-        };
-        return Err(match put_back {
-            Ok(()) => e,
-            Err(c) => e.context(format!("and could not put the snapshot back: {c:#}")),
-        });
-    }
-    if let Some(path) = State::path(&root) {
-        let mut state = State::load(&path)?;
-        state.forget(name);
-        state.save(&path)?;
-    }
+    register_object_stores(&ctx, [&root])?;
+    let _lock = lock::acquire(&root, events).await?;
+    let keep = keep(loaded.config(), model);
+    let restored = match root.local_path() {
+        Some(_) => restore_local(&ctx, &root, name, keep).await?,
+        None => restore_remote(&ctx, &root, model, keep).await?,
+    };
     events.send(Event::RolledBack {
         model: name.to_string(),
         snapshot: restored.clone(),
@@ -334,5 +324,110 @@ pub async fn rollback(loaded: &Loaded, name: &str, events: &Events) -> Result<St
             .as_ref()
             .map(|p| p.destination.table().to_string()),
     });
-    Ok(restored.clone())
+    Ok(restored)
+}
+
+/// The run id of the newest snapshot, its directory, and the one output in it.
+async fn newest(
+    ctx: &SessionContext,
+    root: &Location,
+    name: &str,
+) -> Result<(String, Location, (String, Location))> {
+    let Some(id) = snapshot_ids(ctx, root, name).await?.pop() else {
+        bail!("model '{name}' has no snapshots to roll back to");
+    };
+    let snapshot = snapshot_dir(root, name, &id);
+    let stored = stored(ctx, &snapshot, name).await?;
+    let [stored] = stored.try_into().map_err(|_| {
+        anyhow::anyhow!("snapshot {snapshot} of model '{name}' does not hold exactly one output")
+    })?;
+    Ok((id, snapshot, stored))
+}
+
+async fn restore_local(
+    ctx: &SessionContext,
+    root: &Location,
+    name: &str,
+    keep: u32,
+) -> Result<String> {
+    let (restored, snapshot, (entry, stored)) = newest(ctx, root, name).await?;
+    let staging = staging_output(root, name);
+    local_output::recover(ctx, root, name).await?;
+    stored
+        .rename_to(ctx, &staging)
+        .await
+        .with_context(|| format!("restoring model '{name}' from snapshot {restored}"))?;
+    // Out of the way before pruning, which must not count it.
+    snapshot.remove(ctx).await?;
+    let replaced = (new_run_id(), keep);
+    let result = replace(
+        ctx,
+        root,
+        name,
+        entry == name,
+        &staging,
+        (&replaced.0, replaced.1),
+    )
+    .await;
+    if let Err(e) = result {
+        // The snapshot goes back where it was; the current output was never lost.
+        let e = e.context(format!("rolling back model '{name}'"));
+        let put_back = match std::fs::create_dir_all(local_path(&snapshot)?) {
+            Ok(()) => staging.rename_to(ctx, &stored).await,
+            Err(c) => Err(c.into()),
+        };
+        return Err(match put_back {
+            Ok(()) => e,
+            Err(c) => e.context(format!("and could not put the snapshot back: {c:#}")),
+        });
+    }
+    if let Some(path) = State::path(root) {
+        let mut state = State::load(&path)?;
+        state.forget(name);
+        state.save(&path)?;
+    }
+    Ok(restored)
+}
+
+/// The snapshot is copied, and deleted once its copy is the output: a rollback that fails or
+/// is killed can be run again.
+async fn restore_remote(
+    ctx: &SessionContext,
+    root: &Location,
+    model: &Model,
+    keep: u32,
+) -> Result<String> {
+    let name = &model.name;
+    let (file, state) = StateFile::open(ctx, root, true).await?;
+    let commits = Commits::new(file, state);
+    let snapshots = model_snapshots(root, name);
+    let listed = commits.list(name);
+    remote_snapshot::drop_repeated(ctx, root, name, listed.as_deref(), &snapshots).await?;
+    let (restored, snapshot, (entry, stored)) = newest(ctx, root, name).await?;
+    // Saved before anything changes, so that a run at the same time fails, not this one halfway.
+    commits.state().forget(name);
+    commits.save(ctx).await?;
+    let run_id = new_run_id();
+    let rolling_back = || format!("rolling back model '{name}' to snapshot {restored}");
+    let out = root.join(name);
+    let copied;
+    if entry == *name {
+        let staging = staging_output(root, name);
+        let write = Write::begin(ctx, model, &out, staging, &run_id, &commits, None).await?;
+        copied = copy_old(ctx, root, name, Some(write.list()), (&run_id, keep)).await?;
+        let replaced = write.replace(&stored, root).await;
+        replaced.with_context(rolling_back)?;
+    } else {
+        copied = copy_old(ctx, root, name, listed.as_deref(), (&run_id, keep)).await?;
+        let (store, from) = stored.store(ctx)?;
+        let (_, to) = root.join(&entry).store(ctx)?;
+        let replaced = object_copy::copy(&store, &from, &to, &Events::of(ctx)).await;
+        replaced.with_context(rolling_back)?;
+        out.remove(ctx).await?;
+    }
+    snapshot.remove(ctx).await?;
+    if copied {
+        finish(ctx, root, name, (&run_id, keep)).await;
+    }
+    Ok(restored)
 }

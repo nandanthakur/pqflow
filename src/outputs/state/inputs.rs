@@ -3,7 +3,7 @@
 //! asked, so a list of files is kept as its hash: a source of thousands of files adds one
 //! line to each model that reads it.
 
-use crate::project::config::{Compression, FileSource, Source, SourceFormat};
+use crate::project::config::{Compression, Encoding, FileSource, Source, SourceFormat};
 use crate::project::dag::{reads, Model, Reads};
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::model_output;
@@ -87,6 +87,10 @@ struct SourceInput {
     /// The declared types, by the names that `type_name` gives them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     columns: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    encoding: Option<Encoding>,
     files: FilesHash,
 }
 
@@ -227,6 +231,8 @@ async fn source_input(
         columns: (file.columns.iter())
             .map(|(name, data_type)| (name.clone(), type_name(data_type)))
             .collect(),
+        file_name: file.file_name.clone(),
+        encoding: file.encoding,
         files: FilesHash::of(&files),
     }))
 }
@@ -328,6 +334,8 @@ pub(super) mod tests {
                     has_header: None,
                     delimiter: None,
                     columns: Map::new(),
+                    file_name: None,
+                    encoding: None,
                     files: FilesHash::of(&files),
                 },
             )]),

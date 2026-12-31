@@ -66,12 +66,19 @@ impl Writer for Mssql {
     type Of = super::Mssql;
 
     async fn connect(to: &DatabaseTable<Self::Of>, _: &Path) -> Result<Self> {
-        let quoted: Vec<String> = to.table.split('.').map(quote).collect();
-        Ok(Self {
+        let mut writer = Self {
             connection: mssql::connect(&to.at).await?.connect_direct().await?,
-            table: to.table.rsplit('.').next().unwrap_or_default().to_string(),
-            target: quoted.join("."),
-        })
+            table: String::new(),
+            target: String::new(),
+        };
+        writer.turn_to(&to.table);
+        Ok(writer)
+    }
+
+    fn turn_to(&mut self, table: &str) {
+        let quoted: Vec<String> = table.split('.').map(quote).collect();
+        self.target = quoted.join(".");
+        self.table = table.rsplit('.').next().unwrap_or_default().to_string();
     }
 
     fn clean(to: &DatabaseTable<Self::Of>, _: &Path, error: &str) -> String {
