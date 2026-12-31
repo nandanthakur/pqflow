@@ -12,8 +12,9 @@
 
 use crate::engine::runner::build::Build;
 use crate::engine::runner::erase::Marks;
-use crate::engine::runner::history::all_versions;
+use crate::engine::runner::history::{all_versions, History};
 use crate::engine::runner::late;
+use crate::engine::runner::left_out::{Found, LeftOut};
 use crate::engine::runner::merge::{Merge, Merged};
 use crate::engine::runner::partitions::{
     check_no_null_days, day_text, existing_days, refresh_partitions, rewrite_window,
@@ -128,26 +129,46 @@ fn strategy(model: &Model, has_rows: bool, full_refresh: bool) -> Strategy<'_> {
     }
 }
 
-/// What was written, and what the model has in quarantine if it has checks for it.
-pub(super) async fn write_model(
-    ctx: &SessionContext,
-    build: &Build,
-) -> Result<(Written, Option<Quarantined>)> {
+/// What a model run did.
+pub(super) struct Outcome {
+    pub(super) written: Written,
+    /// What the model has in quarantine, if it has checks for it.
+    pub(super) quarantined: Option<Quarantined>,
+    pub(super) left_out: Option<Found>,
+}
+
+pub(super) async fn write_model(ctx: &SessionContext, build: &Build) -> Result<Outcome> {
     let ReplaceRun {
-        root, run_id, stop, ..
+        root,
+        run_id,
+        commits,
+        stop,
+        ..
     } = &build.replace;
     let mut aside = Aside::begin(ctx, &build.model, root, run_id, *stop);
-    match write_rows(ctx, build, &mut aside).await {
+    let mut left_out = LeftOut::default();
+    match write_rows(ctx, build, &mut aside, &mut left_out).await {
         Ok(written) => {
+            let output = Output::recorded(&build.model, &build.out, commits);
+            let left_out = left_out.finish(ctx, &output, &aside).await?;
             let keeps_rows = !matches!(written, Written::Rebuilt(_));
             let quarantined = aside.settle(keeps_rows).await?;
-            Ok((written, quarantined))
+            Ok(Outcome {
+                written,
+                quarantined,
+                left_out,
+            })
         }
         Err(e) => Err(aside.discard(e).await),
     }
 }
 
-async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) -> Result<Written> {
+async fn write_rows(
+    ctx: &SessionContext,
+    build: &Build,
+    aside: &mut Aside<'_>,
+    left_out: &mut LeftOut,
+) -> Result<Written> {
     let Build {
         model,
         out,
@@ -193,8 +214,9 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
         Strategy::Append(updated_at) => {
             let watermark = output.max_value(ctx, updated_at).await?;
             check_append_schema(ctx, output, &df).await?;
-            let is_new = newer_than(updated_at, watermark, false);
-            let df = aside.split(df.filter(is_new.clone())?, None).await?;
+            let is_new = newer_than(updated_at, watermark.clone(), false);
+            let df = left_out.newer(df, updated_at, watermark, false)?;
+            let df = aside.split(df, None).await?;
             let rows = staged(&write, write.stage_append(df, plans).await).await?;
             // With a day per run the SELECT doesn't read the rows of another day again.
             let written = match model.on_vars_change {
@@ -227,7 +249,7 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
                 rows,
                 marks,
                 deleted,
-            } = merge.rows(ctx, output, df, plans, aside).await?;
+            } = merge.rows(ctx, output, df, plans, aside, left_out).await?;
             let (rows, erased) =
                 replace_erased(ctx, rows, marks, &write, aside, has_rows, build).await?;
             match existing {
@@ -240,7 +262,12 @@ async fn write_rows(ctx: &SessionContext, build: &Build, aside: &mut Aside<'_>) 
             }
         }
         Strategy::History { updated_at } => {
-            let versions = all_versions(ctx, output, df, updated_at, has_rows, refresh, aside);
+            let history = History {
+                updated_at,
+                existing: has_rows,
+                refresh,
+            };
+            let versions = all_versions(ctx, output, df, history, aside, left_out);
             let (rows, marks) = versions.await?;
             let (rows, erased) =
                 replace_erased(ctx, rows, marks, &write, aside, has_rows, build).await?;

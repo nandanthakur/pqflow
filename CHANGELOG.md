@@ -9,6 +9,11 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Added
+- An incremental run that leaves out rows because their `updated_at` is NULL says so in a warning, with their number. It is also
+  `rows_left_out` in the results file and the event `left_out`. The rows are left out as before
+  ([Rows without an `updated_at`](docs/models.md#rows-without-an-updated_at))
+
 ### Fixed
 - A JSON source lost what first appeared after row 1,000 of a file, without an error: `2.75` was read as `2` in a column that had
   only whole numbers before, and a new field wasn't a column. Now the columns come from all rows. **A column can become `DOUBLE`,

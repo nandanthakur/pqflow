@@ -49,6 +49,9 @@ pub enum Event {
         rows: u64,
         checks: BTreeMap<String, u64>,
     },
+    /// How many rows an incremental run of a model found, but left out as it couldn't tell whether
+    /// they are new. Sent if there are any, after a `Warning` that says why.
+    LeftOut { model: String, rows: u64 },
     /// A model could not be built, or was built and could not be published. The run stops
     /// after the models that are being built, except when it was only the publishing, or with
     /// `keep_going`.

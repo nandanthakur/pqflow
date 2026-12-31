@@ -55,6 +55,9 @@ pub fn to_json(event: &Event, time: SystemTime) -> String {
                 .put("rows", *rows)
                 .put_object("checks", counts)
         }
+        Event::LeftOut { model, rows } => line("left_out")
+            .put("model", model.as_str())
+            .put("rows", *rows),
         Event::ModelFailed { model, error, kind } => line("model_failed")
             .put("model", model.as_str())
             .put("error", error.as_str())
@@ -296,6 +299,11 @@ mod tests {
             quarantined,
             r#""quarantined","model":"a","rows":3,"checks":{"a \"b\" not_null":2,"c range":1}}"#,
         );
+        let left_out = Event::LeftOut {
+            model: model(),
+            rows: 2,
+        };
+        check(left_out, r#""left_out","model":"a","rows":2}"#);
         check(
             Event::UpToDate { model: model() },
             r#""skipped","model":"a"}"#,

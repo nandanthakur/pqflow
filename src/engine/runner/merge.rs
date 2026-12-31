@@ -8,6 +8,7 @@
 use crate::engine::runner::bad_rows::{self, Seen};
 use crate::engine::runner::erase::{take_marks, Marks};
 use crate::engine::runner::late;
+use crate::engine::runner::left_out::LeftOut;
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::Output;
 use crate::outputs::parquet_write::one_writer;
@@ -60,6 +61,7 @@ impl<'a> Merge<'a> {
         df: DataFrame,
         plans: &Plans,
         aside: &mut Aside<'_>,
+        left_out: &mut LeftOut,
     ) -> Result<Merged<'a>> {
         let Self {
             updated_at,
@@ -76,8 +78,9 @@ impl<'a> Merge<'a> {
         let df = if existing {
             let watermark = output.max_value(ctx, updated_at).await?;
             check_append_schema(ctx, output, &df).await?;
-            is_read = newer_than(updated_at, late::start(model, watermark)?, true);
-            df.filter(is_read.clone())?
+            let start = late::start(model, watermark)?;
+            is_read = newer_than(updated_at, start.clone(), true);
+            left_out.newer(df, updated_at, start, true)?
         } else {
             df
         };

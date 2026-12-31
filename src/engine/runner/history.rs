@@ -15,6 +15,7 @@
 use crate::engine::runner::bad_rows;
 use crate::engine::runner::erase::{take_marks, Marks};
 use crate::engine::runner::late;
+use crate::engine::runner::left_out::LeftOut;
 use crate::engine::runner::merge::{
     check_keys, check_no_null, deleted_condition, existing_rows, whole_output, SelectKeys,
 };
@@ -27,7 +28,7 @@ use crate::outputs::write_checks::check_append_schema;
 use crate::project::dag::Model;
 use crate::project::settings::{VALID_FROM, VALID_TO};
 use crate::util::column_types::type_name;
-use crate::util::sql::{newer_than, quote_ident};
+use crate::util::sql::quote_ident;
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::datatypes::DataType;
 use datafusion::common::ScalarValue;
@@ -48,17 +49,29 @@ const KEPT_END: &str = "__pqflow_kept_end";
 /// Whether the row is a version as it was before the run.
 const IS_OLD: &str = "__pqflow_is_old";
 
+/// How a `keep_history` model is merged.
+pub(super) struct History<'a, 'r> {
+    pub(super) updated_at: &'a str,
+    /// Whether there is an output with rows.
+    pub(super) existing: bool,
+    pub(super) refresh: &'r RefreshRun,
+}
+
 /// The rows of a `keep_history` model's whole new output. `select` has the columns of
-/// `project::history::with_versions`; `existing` says whether there is an output with rows.
+/// `project::history::with_versions`.
 pub(super) async fn all_versions<'a>(
     ctx: &SessionContext,
     output: &Output<'a>,
     select: DataFrame,
-    updated_at: &'a str,
-    existing: bool,
-    refresh: &RefreshRun,
+    history: History<'a, '_>,
     aside: &mut Aside<'_>,
+    left_out: &mut LeftOut,
 ) -> Result<(DataFrame, Option<Marks<'a>>)> {
+    let History {
+        updated_at,
+        existing,
+        refresh,
+    } = history;
     let model = output.model;
     let fields = select.schema().fields();
     if let Some(field) = fields.iter().find(|f| f.name().starts_with(OWN)) {
@@ -82,7 +95,7 @@ pub(super) async fn all_versions<'a>(
         if !refresh.full_refresh && !refresh.restart {
             let watermark = output.max_value(ctx, updated_at).await?;
             let start = late::start(model, watermark)?;
-            df = df.filter(newer_than(updated_at, start, true))?;
+            df = left_out.newer(df, updated_at, start, true)?;
         }
     }
     let df = bad_rows::split(aside, model, df).await?;

@@ -35,7 +35,8 @@ use crate::engine::runner::publishing::{
 use crate::engine::runner::schedule::Schedule;
 use crate::engine::runner::testing::{Gate, Outcome, Planned};
 use crate::engine::runner::{
-    check_upstream_built, record_built, record_failure, record_quarantined, RunOptions,
+    add_warning, check_upstream_built, record_built, record_failure, record_left_out,
+    record_quarantined, RunOptions,
 };
 use crate::events::event::Event;
 use crate::events::outcomes::{ModelResult, ModelStats};
@@ -411,10 +412,11 @@ impl<'a> Run<'a> {
                     && !(built.erased && needs_all_after_erasing(model));
                 let since = starting.publish.since.take().filter(|_| is_known);
                 starting.publish.since = since.map(|since| Since { deleted, ..since });
-                report_built(&self.options.events, &build, &built);
+                let events = &self.options.events;
+                report_built(events, &build, &built);
                 record_built(self.records, &built.stats);
-                let quarantined = built.quarantined.take();
-                record_quarantined(self.records, &self.options.events, &name, quarantined);
+                record_quarantined(self.records, events, &name, built.quarantined.take());
+                record_left_out(self.records, events, &name, built.left_out.take());
                 self.record_state(&starting, &built);
                 self.decided(&starting, false);
                 // A model that changed nothing leaves its readers' inputs as they were.
@@ -466,9 +468,7 @@ impl<'a> Run<'a> {
         };
         if let Some(warning) = warning {
             self.options.events.warn(&warning);
-            if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
-                r.warning = Some(warning);
-            }
+            add_warning(self.records, &model.name, warning);
         }
         if self.values_changed.contains(&model.name) {
             self.mark_readers(&model.name);
