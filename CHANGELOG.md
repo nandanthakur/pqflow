@@ -20,6 +20,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - `pqflow clean` lists the outputs and published tables of models that were deleted. `--yes` deletes the files, and with `--tables`
   also drops the tables. `Project::leftovers` and `Project::clean` do the same, and a destination of your own can drop its tables with
   `target_of` and `drop_table` ([What deleted models leave](docs/outputs.md#what-deleted-models-leave))
+- A JSON source can declare the types of its `columns`, as a CSV source can, so that long ids and amounts keep all their digits.
+  Without it, a run warns of whole numbers of more than 64 bits, which it reads as `DOUBLE`
+  ([The types of JSON columns](docs/sources.md#the-types-of-json-columns))
 
 ### Changed
 - A change builds less. A model of which only comments or spaces have changed is up to date. When the SQL or the settings of a table

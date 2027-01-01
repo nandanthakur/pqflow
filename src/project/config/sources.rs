@@ -89,7 +89,7 @@ pub struct FileSource {
     /// CSV and JSON only: as written in `compression`. Unset, a single file's
     /// compression is guessed from its name (`FileSource::configured`).
     pub compression: Option<Compression>,
-    /// CSV only: the types that aren't guessed, by the name of their column.
+    /// CSV and JSON only: the types that aren't guessed, by the name of their column.
     pub columns: BTreeMap<String, DataType>,
     /// The name of a column with the file that each row comes from.
     pub file_name: Option<String>,

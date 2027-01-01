@@ -67,7 +67,11 @@ its column, which is guessed from the first 1,000 rows if you don't declare it. 
 and use `TRY_CAST` in the model ([the types of CSV columns](sources.md#the-types-of-csv-columns)).
 
 **`source 'x' has no column 'c' to give a type to; its columns are ...`.** `columns` names a column that no file has. Write it as
-the header does, with its capital letters.
+the header does, or as the objects of a JSON file do, with its capital letters.
+
+**`source 'x' column 'c' has whole numbers of more than 64 bits, which are read as DOUBLE and lose digits`.** A warning for a JSON
+file. Declare the column as `decimal(38, 0)` to keep them all. `source 'x' column 'c' is declared bigint, but has numbers with decimals`
+and the like are errors, as the type would change the values ([the types of JSON columns](sources.md#the-types-of-json-columns)).
 
 **`there is more after the end of the JSON array`**, or `the JSON array has no end; the file may be cut off`. A JSON file that
 starts with `[` must be one whole array. Two exports in one file belong in two files of a folder. Else export the file again.

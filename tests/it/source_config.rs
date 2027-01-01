@@ -150,7 +150,7 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ path = "a.parquet", columns = { a = "text" } }"#,
-            r#"source 's': columns only applies to csv sources, but this one is parquet"#,
+            r#"source 's': columns only applies to csv and json sources, but this one is parquet"#,
         ),
         (
             r#"{ path = "a.csv", columns = ["a"] }"#,
@@ -166,11 +166,11 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ path = "a.csv", columns = { a = "varchar" } }"#,
-            r#"source 's': column "a": "varchar" is not a type of a CSV column; use text, bigint, double, decimal, decimal(p, s), boolean, date or timestamp"#,
+            r#"source 's': column "a": "varchar" is not a type of a column in a CSV or JSON file; use text, bigint, double, decimal, decimal(p, s), boolean, date or timestamp"#,
         ),
         (
             r#"{ path = "a.csv", columns = { a = "text[]" } }"#,
-            r#"source 's': column "a": "text[]" is not a type of a CSV column; use text, bigint, double, decimal, decimal(p, s), boolean, date or timestamp"#,
+            r#"source 's': column "a": "text[]" is not a type of a column in a CSV or JSON file; use text, bigint, double, decimal, decimal(p, s), boolean, date or timestamp"#,
         ),
         (
             r#"{ path = "a.csv", encoding = "ebcdic" }"#,

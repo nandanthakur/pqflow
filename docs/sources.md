@@ -5,6 +5,7 @@ What a model can read, and where files can live.
 - [Which sources a command opens](#which-sources-a-command-opens)
 - [Sources and formats](#sources-and-formats)
   - [The types of CSV columns](#the-types-of-csv-columns)
+  - [The types of JSON columns](#the-types-of-json-columns)
   - [Files that aren't UTF-8](#files-that-arent-utf-8)
   - [The file of each row](#the-file-of-each-row)
   - [Files whose columns differ](#files-whose-columns-differ)
@@ -55,8 +56,8 @@ events = { path = "data/events.dat", format = "csv", delimiter = ";", has_header
 
 CSV takes two options: `has_header` (default `true`) and `delimiter` (default `,`, one ASCII
 character). `has_header` also applies to Excel; setting either on any other source fails when the
-project loads. Column names and types are inferred from the data, unless a CSV source
-[declares them](#the-types-of-csv-columns).
+project loads. Column names and types are inferred from the data, unless a
+[CSV](#the-types-of-csv-columns) or [JSON](#the-types-of-json-columns) source declares them.
 
 A JSON file that starts with `[` is read as one array of objects, over as many lines as it likes. It fails if the array has no
 end or if anything comes after it, such as the array of the next export. The files of a folder must all be arrays or all have
@@ -93,6 +94,25 @@ that no file has fails the model.
 
 A value that doesn't fit its type fails the model. To keep the good rows, declare `text` and convert it in the model:
 `TRY_CAST(quantity AS BIGINT)` is `NULL` for `N/A`.
+
+### The types of JSON columns
+A number with a point in a JSON file is a `DOUBLE`, so **amounts are `DOUBLE` unless you declare them**, and their sum can be a cent
+off. A whole number of more than 64 bits, such as `12345678901234567891`, makes its column `DOUBLE` too, which keeps only 15 to 17
+digits. The run warns of those. A declared type is read from the digits in the file, and not through a `DOUBLE`:
+
+```toml
+[sources]
+payouts = { path = "data/payouts", format = "json", columns = { id = "decimal(38, 0)", amount = "decimal(10, 2)" } }
+```
+
+The types are [those of CSV](#the-types-of-csv-columns), and so are the rules for folders and for a column that no file has. What
+differs:
+
+- A number may be in quotes: `"4.50"` is read like `4.50`.
+- `text` reads only values in quotes, and `date` and `timestamp` only text. For seconds since 1970, declare `bigint` and use
+  `to_timestamp_seconds(at)` in the model.
+- A type that would change a value fails the model, such as `bigint` for `1.5`. `2.0` is fine.
+- Only whole columns can be declared, not a field inside an object.
 
 ### Files that aren't UTF-8
 CSV and JSON files have to be UTF-8, or the model fails with `invalid utf-8` or `non UTF-8 data`. Tills, older databases and
@@ -182,7 +202,8 @@ The files of one source folder may add, drop, reorder and widen columns, in ever
 - **A column with no values** in a CSV or JSON file takes the other files' type.
 - **Any other type difference fails**, for example text in one file and a number in another. The
   error names the source, the column, and a file (as a full path or URL) for each type. For a CSV source,
-  [declare the column](#the-types-of-csv-columns) as `text`.
+  [declare the column](#the-types-of-csv-columns) as `text`. In a JSON source, `1.5` in one file and `"1.5"` in another are
+  read together when the column is [declared as a number](#the-types-of-json-columns).
 
 A CSV header that repeats a column name fails, naming the file, and a zero-byte file is ignored.
 CSV with `has_header = false` is **positional**: files must have the same number of columns, and

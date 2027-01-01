@@ -73,6 +73,7 @@ mod incremental;
 mod inspect;
 mod json_arrays;
 mod json_columns;
+mod json_declared_columns;
 mod json_text;
 mod keep_going;
 mod known_columns;

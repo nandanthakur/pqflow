@@ -101,8 +101,8 @@ src/inputs/excel.rs                          excel:: https:: needed_sources:: so
 src/inputs/arrow_source.rs                   json_arrays:: remote_arrow:: formats:: https:: compressed_sources:: publish_file:: storage
 src/util/clock.rs                            tests upgrade
 src/util/filters.rs                          tests databases odbc adbc features
-src/util/json_columns.rs                     json_columns:: formats:: source_columns:: https:: compressed_sources:: http_api:: storage
-src/inputs/json_source.rs                    json_columns:: formats:: source_columns:: https:: compressed_sources:: json_arrays:: storage cluster
+src/util/json_columns.rs                     json_columns:: json_declared_columns:: formats:: source_columns:: https:: compressed_sources:: http_api:: storage
+src/inputs/json_source.rs                    json_columns:: json_declared_columns:: formats:: source_columns:: https:: compressed_sources:: json_arrays:: storage cluster
 src/inputs/json_array.rs                     json_arrays:: cluster
 src/inputs/source*.rs                        tests storage cluster
 src/inputs/decoded.rs                        encodings:: source_config:: storage
@@ -129,7 +129,7 @@ src/connectors/http.rs                       publish_http:: publish_http_refused
 src/connectors/http_api*                     http_api:: http_api_each:: http_api_incremental:: http_api_oauth:: http_api_services:: column_freshness:: source_config:: connectors::
 src/connectors/oauth.rs                      http_api_oauth:: publish_http_oauth:: connectors::
 src/connectors/http_destination*             publish_http:: publish_http_refused:: publish_http_deletes:: publish_http_oauth:: connectors::
-src/util/declared_types.rs                   mongodb http_api:: db_source_load:: source_config:: csv_columns:: features
+src/util/declared_types.rs                   mongodb http_api:: db_source_load:: source_config:: csv_columns:: json_declared_columns:: features
 src/connectors/column_builder.rs             mongodb http_api:: features
 src/connectors/file_destination.rs           publish_file:: connectors:: storage
 src/connectors/encoded_file.rs               publish_file:: publish_http:: publish_sheet:: storage
