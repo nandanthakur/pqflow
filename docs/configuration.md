@@ -99,6 +99,7 @@ of your own in this file.
 | `target_rows_per_file` | most rows in one file (directory outputs only) | none: DataFusion decides |
 | `on_schema_change` | `fail` or `append_new_columns`: whether an incremental append may add columns | `fail` |
 | `on_vars_change` | `rebuild` or `append`: whether a new value of a variable rebuilds an incremental model or [adds to it](models.md#a-day-per-run-on_vars_change) | `rebuild`; not with `refresh` |
+| `full_refresh` | `false`: `--full-refresh` and a new value of a variable don't rebuild the model, which keeps [rows that its source no longer has](models.md#keeping-rows-that-the-source-forgets-full_refresh) | `true`; incremental only |
 | `memory_limit` | a quoted size in MB or GB, such as `"512MB"`: this model's own memory pool ([memory limits](running.md#memory-limits)) | none: the run-wide limit, if any; not with `view` |
 | `keep_snapshots` | whole number: replaced outputs to keep ([snapshots](outputs.md#snapshots-and-rollback)) | the top-level `keep_snapshots`, else 0; not with `view` |
 | `compression` | a Parquet codec: `uncompressed`, `snappy`, `gzip(n)`, `brotli(n)`, `lz4`, `zstd(n)`, `lz4_raw` ([Parquet write options](outputs.md#parquet-write-options)) | the top-level value, else DataFusion's (`zstd(3)`); not with `view` |

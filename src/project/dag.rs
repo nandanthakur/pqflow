@@ -11,10 +11,10 @@ use crate::project::connector::Connectors;
 use crate::project::files::ProjectFiles;
 use crate::project::quarantine::{self, Quarantine, Quota};
 use crate::project::settings::{
-    cluster, deletes, erase_when, keep_history, keep_snapshots, late_days, lookback_days,
-    materialization, memory_limit, merge, on_vars_change, parse_header, partition_by,
-    refresh_tiers, replace, sort_by, tags, unique_key, Deletes, Materialization, ParquetWrite,
-    Tier, VALID_FROM, VALID_TO,
+    cluster, deletes, erase_when, full_refresh, keep_history, keep_snapshots, late_days,
+    lookback_days, materialization, memory_limit, merge, on_vars_change, parse_header,
+    partition_by, refresh_tiers, replace, sort_by, tags, unique_key, Deletes, Materialization,
+    ParquetWrite, Tier, VALID_FROM, VALID_TO,
 };
 use crate::util::clock::{clocks, Clock, Clocks};
 use crate::util::sql::placeholders;
@@ -49,6 +49,8 @@ pub struct Model {
     /// Whether an incremental append may add columns to the output.
     pub on_schema_change: OnSchemaChange,
     pub on_vars_change: OnVarsChange,
+    /// Whether the output may be rebuilt from what the source still has.
+    pub(crate) full_refresh: bool,
     /// The model's own memory pool; `None` uses the run-wide one.
     pub memory_limit: Option<MemoryLimit>,
     /// Whether the model must or must not use the cluster; `None` lets its size decide.
@@ -122,6 +124,21 @@ impl Model {
         self.sort_by.iter().map(SortKey::sort_expr).collect()
     }
 
+    /// Whether a new value of a variable adds to the output, which keeps the rows of the old one.
+    /// A model with `refresh` or `keep_history` loses none when it reads everything again.
+    pub(crate) fn keeps_old_values(&self) -> bool {
+        let loses_none = self.refresh.is_some() || self.keep_history;
+        self.on_vars_change == OnVarsChange::Append || !(self.full_refresh || loses_none)
+    }
+
+    /// What to do before a `--full-refresh` that a message advises, to put in front of "run".
+    pub(crate) fn before_full_refresh(&self) -> &'static str {
+        match self.full_refresh {
+            true => "",
+            false => "take full_refresh = false out of the model and ",
+        }
+    }
+
     fn resolve(self, config: &ModelSettings) -> Result<Self> {
         let settings = merge(&self.name, &self.header, config)?;
         let materialization = materialization(&self.name, &settings)?;
@@ -129,6 +146,7 @@ impl Model {
         let lookback_days = lookback_days(&self.name, &settings)?;
         let refresh = refresh_tiers(&self.name, &settings)?;
         let on_vars_change = on_vars_change(&self.name, &settings)?;
+        let full_refresh = full_refresh(&self.name, &settings)?;
         let memory_limit = memory_limit(&self.name, &settings)?;
         let cluster = cluster(&self.name, &settings)?;
         let keep_snapshots = keep_snapshots(&self.name, &settings)?;
@@ -151,6 +169,7 @@ impl Model {
             target_rows_per_file: settings.target_rows_per_file,
             on_schema_change: settings.on_schema_change.unwrap_or_default(),
             on_vars_change,
+            full_refresh,
             memory_limit,
             cluster,
             keep_snapshots,
@@ -235,6 +254,7 @@ impl Dag {
                 target_rows_per_file: None,
                 on_schema_change: OnSchemaChange::Fail,
                 on_vars_change: OnVarsChange::Rebuild,
+                full_refresh: true,
                 memory_limit: None,
                 cluster: None,
                 keep_snapshots: None,

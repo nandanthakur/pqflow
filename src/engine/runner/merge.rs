@@ -351,8 +351,9 @@ impl SelectKeys<'_> {
             };
             bail!(
                 "the SELECT of model '{name}' has no rows, so delete_missing would {what} every \
-                 row of its output; if that is right, run `pqflow run --select {name} \
-                 --full-refresh`"
+                 row of its output; if that is right, {}run `pqflow run --select \
+                 {name} --full-refresh`",
+                self.model.before_full_refresh()
             );
         }
         Ok(found)

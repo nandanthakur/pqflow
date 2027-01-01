@@ -462,11 +462,9 @@ impl<'a> Run<'a> {
         state.record_vars(model);
         drop(state);
         self.has_unsaved_build = true;
-        let warning = match has_old_rows {
-            true => Some(old_rows(model)),
-            false => starting.restarted.clone(),
-        };
-        if let Some(warning) = warning {
+        let old_rows = has_old_rows.then(|| old_rows(model));
+        let warnings = [old_rows, starting.about_values.clone()];
+        for warning in warnings.into_iter().flatten() {
             self.options.events.warn(&warning);
             add_warning(self.records, &model.name, warning);
         }
@@ -723,9 +721,13 @@ impl<'a> Run<'a> {
 /// The warning that `model` still has rows its SQL as it was before wrote.
 fn old_rows(model: &Model) -> String {
     // `--full-refresh` leaves the frozen partitions of a `refresh` model alone.
-    let (rows, flag) = match model.refresh {
-        Some(_) => ("frozen partitions", "--include-frozen"),
-        None => ("existing rows", "--full-refresh"),
+    let (rows, before, flag) = match model.refresh {
+        Some(_) => ("frozen partitions", "", "--include-frozen"),
+        None => (
+            "existing rows",
+            model.before_full_refresh(),
+            "--full-refresh",
+        ),
     };
     let name = &model.name;
     let effect = match model.keep_history {
@@ -734,7 +736,7 @@ fn old_rows(model: &Model) -> String {
     };
     format!(
         "the SQL of model '{name}' has changed, but its {rows} were written by the old SQL; \
-         run `pqflow run --select {name} {flag}` to {effect}"
+         {before}run `pqflow run --select {name} {flag}` to {effect}"
     )
 }
 

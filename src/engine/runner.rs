@@ -12,6 +12,7 @@ mod build;
 mod deciding;
 mod erase;
 mod failures;
+mod full_refresh;
 mod history;
 mod late;
 mod left_out;
@@ -69,7 +70,8 @@ pub struct RunOptions<'a> {
     pub selected: Option<&'a BTreeSet<String>>,
     /// What picked them, for a message that suggests another one.
     pub selector: Option<&'a Selector>,
-    /// Rebuild incremental models from scratch instead of appending.
+    /// Rebuild incremental models from scratch instead of appending, except those that set
+    /// `full_refresh = false`.
     pub full_refresh: bool,
     /// Report each model's physical plan before running it.
     pub explain: bool,
@@ -101,6 +103,11 @@ pub struct RunOptions<'a> {
 impl RunOptions<'_> {
     fn selects(&self, name: &str) -> bool {
         self.selected.is_none_or(|s| s.contains(name))
+    }
+
+    /// Whether an incremental `model` starts again because of `--full-refresh`.
+    fn refreshes(&self, model: &Model) -> bool {
+        self.full_refresh && model.full_refresh
     }
 
     fn max_jobs(&self) -> usize {
@@ -218,6 +225,7 @@ fn record_failure(
             elapsed_ms: elapsed.map(millis),
             error: Some(text),
             error_kind: Some(kind),
+            warning: r.warning.take(),
             ..ModelResult::not_run(name)
         };
     }
@@ -230,6 +238,7 @@ fn record_built(records: &mut [ModelResult], stats: &ModelStats) {
             rows: (!stats.view).then(|| stats.total_rows.unwrap_or(stats.rows_written)),
             bytes: (!stats.view).then_some(stats.bytes),
             elapsed_ms: Some(millis(stats.elapsed)),
+            warning: r.warning.take(),
             ..ModelResult::not_run(&stats.name)
         };
     }
@@ -296,6 +305,7 @@ async fn run_checked(
     records: &mut [ModelResult],
     tests: &mut Vec<TestResult>,
 ) -> Result<Vec<ModelStats>> {
+    full_refresh::check(work.dag(), options)?;
     cluster::check_supported(work.config())?;
     check_outputs_apart_from_sources(work).of_kind(ErrorKind::InvalidProject)?;
     let root = output_root(work)?;

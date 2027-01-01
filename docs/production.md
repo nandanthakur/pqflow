@@ -127,6 +127,8 @@ country code, a source that stopped arriving.
   ([Bad rows in quarantine](testing.md#bad-rows-in-quarantine)).
 - A delivery that broke off deletes rows in a model with `delete_missing`, `lookback` or `refresh`. Set `max_deleted` there, such
   as `"20%"` ([A limit for what a run deletes](models.md#a-limit-for-what-a-run-deletes-max_deleted)).
+- A `--full-refresh` of the whole project drops what a source has deleted since. Set `full_refresh = false` on the models that are
+  the only place with those rows ([Keeping rows that the source forgets](models.md#keeping-rows-that-the-source-forgets-full_refresh)).
 
 - A rule that spans columns or tables goes in `data_tests/<name>.sql`, a SELECT that returns the
   rows that break it. Reconcile totals this way: two marts built from one fact table must add
@@ -298,7 +300,7 @@ that share a table overwrite each other's rows.
 | You need to… | Run | What happens |
 |--------------|-----|--------------|
 | rebuild one model and what depends on it | `pqflow run --select model+ --full` | only those models, ignoring the run state; incremental ones still add to their output |
-| restart incremental models after changing their SQL | `pqflow run --full-refresh` | each incremental model is rebuilt whole, [without the rows that the source no longer has](models.md#incremental-models) (a `refresh` model refreshes every partition that isn't frozen, and a `keep_history` model keeps its history) |
+| restart incremental models after changing their SQL | `pqflow run --full-refresh` | each incremental model is rebuilt whole, [without the rows that the source no longer has](models.md#incremental-models) (a `refresh` model refreshes every partition that isn't frozen, a `keep_history` model keeps its history, and one with [`full_refresh = false`](models.md#keeping-rows-that-the-source-forgets-full_refresh) keeps its rows) |
 | reprocess a different date range | `pqflow run --vars start_date=2026-06-01` | an incremental model whose values changed is rebuilt whole, as with `--full-refresh`, and the run warns; one with [`on_vars_change = "append"`](models.md#a-day-per-run-on_vars_change) adds to its output |
 | … on a `refresh` model | add `--include-frozen` | without it, only partitions due under the tiers see the new value; frozen ones keep the old rows |
 | forget a person | mark the row in the source, then `pqflow run` | with [`erase_when`](models.md#erasing-a-person-erase_when), the person leaves the output, its snapshots, its quarantine and its published copy; set it on each model that keeps rows or snapshots |

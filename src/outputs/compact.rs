@@ -146,8 +146,9 @@ async fn rewrite(ctx: &SessionContext, write: &OutputWrite<'_>) -> Result<()> {
         .find(|c| df.schema().field_with_unqualified_name(c).is_err())
     {
         bail!(
-            "the output has no partition column '{column}'; run `pqflow run --full-refresh` \
-             to rebuild it"
+            "the output has no partition column '{column}'; {}run `pqflow run --full-refresh` \
+             to rebuild it",
+            model.before_full_refresh()
         );
     }
     write.stage(df, &Plans::default(), "write").await?;

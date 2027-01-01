@@ -25,5 +25,9 @@ pub(super) fn check(model: &Model, deleted: usize, compared: usize, way_out: &st
 
 /// The way out of a model with `delete_missing`.
 pub(super) fn full_refresh(model: &Model) -> String {
-    format!("run `pqflow run --select {} --full-refresh`", model.name)
+    format!(
+        "{}run `pqflow run --select {} --full-refresh`",
+        model.before_full_refresh(),
+        model.name
+    )
 }

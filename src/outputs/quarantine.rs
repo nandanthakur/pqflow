@@ -356,8 +356,9 @@ impl<'a> Aside<'a> {
             let name = &self.model.name;
             Events::of(self.ctx).warn(format!(
                 "model '{name}' has no check with severity = \"quarantine\" any more, so its \
-                 {rows} rows in quarantine were removed; run `pqflow run --select {name} \
-                 --full-refresh` to read them again"
+                 {rows} rows in quarantine were removed; {}run `pqflow run --select {name} \
+                 --full-refresh` to read them again",
+                self.model.before_full_refresh()
             ));
         }
         Ok(None)

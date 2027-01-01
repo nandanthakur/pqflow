@@ -27,6 +27,7 @@ pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out 
 | `dbt run --select path:models/staging` | `pqflow run --select path:staging` |
 | `dbt build` | `pqflow run --test`, for column checks and SQL tests on models |
 | `dbt run --full-refresh` | `pqflow run --full-refresh` |
+| `full_refresh: false` in a model's config | [`full_refresh = false`](https://github.com/nandanthakur/pqflow/blob/main/docs/models.md#keeping-rows-that-the-source-forgets-full_refresh) |
 | `dbt compile` | `pqflow compile`, which prints query plans |
 | `manifest.json`, `catalog.json` | `pqflow catalog`, which includes column lineage |
 | `run_results.json` | `--results <file>` |
@@ -35,7 +36,7 @@ pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out 
 ## Same word, different thing
 
 - **Snapshots.** In dbt a snapshot records how rows change over time (SCD type 2). In pqflow it is a kept copy of a whole replaced output, for `rollback` and `query --as-of`. What dbt calls a snapshot is `keep_history` here, a setting of an ordinary model that `pqflow run` builds. There is no `check` strategy: the source needs a column that says when a row changed.
-- **`--full` and `--full-refresh`.** `--full-refresh` restarts incremental models, as in dbt, except those with `keep_history`. `--full` ignores the run state, so models that are up to date run too; an incremental one still only adds to its output.
+- **`--full` and `--full-refresh`.** `--full-refresh` restarts incremental models, as in dbt, except those with `keep_history` or `full_refresh = false`. `--full` ignores the run state, so models that are up to date run too; an incremental one still only adds to its output.
 
 ## Habits to change
 

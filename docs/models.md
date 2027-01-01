@@ -12,6 +12,7 @@ Every `.sql` file in `models/` is a model, also in subfolders at any depth ([Fol
   - [Only the new files of a folder](#only-the-new-files-of-a-folder)
   - [Adding columns: `on_schema_change`](#adding-columns-on_schema_change)
   - [A day per run: `on_vars_change`](#a-day-per-run-on_vars_change)
+  - [Keeping rows that the source forgets: `full_refresh`](#keeping-rows-that-the-source-forgets-full_refresh)
   - [Merging changed rows: `unique_key`](#merging-changed-rows-unique_key)
   - [Removing deleted rows](#removing-deleted-rows)
   - [A limit for what a run deletes: `max_deleted`](#a-limit-for-what-a-run-deletes-max_deleted)
@@ -141,7 +142,7 @@ By default this is append-only, like dbt's basic incremental mode:
 **`--full-refresh` drops the rows that the source no longer has.** The output then has only what the SELECT returns today. If
 the source keeps only the newest rows, as a log that is rotated does, the older ones are gone. Set
 [`keep_snapshots`](outputs.md#snapshots-and-rollback) first, so that you can go back, or keep them for good with
-[`keep_history`](#keeping-the-history-of-a-row-keep_history), which needs a `unique_key`.
+[`full_refresh = false`](#keeping-rows-that-the-source-forgets-full_refresh).
 
 When the SQL has changed since the model's last run and older rows stay, the run says so once and
 goes on:
@@ -274,6 +275,34 @@ Without it, a run in which a new value drops rows says so, also in the [results 
 warning: variable 'today' of model 'stock_days' has changed, so its output was rebuilt from what the source still has; to keep the rows and add the new ones, set on_vars_change = "append"
 ```
 
+### Keeping rows that the source forgets: `full_refresh`
+If the source deletes old rows, an incremental model can be the only place that still has them, and one `--full-refresh` for
+the whole project would drop them. `full_refresh = false` keeps the model out of it:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=changed
+-- pqflow: full_refresh=false
+SELECT id, changed FROM orders
+```
+
+With `--full-refresh` such a model gets an ordinary run, the others are rebuilt, and a warning says so:
+
+```
+warning: --full-refresh leaves model 'orders_kept' as it is, because of full_refresh = false: it gets an ordinary run
+```
+
+- With `--select`, when every model that it picks has the setting, `--full-refresh` is an error and nothing runs.
+- A new value of a [variable](#variables) doesn't rebuild the model either, and neither does a table that it reads and that was
+  rebuilt for one. It adds to its rows, as with [`on_vars_change = "append"`](#a-day-per-run-on_vars_change), and warns if that
+  isn't set.
+- **To rebuild it all the same**, take the setting out, run `pqflow run --select <model> --full-refresh`, and put it back. The
+  rows that the source no longer has are gone then, so set [`keep_snapshots`](outputs.md#snapshots-and-rollback) first.
+- It doesn't stop what an ordinary run does: `delete_missing`, `delete_when`, `erase_when` and the window of `lookback` or
+  `refresh` still remove rows, and `--include-frozen` still rebuilds frozen partitions. An output that was deleted is built from
+  what the source has, so back it up.
+- It needs `materialized = "incremental"`. Setting it or taking it out rebuilds nothing.
+
 ### Merging changed rows: `unique_key`
 Set `unique_key` (header, or `[models.<name>]`; not both) to the columns that identify a
 row, and an incremental run merges instead of appending, like dbt's `merge` strategy:
@@ -299,7 +328,8 @@ A composite key (`unique_key=["a", "b"]`) matches only when every column does.
   `--full-refresh`, which build the whole output from the SELECT. A failed model keeps its previous
   output.
 - A changed `[vars]` value rebuilds the whole output, as for other incremental models, unless
-  [`on_vars_change`](#a-day-per-run-on_vars_change) says otherwise.
+  [`on_vars_change`](#a-day-per-run-on_vars_change) or [`full_refresh`](#keeping-rows-that-the-source-forgets-full_refresh) says
+  otherwise.
 - With `partition_by`, the whole output is rewritten, so a key that moves to another
   partition ends up once, in the new one. `sort_by`, the Parquet write options and
   `target_rows_per_file` apply as for a table. `on_schema_change` works as for appends.
@@ -706,7 +736,8 @@ other commands use the `[vars]` defaults only.
   So `--vars start=2026-01-01` backfills
   instead of appending after the old watermark, also when the first run with them failed; the same goes for an incremental model
   that reads a table rebuilt for that reason. The run warns when an output is rebuilt so, and
-  [`on_vars_change = "append"`](#a-day-per-run-on_vars_change) adds to it instead. Values are written to `.pqflow-state.toml` and shown in errors, so
+  [`on_vars_change = "append"`](#a-day-per-run-on_vars_change) or
+  [`full_refresh = false`](#keeping-rows-that-the-source-forgets-full_refresh) adds to it instead. Values are written to `.pqflow-state.toml` and shown in errors, so
   don't pass secrets through `--vars`. A `refresh` model is never rebuilt whole:
   a changed value reaches the partitions its tiers rebuild, and older frozen partitions
   keep the old value until `--include-frozen` rebuilds them.

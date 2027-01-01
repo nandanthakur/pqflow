@@ -16,7 +16,6 @@ use crate::engine::runner::merge::{condition, key_rank};
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::quarantine::{Aside, Keep};
 use crate::outputs::row_cache::cache_rows;
-use crate::project::config::OnVarsChange;
 use crate::project::dag::Model;
 use crate::util::column_types::portable_types;
 use anyhow::{bail, Result};
@@ -143,9 +142,9 @@ pub(super) async fn of_keys(
     let mut all = new.clone().with_column(IS_NEW, lit(true))?;
     if let Some(saved) = saved {
         let saved = in_types_of(saved, &new, &version)?;
-        let mut rest = match model.on_vars_change {
-            OnVarsChange::Rebuild => saved.filter(seen.is_read.is_not_true())?,
-            OnVarsChange::Append => {
+        let mut rest = match model.keeps_old_values() {
+            false => saved.filter(seen.is_read.is_not_true())?,
+            true => {
                 let read = seen.read.select_columns(&version)?;
                 without_versions(saved, read.union(new.select_columns(&version)?)?, &version)?
             }

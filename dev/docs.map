@@ -54,6 +54,7 @@ src/engine/runner/erase.rs             docs/models.md wiki/How-a-Run-Works.md
 src/engine/runner/late.rs              docs/models.md wiki/Choosing-an-Update-Strategy.md
 src/engine/runner/left_out.rs          docs/models.md wiki/Choosing-an-Update-Strategy.md
 src/engine/runner/max_deleted.rs       docs/models.md wiki/Choosing-an-Update-Strategy.md
+src/engine/runner/full_refresh.rs      docs/models.md wiki/Choosing-an-Update-Strategy.md
 src/engine/runner/partitions.rs        docs/models.md wiki/Choosing-an-Update-Strategy.md
 src/engine/runner*                     docs/running.md docs/models.md wiki/How-a-Run-Works.md
 src/engine/watch.rs                    docs/running.md

@@ -54,6 +54,7 @@ mod file_names;
 mod flight_sources;
 mod formats;
 mod freshness;
+mod full_refresh;
 mod gcs;
 mod groups;
 mod guard;
