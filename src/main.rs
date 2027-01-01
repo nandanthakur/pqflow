@@ -107,6 +107,15 @@ enum Cmd {
         #[arg(long = "vars", value_name = "KEY=VALUE")]
         vars: Vec<String>,
     },
+    /// Show how the output of MODEL differs from the one in OUTPUT_DIR, that of another run of
+    /// the project
+    Diff {
+        model: String,
+        output_dir: String,
+        /// End with exit code 1 if there is a difference
+        #[arg(long)]
+        exit_code: bool,
+    },
     /// Restore the newest snapshot of MODEL as its output (see `keep_snapshots`)
     Rollback { model: String },
     /// Give the output of OLD, a model that is no longer in the project, to the model NEW, with
@@ -385,6 +394,18 @@ async fn main() -> Result<()> {
                 None => project.query(&sql).await?,
             };
             println!("{}", rows.to_string().await?);
+            Ok(())
+        }
+        Cmd::Diff {
+            model,
+            output_dir,
+            exit_code,
+        } => {
+            let diff = load()?.diff(&model, &output_dir).await?;
+            print!("{diff}");
+            if exit_code && !diff.is_same() {
+                bail!("'{model}' differs from {output_dir}");
+            }
             Ok(())
         }
         Cmd::Rollback { model } => {

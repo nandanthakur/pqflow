@@ -134,6 +134,7 @@ couldn't be published sends both.
 | `plan(&RunOptions)` | `run --dry-run`; the `RunPlan` has each model's `Action` and reasons, and prints as the command does |
 | `test(&TestOptions)` | `test` |
 | `query(sql)`, `query_as_of(run_id, sql)`, `metric(name, by)` | `query`, `metric`; they return a DataFusion `DataFrame` |
+| `diff(model, output_dir)` | `diff`; the `Diff` has the numbers and some rows, and prints as the command does |
 | `compact(model)`, `rollback(model)` | `compact`, `rollback` |
 | `rename(from, to, replace)` | `rename` |
 | `leftovers()`, `clean(tables)` | `clean`, `clean --yes`; they return the `Leftovers`, which print as the command does |

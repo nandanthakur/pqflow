@@ -41,6 +41,7 @@ mod database_timeouts;
 mod db_source_load;
 mod decimal;
 mod defer;
+mod diff;
 mod doc_links;
 mod docs;
 mod dry_run;

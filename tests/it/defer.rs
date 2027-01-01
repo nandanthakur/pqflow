@@ -228,8 +228,8 @@ fn a_folder_without_outputs_or_the_own_one_is_an_error() {
     let p = project(&[("lines", LINES), ("report", REPORT)]);
     for (folder, why) in [
         ("prd", "there is no run state in prd"),
-        ("out", "is the output_dir of this run"),
-        ("out/../out", "is the output_dir of this run"),
+        ("out", "is the output_dir of this project"),
+        ("out/../out", "is the output_dir of this project"),
         ("out/sub", "overlaps output_dir"),
     ] {
         let text = fails(&p, &["run", "--defer", folder]);

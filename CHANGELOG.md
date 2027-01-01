@@ -26,6 +26,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - `pqflow run --defer <output_dir>` tries a change without building everything: the models that are as they were when production built
   them are read from its `output_dir`, and only the others are built. `--no-publish` leaves the published tables alone. They are
   `defer` and `no_publish` in `RunOptions` ([Try a change](docs/running.md#try-a-change-without-building-everything))
+- `pqflow diff <model> <output_dir>` shows how the output of a model differs from the one in another `output_dir`, such as that of
+  production: the rows that only one has, those with other values for a model with a `unique_key`, and the columns. With `--exit-code` a
+  difference is an error, for CI. `Project::diff` returns the same
+  ([Compare with another output](docs/running.md#compare-with-another-output))
 
 ### Changed
 - `pqflow run --test` also runs the column checks of a source, and the SQL tests that read only sources, before the first model that

@@ -5,6 +5,7 @@ use crate::describe::catalog::{self, Catalog};
 use crate::describe::inspect;
 use crate::engine::compile;
 use crate::engine::data_tests::{self, SqlTest};
+use crate::engine::diff::{self, Diff};
 use crate::engine::load::Loading;
 use crate::engine::runner;
 use crate::engine::{as_of, clean, defer, metrics, query, test_run, watch};
@@ -331,6 +332,12 @@ impl Project {
     /// The Parquet layout of a built output and the settings it points to.
     pub async fn inspect(&self, model: &str) -> Result<inspect::Report> {
         inspect::inspect(&self.loaded, model).await
+    }
+
+    /// How the built output of `model` differs from the one in `output_dir`, that of another run
+    /// of the project.
+    pub async fn diff(&self, model: &str, output_dir: &str) -> Result<Diff> {
+        diff::diff(&self.loaded, model, output_dir).await
     }
 
     /// The names of the models, in run order.

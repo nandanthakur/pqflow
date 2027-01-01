@@ -88,7 +88,7 @@ the `output_dir` of another run, such as that of production:
 ```text
 $ pqflow run --defer s3://warehouse/prod --no-publish
 reading 11 models from s3://warehouse/prod: stg_orders, stg_customers, ...
-run id: 20260105T060002Z-3f2a
+run id: 20260105T060002417000
 ✓ daily_revenue                97 rows     2.1 KB     12ms  -> out/daily_revenue.parquet
 done: 1 model, 97 rows written, 2.1 KB, 0.41s
 ```
@@ -114,6 +114,42 @@ Only the run reads from there. A `pqflow query` afterwards, or `pqflow test`, se
 **`--no-publish` publishes nothing.** Without it, a model with a [`publish`](outputs.md#publishing-to-postgres) setting that is built here is
 also copied to its table, which may be the one of production. What is built with `--no-publish` is published by the next run
 without it. It works without `--defer` too.
+
+## Compare with another output
+Before a change goes live, `pqflow diff <model> <output_dir>` shows what it does to the rows. It compares the output that you have built
+with the one of the same model in another `output_dir`:
+
+```text
+$ pqflow diff customers s3://warehouse/prod
+customers: 1,204 rows here, 1,203 rows in s3://warehouse/prod
+column segment is only here
+1 row is only here:
++------+---------+
+| id   | country |
++------+---------+
+| 1204 | AT      |
++------+---------+
+2 rows have other values (country in 2):
++----+--------------+--------------------------------+
+| id | country here | country in s3://warehouse/prod |
++----+--------------+--------------------------------+
+| 17 | DE           | AT                             |
+| 90 |              | AT                             |
++----+--------------+--------------------------------+
+```
+
+- **A model with a `unique_key`** has its rows paired by that key, so a row with another value shows as changed, with the columns in which it is. For a model
+  with `keep_history` the key is that of a version.
+- **For any other model** a row is the same if all its values are, and a row that is there twice is not the same as one that is there once. A
+  changed row is then one only here and one only there. So are those of a model in which a key is repeated.
+- **Columns** that only one of them has are named, and so are other types. The rows are compared in the columns that both have.
+- Of each kind it shows at most five rows. The order of the rows doesn't count.
+- With `--exit-code` the command ends with exit code 1 if there is a difference, for a check in CI. Without it, only an
+  error does.
+
+It only reads, in both folders, so it can run at any time. It reads both outputs whole, within the
+[`memory_limit`](#memory-limits) of the project. A view has no output to compare, and a model that is one file here and a folder there, as after a change of
+`partition_by`, can't be compared.
 
 ## Skipping up-to-date models
 After a run, pqflow writes `.pqflow-state.toml` into `output_dir`. The next `pqflow run`

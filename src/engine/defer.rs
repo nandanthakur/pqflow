@@ -54,7 +54,10 @@ pub(crate) async fn defer(
     asked: &Asked<'_>,
     events: &Events,
 ) -> Result<(Loaded, BTreeSet<String>)> {
-    let (root, there) = (output_root(loaded)?, place(loaded, from)?);
+    let (root, there) = (
+        output_root(loaded)?,
+        place(loaded, from, &format!("--defer {from}"))?,
+    );
     let ctx = output_context(loaded, None)?;
     register_object_stores(&ctx, [&there])?;
     let here = read_saved(&ctx, &root).await?;
@@ -106,18 +109,18 @@ pub(crate) async fn defer(
     Ok((loaded.with_outputs_of(elsewhere), to_run))
 }
 
-/// The folder `from`, which has to be apart from the one that the run writes to.
-fn place(loaded: &Loaded, from: &str) -> Result<Location> {
-    let there = Location::parse(loaded.root(), from).context("--defer")?;
+/// The folder `from`, which has to be apart from that of the project. An error names it `said`.
+pub(crate) fn place(loaded: &Loaded, from: &str, said: &str) -> Result<Location> {
+    let there = Location::parse(loaded.root(), from).with_context(|| said.to_string())?;
     let (own, other) = (output_root(loaded)?.resolved(), there.resolved());
     if own == other {
         bail!(
-            "--defer {from} is the output_dir of this run; set output_dir to a folder of your own, \
-             and name that of the other run"
+            "{said} is the output_dir of this project; set output_dir to a folder of your own, \
+             and name the other one"
         );
     }
     if own.meets(&other) {
-        bail!("--defer {from} overlaps output_dir; the two have to be apart");
+        bail!("{said} overlaps output_dir; the two have to be apart");
     }
     Ok(there)
 }

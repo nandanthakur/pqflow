@@ -7,6 +7,7 @@ pub mod cluster;
 pub mod compile;
 pub mod data_tests;
 pub(crate) mod defer;
+pub(crate) mod diff;
 pub(crate) mod freshness;
 pub mod gen;
 pub(crate) mod load;
