@@ -127,6 +127,9 @@ line that `pqflow --events` writes ([its form](running.md#follow-a-run-from-a-pr
 `Building` comes when the build of a model starts, and `Built` or `ModelFailed` when it ends. A model that was built but
 couldn't be published sends both.
 
+With `openlineage` in `RunOptions`, a run also [tells a data catalogue](running.md#tell-a-data-catalogue) what each model reads
+and writes, and the handler gets a `Traced` with the columns of each.
+
 ## Other commands
 | Method of `Project` | Command |
 |---|---|

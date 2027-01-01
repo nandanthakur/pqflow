@@ -2,6 +2,7 @@
 //! is written on it alone. The highest layer.
 
 pub mod connector_testing;
+mod lineage_log;
 pub mod options;
 pub mod project;
 pub mod report;

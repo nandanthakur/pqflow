@@ -6,7 +6,6 @@
 //! applied, and a metric's `sql` is the query without `--by`. A source folder whose
 //! files are compressed in different ways has no `compression`, only a `reason`.
 
-use crate::describe::lineage::ColumnRef;
 use crate::describe::model_lineage::{file_location, plan_lineage, reason, ModelLineage};
 use crate::engine::checks::cases;
 use crate::engine::data_tests;
@@ -20,6 +19,7 @@ use crate::project::config::{
 };
 use crate::project::connector::Place;
 use crate::project::dag::Model;
+use crate::project::lineage::ColumnRef;
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
 use crate::project::quarantine::Quota;

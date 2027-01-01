@@ -83,6 +83,8 @@ pub struct RunOptions<'a> {
     pub full_refresh: bool,
     /// Report each model's physical plan before running it.
     pub explain: bool,
+    /// Report what the columns of each model are made of (`Event::Traced`).
+    pub trace: bool,
     /// Most models to build at the same time; 0 means one per CPU.
     pub jobs: usize,
     /// Skip a selected model whose definition and inputs match its last build.

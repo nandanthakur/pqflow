@@ -346,6 +346,7 @@ impl<'a> Run<'a> {
     fn start_build(&mut self, build: Build) {
         self.options.events.send(Event::Building {
             model: build.model.name.clone(),
+            reads: build.model.reads(),
         });
         let sharing = self.sharing(Some(&build.model));
         let run_limit = self.work.config().memory_limit.as_ref();

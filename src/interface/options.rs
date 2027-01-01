@@ -36,6 +36,11 @@ pub struct RunOptions {
     pub explain: bool,
     /// Send each built model's executed plan (`Event::Analyzed`) with its metrics.
     pub analyze: bool,
+    /// Tell a data catalogue what each model reads and writes, as OpenLineage events: the path of
+    /// a local file, which is replaced, or the `http://` or `https://` address that takes them. An
+    /// address that doesn't answer is a warning, not an error. `OPENLINEAGE_NAMESPACE` and
+    /// `OPENLINEAGE_API_KEY` in the environment are used if they are set.
+    pub openlineage: Option<String>,
 }
 
 /// The default runs every test.

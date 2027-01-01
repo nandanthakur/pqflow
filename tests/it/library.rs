@@ -31,7 +31,7 @@ fn names(events: &Mutex<Vec<Event>>) -> Vec<String> {
     let name = |event: &Event| match event {
         Event::RunStarted { models, .. } => format!("started {}", models.join(",")),
         Event::Decided(decision) => format!("{:?} {}", decision.action, decision.model),
-        Event::Building { model } => format!("building {model}"),
+        Event::Building { model, .. } => format!("building {model}"),
         Event::Built(stats) => format!("built {}", stats.name),
         Event::UpToDate { model } => format!("up to date {model}"),
         Event::RunFinished { built, skipped, .. } => {

@@ -107,6 +107,7 @@ mod new_project;
 mod observability;
 mod odbc_sources;
 mod on_vars_change;
+mod openlineage;
 mod order_by;
 mod parallel;
 mod parallel_sources;

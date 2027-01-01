@@ -103,6 +103,11 @@ pub struct Model {
 }
 
 impl Model {
+    /// The sources and the models that its SQL names.
+    pub(crate) fn reads(&self) -> Vec<String> {
+        self.sources.iter().chain(&self.deps).cloned().collect()
+    }
+
     /// Partitioned and incremental models write a directory, not one file.
     pub fn writes_directory(&self) -> bool {
         !self.partition_by.is_empty() || self.materialization != Materialization::Table

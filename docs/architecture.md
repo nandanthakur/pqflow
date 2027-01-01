@@ -49,7 +49,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `sql.rs` — quoting and placeholders; `filters.rs` — the filters of a query as conditions that a server can run; `connection_text.rs` — passwords written in a connection, and errors without a login; `expand.rs` — `${NAME}` in config values; `column_types.rs` — types as compared, as written and as a project names them; `declared_types.rs` — the types that `columns` can give a source that has none of its own, and a CSV or JSON file; `units.rs` — counts, sizes and times as printed; `errors.rs` — the kind of an error (`ErrorKind`), which every layer can attach, and `ConnectionLost`, after which a model is built again; `mistakes.rs` — all that is wrong with a project in one error; `time.rs` — times as text; `time_window.rs` — the newest time of a column, and the rows before it; `clock.rs` — whether SQL asks for the time; `file_copy.rs` — writing a DataFrame to files with DataFusion's `COPY`, in the order of its last `ORDER BY`; `files.rs` — times and sizes of local files, and the `.sql` files at any depth in a folder; `json_columns.rs` — the columns of JSON rows, from all of them and in one order, and which of them have numbers that a type would change; `requests.rs` — asking for several things at once and taking the answers in order
 
 `events/` — what a command reports while it works:
-- `event.rs` — `Event`, and `Events`, where it is sent; `outcomes.rs` — results of models and tests; `report.rs` — the line `pqflow` prints for each event; `json.rs` — the line `--events` writes
+- `event.rs` — `Event`, and `Events`, where it is sent; `outcomes.rs` — results of models and tests; `report.rs` — the line `pqflow` prints for each event; `json.rs` — the line `--events` writes; `openlineage.rs` — the same events for a data catalogue
 
 `storage/` — paths and what is at them:
 - `location.rs` — local and remote paths; `web.rs` (`https://`); `lock.rs` — one writer per local `output_dir`; `remote_lock.rs` — the same for a remote one, with an object that expires; `parquet_footer.rs` — reading a footer; `file_schemas.rs` — the files of a folder, each with its schema; `known_columns.rs` — the schemas of remote files, kept from run to run in `<output_dir>/.columns/`; `folder_files.rs` — the files of a folder and its subfolders that may be read; which of them a source reads, by name, is `FileSource::reads` in `project/config/sources.rs`; `table_formats.rs` — telling a Delta or Iceberg table from a folder of files
@@ -61,7 +61,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `settings.rs` — what a model's settings mean and the rules between them; `dag.rs` — models, their order, stages and what each reads; `selector.rs` — which models `--select` picks; `vars.rs` — `$key` variables in SQL; `history.rs` — the columns that `keep_history` adds to an output; `quarantine.rs` — which checks can put rows into quarantine, and how many
 - `files.rs` — `ProjectFiles`: where the text of the config, the models and the SQL tests comes from, a folder with its subfolders or the program that uses the library
 - `loaded.rs` — `Loaded`: the folder, the config, the models and the variables of one load, which never change after it, and the outputs that are read elsewhere
-- `output_paths.rs` — where outputs are; `session.rs` — DataFusion sessions and memory limits; `json_text.rs` — the operators and functions for JSON in a text; `kept_values.rs` — the filter that keeps a source from being asked again for what a model has; `far_times.rs` — times in the SQL after the year 2262, and where all SQL of a project is planned; `exact_decimals.rs` — reads the numbers in SQL as `exact_decimals` says
+- `output_paths.rs` — where outputs are; `lineage.rs` — what each column of a model is made of, from its plan; `session.rs` — DataFusion sessions and memory limits; `json_text.rs` — the operators and functions for JSON in a text; `kept_values.rs` — the filter that keeps a source from being asked again for what a model has; `far_times.rs` — times in the SQL after the year 2262, and where all SQL of a project is planned; `exact_decimals.rs` — reads the numbers in SQL as `exact_decimals` says
 
 `inputs/` — opening what a project reads:
 - `work.rs` — `Work`: a loaded project and the sources that one command has opened, so that it asks for none twice
@@ -96,10 +96,10 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `checks.rs` (column checks, freshness of files), `freshness.rs` (of a source with a `type`, from a column), `data_tests.rs` (SQL tests), `unit_tests.rs`, `test_select.rs` (`test --select`)
 
 `describe/` — describing a project without changing it:
-- `catalog.rs` + `model_lineage.rs`, `lineage.rs`, `inspect.rs` + `inspect/` (`facts`, `suggest`)
+- `catalog.rs` + `model_lineage.rs`, `inspect.rs` + `inspect/` (`facts`, `suggest`)
 
 `interface/` — the library interface (`docs/library.md`):
-- `project.rs` — `Project`, a method per command, and `Loader`; `options.rs`; `report.rs` — what commands return, and `Failed`; `connector_testing.rs` — the checks that authors of connectors call, `connector::testing`
+- `project.rs` — `Project`, a method per command, and `Loader`; `options.rs`; `lineage_log.rs` — writes or sends what `--openlineage` asks for; `report.rs` — what commands return, and `Failed`; `connector_testing.rs` — the checks that authors of connectors call, `connector::testing`
 
 Above the layers: `main.rs` — the clap CLI; `lib.rs` — the layers and the public names.
 

@@ -14,6 +14,7 @@ What `pqflow run` builds, in what order, with how much memory, and what it repor
 - [Run stats and query plans](#run-stats-and-query-plans)
 - [Results file](#results-file)
 - [Follow a run from a program](#follow-a-run-from-a-program)
+- [Tell a data catalogue](#tell-a-data-catalogue)
 
 ## Run part of the graph
 `--select` (`-s`) takes one selector:
@@ -499,7 +500,7 @@ process is killed.
 
 ```json
 {"v":1,"time":"2026-01-05T06:00:01.250Z","event":"run_started","run_id":"20260105T060001250113","models":["stg_orders"]}
-{"v":1,"time":"2026-01-05T06:00:01.251Z","event":"building","model":"stg_orders"}
+{"v":1,"time":"2026-01-05T06:00:01.251Z","event":"building","model":"stg_orders","reads":["orders"]}
 {"v":1,"time":"2026-01-05T06:00:02.100Z","event":"built","model":"stg_orders","view":false,"location":"target/pqflow/stg_orders.parquet","rows":94948,"rows_written":94948,"bytes":847155,"on_cluster":false,"elapsed_ms":849}
 {"v":1,"time":"2026-01-05T06:00:02.120Z","event":"run_finished","built":1,"skipped":0,"elapsed_ms":870,"tests":null}
 {"v":1,"time":"2026-01-05T06:00:02.121Z","event":"finished","success":true,"error":null,"error_kind":null}
@@ -517,7 +518,7 @@ Every line has `v`, `time` (UTC) and `event`. These come from every run:
 |---|---|
 | `run_started` | `run_id`, and `models`, the selected ones in run order |
 | `decided` | `model`, `action` (`build`, `maybe`, `skip` or `view`) and `why`, a list of [reasons](#see-what-a-run-would-do). Sent for each selected model before the first one starts, and by `--dry-run` |
-| `building` | `model`. It is followed by `built` or `model_failed` |
+| `building` | `model`, and `reads`, the sources and models that its SQL names. It is followed by `built` or `model_failed` |
 | `built` | `model`, `view`, `location`, `rows` (in the output), `rows_written` (by this run), `bytes`, `on_cluster`, `elapsed_ms`; the numbers of rows and bytes are null for a view |
 | `skipped` | `model`, which is up to date |
 | `model_failed` | `model`, `error` and `error_kind`. A model that was `built` before it couldn't be [published](outputs.md#publishing-to-postgres) |
@@ -541,9 +542,39 @@ These come from some:
 | `quarantined` | `model`, `rows`, and `checks`, an object with the number of rows for each: what the model has in [quarantine](testing.md#bad-rows-in-quarantine), also when that is nothing. A model without such a check sends none |
 | `snapshot_kept` | `model`, `path` below the output directory |
 | `erased` | `model`, `keys` that [`erase_when`](models.md#erasing-a-person-erase_when) erased from its output and its [quarantine](testing.md#bad-rows-in-quarantine), or null if one of them has other columns, and `snapshots`, the number deleted |
+| `traced` | `model`, and `columns`: of each its `name`, its `type` and what it `reads`, a list of `table` and `column`, or null if that can't be told. Only with [`--openlineage`](#tell-a-data-catalogue) |
 | `planned`, `placed`, `analyzed` | `model`, and what `--explain` and `--analyze` print: `plan`; `on_cluster` and `why`; `label` and `plan` |
 | `compacted`, `not_compacted` | `model`, with `files_before`, `files_after` and `rows`, or `why` |
 | `run_failed`, `watching` | `--watch` only: `error`, after which it goes on; it waits for the next change |
 
 A new version can add an event, or a field to one, so skip what you don't know. Anything else gets another `v`.
 No line has rows of your data or a password.
+
+## Tell a data catalogue
+`pqflow run --openlineage <address>` tells a data catalogue what each model reads and writes, in the form of
+[OpenLineage](https://openlineage.io), which Marquez, DataHub, OpenMetadata and others take:
+
+```sh
+pqflow run --openlineage http://localhost:5000/api/v1/lineage
+pqflow run --openlineage lineage.jsonl
+```
+
+With the path of a local file, the events go there, a line for each, and the file is replaced. Nothing is sent or
+written without the flag.
+
+- Each model that is built, and each view, is a job with a `START` and then a `COMPLETE`, a `FAIL` with the error, or an
+  `ABORT` when the run stopped before the model was done. A model that is up to date sends nothing.
+- The events have the sources and the models that it reads, and its output with the types of its columns, the
+  columns that each is made of, and the number of rows written. A column that [can't be
+  followed](metrics-and-catalog.md#catalog) is left out of the lineage.
+- **A catalogue never stops a run.** One that can't be reached, or answers with an error, is one warning, and the run sends
+  it nothing more. An event may take 10 seconds, and the events that are left at the end of the run 30 in all. An
+  address that can't be one, or a file that can't be made, is an error before anything is built.
+- The job's namespace is `pqflow`. Set `OPENLINEAGE_NAMESPACE` to give each project its own.
+- `OPENLINEAGE_API_KEY` is sent as a bearer token if it is set, only to an `https://` address or to
+  `localhost`. Redirects aren't followed.
+
+Other tools find the same data by its name, so a file is called what OpenLineage calls it: `s3://bucket` and the key,
+or `file` and the absolute path. A source with a `type`, such as a database, and a view are called by the job's
+namespace and their name in the project. A table that a model is
+[published](outputs.md#publishing-to-postgres) to isn't in the events.

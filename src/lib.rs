@@ -149,7 +149,7 @@ pub mod event {
     pub use crate::events::json::{finished, to_json};
     pub use crate::events::outcomes::{
         Action, Compaction, Decision, LeftWhat, Leftover, ModelResult, ModelStats, ModelStatus,
-        TestCounts, TestResult, TestStatus,
+        TestCounts, TestResult, TestStatus, TracedColumn,
     };
     pub use crate::events::report::{Line, Lines};
 }
@@ -194,7 +194,7 @@ pub mod internals {
     pub use crate::connectors::google_sheet;
     #[cfg(feature = "google-sheets")]
     pub use crate::connectors::google_sheet::client as google_sheets;
-    pub use crate::describe::{catalog, inspect, lineage};
+    pub use crate::describe::{catalog, inspect};
     pub use crate::engine::load::{load_project, Loading};
     pub use crate::engine::{
         as_of, checks, cluster, compile, data_tests, gen, metrics, publish, query, results, runner,
@@ -203,7 +203,9 @@ pub mod internals {
     pub use crate::events::{event, outcomes, report};
     pub use crate::inputs::{sources, work::Work};
     pub use crate::outputs::{compact, remote_output, snapshot, state};
-    pub use crate::project::{config, dag, files::ProjectFiles, loaded::Loaded, settings, vars};
+    pub use crate::project::{
+        config, dag, files::ProjectFiles, lineage, loaded::Loaded, settings, vars,
+    };
     pub use crate::storage::{location, lock, web};
     pub use crate::util::expand;
 

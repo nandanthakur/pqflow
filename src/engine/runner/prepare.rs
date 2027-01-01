@@ -27,6 +27,7 @@ use crate::outputs::snapshot;
 use crate::outputs::state::{Inputs, Uses};
 use crate::project::config::OnVarsChange;
 use crate::project::dag::{reads, Model};
+use crate::project::lineage::trace_model;
 use crate::util::errors::{kind_of, ErrorKind};
 use anyhow::{anyhow, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -193,6 +194,7 @@ impl<'a> Run<'a> {
         self.check_read(model)?;
         self.register_read(model).await?;
         self.explain(model).await?;
+        self.trace(model).await?;
         let stats = build_view(&self.ctx, &self.root, model).await?;
         self.options.events.send(Event::Built(stats.clone()));
         record_built(self.records, &stats);
@@ -239,6 +241,7 @@ impl<'a> Run<'a> {
         }
         self.register_read(model).await?;
         self.explain(model).await?;
+        self.trace(model).await?;
         let job = self.cluster_job(model).await?;
         let since = match self.options.refreshes(model) || restart || needs_all_rows(model) {
             true => None,
@@ -427,6 +430,17 @@ impl<'a> Run<'a> {
             self.options.events.send(Event::Planned {
                 model: model.name.clone(),
                 plan,
+            });
+        }
+        Ok(())
+    }
+
+    async fn trace(&mut self, model: &Model) -> Result<()> {
+        if self.options.trace {
+            let columns = trace_model(&self.ctx, model).await?;
+            self.options.events.send(Event::Traced {
+                model: model.name.clone(),
+                columns,
             });
         }
         Ok(())

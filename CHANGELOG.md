@@ -9,6 +9,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Breaking
+- Rust: `Event::Building` has a new field, `reads`. A `match` that names its fields without `..` no longer compiles: write
+  `Event::Building { model, .. }` ([Events](docs/library.md#events))
+
 ### Added
 - `pqflow run --dry-run` shows what a run would do with each model, and why, without writing anything: `build  stg_orders  its SQL
   has changed`. The reasons are also in `why` of the results file and in the event `decided`, and `Project::plan` returns them. A
@@ -42,6 +46,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   ([Ask for each value only once](docs/sources.md#ask-for-each-value-only-once))
 - A metric can be the ratio of two others, each of its own table, with `numerator` and `denominator`
   ([The ratio of two metrics](docs/metrics-and-catalog.md#the-ratio-of-two-metrics))
+- `pqflow run --openlineage <file or address>` tells a data catalogue such as Marquez or DataHub what each model reads and writes, its
+  columns and what each of them is made of. A catalogue that can't be reached is a warning. It is `openlineage` in `RunOptions`. The
+  event `building` now has the sources and models that the model `reads`
+  ([Tell a data catalogue](docs/running.md#tell-a-data-catalogue))
 
 ### Changed
 - `pqflow run --test` also runs the column checks of a source, and the SQL tests that read only sources, before the first model that

@@ -31,6 +31,17 @@ pub struct ModelStats {
     pub cluster: bool,
 }
 
+/// A column of a model, and what it is made of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TracedColumn {
+    pub name: String,
+    pub data_type: String,
+    /// The table, a source or a model, and the column of each that it is made of. `None` when
+    /// that can't be told, such as for a subquery in an expression.
+    pub reads: Option<Vec<(String, String)>>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelStatus {

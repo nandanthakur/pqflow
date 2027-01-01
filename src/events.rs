@@ -3,5 +3,6 @@
 
 pub mod event;
 pub mod json;
+pub(crate) mod openlineage;
 pub mod outcomes;
 pub mod report;

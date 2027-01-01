@@ -31,6 +31,7 @@ pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out 
 | `dbt compile` | `pqflow compile`, which prints query plans |
 | `manifest.json`, `catalog.json` | `pqflow catalog`, which includes column lineage |
 | `run_results.json` | `--results <file>` |
+| `openlineage-dbt` | `pqflow run --openlineage <address>` |
 | `--log-format json` | `--events <file>`, or `--events -` for standard output |
 
 ## Same word, different thing

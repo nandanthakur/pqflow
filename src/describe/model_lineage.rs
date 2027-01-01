@@ -1,11 +1,11 @@
 //! The lineage of every model of a project, from plans alone: no output is read.
 
-use crate::describe::lineage::{self, Boundaries, Lineage};
 use crate::inputs::sources::{register_connector, register_file};
 use crate::inputs::work::Work;
 use crate::project::config::{FileSource, Source};
 use crate::project::far_times;
 use crate::project::history::with_versions;
+use crate::project::lineage::{self, Boundaries, Lineage};
 use crate::project::session::project_session;
 use crate::project::vars;
 use crate::storage::location::{register_object_stores, Location};

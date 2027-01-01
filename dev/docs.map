@@ -5,6 +5,7 @@
 
 src/main.rs                            docs/commands.md
 src/lib.rs                             docs/library.md docs/architecture.md
+src/interface/lineage_log.rs           docs/running.md
 src/interface*                         docs/library.md
 src/util*                              docs/architecture.md
 src/events*                            docs/library.md docs/running.md
@@ -27,6 +28,7 @@ src/project/far_times.rs               docs/models.md
 src/project/kept_values.rs             docs/sources.md
 src/project/json_text.rs               docs/models.md
 src/project/history.rs                 docs/models.md
+src/project/lineage.rs                 docs/metrics-and-catalog.md docs/running.md
 src/project/loaded.rs                  docs/architecture.md
 src/project/files.rs                   docs/library.md docs/architecture.md
 src/project/output_paths.rs            docs/outputs.md
