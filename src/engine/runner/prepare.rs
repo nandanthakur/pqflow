@@ -14,6 +14,7 @@ use crate::engine::runner::publishing::{
 use crate::engine::runner::renamed;
 use crate::engine::runner::run_loop::Run;
 use crate::engine::runner::testing::Gate;
+use crate::engine::runner::untouched::Comparing;
 use crate::engine::runner::up_to_date::{is_incremental, is_of_now};
 use crate::engine::runner::write::ReplaceRun;
 use crate::engine::runner::{add_warning, record_built, record_failure, record_quarantined};
@@ -23,7 +24,7 @@ use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::quarantine;
 use crate::outputs::snapshot;
-use crate::outputs::state::Inputs;
+use crate::outputs::state::{Inputs, Uses};
 use crate::project::config::OnVarsChange;
 use crate::project::dag::{reads, Model};
 use crate::util::errors::{kind_of, ErrorKind};
@@ -49,6 +50,9 @@ pub(super) struct Starting<'a> {
     pub(super) inputs: Inputs,
     pub(super) publish: ToPublish<'a>,
     pub(super) deciding: Option<Deciding>,
+    pub(super) comparing: Comparing,
+    /// What it uses of the models it reads, if that is known.
+    pub(super) uses: Option<Uses>,
     /// The warning to give once it is built, if a new value of a variable drops its rows, or
     /// would without `full_refresh = false`.
     pub(super) about_values: Option<String>,
@@ -164,7 +168,7 @@ impl<'a> Run<'a> {
 
     /// Register the `unread` outputs that `model` reads, through views too. What
     /// plans the model's SQL needs them.
-    async fn register_read(&mut self, model: &Model) -> Result<()> {
+    pub(super) async fn register_read(&mut self, model: &Model) -> Result<()> {
         for table in reads(self.work.dag(), model).tables.into_values() {
             self.register(table).await?;
         }
@@ -223,6 +227,10 @@ impl<'a> Run<'a> {
         if !restart && self.is_up_to_date(&inputs, &output).await? {
             return self.leave_as_it_is(model, output, batch).await;
         }
+        if self.is_untouched(model, &inputs, &output).await? {
+            return self.leave_as_it_is(model, output, batch).await;
+        }
+        let comparing = self.comparing(model, &inputs, &output).await;
         let earlier = renamed::earlier_names(&self.commits.state(), &output);
         let warning = renamed::warning(&self.ctx, &self.root, earlier, &output, false).await?;
         if let Some(warning) = warning {
@@ -248,6 +256,7 @@ impl<'a> Run<'a> {
         };
         let finds_deleted = since.is_some() && needs_deleted(model);
         let deciding = self.deciding(model).await?;
+        let uses = self.uses(model, &inputs).await;
         let publish = ToPublish {
             model,
             out: Some(output.location.clone()),
@@ -258,6 +267,8 @@ impl<'a> Run<'a> {
             inputs,
             publish,
             deciding: deciding.clone(),
+            comparing: comparing.clone(),
+            uses,
             about_values,
         };
         batch.starting.insert(model.name.clone(), starting);
@@ -281,6 +292,7 @@ impl<'a> Run<'a> {
             },
             finds_deleted,
             deciding,
+            comparing,
             job,
         });
         Ok(())
@@ -298,7 +310,7 @@ impl<'a> Run<'a> {
         record_quarantined(self.records, &self.options.events, &model.name, quarantined);
         // State from before the SQL and the parts of a definition were kept learns them here.
         self.commits.state().record_sql(model);
-        self.commits.state().learn_parts(model);
+        self.commits.state().learn_definition(model);
         let Some(publish) = &model.publish else {
             return Ok(());
         };
@@ -346,7 +358,7 @@ impl<'a> Run<'a> {
         changed
     }
 
-    fn has_new_values(&self, model: &Model) -> bool {
+    pub(super) fn has_new_values(&self, model: &Model) -> bool {
         self.commits.state().vars_changed(model) || self.reads_any(model, &self.values_changed)
     }
 

@@ -771,3 +771,35 @@ pub async fn publishes_a_file(remote: &Remote) {
         assert_eq!(remote.objects("exports").await.len(), 1);
     }
 }
+
+/// A table that gets another layout and a new column leaves its readers as they are, which
+/// compares a folder of objects with a staged one.
+pub async fn skips_readers(remote: &Remote) {
+    let project = project(remote).await;
+    let lines = "SELECT customer_id, country FROM customers";
+    let by_country = "-- pqflow: partition_by=country\n";
+    project.write("models/lines.sql", &format!("{by_country}{lines}"));
+    project.write("models/n.sql", "SELECT count(customer_id) AS n FROM lines");
+    project.write("models/every.sql", "SELECT * FROM lines");
+    let rebuilt = async || {
+        let mut names = built(&project).await;
+        names.sort();
+        names
+    };
+    try_run(&project, None).await.unwrap();
+
+    let more = lines.replace("country FROM", "country, 1 AS one FROM");
+    project.write("models/lines.sql", &format!("{by_country}{more}"));
+    assert_eq!(rebuilt().await, ["every", "lines"]);
+    let sorted = format!("-- pqflow: sort_by=customer_id\n{by_country}");
+    project.write("models/lines.sql", &format!("{sorted}{more}"));
+    assert_eq!(rebuilt().await, ["lines"]);
+    // A file instead of a folder isn't compared.
+    project.write("models/lines.sql", &more);
+    assert_eq!(rebuilt().await, ["every", "lines", "n"]);
+    project.write("models/lines.sql", &more.replace("1 AS", "2 AS"));
+    assert_eq!(rebuilt().await, ["every", "lines"]);
+    project.write("models/lines.sql", &format!("{more} UNION ALL {more}"));
+    assert_eq!(rebuilt().await, ["every", "lines", "n"]);
+    assert!(built(&project).await.is_empty());
+}

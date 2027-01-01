@@ -4,6 +4,7 @@
 //! - `fingerprint`: the definition, as a hash;
 //! - `inputs`: what the model read, measured once in a run;
 //! - `changes`: what is different from the last build, in words;
+//! - `uses`: which columns of other models it took;
 //! - `lost`: outputs without a model, and renames;
 //! - `file`: loading and saving all of it.
 
@@ -12,17 +13,19 @@ mod file;
 mod fingerprint;
 mod inputs;
 mod lost;
+mod uses;
 
 use crate::project::dag::Model;
 use file::VERSION;
 pub use file::{read_saved, StateFile, STATE_FILE};
-use fingerprint::{canonical_vars, fingerprint, parts, sql_hash};
+use fingerprint::{canonical_vars, fingerprint, parts, sql_hash, SQL};
 pub(crate) use inputs::{is_never_measured, output_id};
 pub use inputs::{Inputs, Measured};
 pub(crate) use lost::Likeness;
 use lost::{Orphan, Renaming};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+pub(crate) use uses::{Reader, Uses};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Entry {
@@ -32,6 +35,9 @@ struct Entry {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     parts: BTreeMap<String, String>,
     inputs: Inputs,
+    /// What it takes from the models it reads. `None` if it reads none, or that isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uses: Option<Uses>,
     /// A `refresh` model's partitions: date text -> unix seconds of the last
     /// refresh. Empty for every other model.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -124,7 +130,7 @@ impl State {
             && self
                 .models
                 .get(&model.name)
-                .is_some_and(|e| e.fingerprint == fingerprint(model) && e.inputs == *inputs)
+                .is_some_and(|e| self.is_defined_so(e, model) && e.inputs == *inputs)
     }
 
     /// True if `model` has an entry built from its current definition, so its
@@ -132,7 +138,25 @@ impl State {
     pub fn built_as_defined(&self, model: &Model) -> bool {
         self.models
             .get(&model.name)
-            .is_some_and(|e| e.fingerprint == fingerprint(model))
+            .is_some_and(|e| self.is_defined_so(e, model))
+    }
+
+    /// Whether the build of `entry` had the definition that `model` has now. Comments and
+    /// spaces are in the fingerprint, as it was so first, but they make no other model.
+    fn is_defined_so(&self, entry: &Entry, model: &Model) -> bool {
+        if entry.fingerprint == fingerprint(model) {
+            return true;
+        }
+        let settings = |parts: &BTreeMap<String, String>| {
+            let mut settings = parts.clone();
+            settings.remove(SQL);
+            settings
+        };
+        // An older entry doesn't say what has changed.
+        !entry.parts.is_empty()
+            && settings(&entry.parts) == settings(&parts(model))
+            && self.sql.get(&model.name) == Some(&sql_hash(model))
+            && self.vars.get(&model.name).cloned().unwrap_or_default() == canonical_vars(model)
     }
 
     /// True if `model` was built with other variable values than it has now.
@@ -193,7 +217,7 @@ impl State {
     pub fn refreshed(&self, model: &Model) -> BTreeMap<String, i64> {
         self.models
             .get(&model.name)
-            .filter(|e| e.fingerprint == fingerprint(model))
+            .filter(|e| self.is_defined_so(e, model))
             .map(|e| e.refreshed.clone())
             .unwrap_or_default()
     }
@@ -209,6 +233,7 @@ impl State {
             fingerprint: fingerprint(model),
             parts: parts(model),
             inputs,
+            uses: None,
             refreshed,
             day: None,
             vars: BTreeMap::new(),
@@ -363,6 +388,7 @@ mod tests {
                 fingerprint: fingerprint(&m),
                 parts: Map::new(),
                 inputs: remote.clone(),
+                uses: None,
                 refreshed: Map::new(),
                 day: None,
                 vars: Map::new(),

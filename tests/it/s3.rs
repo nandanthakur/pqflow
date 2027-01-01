@@ -515,6 +515,12 @@ async fn cleans_on_s3() {
 
 #[tokio::test]
 #[ignore = "needs MinIO: dev/run s3"]
+async fn skips_readers_on_s3() {
+    remote::skips_readers(&s3_remote()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn reads_arrow_sources_on_s3() {
     remote::reads_arrow_sources(&s3_remote()).await;
 }

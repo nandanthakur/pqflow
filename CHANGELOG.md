@@ -22,6 +22,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   `target_of` and `drop_table` ([What deleted models leave](docs/outputs.md#what-deleted-models-leave))
 
 ### Changed
+- A change builds less. A model of which only comments or spaces have changed is up to date. When the SQL or the settings of a table
+  have changed and its sources haven't, its readers are built only if its rows are others in the columns that they use, so a new
+  column builds only what reads it. `run --dry-run` says `maybe` for them. A model that was built by an older pqflow is built as before, once
+  ([When only a model's SQL has changed](docs/running.md#when-only-a-models-sql-has-changed))
 - A run opens no source for a model that is up to date, so one with nothing to do no longer reads the start of each file of a CSV
   or JSON folder. A selected view is still planned every time, which opens what it reads
   ([Skipping up-to-date models](docs/running.md#skipping-up-to-date-models))

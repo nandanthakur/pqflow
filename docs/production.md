@@ -84,7 +84,7 @@ Things to know before you choose:
   Put `refresh` on the fact tables that need it, and keep what reads them cheap.
 - **A model downstream of an incremental one is rebuilt only when rows changed.** A run that
   appended no rows, or rewrote no partition with `lookback` or `refresh`, leaves its readers
-  up to date. A `unique_key` model rewrites its output whenever it runs, so its readers are rebuilt too.
+  up to date. After a change of a table's SQL, only those are built [for which its rows are others](running.md#when-only-a-models-sql-has-changed). A `unique_key` model rewrites its output whenever it runs, so its readers are rebuilt too.
 - **Every write is Parquet.** Set `sort_by` to the columns queries filter or join on most,
   and `bloom_filter_columns` to high-cardinality lookup keys
   ([sorted outputs](outputs.md#sorted-outputs-sort_by),

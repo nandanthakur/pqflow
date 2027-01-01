@@ -97,6 +97,12 @@ async fn cleans_on_gcs() {
 
 #[tokio::test]
 #[ignore = "needs fake-gcs-server: dev/run gcs"]
+async fn skips_readers_on_gcs() {
+    remote::skips_readers(&gcs()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs fake-gcs-server: dev/run gcs"]
 async fn reads_arrow_sources_on_gcs() {
     remote::reads_arrow_sources(&gcs()).await;
 }
