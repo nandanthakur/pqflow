@@ -473,6 +473,73 @@ pub async fn rolls_back(remote: &Remote) {
     assert_eq!(remote.objects("out/by_country").await.len(), 4);
 }
 
+/// An output, a file and a folder, gets another name with its snapshots, also when the rename
+/// was killed after it had moved an object.
+pub async fn renames(remote: &Remote) {
+    let project = project(remote).await;
+    let config = std::fs::read_to_string(project.path().join("pqflow.toml")).unwrap();
+    project.write("pqflow.toml", &format!("keep_snapshots = 1\n{config}"));
+    let by_country = |from: &str| {
+        format!("-- pqflow: partition_by=country\nSELECT customer_id, country FROM {from}")
+    };
+    let double = "(SELECT * FROM customers UNION ALL SELECT * FROM customers)";
+    for from in ["customers", double] {
+        project.write("models/old_file.sql", &format!("SELECT * FROM {from}"));
+        project.write("models/old_folder.sql", &by_country(from));
+        try_run(&project, None).await.unwrap();
+    }
+    for kind in ["file", "folder"] {
+        let models = project.path().join("models");
+        let path = |name: &str| models.join(format!("{name}_{kind}.sql"));
+        std::fs::rename(path("old"), path("new")).unwrap();
+    }
+    let rename = async |kind: &str| {
+        let project = pqflow::Project::load(project.path()).unwrap();
+        let (from, to) = (format!("old_{kind}"), format!("new_{kind}"));
+        project.rename(&from, &to, false).await
+    };
+    rename("file").await.unwrap();
+
+    let state = remote.key(&format!("out/{STATE_FILE}"));
+    let saved = remote.store.get(&state).await.unwrap();
+    let saved = String::from_utf8(saved.bytes().await.unwrap().to_vec()).unwrap();
+    let begun = format!("{saved}\n[renaming]\nfrom = \"old_folder\"\nto = \"new_folder\"\n");
+    remote
+        .store
+        .put(&state, begun.into_bytes().into())
+        .await
+        .unwrap();
+    let (moved, _) = remote.objects("out/old_folder").await.swap_remove(0);
+    let (old, new) = (
+        remote.key(&moved),
+        moved.replace("old_folder", "new_folder"),
+    );
+    remote.store.copy(&old, &remote.key(&new)).await.unwrap();
+    remote.store.delete(&old).await.unwrap();
+    let refused = try_run(&project, None).await.unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("`pqflow rename old_folder new_folder`"),
+        "{refused:#}"
+    );
+    rename("folder").await.unwrap();
+
+    assert!(built(&project).await.is_empty(), "nothing has changed");
+    let left = remote.objects("out").await;
+    assert!(
+        left.iter().all(|(path, _)| !path.contains("old_")),
+        "{left:?}"
+    );
+    for model in ["new_file", "new_folder"] {
+        for expected in [16, 8] {
+            let loaded = load_project(project.path()).unwrap();
+            let rows = inspect::inspect(&loaded, model).await.unwrap().totals.rows;
+            assert_eq!(rows, expected, "{model}");
+            let events = Events::default();
+            snapshot::rollback(&loaded, model, &events).await.unwrap();
+        }
+    }
+}
+
 /// Uploading different content to a source object's path rebuilds its readers.
 pub async fn rebuilds_after_a_source_object_changes(remote: &Remote) {
     let project = project(remote).await;

@@ -102,6 +102,15 @@ enum Cmd {
     },
     /// Restore the newest snapshot of MODEL as its output (see `keep_snapshots`)
     Rollback { model: String },
+    /// Give the output of OLD, a model that is no longer in the project, to the model NEW, with
+    /// its snapshots and its rows in quarantine
+    Rename {
+        old: String,
+        new: String,
+        /// Delete the output that NEW has by now, with its snapshots and its rows in quarantine
+        #[arg(long)]
+        replace: bool,
+    },
     /// Run the metric NAME from [metrics.<name>], optionally grouped; `--by` repeats
     Metric {
         name: String,
@@ -361,6 +370,7 @@ async fn main() -> Result<()> {
             load()?.rollback(&model).await?;
             Ok(())
         }
+        Cmd::Rename { old, new, replace } => load()?.rename(&old, &new, replace).await,
         Cmd::Metric { name, by } => {
             let rows = load()?.metric(&name, &by).await?;
             println!("{}", rows.to_string().await?);

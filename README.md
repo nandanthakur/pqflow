@@ -108,7 +108,7 @@ run order to maintain by hand.
 | `pqflow query "<sql>"` | Runs SQL against sources and built models |
 | `pqflow metric <name>` | Runs a named aggregate |
 | `pqflow dag`, `compile`, `catalog` | Show the run order, the plans, or JSON describing the project |
-| `pqflow inspect`, `compact`, `rollback` | Look into, tidy or restore a built output |
+| `pqflow inspect`, `compact`, `rollback`, `rename` | Look into, tidy, restore or rename a built output |
 
 [All commands and flags](docs/commands.md)
 

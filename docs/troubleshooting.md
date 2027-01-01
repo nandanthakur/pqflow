@@ -118,6 +118,9 @@ which is a `DOUBLE`. Cast the number: `amount * CAST(1.19 AS DECIMAL(4, 2))`, or
 would land on (or inside) a source, so pqflow refused to start and wrote nothing. Point
 `output_dir` somewhere else, or move the source.
 
+**`the rename of '…' to '…' was not finished`.** `pqflow rename` was killed, and the rows are still in two places. Run the
+command that the message names; it [goes on where it stopped](outputs.md#renaming-a-model).
+
 **`.pqflow-state.toml cannot be used`.** The run state is damaged or from another pqflow
 version. Run `pqflow run --full` once.
 

@@ -12,7 +12,7 @@ use crate::outputs::local_output::{self, move_to_keep};
 use crate::outputs::output::swap_layout;
 use crate::outputs::remote_output::{Commits, Write};
 use crate::outputs::remote_snapshot;
-use crate::outputs::state::{State, StateFile};
+use crate::outputs::state::{read_saved, State, StateFile};
 use crate::project::config::Config;
 use crate::project::dag::Model;
 use crate::project::loaded::Loaded;
@@ -311,6 +311,7 @@ pub async fn rollback(loaded: &Loaded, name: &str, events: &Events) -> Result<St
     events.attach(&ctx);
     register_object_stores(&ctx, [&root])?;
     let _lock = lock::acquire(&root, events).await?;
+    read_saved(&ctx, &root).await?.check_no_rename()?;
     let keep = keep(loaded.config(), model);
     let restored = match root.local_path() {
         Some(_) => restore_local(&ctx, &root, name, keep).await?,

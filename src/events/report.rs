@@ -217,6 +217,7 @@ impl Lines {
                     None => line,
                 }
             }
+            Event::Renamed { from, to } => format!("renamed {from} to {to}"),
             Event::Watching => "watching for changes (Ctrl-C to stop)".to_string(),
         };
         Some(Line::Out(text))

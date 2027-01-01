@@ -1,0 +1,194 @@
+//! Outputs whose model isn't in the project any more, and giving one to another model. A model
+//! that gets another name is a new one to a run, so without this its old rows would be left
+//! behind without a word (`outputs/rename`).
+
+use crate::outputs::state::fingerprint::sql_hash;
+use crate::outputs::state::{Entry, Published, State};
+use crate::project::dag::{Dag, Model};
+use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What the state knew of a model when it went away.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Orphan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sql: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    entry: Option<Entry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vars: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    published: Option<Published>,
+}
+
+/// A rename that has begun. Files are still to be moved as long as the state has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Renaming {
+    from: String,
+    to: String,
+}
+
+/// Why an output without a model may be the earlier one of another model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Likeness {
+    SameSql,
+    HasHistory,
+    /// The state is from before it had the settings of a model, or a `--full` has emptied it.
+    Unknown,
+}
+
+impl State {
+    /// Keep the entries of the models in `dag`, and what is known of the others as orphans.
+    pub fn retain_models(&mut self, dag: &Dag) {
+        self.orphans.retain(|name, _| dag.get(name).is_none());
+        let names = self.models.keys().chain(self.sql.keys());
+        let gone = names.filter(|name| dag.get(name).is_none());
+        let gone: BTreeSet<String> = gone.cloned().collect();
+        for name in gone {
+            let orphan = self.take(&name);
+            self.orphans.insert(name, orphan);
+        }
+        self.vars.retain(|name, _| dag.get(name).is_some());
+        self.published
+            .retain(|name, _| dag.get(name).is_some_and(|m| m.publish.is_some()));
+    }
+
+    /// Everything about `name` but the list of its objects.
+    fn take(&mut self, name: &str) -> Orphan {
+        Orphan {
+            sql: self.sql.remove(name),
+            entry: self.models.remove(name),
+            vars: self.vars.remove(name),
+            published: self.published.remove(name),
+        }
+    }
+
+    /// The orphans that may be what `model` was called before: those with its SQL, or else those
+    /// that kept a history, or else those that may have. Whether their outputs are still there isn't known here.
+    pub(crate) fn earlier_names(&self, model: &Model) -> Vec<(String, Likeness)> {
+        let sql = sql_hash(model);
+        let like = |orphan: &Orphan| {
+            let entry = orphan.entry.as_ref();
+            if orphan.sql.as_ref() == Some(&sql) {
+                return Some(Likeness::SameSql);
+            }
+            match entry.map(|entry| &entry.parts) {
+                Some(parts) if parts.contains_key("keep_history") => Some(Likeness::HasHistory),
+                Some(parts) if !parts.is_empty() => None,
+                _ => Some(Likeness::Unknown),
+            }
+        };
+        let found = self.orphans.iter();
+        let found = found.filter_map(|(name, orphan)| Some((name.clone(), like(orphan)?)));
+        let found: Vec<_> = found.collect();
+        let best = found.iter().map(|(_, likeness)| *likeness).min();
+        let is_best = |(_, likeness): &(String, Likeness)| Some(*likeness) == best;
+        found.into_iter().filter(is_best).collect()
+    }
+
+    /// Whether the rename of `from` to `to` has begun. Fails if it is another one.
+    pub(crate) fn has_begun_rename(&self, from: &str, to: &str) -> Result<bool> {
+        match &self.renaming {
+            Some(renaming) if renaming.from == from && renaming.to == to => Ok(true),
+            _ => self.check_no_rename().map(|()| false),
+        }
+    }
+
+    /// Fail if a rename was killed: both names may have a part of the rows.
+    pub(crate) fn check_no_rename(&self) -> Result<()> {
+        let Some(Renaming { from, to }) = &self.renaming else {
+            return Ok(());
+        };
+        bail!(
+            "the rename of '{from}' to '{to}' was not finished; finish it with \
+             `pqflow rename {from} {to}`"
+        )
+    }
+
+    pub(crate) fn begin_rename(&mut self, from: &str, to: &str) {
+        let (from, to) = (from.to_string(), to.to_string());
+        self.renaming = Some(Renaming { from, to });
+    }
+
+    /// Have what is known of `from` be about `to`.
+    pub(crate) fn finish_rename(&mut self, from: &str, to: &str) {
+        let taken = self.take(from);
+        let orphan = self.orphans.remove(from);
+        let Orphan {
+            sql,
+            entry,
+            vars,
+            published,
+        } = orphan.unwrap_or(taken);
+        self.forget_output(to);
+        let to = || to.to_string();
+        self.sql.extend(sql.map(|sql| (to(), sql)));
+        self.models.extend(entry.map(|entry| (to(), entry)));
+        self.vars.extend(vars.map(|vars| (to(), vars)));
+        self.published.extend(published.map(|p| (to(), p)));
+        let list = self.outputs.remove(from);
+        self.outputs.extend(list.map(|list| (to(), list)));
+        self.renaming = None;
+    }
+
+    /// Forget all about the output of `name`, which is going to be deleted.
+    pub(crate) fn forget_output(&mut self, name: &str) {
+        self.take(name);
+        self.outputs.remove(name);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::outputs::state::fingerprint::tests::model;
+    use crate::outputs::state::Inputs;
+
+    const HISTORY: &str = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n\
+                           -- pqflow: unique_key=id\n-- pqflow: keep_history=true\n";
+
+    fn state(models: &[Model]) -> State {
+        let mut state = State::default();
+        for model in models {
+            state.record(model, Inputs::default(), BTreeMap::new());
+            state.record_sql(model);
+        }
+        state.set_output_list("old", vec!["a.parquet".to_string()]);
+        let dag = Dag::from_sql(BTreeMap::new(), &BTreeSet::new()).unwrap();
+        state.retain_models(&dag);
+        State::parse(&toml::to_string(&state).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_same_sql_comes_before_a_history() {
+        let old = model("old", &format!("{HISTORY}SELECT id, ts FROM orders"));
+        let other = model("other", &format!("{HISTORY}SELECT ts, id FROM orders"));
+        let table = model("plain", "SELECT 1 FROM orders");
+        let state = state(&[old, other, table]);
+        let name = |sql: &str| state.earlier_names(&model("new", &format!("{HISTORY}{sql}")));
+        assert_eq!(
+            name("SELECT id, ts FROM orders"),
+            [("old".to_string(), Likeness::SameSql)]
+        );
+        assert_eq!(
+            name("SELECT * FROM orders"),
+            ["old", "other"].map(|name| (name.to_string(), Likeness::HasHistory))
+        );
+    }
+
+    #[test]
+    fn a_renamed_model_is_up_to_date() {
+        let mut state = state(&[model("old", "SELECT 1 FROM orders")]);
+        let new = model("new", "SELECT 1 FROM orders");
+        assert!(!state.has_begun_rename("old", "new").unwrap());
+        state.begin_rename("old", "new");
+        assert!(state.has_begun_rename("old", "new").unwrap());
+        assert!(state.has_begun_rename("old", "other").is_err());
+        state.finish_rename("old", "new");
+        assert!(state.check_no_rename().is_ok() && state.orphans.is_empty());
+        assert!(state.is_up_to_date(&new, &Inputs::default()));
+        assert_eq!(state.output_list("new").unwrap(), ["a.parquet"]);
+        assert!(state.output_list("old").is_none());
+    }
+}

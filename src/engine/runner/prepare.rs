@@ -11,6 +11,7 @@ use crate::engine::runner::partitions::RefreshRun;
 use crate::engine::runner::publishing::{
     is_published, needs_all_rows, needs_deleted, published_watermark, ToPublish,
 };
+use crate::engine::runner::renamed;
 use crate::engine::runner::run_loop::Run;
 use crate::engine::runner::testing::Gate;
 use crate::engine::runner::up_to_date::{is_incremental, is_of_now};
@@ -221,6 +222,12 @@ impl<'a> Run<'a> {
         let restart = self.note_changed_values(model) && is_incremental(model);
         if !restart && self.is_up_to_date(&inputs, &output).await? {
             return self.leave_as_it_is(model, output, batch).await;
+        }
+        let earlier = renamed::earlier_names(&self.commits.state(), &output);
+        let warning = renamed::warning(&self.ctx, &self.root, earlier, &output, false).await?;
+        if let Some(warning) = warning {
+            self.options.events.warn(&warning);
+            add_warning(self.records, &model.name, warning);
         }
         self.register_read(model).await?;
         self.explain(model).await?;

@@ -503,6 +503,12 @@ async fn rolls_back_on_s3() {
 
 #[tokio::test]
 #[ignore = "needs MinIO: dev/run s3"]
+async fn renames_on_s3() {
+    remote::renames(&s3_remote()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs MinIO: dev/run s3"]
 async fn reads_arrow_sources_on_s3() {
     remote::reads_arrow_sources(&s3_remote()).await;
 }

@@ -14,7 +14,7 @@ use crate::outputs::output_write::OutputWrite;
 use crate::outputs::parquet_write::one_writer;
 use crate::outputs::remote_output::Commits;
 use crate::outputs::snapshot::new_run_id;
-use crate::outputs::state::StateFile;
+use crate::outputs::state::{read_saved, StateFile};
 use crate::project::dag::Model;
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::{model_output, output_root};
@@ -47,6 +47,7 @@ async fn compact_locked(
 ) -> Result<Vec<Compaction>> {
     let ctx = base_context(loaded)?;
     events.attach(&ctx);
+    read_saved(&ctx, root).await?.check_no_rename()?;
     let commits = match root {
         Location::Local(_) => None,
         Location::Remote { .. } => {

@@ -4,11 +4,14 @@
 
 use crate::engine::runner::run_loop::unix_now;
 use crate::engine::runner::testing::Gate;
-use crate::engine::runner::{check_project, check_selected, check_upstream_built, due, RunOptions};
+use crate::engine::runner::{
+    check_project, check_selected, check_upstream_built, due, renamed, RunOptions,
+};
 use crate::events::event::Event;
-use crate::events::outcomes::Decision;
+use crate::events::outcomes::{Action, Decision};
 use crate::inputs::sources::output_context;
 use crate::inputs::work::Work;
+use crate::outputs::output::Output;
 use crate::outputs::state::{State, StateFile};
 use crate::project::dag::{Dag, Model};
 use crate::project::output_paths::output_root;
@@ -27,12 +30,23 @@ pub async fn plan(work: &Work<'_>, options: &RunOptions<'_>) -> Result<Vec<Decis
     let now = options.now.unwrap_or_else(unix_now);
     let ctx = output_context(work, work.config().memory_limit.as_ref())?;
     options.events.attach(&ctx);
-    let (_, state) = StateFile::open(&ctx, &output_root(work)?, !options.reset_state).await?;
+    let root = output_root(work)?;
+    let (_, mut state) = StateFile::open(&ctx, &root, !options.reset_state).await?;
+    state.check_no_rename()?;
+    // As the run does, which then saves it.
+    state.retain_models(work.dag());
     check_upstream_built(&ctx, work, &state, options).await?;
     let due = due::decide(&ctx, work, options, &state, now).await;
     let decisions: Vec<Decision> = due.iter().map(|due| due.decision()).collect();
     for decision in &decisions {
         options.events.send(Event::Decided(decision.clone()));
+    }
+    for due in due.iter().filter(|due| due.action == Action::Build) {
+        let output = Output::saved(work, &state, due.model)?;
+        let earlier = renamed::earlier_names(&state, &output);
+        if let Some(warning) = renamed::warning(&ctx, &root, earlier, &output, true).await? {
+            options.events.warn(warning);
+        }
     }
     warn_about_others(&ctx, work, options, &state, now).await;
     Ok(decisions)

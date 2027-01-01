@@ -157,6 +157,41 @@ pub(crate) async fn remove_unfinished(ctx: &SessionContext, snapshots: &Location
     Ok(())
 }
 
+/// Move the snapshots in `old` to `new`, where their output has the name `to` instead of `from`.
+/// Each is whole in one of the two places at any time.
+pub(crate) async fn rename(
+    ctx: &SessionContext,
+    old: &Location,
+    new: &Location,
+    (from, to): (&str, &str),
+) -> Result<()> {
+    remove_unusable(ctx, old).await?;
+    let renamed = |path: &str| match path.strip_prefix(from) {
+        Some(rest) => format!("{to}{rest}"),
+        None => path.to_string(),
+    };
+    for id in ids(ctx, old).await? {
+        let (source, dest) = (old.join(&id), new.join(&id));
+        let manifest = read_manifest(ctx, &source).await?.unwrap_or_default();
+        let paths = paths(&manifest, &there(ctx, &source).await?)?;
+        let pair = |path: &String| {
+            let to = object(ctx, &dest, &renamed(path))?.1;
+            Ok((object(ctx, &source, path)?.1, to))
+        };
+        let copies = paths.iter().map(pair).collect::<Result<Vec<_>>>()?;
+        let lines = manifest.lines().map(|line| {
+            let mut fields: Vec<String> = line.split('\t').map(str::to_string).collect();
+            fields[1] = renamed(&fields[1]);
+            fields.join("\t") + "\n"
+        });
+        let (store, key) = object(ctx, &dest, MANIFEST)?;
+        object_copy::copy_all(&store, &copies, &Events::of(ctx)).await?;
+        store.put(&key, lines.collect::<String>().into()).await?;
+        source.remove(ctx).await?;
+    }
+    Ok(())
+}
+
 /// Delete every folder that isn't a snapshot or lacks an object of one.
 pub(crate) async fn remove_unusable(ctx: &SessionContext, snapshots: &Location) -> Result<()> {
     for (id, is_complete) in folders(ctx, snapshots).await? {
