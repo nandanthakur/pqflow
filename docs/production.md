@@ -436,7 +436,7 @@ open partition buffers a row group, and the files get only slightly larger.
 **An incremental append failed a schema check.** The SELECT's columns no longer match the
 existing output. Nothing was written. Either run `pqflow run --select <model> --full-refresh`
 to rebuild it, which drops the rows that the source no longer has, or, if the change only adds columns, set
-`on_schema_change = "append_new_columns"` ([adding columns](models.md#adding-columns-on_schema_change)).
+`on_schema_change = "append_new_columns"`, or `"widen"` if a type also got wider ([adding columns](models.md#adding-columns-on_schema_change)).
 
 **The state file is unreadable.** `pqflow run` stops before building anything. Run
 `pqflow run --full`, which runs every model and writes a new state file. Incremental models keep

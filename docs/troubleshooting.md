@@ -155,7 +155,8 @@ is nothing to compact yet. Build the model first.
 
 **`model 'x' cannot append to its output: ...`.** The new rows' columns don't match the
 existing output. Run `pqflow run --full-refresh` (a `refresh` model: delete its output),
-or set `on_schema_change = "append_new_columns"` if the change only adds columns.
+or set `on_schema_change = "append_new_columns"` if the change only adds columns. With `"widen"` a type
+can also [grow](models.md#adding-columns-on_schema_change), such as `BIGINT` to `DOUBLE`.
 
 **`model 'x' exceeded its memory_limit of ...`.** An operator that can't spill (often a
 hash join) hit the limit. Raise `memory_limit`, or reshape the SQL to join less at once.

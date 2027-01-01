@@ -24,6 +24,8 @@ use crate::outputs::output::Output;
 use crate::outputs::output_write::OutputWrite;
 use crate::outputs::quarantine::{Again, Aside, Quarantined};
 use crate::outputs::remote_output::{stop_at, Commits, Stop};
+use crate::outputs::snapshot::new_run_id;
+use crate::outputs::widen;
 use crate::outputs::write_checks::{
     check_append_schema, check_bloom_columns, check_columns, check_parquet_columns, date_setting,
 };
@@ -99,6 +101,17 @@ enum Strategy<'m> {
     History { updated_at: &'m str },
     /// Replace the output by the SELECT's rows.
     Rebuild,
+}
+
+impl Strategy<'_> {
+    /// Whether rows of an output that has some stay in it.
+    fn keeps_rows(&self) -> bool {
+        match self {
+            Self::Rebuild => false,
+            Self::Merge { existing, .. } => *existing,
+            Self::Refresh(_) | Self::Lookback(_) | Self::Append(_) | Self::History { .. } => true,
+        }
+    }
 }
 
 /// `has_rows` is about the output before the run.
@@ -185,7 +198,6 @@ async fn write_rows(
         ..
     } = replace;
     let mut write = OutputWrite::begin(ctx, model, out, root, run_id, Some(commits), *stop).await?;
-    let output = &write.output;
     let df = match job {
         Some(job) => with_versions(model, ctx.read_table(job.rows().await?)?)?,
         None => vars::plan_model(ctx, model).await?,
@@ -198,10 +210,25 @@ async fn write_rows(
     }
 
     let incremental = matches!(model.materialization, Materialization::Incremental { .. });
-    let has_rows = incremental && output.has_rows(ctx).await?;
+    let has_rows = incremental && write.output.has_rows(ctx).await?;
     let full_refresh = refresh.full_refresh || refresh.restart;
     let plans = &refresh.plans;
-    match strategy(model, has_rows, full_refresh) {
+    let strategy = strategy(model, has_rows, full_refresh);
+    let mut df = df;
+    if has_rows && strategy.keeps_rows() {
+        let (fitted, grown) = widen::fitted(ctx, &write.output, df).await?;
+        df = fitted;
+        if !grown.is_empty() {
+            // In remote storage a run's name is in those of its files, and this is a write before
+            // the one of the run.
+            let own = new_run_id();
+            let first = OutputWrite::begin(ctx, model, out, root, &own, Some(commits), *stop);
+            widen::grow(ctx, &first.await?, &grown).await?;
+            write = OutputWrite::begin(ctx, model, out, root, run_id, Some(commits), *stop).await?;
+        }
+    }
+    let output = &write.output;
+    match strategy {
         Strategy::Refresh(tiers) => {
             check_append_schema(ctx, output, &df).await?;
             refresh_partitions(ctx, df, &mut write, aside, tiers, refresh).await

@@ -104,7 +104,7 @@ of your own in this file.
 | `lookback` | `"N days"`: rebuild the newest N days of a date partition | none: plain append |
 | `refresh` | `[{ within = "N days", every = "run" or "N days" }, ...]`: age tiers for a date partition ([tiered refresh](models.md#tiered-refresh-refresh)) | none; not with `lookback` |
 | `target_rows_per_file` | most rows in one file (directory outputs only) | none: DataFusion decides |
-| `on_schema_change` | `fail` or `append_new_columns`: whether an incremental append may add columns | `fail` |
+| `on_schema_change` | `fail`, `append_new_columns` or `widen`: whether an incremental append may add columns, and with `widen` also give one a [wider type](models.md#adding-columns-on_schema_change) | `fail` |
 | `on_vars_change` | `rebuild` or `append`: whether a new value of a variable rebuilds an incremental model or [adds to it](models.md#a-day-per-run-on_vars_change) | `rebuild`; not with `refresh` |
 | `full_refresh` | `false`: `--full-refresh` and a new value of a variable don't rebuild the model, which keeps [rows that its source no longer has](models.md#keeping-rows-that-the-source-forgets-full_refresh) | `true`; incremental only |
 | `memory_limit` | a quoted size in MB or GB, such as `"512MB"`: this model's own memory pool ([memory limits](running.md#memory-limits)) | none: the run-wide limit, if any; not with `view` |

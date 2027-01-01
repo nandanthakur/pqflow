@@ -34,6 +34,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   a sample and whole outputs are never mixed. `sample_by` of a source names the column of its time, or is `false` to read it whole.
   It is `sample` in `RunOptions`
   ([Try a project with a few days of data](docs/running.md#try-a-project-with-a-few-days-of-data))
+- `on_schema_change = "widen"` lets a column of an incremental model grow when no value changes by it, such as `BIGINT` to `DOUBLE` or
+  `DECIMAL(5, 2)` to `DECIMAL(9, 2)`. It also adds new columns, as `append_new_columns` does
+  ([Adding columns](docs/models.md#adding-columns-on_schema_change))
 
 ### Changed
 - `pqflow run --test` also runs the column checks of a source, and the SQL tests that read only sources, before the first model that

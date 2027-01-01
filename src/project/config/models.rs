@@ -231,7 +231,7 @@ pub enum Materialized {
     View,
 }
 
-/// How an incremental append treats columns that are not in the output yet.
+/// How an incremental append treats columns that are not in the output yet, or of another type.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OnSchemaChange {
@@ -240,6 +240,8 @@ pub enum OnSchemaChange {
     Fail,
     /// An added column is written; older rows read it as NULL.
     AppendNewColumns,
+    /// As `AppendNewColumns`, and a column gets a wider type when no value can change by it.
+    Widen,
 }
 
 /// When `run --test` puts the new output of a model in place of the old one.

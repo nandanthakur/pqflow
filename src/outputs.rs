@@ -19,4 +19,5 @@ pub(crate) mod rename;
 pub(crate) mod row_cache;
 pub mod snapshot;
 pub mod state;
+pub(crate) mod widen;
 pub(crate) mod write_checks;

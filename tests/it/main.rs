@@ -169,3 +169,4 @@ mod value_checks;
 mod vars;
 mod views;
 mod watch;
+mod widen;
