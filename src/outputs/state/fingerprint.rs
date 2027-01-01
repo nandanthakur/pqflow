@@ -142,6 +142,95 @@ pub(super) fn fingerprint(model: &Model) -> String {
     format!("{:016x}", hasher.finish())
 }
 
+/// The key of the SQL in `parts`; the other ones are settings.
+pub(super) const SQL: &str = "sql";
+
+/// A hash of each part of the definition that is set, by the name of its setting. They only
+/// say which one has changed: `fingerprint` decides whether any has. Variables are not here, as
+/// the state has their values.
+pub(super) fn parts(model: &Model) -> BTreeMap<String, String> {
+    let parquet = &model.parquet;
+    let rules = model.quarantine.rules.iter();
+    let checks: Vec<_> = rules.map(|rule| (&rule.column, &rule.check)).collect();
+    let is_table = model.materialization == Materialization::Table;
+    let parts: [(&str, Option<String>); 21] = [
+        (SQL, Some(without_tags(&model.sql).to_string())),
+        (
+            "partition_by",
+            text_of(&model.partition_by, model.partition_by.is_empty()),
+        ),
+        ("materialized", text_of(&model.materialization, is_table)),
+        ("lookback", model.lookback_days.map(|days| days.to_string())),
+        ("refresh", text_of(&model.refresh, model.refresh.is_none())),
+        (
+            "target_rows_per_file",
+            model.target_rows_per_file.map(|rows| rows.to_string()),
+        ),
+        (
+            "compression",
+            text_of(&parquet.compression, parquet.compression.is_none()),
+        ),
+        (
+            "max_row_group_size",
+            text_of(
+                &parquet.max_row_group_size,
+                parquet.max_row_group_size.is_none(),
+            ),
+        ),
+        (
+            "bloom_filter_columns",
+            text_of(
+                &parquet.bloom_filter_columns,
+                parquet.bloom_filter_columns.is_none(),
+            ),
+        ),
+        (
+            "statistics",
+            text_of(&parquet.statistics, parquet.statistics.is_none()),
+        ),
+        (
+            "max_page_rows",
+            text_of(&parquet.max_page_rows, parquet.max_page_rows.is_none()),
+        ),
+        (
+            "writer_version",
+            text_of(&parquet.writer_version, parquet.writer_version.is_none()),
+        ),
+        (
+            "encodings",
+            text_of(&parquet.encodings, parquet.encodings.is_none()),
+        ),
+        ("sort_by", text_of(&model.sort_by, model.sort_by.is_empty())),
+        (
+            "unique_key",
+            text_of(&model.unique_key, model.unique_key.is_empty()),
+        ),
+        ("delete_missing", model.deletes.missing.then(String::new)),
+        ("delete_when", model.deletes.when.clone()),
+        ("erase_when", model.erase_when.clone()),
+        ("keep_history", model.keep_history.then(String::new)),
+        ("late", model.late_days.map(|days| days.to_string())),
+        ("exact_decimals", model.exact_decimals.then(String::new)),
+    ];
+    let checks = (
+        "severity = \"quarantine\"",
+        text_of(&checks, checks.is_empty()),
+    );
+    let set = parts.into_iter().chain([checks]);
+    set.filter_map(|(name, text)| Some((name.to_string(), hash_of(&text?))))
+        .collect()
+}
+
+fn text_of(part: &impl std::fmt::Debug, is_unset: bool) -> Option<String> {
+    (!is_unset).then(|| format!("{part:?}"))
+}
+
+fn hash_of(text: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
 /// The text hashed for the Parquet options of M25, as `ParquetWrite`'s derived
 /// `Debug` printed it before later options existed; `None` when none is set.
 fn legacy_parquet_text(parquet: &ParquetWrite) -> Option<String> {

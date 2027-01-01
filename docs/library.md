@@ -131,6 +131,7 @@ couldn't be published sends both.
 | Method of `Project` | Command |
 |---|---|
 | `run(&RunOptions)` | `run` |
+| `plan(&RunOptions)` | `run --dry-run`; the `RunPlan` has each model's `Action` and reasons, and prints as the command does |
 | `test(&TestOptions)` | `test` |
 | `query(sql)`, `query_as_of(run_id, sql)`, `metric(name, by)` | `query`, `metric`; they return a DataFusion `DataFrame` |
 | `compact(model)`, `rollback(model)` | `compact`, `rollback` |

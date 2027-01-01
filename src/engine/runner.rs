@@ -10,6 +10,8 @@
 mod bad_rows;
 mod build;
 mod deciding;
+mod dry_run;
+mod due;
 mod erase;
 mod failures;
 mod full_refresh;
@@ -28,6 +30,8 @@ mod testing;
 mod together;
 mod up_to_date;
 mod write;
+
+pub use crate::engine::runner::dry_run::plan;
 
 pub use crate::engine::query::{context_with_models, context_with_models_for, explain, query};
 pub use crate::project::dag::render_dag;
@@ -227,6 +231,7 @@ fn record_failure(
             error: Some(text),
             error_kind: Some(kind),
             warning: r.warning.take(),
+            why: std::mem::take(&mut r.why),
             ..ModelResult::not_run(name)
         };
     }
@@ -240,6 +245,7 @@ fn record_built(records: &mut [ModelResult], stats: &ModelStats) {
             bytes: (!stats.view).then_some(stats.bytes),
             elapsed_ms: Some(millis(stats.elapsed)),
             warning: r.warning.take(),
+            why: std::mem::take(&mut r.why),
             ..ModelResult::not_run(&stats.name)
         };
     }
@@ -300,15 +306,29 @@ fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
+fn check_project(loaded: &Loaded, options: &RunOptions<'_>) -> Result<()> {
+    full_refresh::check(loaded.dag(), options)?;
+    cluster::check_supported(loaded.config())?;
+    check_outputs_apart_from_sources(loaded).of_kind(ErrorKind::InvalidProject)
+}
+
+/// Check what only matters for the models that run.
+fn check_selected(loaded: &Loaded, options: &RunOptions<'_>) -> Result<()> {
+    let models = loaded.dag().models().iter();
+    let selected: Vec<&Model> = models.filter(|m| options.selects(&m.name)).collect();
+    for model in &selected {
+        vars::check(loaded.dag(), model)?;
+    }
+    publish::check(selected.into_iter())
+}
+
 async fn run_checked(
     work: &Work<'_>,
     options: &RunOptions<'_>,
     records: &mut [ModelResult],
     tests: &mut Vec<TestResult>,
 ) -> Result<Vec<ModelStats>> {
-    full_refresh::check(work.dag(), options)?;
-    cluster::check_supported(work.config())?;
-    check_outputs_apart_from_sources(work).of_kind(ErrorKind::InvalidProject)?;
+    check_project(work, options)?;
     let root = output_root(work)?;
     // On the heap: every caller up to `watch` holds this future, and by value it takes more
     // than 100 KB of the stack in each of them, which overflows the 2 MB of a thread.
@@ -322,16 +342,7 @@ async fn run_locked(
     records: &mut [ModelResult],
     tests: &mut Vec<TestResult>,
 ) -> Result<Vec<ModelStats>> {
-    let selected = || {
-        work.dag()
-            .models()
-            .iter()
-            .filter(|m| options.selects(&m.name))
-    };
-    for model in selected() {
-        vars::check(work.dag(), model)?;
-    }
-    publish::check(selected())?;
+    check_selected(work, options)?;
     let gate = match options.test {
         true => Some(Gate::new(work, options, tests)?),
         false => None,

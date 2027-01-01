@@ -23,6 +23,10 @@ pub fn to_json(event: &Event, time: SystemTime) -> String {
         Event::RunStarted { run_id, models } => line("run_started")
             .put("run_id", run_id.as_str())
             .put("models", models.clone()),
+        Event::Decided(decision) => line("decided")
+            .put("model", decision.model.as_str())
+            .put("action", decision.action.as_str())
+            .put("why", decision.why.clone()),
         Event::Planned { model, plan } => line("planned")
             .put("model", model.as_str())
             .put("plan", plan.as_str()),
@@ -223,6 +227,7 @@ impl Object {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::events::outcomes::{Action, Decision};
     use std::time::UNIX_EPOCH;
 
     const START: &str = r#"{"v":1,"time":"1970-01-01T00:00:00.000Z","event":"#;
@@ -266,6 +271,15 @@ mod tests {
         check(
             started,
             r#""run_started","run_id":"20260105T060001000000","models":["a","b\n\""]}"#,
+        );
+        let decided = Event::Decided(Decision {
+            model: model(),
+            action: Action::Build,
+            why: vec!["its SQL has changed".to_string()],
+        });
+        check(
+            decided,
+            r#""decided","model":"a","action":"build","why":["its SQL has changed"]}"#,
         );
         let building = Event::Building { model: model() };
         check(building, r#""building","model":"a"}"#);

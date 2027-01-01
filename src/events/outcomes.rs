@@ -63,6 +63,9 @@ pub struct ModelResult {
     /// without an `updated_at`. They are neither in the output nor in quarantine. `None` for a
     /// view and when the run didn't build the model.
     pub rows_left_out: Option<u64>,
+    /// Why the run built the model, or was going to. Empty for a view and for a model that was
+    /// up to date.
+    pub why: Vec<String>,
 }
 
 impl ModelResult {
@@ -78,8 +81,44 @@ impl ModelResult {
             warning: None,
             quarantined: None,
             rows_left_out: None,
+            why: Vec::new(),
         }
     }
+}
+
+/// What a run is going to do with a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Action {
+    Build,
+    /// It is built if an incremental model that it reads gets new rows.
+    Maybe,
+    /// It is up to date.
+    Skip,
+    /// A view, which every run plans and none builds.
+    View,
+}
+
+impl Action {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Action::Build => "build",
+            Action::Maybe => "maybe",
+            Action::Skip => "skip",
+            Action::View => "view",
+        }
+    }
+}
+
+/// What a run is going to do with one model, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Decision {
+    pub model: String,
+    pub action: Action,
+    /// What is different from its last build, such as `its SQL has changed`. Empty for a view
+    /// and for a model that is up to date.
+    pub why: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

@@ -4,7 +4,7 @@
 //! command's DataFusion session gets them from there (`Events::of`), so the functions that
 //! move files don't each need another argument.
 
-use crate::events::outcomes::{Compaction, ModelStats, TestCounts, TestResult};
+use crate::events::outcomes::{Compaction, Decision, ModelStats, TestCounts, TestResult};
 use crate::util::errors::ErrorKind;
 use datafusion::prelude::SessionContext;
 use std::collections::BTreeMap;
@@ -23,6 +23,8 @@ pub enum Event {
     Waiting(String),
     /// A run checked its project and starts on these models, in run order.
     RunStarted { run_id: String, models: Vec<String> },
+    /// What a run is going to do with a model, sent for each before the first one starts.
+    Decided(Decision),
     /// A model's physical plan (`explain`).
     Planned { model: String, plan: String },
     /// Where a model's SELECT runs, when the project has a cluster (`explain`).

@@ -9,6 +9,12 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Added
+- `pqflow run --dry-run` shows what a run would do with each model, and why, without writing anything: `build  stg_orders  its SQL
+  has changed`. The reasons are also in `why` of the results file and in the event `decided`, and `Project::plan` returns them. A
+  model that an older pqflow built says only `its definition has changed` until a run has skipped or built it once
+  ([See what a run would do](docs/running.md#see-what-a-run-would-do))
+
 ### Changed
 - A run opens no source for a model that is up to date, so one with nothing to do no longer reads the start of each file of a CSV
   or JSON folder. A selected view is still planned every time, which opens what it reads

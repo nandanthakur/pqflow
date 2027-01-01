@@ -42,7 +42,7 @@ mod interface;
 
 pub use interface::options::{RunOptions, TestOptions, WatchOptions};
 pub use interface::project::{Loader, Project};
-pub use interface::report::{kind, Failed, RunReport, TestReport};
+pub use interface::report::{kind, Failed, RunPlan, RunReport, TestReport};
 pub use project::selector::Selector;
 pub use storage::lock::LockHeld;
 pub use util::errors::ErrorKind;
@@ -148,7 +148,8 @@ pub mod event {
     pub use crate::events::event::Event;
     pub use crate::events::json::{finished, to_json};
     pub use crate::events::outcomes::{
-        Compaction, ModelResult, ModelStats, ModelStatus, TestCounts, TestResult, TestStatus,
+        Action, Compaction, Decision, ModelResult, ModelStats, ModelStatus, TestCounts, TestResult,
+        TestStatus,
     };
     pub use crate::events::report::{Line, Lines};
 }

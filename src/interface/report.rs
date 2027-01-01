@@ -1,7 +1,7 @@
 //! What commands return. One that can fail halfway returns `Failed`, which has the report of
 //! what was done until then.
 
-use crate::events::outcomes::{ModelResult, TestResult};
+use crate::events::outcomes::{Action, Decision, ModelResult, TestResult};
 use crate::storage::lock::LockHeld;
 use crate::util::errors::{causes, kind_of, ErrorKind};
 use std::fmt;
@@ -14,6 +14,44 @@ pub struct RunReport {
     pub models: Vec<ModelResult>,
     /// The tests, in the order they ran; `None` unless `RunOptions::test` was set.
     pub tests: Option<Vec<TestResult>>,
+}
+
+/// What a run would do. Its text is what `pqflow run --dry-run` prints: a line for each model,
+/// such as `build  daily  its SQL has changed`, and a summary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RunPlan {
+    /// Every selected model, in run order.
+    pub models: Vec<Decision>,
+}
+
+impl fmt::Display for RunPlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let width = self.models.iter().map(|m| m.model.len()).max();
+        let width = width.unwrap_or(0);
+        for Decision { model, action, why } in &self.models {
+            let why = match action {
+                Action::Skip => "up to date".to_string(),
+                Action::View => "planned by every run".to_string(),
+                Action::Build | Action::Maybe => why.join("; "),
+            };
+            writeln!(f, "{:<5}  {model:<width$}  {why}", action.as_str())?;
+        }
+        let count = |action| self.models.iter().filter(|m| m.action == action).count();
+        let counts = [
+            (count(Action::Build), "to build"),
+            (count(Action::Maybe), "maybe"),
+            (count(Action::Skip), "up to date"),
+            (count(Action::View), "planned as a view"),
+        ];
+        let counts = counts.iter().filter(|(n, _)| *n > 0);
+        let counts: Vec<String> = counts.map(|(n, what)| format!("{n} {what}")).collect();
+        let counts = match counts.is_empty() {
+            true => "no models".to_string(),
+            false => counts.join(", "),
+        };
+        write!(f, "dry run: {counts}; nothing was written")
+    }
 }
 
 /// What the tests found.

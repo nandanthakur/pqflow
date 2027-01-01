@@ -36,6 +36,8 @@ Then, in this order, `run`:
    selected one reads is always opened. Of a folder in remote storage pqflow downloads only the files that no run has seen, to find their columns;
 8. checks that the unselected models they read have been built.
 
+`run --dry-run` does these steps without the lock and without opening a source, and prints what it decided in step 6 with the reasons.
+
 ## Which model runs when
 
 A model starts as soon as every model it reads is built or skipped, so a slow one holds up only what reads it. Up to `--jobs` things happen at a time: builds, one test and one publish. Of several that are ready, those with the fewest models before them start first; with `-j 1` the run goes through the graph stage by stage. Models that are published `together` wait for the last of them, and count as one publish.
