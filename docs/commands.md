@@ -16,6 +16,9 @@ Every command and flag. The [README](../README.md) has the short list.
 | `pqflow run --keep-going` | After a failure, still builds the models that don't read what failed; the run ends with an error as well ([when something fails](running.md#when-something-fails)) |
 | `pqflow run --vars key=value` | Sets a model variable `$key`; repeatable. Also on `compile`, `query` and `test` ([variables](models.md#variables)) |
 | `pqflow run --dry-run` | Shows which models a run would build and why, and writes nothing ([see what a run would do](running.md#see-what-a-run-would-do)) |
+| `pqflow run --defer <output_dir>` | Reads the models that haven't changed from another `output_dir`, such as that of production, and builds only the others ([try a change](running.md#try-a-change-without-building-everything)) |
+| `pqflow run --sample <length>` | Reads only the last days of each source, such as `"3 days"`, into an `output_dir` of its own, and publishes nothing ([try a project with a few days of data](running.md#try-a-project-with-a-few-days-of-data)) |
+| `pqflow run --no-publish` | Publishes nothing; what is built waits for a run without it ([try a change](running.md#try-a-change-without-building-everything)) |
 | `pqflow run --explain` | Prints each model's physical plan before running it |
 | `pqflow run --analyze` | Prints each built model's executed plan with per-operator metrics after it writes |
 | `pqflow run --results <file>` | Also writes a JSON account of every model's outcome to a local file ([results file](running.md#results-file)) |
@@ -28,6 +31,7 @@ Every command and flag. The [README](../README.md) has the short list.
 | `pqflow test --results <file>` | Also writes a JSON account of every test's outcome to a local file; works with `--unit` ([results file](running.md#results-file)) |
 | `pqflow query [--vars key=value] "<sql>"` | Runs any SQL against sources and built models; `quarantine.<model>` has the rows a model [left out](testing.md#bad-rows-in-quarantine) |
 | `pqflow query --as-of <run-id> "<sql>"` | Same, with models read from their snapshot of that run ([snapshots](outputs.md#snapshots-and-rollback)) |
+| `pqflow diff <model> <output_dir> [--exit-code]` | Shows how a built output differs from the one in another `output_dir`; with `--exit-code` a difference is an error ([compare](running.md#compare-with-another-output)) |
 | `pqflow rollback <model>` | Restores a model's newest snapshot as its output ([snapshots](outputs.md#snapshots-and-rollback)) |
 | `pqflow rename <old> <new> [--replace]` | Gives the output of a model that is no longer in the project to the one with its new name ([renaming a model](outputs.md#renaming-a-model)) |
 | `pqflow clean [--yes] [--tables]` | Lists what deleted models have left. `--yes` deletes their files, and with `--tables` it also drops their published tables ([deleted models](outputs.md#what-deleted-models-leave)) |

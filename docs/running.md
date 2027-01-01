@@ -3,6 +3,7 @@
 What `pqflow run` builds, in what order, with how much memory, and what it reports.
 
 - [Run part of the graph](#run-part-of-the-graph)
+- [Try a project with a few days of data](#try-a-project-with-a-few-days-of-data)
 - [Skipping up-to-date models](#skipping-up-to-date-models)
 - [Models that ask for the time](#models-that-ask-for-the-time)
 - [Parallel runs](#parallel-runs)
@@ -71,7 +72,7 @@ dry run: 1 to build, 2 maybe, 1 up to date; nothing was written
 The reasons name what is different from the last build: the SQL, a setting, a variable, a source, a model that it reads, or an output that is
 gone. Or they say why the model is built by every run, such as a database source, which can't be checked for changes.
 
-It works with `--select`, `--full`, `--full-refresh`, `--include-frozen`, `--test`, `--keep-going`, `--jobs`, `--vars` and `--events`. With `--select` it also warns about a
+It works with `--select`, `--defer`, `--sample`, `--full`, `--full-refresh`, `--include-frozen`, `--test`, `--keep-going`, `--jobs`, `--vars` and `--events`. With `--select` it also warns about a
 model outside the selection that is out of date and that a selected one reads, as the run would read its old output. A run
 itself doesn't look for that.
 
@@ -80,6 +81,114 @@ It makes the checks that come before the first model, but opens no source and pl
 database or a wrong column is only found by the run, or by [`pqflow compile`](commands.md).
 
 The run gives the same reasons in `why` of its [results file](#results-file) and in the event [`decided`](#follow-a-run-from-a-program).
+
+## Try a change without building everything
+`pqflow run --defer <output_dir>` builds what you changed in an `output_dir` of your own, and reads all other models from
+the `output_dir` of another run, such as that of production:
+
+```text
+$ pqflow run --defer s3://warehouse/prod --no-publish
+reading 11 models from s3://warehouse/prod: stg_orders, stg_customers, ...
+run id: 20260105T060002417000
+✓ daily_revenue                97 rows     2.1 KB     12ms  -> out/daily_revenue.parquet
+done: 1 model, 97 rows written, 2.1 KB, 0.41s
+```
+
+`output_dir` in `pqflow.toml` is where this run writes, and has to be another folder: `output_dir = "${PQFLOW_OUTPUT_DIR}"` lets each
+[environment](configuration.md#environment-variables) have its own. Nothing is ever written to the folder that `--defer` names.
+
+- **A model is read from there** if its SQL, its settings, its variables and the views that it reads are as they were when it was built
+  there, and so are all the models that it reads. Comments and spaces don't count.
+- **All others are built here**: those you changed, and what reads them. Once a model is built here, it stays so: the next
+  run with `--defer` reads and updates the one that is here. Delete your `output_dir` to start again.
+- **The data isn't compared.** If a source has new files since production ran, a model that is read from there doesn't have them.
+- **With `--select` the selected models are built**, changed or not, and the models outside the selection that aren't built
+  here are read from there. One that has other SQL or settings there is read with a warning.
+- `--full` builds every selected model here, and `--full-refresh` every incremental one.
+- `--dry-run` shows what would be built.
+- A model that reads a view and that production built with pqflow 0.4 is built here, as its run state doesn't have the SQL of the
+  views. That ends when production builds it again.
+
+Only the run reads from there. A `pqflow query` afterwards, or `pqflow test`, sees the models that are in your own `output_dir`;
+`pqflow run --defer ... --test` tests what it builds.
+
+**`--no-publish` publishes nothing.** Without it, a model with a [`publish`](outputs.md#publishing-to-postgres) setting that is built here is
+also copied to its table, which may be the one of production. What is built with `--no-publish` is published by the next run
+without it. It works without `--defer` too.
+
+## Compare with another output
+Before a change goes live, `pqflow diff <model> <output_dir>` shows what it does to the rows. It compares the output that you have built
+with the one of the same model in another `output_dir`:
+
+```text
+$ pqflow diff customers s3://warehouse/prod
+customers: 1,204 rows here, 1,203 rows in s3://warehouse/prod
+column segment is only here
+1 row is only here:
++------+---------+
+| id   | country |
++------+---------+
+| 1204 | AT      |
++------+---------+
+2 rows have other values (country in 2):
++----+--------------+--------------------------------+
+| id | country here | country in s3://warehouse/prod |
++----+--------------+--------------------------------+
+| 17 | DE           | AT                             |
+| 90 |              | AT                             |
++----+--------------+--------------------------------+
+```
+
+- **A model with a `unique_key`** has its rows paired by that key, so a row with another value shows as changed, with the columns in which it is. For a model
+  with `keep_history` the key is that of a version.
+- **For any other model** a row is the same if all its values are, and a row that is there twice is not the same as one that is there once. A
+  changed row is then one only here and one only there. So are those of a model in which a key is repeated.
+- **Columns** that only one of them has are named, and so are other types. The rows are compared in the columns that both have.
+- Of each kind it shows at most five rows. The order of the rows doesn't count.
+- With `--exit-code` the command ends with exit code 1 if there is a difference, for a check in CI. Without it, only an
+  error does.
+
+It only reads, in both folders, so it can run at any time. It reads both outputs whole, within the
+[`memory_limit`](#memory-limits) of the project. A view has no output to compare, and a model that is one file here and a folder there, as after a change of
+`partition_by`, can't be compared.
+
+## Try a project with a few days of data
+`pqflow run --sample "3 days"` reads of each source only its last three days, so that a project can be tried
+in a moment. The length is written as in `freshness`: `24h`, `6 hours`, `3 days`.
+
+```text
+$ pqflow run --sample "3 days"
+sampling clicks: day > 2026-02-27
+reading all of shops: it has no column of dates or times
+```
+
+**A sample needs an `output_dir` of its own.** Its run state says that it is a sample, and it isn't mixed with whole
+outputs: `--sample` refuses an `output_dir` that has others, and a run without it, or a `--defer` from it, refuses one that has
+a sample. Let your [environment](configuration.md#environment-variables) name the folder, such as `output_dir = "${OUT:-output}"`, and run
+`OUT=try pqflow run --sample "3 days"`. `query`, `inspect` and `test` then read the sample with the same `OUT`. Delete the folder when you are done.
+
+- **The days count back from the newest row** of each source, not from today, so a copy of last month's data
+  gives a sample too. Rows that are more than a day in the future, such as `9999-12-31`, don't count as the newest, and are left out.
+  So are rows without a time.
+- **The column** is the one that `sample_by` of the [source](configuration.md) names, then that of its `freshness`, then its only column of dates or
+  times. A source without one, or with several and no name, is read whole, and the run says so:
+
+  ```toml
+  [sources]
+  orders    = { path = "data/orders.parquet", sample_by = "ordered_at" }
+  customers = { path = "data/customers.parquet", sample_by = false }   # all of them
+  ```
+
+  Use `false` for a list that the others are joined to. If it has a column such as `created_at`, only the newest customers would be in
+  the sample otherwise. A column of text is read as a time.
+- **Less is read**: a database filters the rows itself, if it [does so for models](sources.md#databases), and of Parquet files only the parts that can have such days
+  are read. CSV and JSON files are read whole to find the newest row, and filtered after that.
+- **Every selected model is built anew**, also an incremental one or one with `keep_history`. Nothing of an earlier sample is left in it.
+- **Nothing is published**, no [snapshot](outputs.md#snapshots-and-rollback) is kept, and no model is sent to a [cluster](#large-models-on-a-cluster).
+- The [results file](#results-file) has the length in `sample`.
+
+With `--select` the models outside the selection are read as the last sample left them. `--sample` doesn't work with `--defer`, whose
+models have all the data, or with `--watch`.
 
 ## Skipping up-to-date models
 After a run, pqflow writes `.pqflow-state.toml` into `output_dir`. The next `pqflow run`
@@ -354,6 +463,7 @@ failed.
 | `success` | boolean | Whether the command exited 0 |
 | `error` | string or null | The error text when it failed |
 | `error_kind` | string or null | What kind of failure it is, for a program: `invalid_project`, `sql`, `source_unavailable`, `storage`, `lock_held`, `tests_failed`, `missing_feature`, `publish` or `other`. [Errors](library.md#errors) says what each means and whether trying again can help |
+| `sample` | string | Only for `run --sample`: [how much of the data](#try-a-project-with-a-few-days-of-data) was read, such as `3 days` |
 | `models` | array | `run` only: one entry per selected model, in run order |
 | `tests` | array | `test`: unit tests, then freshness checks, column checks and SQL tests. `run --test`: column checks and SQL tests, in the order they ran |
 
@@ -419,6 +529,8 @@ These come from some:
 
 | `event` | Its other fields |
 |---|---|
+| `deferred` | `models`, `from`: the models that the run reads [from another `output_dir`](#try-a-change-without-building-everything), before `run_started` |
+| `sampled` | `source`, `column`, `after`, `why`: the run reads only the rows of a source whose `column` is later than `after`, or all of them and `why` ([`--sample`](#try-a-project-with-a-few-days-of-data)) |
 | `left_out` | `model`, `rows`: how many rows an incremental run [left out](models.md#rows-that-a-run-leaves-out). The `warning` before it says why |
 | `warning`, `waiting` | `text`; `waiting` names a step that takes long |
 | `retrying` | `model`, `why`: its build is tried once more. A lost [database](sources.md#databases) can send it three times for a model, a lost cluster query once |

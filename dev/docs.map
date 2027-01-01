@@ -55,6 +55,7 @@ src/engine/runner/untouched.rs         docs/running.md wiki/How-a-Run-Works.md
 src/engine/runner/up_to_date.rs        docs/running.md wiki/How-a-Run-Works.md
 src/engine/runner/due.rs               docs/running.md wiki/How-a-Run-Works.md
 src/engine/runner/dry_run.rs           docs/running.md wiki/How-a-Run-Works.md
+src/engine/runner/apart.rs             docs/running.md wiki/How-a-Run-Works.md
 src/engine/runner/renamed.rs           docs/outputs.md docs/models.md
 src/engine/runner/late.rs              docs/models.md wiki/Choosing-an-Update-Strategy.md
 src/engine/runner/left_out.rs          docs/models.md wiki/Choosing-an-Update-Strategy.md
@@ -67,6 +68,8 @@ src/engine/results.rs                  docs/running.md
 src/engine/checks.rs                   docs/testing.md
 src/engine/freshness.rs                docs/testing.md
 src/engine/*test*                      docs/testing.md
+src/engine/defer.rs                    docs/running.md wiki/How-a-Run-Works.md
+src/engine/diff.rs                     docs/running.md
 src/engine/clean.rs                    docs/outputs.md
 src/engine/as_of.rs                    docs/outputs.md
 src/engine/metrics.rs                  docs/metrics-and-catalog.md

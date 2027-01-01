@@ -10,14 +10,21 @@ pub(crate) fn output_root(loaded: &Loaded) -> Result<Location> {
 }
 
 /// `<output_dir>/<name>.parquet`, or the `<output_dir>/<name>/` directory
-/// for a partitioned or incremental model.
+/// for a partitioned or incremental model. One that is `elsewhere` is only read.
 pub(crate) fn model_output(loaded: &Loaded, model: &Model) -> Result<Location> {
-    let root = output_root(loaded)?;
-    Ok(if model.writes_directory() {
+    match loaded.elsewhere().get(&model.name) {
+        Some(elsewhere) => Ok(elsewhere.location.clone()),
+        None => Ok(output_in(&output_root(loaded)?, model)),
+    }
+}
+
+/// `model_output` in the output directory `root`.
+pub(crate) fn output_in(root: &Location, model: &Model) -> Location {
+    if model.writes_directory() {
         root.join(&model.name)
     } else {
         root.join(&format!("{}.parquet", model.name))
-    })
+    }
 }
 
 /// Where a model is written before it replaces (or is added to) its output:

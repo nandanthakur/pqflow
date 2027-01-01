@@ -24,6 +24,9 @@ pub struct Results {
     pub success: bool,
     pub error: Option<String>,
     pub error_kind: Option<ErrorKind>,
+    /// How much of the data a `run --sample` read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<ModelResult>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,6 +48,7 @@ impl Results {
             success: error.is_none(),
             error,
             error_kind: None,
+            sample: None,
             models: None,
             tests: None,
         }
@@ -67,6 +71,11 @@ impl Results {
     /// The same with the kind of its error.
     pub fn with_error_kind(self, error_kind: Option<ErrorKind>) -> Self {
         Self { error_kind, ..self }
+    }
+
+    /// The same of a run with `RunOptions::sample`.
+    pub fn with_sample(self, sample: Option<String>) -> Self {
+        Self { sample, ..self }
     }
 
     pub fn test(

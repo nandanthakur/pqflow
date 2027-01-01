@@ -105,6 +105,8 @@ src/util/json_columns.rs                     json_columns:: json_declared_column
 src/inputs/json_source.rs                    json_columns:: json_declared_columns:: formats:: source_columns:: https:: compressed_sources:: json_arrays:: storage cluster
 src/inputs/json_array.rs                     json_arrays:: cluster
 src/inputs/source*.rs                        tests storage cluster
+src/inputs/sampled.rs                        sample:: structure:: layers:: databases
+src/util/time_window.rs                      sample:: column_freshness:: structure:: layers:: databases
 src/inputs/decoded.rs                        encodings:: source_config:: storage
 src/inputs/file_names.rs                     file_names:: known_columns:: excel:: source_config:: cluster
 
@@ -146,6 +148,7 @@ src/outputs/published_keys.rs                publish_http_deletes:: structure:: 
 src/outputs/*                                tests storage cluster upgrade
 src/engine/cluster*                          cluster_rules:: cluster
 src/engine/clean.rs                          clean:: structure:: layers:: storage databases
+src/engine/diff.rs                            diff:: structure:: layers::
 src/engine/publish.rs                        tests storage databases upgrade
 src/engine/runner/publishing.rs              tests storage databases upgrade
 src/engine/runner/together.rs                publish_together:: publish_databases:: structure:: layers:: databases

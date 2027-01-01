@@ -72,12 +72,23 @@ enum Cmd {
         /// that failed. The run then ends with an error as well
         #[arg(long)]
         keep_going: bool,
+        /// Read the models that haven't changed from this other output_dir, such as that of
+        /// production, instead of building them. Nothing is written there
+        #[arg(long, value_name = "OUTPUT_DIR")]
+        defer: Option<String>,
+        /// Read only the rows of this length before the newest one of each source, such as "3 days".
+        /// Needs an output_dir of its own, and publishes nothing
+        #[arg(long, value_name = "LENGTH", conflicts_with = "defer")]
+        sample: Option<String>,
+        /// Publish nothing. What is built waits for a run without this
+        #[arg(long)]
+        no_publish: bool,
         /// Most models to build at the same time (default: one per CPU)
         #[arg(short, long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
         jobs: Option<u16>,
         /// Keep running: rerun changed models and everything downstream when
         /// pqflow.toml, a model or a local source changes
-        #[arg(short, long, conflicts_with_all = ["select", "full_refresh", "explain", "analyze", "full", "include_frozen", "keep_going", "results"])]
+        #[arg(short, long, conflicts_with_all = ["select", "full_refresh", "explain", "analyze", "full", "include_frozen", "keep_going", "defer", "sample", "no_publish", "results"])]
         watch: bool,
         /// Write a JSON account of every model's outcome to FILE (local path)
         #[arg(long, value_name = "FILE", value_parser = local_path)]
@@ -99,6 +110,15 @@ enum Cmd {
         /// Set a model variable `$key`, repeatable; typed by its `[vars]` default
         #[arg(long = "vars", value_name = "KEY=VALUE")]
         vars: Vec<String>,
+    },
+    /// Show how the output of MODEL differs from the one in OUTPUT_DIR, that of another run of
+    /// the project
+    Diff {
+        model: String,
+        output_dir: String,
+        /// End with exit code 1 if there is a difference
+        #[arg(long)]
+        exit_code: bool,
     },
     /// Restore the newest snapshot of MODEL as its output (see `keep_snapshots`)
     Rollback { model: String },
@@ -323,6 +343,9 @@ async fn main() -> Result<()> {
             include_frozen,
             test,
             keep_going,
+            defer,
+            sample,
+            no_publish,
             jobs,
             watch,
             results,
@@ -348,6 +371,9 @@ async fn main() -> Result<()> {
                 options.include_frozen = include_frozen;
                 options.test = test;
                 options.keep_going = keep_going;
+                options.defer = defer;
+                options.sample = sample.clone();
+                options.no_publish = no_publish;
                 options.jobs = jobs;
                 options.explain = explain;
                 options.analyze = analyze;
@@ -363,6 +389,7 @@ async fn main() -> Result<()> {
                 finish(results.as_deref(), result, |error| {
                     let elapsed = started.1.elapsed();
                     Results::run(started.0, elapsed, error, report.models, report.tests)
+                        .with_sample(sample)
                 })
             };
             ended(&log, result.await)
@@ -374,6 +401,18 @@ async fn main() -> Result<()> {
                 None => project.query(&sql).await?,
             };
             println!("{}", rows.to_string().await?);
+            Ok(())
+        }
+        Cmd::Diff {
+            model,
+            output_dir,
+            exit_code,
+        } => {
+            let diff = load()?.diff(&model, &output_dir).await?;
+            print!("{diff}");
+            if exit_code && !diff.is_same() {
+                bail!("'{model}' differs from {output_dir}");
+            }
             Ok(())
         }
         Cmd::Rollback { model } => {

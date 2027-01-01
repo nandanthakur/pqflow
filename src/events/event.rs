@@ -23,6 +23,16 @@ pub enum Event {
     Waiting(String),
     /// A run checked its project and starts on these models, in run order.
     RunStarted { run_id: String, models: Vec<String> },
+    /// A run that takes a sample of its sources (`sample`) reads only the rows of `source` whose
+    /// `column` is later than `after`, or all of them, and `why`.
+    Sampled {
+        source: String,
+        column: Option<String>,
+        after: Option<String>,
+        why: Option<String>,
+    },
+    /// A run reads these models from another `output_dir` instead of building them (`defer`).
+    Deferred { models: Vec<String>, from: String },
     /// What a run is going to do with a model, sent for each before the first one starts.
     Decided(Decision),
     /// A model's physical plan (`explain`).

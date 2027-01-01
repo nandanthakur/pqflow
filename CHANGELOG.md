@@ -23,6 +23,17 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - A JSON source can declare the types of its `columns`, as a CSV source can, so that long ids and amounts keep all their digits.
   Without it, a run warns of whole numbers of more than 64 bits, which it reads as `DOUBLE`
   ([The types of JSON columns](docs/sources.md#the-types-of-json-columns))
+- `pqflow run --defer <output_dir>` tries a change without building everything: the models that are as they were when production built
+  them are read from its `output_dir`, and only the others are built. `--no-publish` leaves the published tables alone. They are
+  `defer` and `no_publish` in `RunOptions` ([Try a change](docs/running.md#try-a-change-without-building-everything))
+- `pqflow diff <model> <output_dir>` shows how the output of a model differs from the one in another `output_dir`, such as that of
+  production: the rows that only one has, those with other values for a model with a `unique_key`, and the columns. With `--exit-code` a
+  difference is an error, for CI. `Project::diff` returns the same
+  ([Compare with another output](docs/running.md#compare-with-another-output))
+- `pqflow run --sample "3 days"` tries a project with the last days of its data, in an `output_dir` of its own. It publishes nothing, and
+  a sample and whole outputs are never mixed. `sample_by` of a source names the column of its time, or is `false` to read it whole.
+  It is `sample` in `RunOptions`
+  ([Try a project with a few days of data](docs/running.md#try-a-project-with-a-few-days-of-data))
 
 ### Changed
 - `pqflow run --test` also runs the column checks of a source, and the SQL tests that read only sources, before the first model that

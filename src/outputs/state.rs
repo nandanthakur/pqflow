@@ -4,11 +4,13 @@
 //! - `fingerprint`: the definition, as a hash;
 //! - `inputs`: what the model read, measured once in a run;
 //! - `changes`: what is different from the last build, in words;
+//! - `definition`: the definition, to compare it with that of another project's run;
 //! - `uses`: which columns of other models it took;
 //! - `lost`: outputs without a model, and renames;
 //! - `file`: loading and saving all of it.
 
 mod changes;
+mod definition;
 mod file;
 mod fingerprint;
 mod inputs;
@@ -98,6 +100,13 @@ pub struct State {
     /// use any. Apart from `models` for the same reason as `sql`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     vars: BTreeMap<String, BTreeMap<String, String>>,
+    /// A hash of all that decided how each model was last built but the data
+    /// (`definition`). Apart from `models` for the same reason as `sql`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    definitions: BTreeMap<String, String>,
+    /// The outputs are made from this much of the data (`run --sample`), such as `3 days`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sample: Option<String>,
     /// The models that have gone from the project since they were built.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     orphans: BTreeMap<String, Orphan>,
@@ -115,6 +124,8 @@ impl Default for State {
             published: BTreeMap::new(),
             sql: BTreeMap::new(),
             vars: BTreeMap::new(),
+            definitions: BTreeMap::new(),
+            sample: None,
             orphans: BTreeMap::new(),
             renaming: None,
         }

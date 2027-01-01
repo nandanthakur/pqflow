@@ -118,6 +118,20 @@ impl Lines {
                 self.name_width.store(longest, Ordering::Relaxed);
                 format!("run id: {run_id}")
             }
+            Event::Sampled {
+                source,
+                column: Some(column),
+                after: Some(after),
+                ..
+            } => format!("sampling {source}: {column} > {after}"),
+            Event::Sampled { source, why, .. } => {
+                let why = why.as_deref().unwrap_or("it has no time to go by");
+                format!("reading all of {source}: {why}")
+            }
+            Event::Deferred { models, from } => {
+                let count = counted(models.len(), "model");
+                format!("reading {count} from {from}: {}", models.join(", "))
+            }
             Event::Planned { model, plan } => format!("── plan: {model} ──\n{plan}"),
             Event::Placed {
                 model,

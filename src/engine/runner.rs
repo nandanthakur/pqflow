@@ -7,6 +7,7 @@
 //! `query` and `render_dag` are re-exported for `tests/`; code in `src/` imports them
 //! from their own modules.
 
+mod apart;
 mod bad_rows;
 mod build;
 mod deciding;
@@ -99,6 +100,8 @@ pub struct RunOptions<'a> {
     pub test: bool,
     /// After a failure, still build the models that don't read what failed.
     pub keep_going: bool,
+    /// Publish nothing. What is built waits for a run without this.
+    pub no_publish: bool,
     /// What is told of the run while it goes on.
     pub events: Events,
     /// Fail at this point, for tests that look at the outputs as a crash there would
@@ -309,7 +312,10 @@ fn millis(d: Duration) -> u64 {
 }
 
 fn check_project(loaded: &Loaded, options: &RunOptions<'_>) -> Result<()> {
-    full_refresh::check(loaded.dag(), options)?;
+    // With `--defer` no name picked the models.
+    if loaded.elsewhere().is_empty() {
+        full_refresh::check(loaded.dag(), options)?;
+    }
     cluster::check_supported(loaded.config())?;
     check_outputs_apart_from_sources(loaded).of_kind(ErrorKind::InvalidProject)
 }
@@ -321,7 +327,10 @@ fn check_selected(loaded: &Loaded, options: &RunOptions<'_>) -> Result<()> {
     for model in &selected {
         vars::check(loaded.dag(), model)?;
     }
-    publish::check(selected.into_iter())
+    match options.no_publish {
+        true => Ok(()),
+        false => publish::check(selected.into_iter()),
+    }
 }
 
 async fn run_checked(

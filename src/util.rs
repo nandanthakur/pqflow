@@ -14,4 +14,5 @@ pub(crate) mod json_columns;
 pub(crate) mod requests;
 pub(crate) mod sql;
 pub(crate) mod time;
+pub(crate) mod time_window;
 pub(crate) mod units;

@@ -5,9 +5,10 @@ use crate::describe::catalog::{self, Catalog};
 use crate::describe::inspect;
 use crate::engine::compile;
 use crate::engine::data_tests::{self, SqlTest};
+use crate::engine::diff::{self, Diff};
 use crate::engine::load::Loading;
 use crate::engine::runner;
-use crate::engine::{as_of, clean, metrics, query, test_run, watch};
+use crate::engine::{as_of, clean, defer, metrics, query, test_run, watch};
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::{Compaction, ModelResult, TestResult};
 use crate::inputs::work::Work;
@@ -19,8 +20,9 @@ use crate::project::dag::{render_dag, Dag};
 use crate::project::loaded::Loaded;
 use crate::project::vars;
 use crate::util::errors::{ErrorKind, ResultExt};
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use datafusion::prelude::DataFrame;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::fmt;
@@ -178,9 +180,9 @@ impl Project {
         let sql_tests = tests_of_run(&self.loaded, options.test)?;
         self.loader
             .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
-        let selected = self.selected(options)?;
+        let (loaded, selected) = self.to_run(options).await?;
         let options = self.runner_options(options, selected.as_ref());
-        let models = runner::plan(&self.work(), &options).await?;
+        let models = runner::plan(&Work::on(&loaded), &options).await?;
         Ok(RunPlan { models })
     }
 
@@ -193,9 +195,9 @@ impl Project {
         let sql_tests = tests_of_run(&self.loaded, options.test)?;
         self.loader
             .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
-        let selected = self.selected(options)?;
+        let (loaded, selected) = self.to_run(options).await?;
         let options = self.runner_options(options, selected.as_ref());
-        runner::run_recorded(&self.work(), &options, models, tests).await?;
+        runner::run_recorded(&Work::on(&loaded), &options, models, tests).await?;
         Ok(())
     }
 
@@ -204,24 +206,51 @@ impl Project {
         selector.map(|s| self.loaded.dag().select(s)).transpose()
     }
 
+    /// The project as `options` has it read its outputs (`defer`) or its sources (`sample`), and
+    /// the models that are left to run.
+    async fn to_run(
+        &self,
+        options: &RunOptions,
+    ) -> Result<(Cow<'_, Loaded>, Option<BTreeSet<String>>)> {
+        let selected = self.selected(options)?;
+        let from = match (&options.defer, &options.sample) {
+            (None, None) => return Ok((Cow::Borrowed(&self.loaded), selected)),
+            (None, Some(length)) => {
+                return Ok((Cow::Owned(self.loaded.sampled(length)?), selected));
+            }
+            (Some(_), Some(_)) => bail!("defer and sample don't go together"),
+            (Some(from), None) => from,
+        };
+        let asked = defer::Asked {
+            selected: selected.as_ref(),
+            full: options.full,
+            full_refresh: options.full_refresh,
+        };
+        let (loaded, to_run) = defer::defer(&self.loaded, from, &asked, self.events()).await?;
+        Ok((Cow::Owned(loaded), Some(to_run)))
+    }
+
     fn runner_options<'a>(
         &self,
         options: &'a RunOptions,
         selected: Option<&'a BTreeSet<String>>,
     ) -> runner::RunOptions<'a> {
+        // What an earlier sample has left says nothing about this one.
+        let is_sample = options.sample.is_some();
         runner::RunOptions {
             selected,
             selector: options.select.as_ref(),
-            full_refresh: options.full_refresh,
+            full_refresh: options.full_refresh || is_sample,
             explain: options.explain,
             jobs: options.jobs,
-            skip_up_to_date: !options.full,
-            reset_state: options.full,
-            include_frozen: options.include_frozen,
+            skip_up_to_date: !(options.full || is_sample),
+            reset_state: options.full || is_sample,
+            include_frozen: options.include_frozen || is_sample,
             now: None,
             analyze: options.analyze,
             test: options.test,
             keep_going: options.keep_going,
+            no_publish: options.no_publish,
             events: self.events().clone(),
             stop: None,
         }
@@ -310,6 +339,12 @@ impl Project {
     /// The Parquet layout of a built output and the settings it points to.
     pub async fn inspect(&self, model: &str) -> Result<inspect::Report> {
         inspect::inspect(&self.loaded, model).await
+    }
+
+    /// How the built output of `model` differs from the one in `output_dir`, that of another run
+    /// of the project.
+    pub async fn diff(&self, model: &str, output_dir: &str) -> Result<Diff> {
+        diff::diff(&self.loaded, model, output_dir).await
     }
 
     /// The names of the models, in run order.

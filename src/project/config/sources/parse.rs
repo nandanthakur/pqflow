@@ -1,7 +1,9 @@
 //! Reads a `[sources]` entry: a file here, and a connector with the type that it names.
 
 use super::file_format::{flag, FileFormat, FileOf};
-use super::{ColumnFreshness, Connector, Encoding, FileSource, Freshness, Source, Sources};
+use super::{
+    ColumnFreshness, Connector, Encoding, FileSource, Freshness, SampleBy, Source, Sources,
+};
 use crate::project::connector::{quoted_list, Connectors, Settings, SourceType};
 use crate::util::declared_types::{declared, file_column_type, table_of};
 use datafusion::arrow::datatypes::DataType;
@@ -47,13 +49,29 @@ fn parse_connector(
         )
     })?;
     let freshness = column_freshness(&mut table)?;
+    let sample_by = sample_by(&table)?;
+    table.remove(SAMPLE_BY);
     let settings = Settings::new(format!("a {kind} source"), table);
     let source = source_type.parse(&settings);
     Ok(Connector {
         kind: kind.to_string(),
         source: source.map_err(|e| format!("{e:#}"))?,
         freshness,
+        sample_by,
     })
+}
+
+const SAMPLE_BY: &str = "sample_by";
+
+fn sample_by(table: &toml::Table) -> Result<Option<SampleBy>, String> {
+    match table.get(SAMPLE_BY) {
+        None => Ok(None),
+        Some(toml::Value::Boolean(false)) => Ok(Some(SampleBy::All)),
+        Some(toml::Value::String(column)) if !column.is_empty() => {
+            Ok(Some(SampleBy::Column(column.clone())))
+        }
+        Some(_) => Err("sample_by must be the name of a column, or false".into()),
+    }
 }
 
 fn parse_file(table: &toml::Table, types: &Connectors) -> Result<FileSource, String> {
@@ -82,12 +100,13 @@ fn parse_file(table: &toml::Table, types: &Connectors) -> Result<FileSource, Str
         file_name,
         encoding: encoding(table)?,
         all_files: flag(table, "all_files", false)?,
+        sample_by: sample_by(table)?,
     })
 }
 
 /// The `path` of a file source, once the table is known to describe one.
 fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> {
-    const KEYS: [&str; 14] = [
+    const KEYS: [&str; 15] = [
         "path",
         "freshness",
         "format",
@@ -99,6 +118,7 @@ fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> 
         "encoding",
         "sheet",
         "all_files",
+        "sample_by",
         "type",
         "connection",
         "table",
@@ -106,8 +126,8 @@ fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> 
     if let Some(key) = table.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(format!(
             "unknown key \"{key}\"; expected path, freshness, format, compression, has_header, \
-             delimiter, columns, file_name, encoding, sheet, all_files, type, connection \
-             or table"
+             delimiter, columns, file_name, encoding, sheet, all_files, sample_by, type, \
+             connection or table"
         ));
     }
     if table.contains_key("connection") || table.contains_key("table") {

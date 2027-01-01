@@ -39,6 +39,7 @@ they need in the same way.
 `query "SHOW TABLES"` lists the sources and the built models, so it opens all of them but the
 Google Sheets and web APIs. A [`freshness`](testing.md#data-tests) check looks at the files of its source without
 opening it, but opens a source [with a `type`](testing.md#freshness-of-databases-web-apis-and-sheets).
+[`run --sample`](running.md#try-a-project-with-a-few-days-of-data) reads only the last days of every source.
 
 ## Sources and formats
 A source can be Parquet, CSV, JSON (one object per line, or one array of objects), Arrow (the IPC file format) or an

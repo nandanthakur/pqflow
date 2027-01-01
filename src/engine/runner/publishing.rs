@@ -31,6 +31,9 @@ pub(super) struct ToPublish<'a> {
 impl<'a> Run<'a> {
     /// Have those of `models` wait that are published.
     pub(super) fn wait_to_publish(&mut self, models: Vec<ToPublish<'a>>) {
+        if self.options.no_publish {
+            return;
+        }
         let published = models.into_iter().filter(|p| p.model.publish.is_some());
         self.waiting.extend(published);
     }

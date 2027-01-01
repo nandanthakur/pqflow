@@ -73,14 +73,15 @@ revenue = [{ range = { min = 0 } }]
 model = "stg_orders"
 ```
 
-A source is a path string or a table with `path` and the optional keys `freshness`, `format`, [`file_name`](sources.md#the-file-of-each-row),
+A source is a path string or a table with `path` and the optional keys `freshness`, [`sample_by`](running.md#try-a-project-with-a-few-days-of-data), `format`, [`file_name`](sources.md#the-file-of-each-row),
 `compression` and [`encoding`](sources.md#files-that-arent-utf-8) (CSV and JSON), `has_header` (CSV and Excel), `delimiter` (CSV), `columns` ([CSV](sources.md#the-types-of-csv-columns) and [JSON](sources.md#the-types-of-json-columns)), `sheet` (Excel) and [`all_files`](sources.md#delta-and-iceberg-tables);
 no other key is allowed ([formats](sources.md#sources-and-formats)). A table with `type = "google_sheet"` is
-a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet` and `freshness`; one with `type = "http_api"` is a [web API](sources.md#web-apis); one with `type =
+a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet`, `freshness` and `sample_by`; one with `type = "http_api"` is a [web API](sources.md#web-apis); one with `type =
 "postgres"`, `"mysql"`, `"sqlite"`, `"duckdb"`, `"clickhouse"`, `"mssql"`, `"oracle"`, `"flight_sql"`, `"odbc"`, `"adbc"`, `"mongodb"` or `"cassandra"` is a [database table](sources.md#databases) and takes only `type`,
-`connection`, `table` and `freshness`, with `columns` for [MongoDB](sources.md#mongodb), and `driver` and `options` for [ADBC](sources.md#adbc). `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
+`connection`, `table`, `freshness` and `sample_by`, with `columns` for [MongoDB](sources.md#mongodb), and `driver` and `options` for [ADBC](sources.md#adbc). `freshness` is a whole number above zero: `24h`, `6 hours`, `3 days` (`1 hour` and
 `1 day` for one). For a source with a `type` it is
-`{ column = "updated_at", within = "24h" }` ([freshness of databases, web APIs and sheets](testing.md#freshness-of-databases-web-apis-and-sheets)). A bad value fails every command that loads the project.
+`{ column = "updated_at", within = "24h" }` ([freshness of databases, web APIs and sheets](testing.md#freshness-of-databases-web-apis-and-sheets)). `sample_by` is the
+column that `run --sample` goes by, or `false` to read the source whole. A bad value fails every command that loads the project.
 
 `remote_lock` is `true` or `false`, the default: whether commands lock a remote `output_dir` while they write to it
 ([locking a remote output_dir](outputs.md#locking-a-remote-output_dir)).

@@ -166,6 +166,11 @@ pub mod inspect {
     };
 }
 
+/// What `Project::diff` returns.
+pub mod diff {
+    pub use crate::engine::diff::{Diff, Examples};
+}
+
 /// What `Project::compile` returns.
 pub mod compile {
     pub use crate::engine::compile::Report;

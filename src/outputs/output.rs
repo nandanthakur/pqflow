@@ -28,6 +28,8 @@ pub(crate) struct Output<'a> {
     /// The objects a directory in remote storage consists of, once recorded.
     /// Everything else under its path is left alone.
     listed: Option<Vec<String>>,
+    /// It is read from the `output_dir` of another run, whose state isn't this one's.
+    is_elsewhere: bool,
 }
 
 impl<'a> Output<'a> {
@@ -38,11 +40,18 @@ impl<'a> Output<'a> {
             model,
             location,
             listed: listed.filter(|_| model.writes_directory()),
+            is_elsewhere: false,
         }
     }
 
     /// The output as the run state has it.
     pub(crate) fn saved(loaded: &Loaded, state: &State, model: &'a Model) -> Result<Self> {
+        if let Some(there) = loaded.elsewhere().get(&model.name) {
+            return Ok(Self {
+                is_elsewhere: true,
+                ..Self::new(model, there.location.clone(), there.listed.clone())
+            });
+        }
         let listed = state.output_list(&model.name).map(<[_]>::to_vec);
         Ok(Self::new(model, model_output(loaded, model)?, listed))
     }
@@ -197,6 +206,7 @@ impl<'a> Output<'a> {
                 .with_context(registering);
         }
         let mut options = self.read_options(ctx).await.with_context(registering)?;
+        let sorted = sorted && !self.is_elsewhere;
         if sorted && !model.writes_directory() && !model.sort_by.is_empty() {
             options = options.file_sort_order(vec![model.sort_exprs()]);
         }
