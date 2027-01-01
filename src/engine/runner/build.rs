@@ -6,6 +6,7 @@ use crate::engine::cluster::{query_failure, Job};
 use crate::engine::runner::deciding::Deciding;
 use crate::engine::runner::left_out::Found;
 use crate::engine::runner::partitions::RefreshRun;
+use crate::engine::runner::untouched::Comparing;
 use crate::engine::runner::write::{write_model, Outcome, ReplaceRun, Written};
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::ModelStats;
@@ -69,6 +70,8 @@ pub(super) struct Build {
     pub(super) finds_deleted: bool,
     /// With `replace = "after_tests"`, what the new output has to pass.
     pub(super) deciding: Option<Deciding>,
+    /// The readers that may be skipped if the new output is the same to them.
+    pub(super) comparing: Comparing,
     /// Set when the model's query runs on the cluster.
     pub(super) job: Option<Job>,
 }

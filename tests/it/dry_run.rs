@@ -100,12 +100,12 @@ fn says_what_a_run_would_build_and_why() {
 
     p.write("models/stg.sql", "SELECT id, land FROM orders WHERE id > 0");
     assert_eq!(of(&p, "stg"), "build stg its SQL has changed");
-    assert_eq!(of(&p, "report"), "build report reads 'stg', which is built");
+    // Its rows could be the same.
+    assert_eq!(of(&p, "report"), "maybe report reads 'stg', which is built");
     p.write("models/stg.sql", "SELECT id, land FROM orders -- all");
-    assert_eq!(
-        of(&p, "stg"),
-        "build stg only comments or spaces in its SQL have changed"
-    );
+    assert_eq!(of(&p, "stg"), "skip stg up to date");
+    p.write("data/orders.csv", "id,land\n1,SE\n2,DK\n3,SE\n");
+    assert_eq!(of(&p, "report"), "build report reads 'stg', which is built");
     run(&p);
 
     p.write("data/events/2.csv", "id,ts\n2,20\n");
@@ -208,7 +208,7 @@ fn a_selection_says_when_it_reads_something_out_of_date() {
 fn a_run_has_the_same_reasons_in_its_results_and_events() {
     let p = project();
     run(&p);
-    p.write("models/stg.sql", "SELECT id, land FROM orders WHERE id > 0");
+    p.write("models/stg.sql", "SELECT id, land FROM orders WHERE id > 1");
     let (results, events) = (p.path().join("r.json"), p.path().join("e.json"));
     let (results, events) = (results.to_str().unwrap(), events.to_str().unwrap());
     let (ok, text) = cli(&p, &["run", "--results", results, "--events", events]);

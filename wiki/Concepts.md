@@ -40,7 +40,7 @@ flowchart LR
 
 **Run state.** `.pqflow-state.toml` in `output_dir`: for each model, a fingerprint of its definition and a hash of its inputs' files. It is how pqflow knows a model is **up to date** and can be skipped.
 
-**Fingerprint.** A hash of a model's SQL, the settings that decide its output and the variable values it uses. A new fingerprint means a rebuild.
+**Fingerprint.** A hash of a model's SQL, the settings that decide its output and the variable values it uses. A new fingerprint means a rebuild, unless only comments or spaces in the SQL have changed.
 
 **Snapshot.** A replaced output that was kept, with `keep_snapshots`. `pqflow rollback` restores one, and `pqflow query --as-of <run-id>` reads one.
 

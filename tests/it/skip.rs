@@ -226,7 +226,8 @@ async fn changed_settings_rebuild_the_model() {
     );
     assert!(built(&project, &skipping()).await.unwrap().is_empty());
 
-    // A setting that only changes the file layout counts too.
+    // A setting that only changes the file layout counts too, but not for a reader. The first
+    // one made a folder of the file, which isn't compared.
     project.write(
         "pqflow.toml",
         &format!(
@@ -235,7 +236,7 @@ async fn changed_settings_rebuild_the_model() {
     );
     assert_eq!(
         built(&project, &skipping()).await.unwrap(),
-        names(&["by_country", "summary"])
+        names(&["by_country"])
     );
     assert!(built(&project, &skipping()).await.unwrap().is_empty());
 
@@ -247,7 +248,7 @@ async fn changed_settings_rebuild_the_model() {
     );
     assert_eq!(
         built(&project, &skipping()).await.unwrap(),
-        names(&["by_country", "summary"])
+        names(&["by_country"])
     );
 }
 

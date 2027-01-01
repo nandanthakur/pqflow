@@ -51,6 +51,7 @@ src/engine/runner/bad_rows.rs          docs/testing.md wiki/How-a-Run-Works.md
 src/engine/runner/merge.rs             docs/models.md wiki/Choosing-an-Update-Strategy.md
 src/engine/runner/deciding.rs          docs/testing.md wiki/How-a-Run-Works.md
 src/engine/runner/erase.rs             docs/models.md wiki/How-a-Run-Works.md
+src/engine/runner/untouched.rs         docs/running.md wiki/How-a-Run-Works.md
 src/engine/runner/up_to_date.rs        docs/running.md wiki/How-a-Run-Works.md
 src/engine/runner/due.rs               docs/running.md wiki/How-a-Run-Works.md
 src/engine/runner/dry_run.rs           docs/running.md wiki/How-a-Run-Works.md

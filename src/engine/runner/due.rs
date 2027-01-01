@@ -11,8 +11,9 @@ use crate::events::event::{Event, Events};
 use crate::events::outcomes::{Action, Decision, ModelResult};
 use crate::inputs::work::Work;
 use crate::outputs::output::Output;
-use crate::outputs::state::{is_never_measured, Measured, State};
+use crate::outputs::state::{is_never_measured, Measured, State, Uses};
 use crate::project::dag::{clock, reads, Model};
+use crate::project::settings::Materialization;
 use crate::util::clock::Clock;
 use datafusion::prelude::SessionContext;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +23,8 @@ pub(super) struct Due<'a> {
     pub(super) model: &'a Model,
     pub(super) action: Action,
     why: Vec<Why>,
+    /// It is only built for its SQL or settings, or for a model of which that is true.
+    is_redefined: bool,
 }
 
 enum Why {
@@ -29,14 +32,23 @@ enum Why {
     Always(String),
     /// Something is different from its last build.
     Changed(String),
+    /// Its SQL or its settings are.
+    Redefined(String),
     /// A model that it reads is built.
-    Reads { text: String, is_certain: bool },
+    Reads {
+        text: String,
+        is_certain: bool,
+        is_redefined: bool,
+    },
 }
 
 impl Why {
     fn text(&self) -> &str {
         match self {
-            Why::Always(text) | Why::Changed(text) | Why::Reads { text, .. } => text,
+            Why::Always(text)
+            | Why::Changed(text)
+            | Why::Redefined(text)
+            | Why::Reads { text, .. } => text,
         }
     }
 }
@@ -50,7 +62,22 @@ impl<'a> Due<'a> {
             false if why.iter().any(is_certain) => Action::Build,
             false => Action::Maybe,
         };
-        Self { model, action, why }
+        let is_redefined = |why: &Why| {
+            matches!(
+                why,
+                Why::Redefined(_)
+                    | Why::Reads {
+                        is_redefined: true,
+                        ..
+                    }
+            )
+        };
+        Self {
+            model,
+            action,
+            is_redefined: !why.is_empty() && why.iter().all(is_redefined),
+            why,
+        }
     }
 
     pub(super) fn decision(&self) -> Decision {
@@ -63,7 +90,10 @@ impl<'a> Due<'a> {
 
     /// What is different from the last build of the model itself.
     pub(super) fn changes(&self) -> Vec<&str> {
-        let changes = self.why.iter().filter(|w| matches!(w, Why::Changed(_)));
+        let changes = self
+            .why
+            .iter()
+            .filter(|w| matches!(w, Why::Changed(_) | Why::Redefined(_)));
         changes.map(Why::text).collect()
     }
 }
@@ -149,7 +179,11 @@ fn without_a_look(
         return vec![Why::Changed("no build of it is recorded".to_string())];
     }
     let changes = state.definition_changes(model).into_iter();
-    let mut why: Vec<Why> = changes.map(Why::Changed).collect();
+    let why = match state.vars_changed(model) {
+        true => Why::Changed,
+        false => Why::Redefined,
+    };
+    let mut why: Vec<Why> = changes.map(why).collect();
     let sources = reads(work.dag(), model).sources.into_iter();
     let unknown = sources.filter(|name| is_never_measured(work, name));
     why.extend(unknown.map(|name| {
@@ -198,7 +232,10 @@ async fn look(
             let what = if is_certain { "is" } else { "may be" };
             Why::Reads {
                 text: format!("reads '{name}', which {what} built"),
-                is_certain: is_certain && !may_stay_the_same(options, state, due.model),
+                is_certain: is_certain
+                    && !may_stay_the_same(options, state, due.model)
+                    && !may_be_the_same_to(state, model, due),
+                is_redefined: due.is_redefined,
             }
         })
         .collect();
@@ -223,6 +260,14 @@ fn may_stay_the_same(options: &RunOptions<'_>, state: &State, model: &Model) -> 
         && model.unique_key.is_empty()
         && !options.refreshes(model)
         && state.was_built(&model.name)
+}
+
+/// Whether a new output of a model that only has another definition can be the same to `reader`.
+fn may_be_the_same_to(state: &State, reader: &Model, due: &Due<'_>) -> bool {
+    let is_known = |uses: &Uses| uses.columns.contains_key(&due.model.name);
+    due.is_redefined
+        && due.model.materialization == Materialization::Table
+        && state.uses(&reader.name).is_some_and(is_known)
 }
 
 async fn lacks_output(

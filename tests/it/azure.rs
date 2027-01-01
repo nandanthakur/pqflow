@@ -97,6 +97,12 @@ async fn cleans_on_azure() {
 
 #[tokio::test]
 #[ignore = "needs Azurite: dev/run azure"]
+async fn skips_readers_on_azure() {
+    remote::skips_readers(&azure()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Azurite: dev/run azure"]
 async fn reads_arrow_sources_on_azure() {
     remote::reads_arrow_sources(&azure()).await;
 }

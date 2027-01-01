@@ -228,12 +228,19 @@ async fn a_rebuilt_remote_upstream_rebuilds_its_downstream() {
     let (project, _) = remote_project(&store).await;
     built(&project).await;
 
-    // Same rows, so only the upstream's own definition changed.
     project.write(
         "models/by_country.sql",
-        "SELECT country, COUNT(*) AS n FROM customers GROUP BY country ORDER BY country",
+        "SELECT country, COUNT(*) AS n FROM customers GROUP BY country HAVING COUNT(*) > 1000",
     );
     assert_eq!(built(&project).await, ["by_country", "summary"]);
+    assert!(built(&project).await.is_empty());
+
+    // The same rows again, so only the upstream's own definition has changed.
+    project.write(
+        "models/by_country.sql",
+        "SELECT country, COUNT(*) AS n FROM customers GROUP BY country HAVING COUNT(*) >= 1001",
+    );
+    assert_eq!(built(&project).await, ["by_country"]);
     assert!(built(&project).await.is_empty());
 }
 

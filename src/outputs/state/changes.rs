@@ -23,7 +23,7 @@ impl State {
     /// How the SQL, the settings and the variables of `model` differ from its last build.
     pub(crate) fn definition_changes(&self, model: &Model) -> Vec<String> {
         let entry = self.models.get(&model.name);
-        let changed = entry.filter(|e| e.fingerprint != fingerprint(model));
+        let changed = entry.filter(|e| !self.is_defined_so(e, model));
         let now = parts(model);
         let then = changed.map(|e| &e.parts).filter(|then| !then.is_empty());
         let other = then.map_or_else(BTreeSet::new, |then| different(then, &now));
@@ -43,10 +43,7 @@ impl State {
             why.push("a model it reads was built with new values".to_string());
         }
         if why.is_empty() && changed.is_some() {
-            why.push(match other.contains(SQL) {
-                true => "only comments or spaces in its SQL have changed".to_string(),
-                false => "its definition has changed".to_string(),
-            });
+            why.push("its definition has changed".to_string());
         }
         why
     }
@@ -93,13 +90,15 @@ impl State {
         why
     }
 
-    /// Have the entry of a model that is up to date know the parts of its definition, if an
-    /// older pqflow wrote it.
-    pub(crate) fn learn_parts(&mut self, model: &Model) {
+    /// Have the entry of a model that is up to date know its definition as it is written now,
+    /// and the parts of it if an older pqflow wrote the entry.
+    pub(crate) fn learn_definition(&mut self, model: &Model) {
+        if !self.built_as_defined(model) {
+            return;
+        }
         if let Some(entry) = self.models.get_mut(&model.name) {
-            if entry.fingerprint == fingerprint(model) {
-                entry.parts = parts(model);
-            }
+            entry.fingerprint = fingerprint(model);
+            entry.parts = parts(model);
         }
     }
 }
@@ -187,9 +186,9 @@ mod tests {
             state.definition_changes(&sorted),
             ["its definition has changed"]
         );
-        state.learn_parts(&sorted);
+        state.learn_definition(&sorted);
         assert!(state.models["m"].parts.is_empty(), "not its definition");
-        state.learn_parts(&old);
+        state.learn_definition(&old);
         assert_eq!(
             state.definition_changes(&sorted),
             ["the setting 'sort_by' has changed"]

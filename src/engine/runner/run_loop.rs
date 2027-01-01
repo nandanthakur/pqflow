@@ -35,6 +35,7 @@ use crate::engine::runner::publishing::{
 };
 use crate::engine::runner::schedule::Schedule;
 use crate::engine::runner::testing::{Gate, Outcome, Planned};
+use crate::engine::runner::untouched::Untouched;
 use crate::engine::runner::up_to_date::open_sources;
 use crate::engine::runner::{
     add_warning, check_upstream_built, record_built, record_failure, record_left_out,
@@ -85,6 +86,7 @@ pub(super) struct Run<'a> {
     pub(super) skipped: usize,
     /// The models with an output that were built, not skipped, in this run.
     pub(super) rebuilt: BTreeSet<String>,
+    pub(super) untouched: Untouched,
     /// The models with an output whose variable values changed since their
     /// last build, or that read one that did.
     pub(super) values_changed: BTreeSet<String>,
@@ -190,6 +192,7 @@ impl<'a> Run<'a> {
             stats: Vec::new(),
             skipped: 0,
             rebuilt: BTreeSet::new(),
+            untouched: Untouched::default(),
             values_changed: BTreeSet::new(),
             unread: BTreeSet::new(),
             broken_views: BTreeMap::new(),
@@ -458,6 +461,7 @@ impl<'a> Run<'a> {
         state.record_sql(model);
         state.record_vars(model);
         drop(state);
+        self.note_untouched(starting);
         self.has_unsaved_build = true;
         let old_rows = has_old_rows.then(|| old_rows(model));
         let warnings = [old_rows, starting.about_values.clone()];

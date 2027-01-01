@@ -47,6 +47,11 @@ impl FilesHash {
         format!("{files:?}").hash(&mut hasher);
         Self(format!("{:016x}", hasher.finish()))
     }
+
+    /// What `output_id` returned.
+    pub(super) fn from_id(id: &str) -> Self {
+        Self(id.to_string())
+    }
 }
 
 /// The files of an input as a state file has them.
@@ -106,6 +111,13 @@ pub struct Inputs {
     /// a remote listing that failed) the model is never up to date.
     #[serde(skip)]
     pub(super) unmeasured: BTreeSet<String>,
+}
+
+impl Inputs {
+    /// Whether all of it can be compared with the next run's, and a model is part of it.
+    pub(crate) fn is_measured_with_models(&self) -> bool {
+        self.unmeasured.is_empty() && !self.models.is_empty()
+    }
 }
 
 /// What a run has measured. Everything is measured once: a source when the first model that

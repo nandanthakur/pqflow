@@ -57,13 +57,14 @@ tests of the selected models as it builds them ([test during the run](testing.md
 $ pqflow run --dry-run
 build  stg_orders     its SQL has changed
 skip   stg_customers  up to date
-build  daily_revenue  reads 'stg_orders', which is built
+maybe  daily_revenue  reads 'stg_orders', which is built
 maybe  order_report   reads 'order_log', which is built
-dry run: 2 to build, 1 maybe, 1 up to date; nothing was written
+dry run: 1 to build, 2 maybe, 1 up to date; nothing was written
 ```
 
 - `build`: the model is built. With several reasons, all of them are there.
-- `maybe`: it reads an incremental model that is built, and is itself built only if that one gets new rows.
+- `maybe`: it reads a model that is built, and is itself built only if that one gets new rows, for an incremental model, or other rows in [what
+  it uses](#when-only-a-models-sql-has-changed), for one whose SQL or settings have changed.
 - `skip`: it is [up to date](#skipping-up-to-date-models).
 - `view`: every run plans it.
 
@@ -84,7 +85,7 @@ The run gives the same reasons in `why` of its [results file](#results-file) and
 After a run, pqflow writes `.pqflow-state.toml` into `output_dir`. The next `pqflow run`
 skips a model (printing `- name  up to date`) when all of this still holds:
 
-- its SQL, the variable values it uses and the settings that decide its output are the same:
+- its SQL without comments and spaces, the variable values it uses and the settings that decide its output are the same:
   `partition_by`, `materialized` with `updated_at`, `lookback`, `refresh`, `target_rows_per_file`,
   `sort_by`, `unique_key`, `delete_when`, `delete_missing`, `erase_when`, `keep_history`, `late` and the [Parquet write options](outputs.md#parquet-write-options),
   and its checks with [`severity = "quarantine"`](testing.md#bad-rows-in-quarantine).
@@ -95,7 +96,8 @@ skips a model (printing `- name  up to date`) when all of this still holds:
   listed, and their ETags are compared too);
 - the outputs of the models it reads have the same files, modification times and sizes,
   and none of them was rebuilt in this run (an incremental model that added no rows, or a
-  `lookback` or `refresh` model that rewrote no partition, does not count as rebuilt);
+  `lookback` or `refresh` model that rewrote no partition, does not count as rebuilt, and nor does one whose
+  [new SQL gives this model the same rows](#when-only-a-models-sql-has-changed));
 - its own output still exists.
 
 A view is never skipped: it is planned on every run, and the models that read it are
@@ -108,7 +110,7 @@ after it runs. The file also keeps, for each `refresh` model, when
 each of its partitions was last refreshed (a `refreshed` table of date to unix seconds), and a
 hash of the SQL each model was last built with, for the
 [warning about changed SQL](models.md#incremental-models). Each entry has a hash of every part of the model's definition that is set, to [say which one
-changed](#see-what-a-run-would-do); they decide nothing. Of the files a model read it keeps
+changed](#see-what-a-run-would-do), and the columns that it used of each model it read. Of the files a model read it keeps
 one hash per source or model, not a list, so a source of thousands of files doesn't make it large.
 A model that fails loses its entry, so it runs again next time. `--select` only considers
 the selected models and leaves the other entries in the file as they are.
@@ -146,6 +148,20 @@ Good to know:
   put back to an older value with the same size (`cp -p`, `rsync -t`) is not noticed; use
   `--full` after that.
 - `--full` is separate from `--full-refresh`, which only restarts incremental models, except those with [`full_refresh = false`](models.md#keeping-rows-that-the-source-forgets-full_refresh).
+
+### When only a model's SQL has changed
+A new column in a model doesn't build everything downstream. If the SQL or the settings of a table have changed, but not the
+sources behind it, the run builds it and compares the new output with the old one, in the columns that each reader uses, also in a
+filter or a join. A reader for which all rows are the same is skipped, and so is what reads that one. So these build only the model itself:
+
+- a new column, if the reader doesn't use it. `SELECT *` uses every column;
+- another `sort_by`, `target_rows_per_file` or `compression`: the order of the rows doesn't count;
+- SQL that is written in another way and gives the same rows.
+
+When in doubt, the reader is built: if a source or a variable has changed too, if the reader wasn't part of the run that built
+the model, if an older pqflow built it last, if a column has another
+type, or if the output becomes a folder or a file, as with a new `partition_by`. The comparison reads those columns of both outputs, and only
+happens after such a change. An incremental model isn't compared, but can be the reader.
 
 ## Models that ask for the time
 A model such as `SELECT id, due < now() AS late FROM invoices` has another result later, although no file has changed. So

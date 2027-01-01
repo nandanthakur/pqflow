@@ -289,6 +289,8 @@ async fn write_rows(
             or_discard(&write, aside.keep_whole().await).await?;
             decide(ctx, &write, build).await?;
             or_discard(&write, aside.put().await).await?;
+            let comparing = &build.comparing;
+            comparing.compare(ctx, output, &write.staged()).await;
             put_in_place(&write, replace.keep).await?;
             match &model.refresh {
                 Some(_) => first_refresh(ctx, rows, &write.current().await, refresh.now).await,
