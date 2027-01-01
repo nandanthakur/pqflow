@@ -6,7 +6,9 @@
 //! else needs a new `VERSION`. The fields have the order they are put in.
 
 use crate::events::event::Event;
-use crate::events::outcomes::{Compaction, ModelStats, TestCounts, TestResult, TestStatus};
+use crate::events::outcomes::{
+    Compaction, ModelStats, TestCounts, TestResult, TestStatus, TracedColumn,
+};
 use crate::util::errors::ErrorKind;
 use crate::util::time::rfc3339_millis;
 use serde_json::Value;
@@ -55,7 +57,12 @@ pub fn to_json(event: &Event, time: SystemTime) -> String {
         Event::NotBuilt { model, why } => line("not_built")
             .put("model", model.as_str())
             .put("why", why.as_str()),
-        Event::Building { model } => line("building").put("model", model.as_str()),
+        Event::Traced { model, columns } => line("traced")
+            .put("model", model.as_str())
+            .put_all("columns", columns.iter().map(traced)),
+        Event::Building { model, reads } => line("building")
+            .put("model", model.as_str())
+            .put("reads", reads.clone()),
         Event::Retrying { model, why } => line("retrying")
             .put("model", model.as_str())
             .put("why", why.as_str()),
@@ -185,6 +192,21 @@ fn built(line: Object, stats: &ModelStats) -> Object {
         .put("elapsed_ms", millis(stats.elapsed))
 }
 
+fn traced(column: &TracedColumn) -> Object {
+    let object = Object::new()
+        .put("name", column.name.as_str())
+        .put("type", column.data_type.as_str());
+    let Some(reads) = &column.reads else {
+        return object.put("reads", Value::Null);
+    };
+    let reads = reads.iter().map(|(table, column)| {
+        Object::new()
+            .put("table", table.as_str())
+            .put("column", column.as_str())
+    });
+    object.put_all("reads", reads)
+}
+
 fn tested(line: Object, result: &TestResult) -> Object {
     let status = match result.status {
         TestStatus::Passed => "passed",
@@ -232,6 +254,11 @@ impl Object {
 
     fn put_object(self, key: &str, value: Object) -> Self {
         self.put_text(key, &value.finish())
+    }
+
+    fn put_all(self, key: &str, values: impl Iterator<Item = Object>) -> Self {
+        let values: Vec<String> = values.map(Object::finish).collect();
+        self.put_text(key, &format!("[{}]", values.join(",")))
     }
 
     fn put_text(self, key: &str, value: &str) -> Self {
@@ -301,8 +328,25 @@ mod tests {
             decided,
             r#""decided","model":"a","action":"build","why":["its SQL has changed"]}"#,
         );
-        let building = Event::Building { model: model() };
-        check(building, r#""building","model":"a"}"#);
+        let column = |name: &str, reads| TracedColumn {
+            name: name.to_string(),
+            data_type: "Int64".to_string(),
+            reads,
+        };
+        let from = vec![("o".to_string(), "id".to_string())];
+        let traced = Event::Traced {
+            model: model(),
+            columns: vec![column("x", Some(from)), column("y", None)],
+        };
+        check(
+            traced,
+            r#""traced","model":"a","columns":[{"name":"x","type":"Int64","reads":[{"table":"o","column":"id"}]},{"name":"y","type":"Int64","reads":null}]}"#,
+        );
+        let building = Event::Building {
+            model: model(),
+            reads: vec!["o".to_string()],
+        };
+        check(building, r#""building","model":"a","reads":["o"]}"#);
         check(
             Event::Built(stats(false)),
             r#""built","model":"a","view":false,"location":"out/a.parquet","rows":9,"rows_written":5,"bytes":100,"on_cluster":false,"elapsed_ms":12}"#,

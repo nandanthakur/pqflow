@@ -169,7 +169,7 @@ impl Run {
 
 fn line(event: &Event) -> Option<String> {
     Some(match event {
-        Event::Building { model } => format!("building {model}"),
+        Event::Building { model, .. } => format!("building {model}"),
         Event::Built(stats) => format!("built {}", stats.name),
         Event::Published { model, .. } => format!("published {model}"),
         Event::NotBuilt { model, .. } => format!("not built {model}"),

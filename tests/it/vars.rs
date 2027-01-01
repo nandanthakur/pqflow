@@ -431,12 +431,7 @@ async fn a_metric_over_a_built_table_needs_no_value() {
         .collect()
         .await
         .unwrap();
-    let sql = pqflow::internals::metrics::sql(
-        "n",
-        pqflow::internals::metrics::lookup(loaded.config(), "n").unwrap(),
-        &[],
-    )
-    .unwrap();
+    let sql = pqflow::internals::metrics::sql(loaded.config(), "n", &[]).unwrap();
     assert_eq!(query(&p, &[], &sql).await.unwrap(), ["1"]);
 }
 
@@ -462,12 +457,7 @@ async fn a_metric_over_a_built_incremental_model_needs_no_value() {
         .collect()
         .await
         .unwrap();
-    let sql = pqflow::internals::metrics::sql(
-        "n",
-        pqflow::internals::metrics::lookup(loaded.config(), "n").unwrap(),
-        &[],
-    )
-    .unwrap();
+    let sql = pqflow::internals::metrics::sql(loaded.config(), "n", &[]).unwrap();
     assert_eq!(query(&p, &[], &sql).await.unwrap(), ["1"]);
 }
 

@@ -3,19 +3,26 @@
 //!
 //! A value is data from outside, and goes into an address that the login is sent to. So all of
 //! it but letters and digits is escaped, and what would still lead to another path is an error.
+//! In the body it is part of a text, and escaped as JSON does.
 
 use crate::connectors::http_api::rows::Columns;
+use crate::connectors::http_api::Body;
 use crate::project::connector::Settings;
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::datatypes::{DataType, Field};
 use datafusion::common::{Column, ScalarValue};
 use datafusion::prelude::{DataFrame, Expr};
 use reqwest::Url;
+use serde_json::value::RawValue;
 
 /// `each = { source = "tickets", column = "id" }`.
 pub(super) struct Each {
     pub(super) source: String,
-    column: String,
+    pub(super) column: String,
+    /// Whether a value that a model has already isn't asked for again: see `keep`.
+    pub(super) keep: bool,
+    /// Whether the address has the value, and not only the body.
+    is_in_url: bool,
 }
 
 /// The values of the column, each once and in order.
@@ -25,14 +32,20 @@ pub(super) struct Values {
 }
 
 impl Each {
-    pub(super) fn parse(value: &toml::Value, url: &Url, columns: Option<&Columns>) -> Result<Self> {
+    pub(super) fn parse(
+        value: &toml::Value,
+        url: &Url,
+        body: Option<&Body>,
+        columns: Option<&Columns>,
+    ) -> Result<Self> {
         let toml::Value::Table(table) = value else {
             bail!("each must be a table such as {{ source = \"tickets\", column = \"id\" }}");
         };
         let settings = Settings::new("each".to_string(), table.clone());
-        settings.only(&["source", "column"])?;
+        settings.only(&["source", "column", "keep"])?;
         let source = settings.text("source")?.to_string();
         let column = settings.text("column")?.to_string();
+        let keep = settings.get::<bool>("keep")?.unwrap_or(false);
         let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
         if column.is_empty() || !column.chars().all(is_plain) {
             bail!("column of each can only have letters, digits and _");
@@ -46,11 +59,18 @@ impl Each {
                  with from = \"/{column}\""
             );
         }
-        let each = Self { source, column };
-        if each.fill(url, "") == *url {
+        let mut each = Self {
+            source,
+            column,
+            keep,
+            is_in_url: false,
+        };
+        each.is_in_url = each.fill(url, "") != *url;
+        let place = each.place();
+        let is_in_body = body.is_some_and(|body| body.values().any(|v| v.get().contains(&place)));
+        if !each.is_in_url && !is_in_body {
             bail!(
-                "each needs {{{}}} in the path or the query of the address",
-                each.column
+                "each needs {place} in the path or the query of the address, or in a text of body"
             );
         }
         Ok(each)
@@ -88,7 +108,28 @@ impl Each {
         Ok(Values { field, all })
     }
 
+    /// What stands for the value in the address and the body.
+    fn place(&self) -> String {
+        format!("{{{}}}", self.column)
+    }
+
+    /// `body` with the value in its texts.
+    pub(super) fn body(&self, body: &Body, value: &ScalarValue) -> Result<Body> {
+        let text = serde_json::to_string(&value.to_string())?;
+        // Without its quotes. In JSON the braces with a name in them are always inside a text.
+        let text = &text[1..text.len() - 1];
+        let place = self.place();
+        let fields = body.iter().map(|(name, field)| {
+            let field = RawValue::from_string(field.get().replace(&place, text))?;
+            Ok((name.clone(), field))
+        });
+        fields.collect()
+    }
+
     pub(super) fn address(&self, url: &Url, value: &ScalarValue) -> Result<Url> {
+        if !self.is_in_url {
+            return Ok(url.clone());
+        }
         let value = value.to_string();
         // A URL takes the dots for a folder, also when they are escaped.
         if ["", ".", ".."].contains(&value.as_str()) {
@@ -103,7 +144,7 @@ impl Each {
         let column = &self.column;
         let path = url.path().replace(&format!("%7B{column}%7D"), text);
         let query = url.query();
-        let query = query.map(|query| query.replace(&format!("{{{column}}}"), text));
+        let query = query.map(|query| query.replace(&self.place(), text));
         let mut filled = url.clone();
         filled.set_path(&path);
         filled.set_query(query.as_deref());
@@ -130,6 +171,8 @@ mod tests {
         let each = Each {
             source: "s".to_string(),
             column: "id".to_string(),
+            keep: false,
+            is_in_url: true,
         };
         let url = Url::parse("https://h/a/{id}/b?k={id}&x=1").unwrap();
         let address = |value: &str| {

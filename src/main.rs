@@ -47,7 +47,7 @@ enum Cmd {
         full_refresh: bool,
         /// Only print what a run would do with each model, and why. Nothing is built or
         /// written, and no source is opened
-        #[arg(long, conflicts_with_all = ["watch", "explain", "analyze", "results"])]
+        #[arg(long, conflicts_with_all = ["watch", "explain", "analyze", "results", "openlineage"])]
         dry_run: bool,
         /// Print each selected model's physical plan before running it
         #[arg(long)]
@@ -88,7 +88,7 @@ enum Cmd {
         jobs: Option<u16>,
         /// Keep running: rerun changed models and everything downstream when
         /// pqflow.toml, a model or a local source changes
-        #[arg(short, long, conflicts_with_all = ["select", "full_refresh", "explain", "analyze", "full", "include_frozen", "keep_going", "defer", "sample", "no_publish", "results"])]
+        #[arg(short, long, conflicts_with_all = ["select", "full_refresh", "explain", "analyze", "full", "include_frozen", "keep_going", "defer", "sample", "no_publish", "results", "openlineage"])]
         watch: bool,
         /// Write a JSON account of every model's outcome to FILE (local path)
         #[arg(long, value_name = "FILE", value_parser = local_path)]
@@ -97,6 +97,10 @@ enum Cmd {
         /// happens; `-` is standard output, and what is printed then goes to standard error
         #[arg(long, value_name = "FILE", value_parser = events_path)]
         events: Option<PathBuf>,
+        /// Tell a data catalogue what each model reads and writes, as OpenLineage events: in FILE
+        /// (local path), a line for each, or sent to URL
+        #[arg(long, value_name = "FILE|URL")]
+        openlineage: Option<String>,
         /// Set a model variable `$key`, repeatable; typed by its `[vars]` default
         #[arg(long = "vars", value_name = "KEY=VALUE")]
         vars: Vec<String>,
@@ -350,6 +354,7 @@ async fn main() -> Result<()> {
             watch,
             results,
             events,
+            openlineage,
             vars,
         } => {
             let log = EventLog::open(events.as_deref())?;
@@ -377,6 +382,7 @@ async fn main() -> Result<()> {
                 options.jobs = jobs;
                 options.explain = explain;
                 options.analyze = analyze;
+                options.openlineage = openlineage;
                 if dry_run {
                     let plan = project.plan(&options).await?;
                     match events.as_deref() == Some(Path::new(STANDARD_OUTPUT)) {

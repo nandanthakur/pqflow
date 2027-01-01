@@ -165,7 +165,8 @@ SELECT) prints `could not run` with the reason. It counts as failed whatever its
 the other SQL tests still run. `pqflow test --unit` runs none of them.
 
 Good to know: `unique` and `accepted_values` ignore NULLs, so pair them with `not_null`.
-`accepted_values` compares as text, so a numeric column uses `["1", "2"]`.
+`accepted_values` compares as text. Whole numbers and booleans can be written without quotes, `[1, 2]`; write a number
+with a point as the column shows it, `["1.50"]`.
 
 ## Bad rows in quarantine
 A check with `severity = "quarantine"` leaves the rows that fail it out of the model's output, and puts them into a file of
@@ -454,7 +455,8 @@ isn't built and it isn't published, as after any failed test. The next run build
   read, or a view of this model, runs after the output is replaced, and holds back what it always does.
 - **Only with `--test`.** A plain `pqflow run` replaces the output untested, and warns.
 - **Which models.** Tables, and incremental models with [`unique_key`](models.md#merging-changed-rows-unique_key), as they
-  write their whole output. Any other model with the setting is an error.
+  write their whole output. Any other model with the setting is an error. For one with `lookback`, test
+  [the model before it](models.md#late-arriving-data-lookback).
 - **With [bad rows in quarantine](#bad-rows-in-quarantine)**, the tests see the output without them. If it is rejected, the quarantine
   stays as it was too. `max_quarantined` is checked before the tests.
 - A check with `severity = "warn"` rejects nothing. One that can't run does.

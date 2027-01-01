@@ -234,6 +234,7 @@ impl HeaderValue for OnSchemaChange {
             &[
                 ("fail", Self::Fail),
                 ("append_new_columns", Self::AppendNewColumns),
+                ("widen", Self::Widen),
             ],
         )
     }

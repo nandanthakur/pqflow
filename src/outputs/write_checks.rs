@@ -1,7 +1,7 @@
 //! Checks on a model's columns before its rows are written, so a bad setting or a
 //! changed schema fails while the old output is still in place.
 //!
-//! `on_schema_change = "append_new_columns"` lets an append add columns, and needs
+//! `on_schema_change = "append_new_columns"`, or `"widen"`, lets an append add columns, and needs
 //! nothing else: DataFusion merges the schemas of a directory's files, so the older
 //! files read as NULL there.
 
@@ -15,6 +15,7 @@ use datafusion::arrow::datatypes::DataType;
 use datafusion::parquet::arrow::ArrowSchemaConverter;
 use datafusion::parquet::basic::Type as ParquetType;
 use datafusion::prelude::*;
+use std::collections::BTreeMap;
 
 /// The setting that makes a model's one partition column a date, if any.
 pub(crate) fn date_setting(model: &Model) -> Option<&'static str> {
@@ -140,6 +141,12 @@ pub(crate) fn check_columns(model: &Model, df: &DataFrame) -> Result<()> {
     if let Some(c) = model.partition_by.iter().find(|c| missing(c)) {
         return Err(not_a_column("partitions by", c));
     }
+    if let Some(c) = model.keeps.iter().find(|c| missing(c)) {
+        return Err(not_a_column(
+            "reads a source whose each keeps the values of",
+            c,
+        ));
+    }
     if let Some(c) = model.unique_key.iter().find(|c| missing(c)) {
         let e = not_a_column("uses unique_key", c);
         if !c.contains(',') {
@@ -190,6 +197,19 @@ pub(crate) async fn check_append_schema(
     output: &Output<'_>,
     new: &DataFrame,
 ) -> Result<()> {
+    check_grown_schema(ctx, output, new, &Grown::new()).await
+}
+
+/// The columns of the output whose type grows first, with the new type: see `widen`.
+pub(crate) type Grown = BTreeMap<String, DataType>;
+
+/// `check_append_schema` for the output as it is once the columns `grown` have their new types.
+pub(crate) async fn check_grown_schema(
+    ctx: &SessionContext,
+    output: &Output<'_>,
+    new: &DataFrame,
+    grown: &Grown,
+) -> Result<()> {
     let (model, out) = (output.model, &output.location);
     let existing = output
         .read(ctx)
@@ -198,7 +218,8 @@ pub(crate) async fn check_append_schema(
     let mut problems = Vec::new();
     for field in new.schema().fields() {
         match existing.schema().field_with_name(None, field.name()) {
-            Err(_) if model.on_schema_change == OnSchemaChange::AppendNewColumns => {}
+            Err(_) if model.on_schema_change != OnSchemaChange::Fail => {}
+            Ok(_) if grown.contains_key(field.name()) => {}
             Err(_) => problems.push(format!(
                 "column '{}' is not in the existing output",
                 field.name()

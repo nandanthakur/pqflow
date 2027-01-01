@@ -4,7 +4,9 @@
 //! command's DataFusion session gets them from there (`Events::of`), so the functions that
 //! move files don't each need another argument.
 
-use crate::events::outcomes::{Compaction, Decision, LeftWhat, ModelStats, TestCounts, TestResult};
+use crate::events::outcomes::{
+    Compaction, Decision, LeftWhat, ModelStats, TestCounts, TestResult, TracedColumn,
+};
 use crate::util::errors::ErrorKind;
 use datafusion::prelude::SessionContext;
 use std::collections::BTreeMap;
@@ -47,8 +49,17 @@ pub enum Event {
     UpToDate { model: String },
     /// A model was held back by a test that failed, or by a model that did (`keep_going`).
     NotBuilt { model: String, why: String },
+    /// The columns of a model that is about to be built, and what each is made of (`openlineage`).
+    Traced {
+        model: String,
+        columns: Vec<TracedColumn>,
+    },
     /// A model's build starts. It ends with `Built` or `ModelFailed`.
-    Building { model: String },
+    Building {
+        model: String,
+        /// The sources and the models that its SQL reads.
+        reads: Vec<String>,
+    },
     /// A model's build is tried once more, and why; the text names the model.
     Retrying { model: String, why: String },
     /// A model's output is in place.

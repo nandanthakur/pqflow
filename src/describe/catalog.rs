@@ -6,9 +6,10 @@
 //! applied, and a metric's `sql` is the query without `--by`. A source folder whose
 //! files are compressed in different ways has no `compression`, only a `reason`.
 
-use crate::describe::lineage::{self, Boundaries, ColumnRef, Lineage};
+use crate::describe::model_lineage::{file_location, plan_lineage, reason, ModelLineage};
 use crate::engine::checks::cases;
 use crate::engine::data_tests;
+use crate::engine::metrics;
 use crate::inputs::sources::{register_connector, register_file, resolve_compression};
 use crate::inputs::work::Work;
 use crate::outputs::output::{register_view, Output};
@@ -18,7 +19,7 @@ use crate::project::config::{
 };
 use crate::project::connector::Place;
 use crate::project::dag::Model;
-use crate::project::history::with_versions;
+use crate::project::lineage::ColumnRef;
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
 use crate::project::quarantine::Quota;
@@ -32,7 +33,6 @@ use datafusion::prelude::*;
 use futures::StreamExt;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 #[derive(Serialize)]
 pub struct Catalog {
@@ -165,8 +165,15 @@ struct ModelColumn {
 #[derive(Serialize)]
 struct MetricEntry {
     name: String,
-    table: String,
-    expression: String,
+    /// Not there for the ratio of two metrics, which has the two fields after them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    table: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expression: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    numerator: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    denominator: Option<String>,
     dimensions: Vec<String>,
     sql: String,
 }
@@ -282,11 +289,6 @@ enum CheckEntry {
     Columns {
         types: BTreeMap<String, String>,
     },
-}
-
-/// The error chain on one line.
-fn reason(e: &anyhow::Error) -> String {
-    format!("{e:#}").replace('\n', " ")
 }
 
 async fn columns(ctx: &SessionContext, name: &str) -> Result<Vec<ColumnEntry>> {
@@ -439,33 +441,6 @@ async fn connector_entry(
     SourceEntry::new(work.config(), name, origin).with_columns(registered)
 }
 
-fn file_location(project: &Path, name: &str, file: &FileSource) -> Result<Location> {
-    Location::parse(project, &file.path).with_context(|| format!("source '{name}'"))
-}
-
-/// Register a source for planning only. A file source with no files is not
-/// registered.
-async fn register_for_plans(
-    ctx: &SessionContext,
-    work: &Work<'_>,
-    name: &str,
-    source: &Source,
-) -> Result<()> {
-    match source {
-        Source::File(file) => {
-            let loc = file_location(work.root(), name, file)?;
-            if loc.exists(ctx).await? {
-                let single_file = loc.is_file(ctx).await?;
-                register_file(ctx, name, file, &loc.url(), single_file).await?;
-            }
-        }
-        Source::Connector(connector) => {
-            register_connector(ctx, work, name, connector).await?;
-        }
-    }
-    Ok(())
-}
-
 /// Register the model (its output if built, else its planned SQL) and return
 /// its columns, and whether it is built.
 async fn register(
@@ -488,65 +463,6 @@ async fn register(
     }
     .await;
     (built, result)
-}
-
-/// Each model's lineage by column name, or why its SQL doesn't plan. Planned in
-/// its own context that never registers an output, so built and unbuilt models agree.
-type ModelLineage = Result<BTreeMap<String, Lineage>, String>;
-
-async fn plan_lineage(
-    work: &Work<'_>,
-    locations: &[Location],
-) -> Result<BTreeMap<String, ModelLineage>> {
-    let ctx = project_session(work.config(), None)?;
-    register_object_stores(&ctx, locations.iter())?;
-    let ctx = &ctx;
-    let sources = work
-        .config()
-        .sources
-        .iter()
-        .map(|(name, source)| async move {
-            register_for_plans(ctx, work, name, source).await.ok()?;
-            Some((name.clone(), table_columns(ctx, name).await.ok()?))
-        });
-    let sources: Vec<_> = in_order(sources.collect()).collect().await;
-    let mut known: Boundaries = sources.into_iter().flatten().collect();
-    let mut out = BTreeMap::new();
-    for model in work.dag().models() {
-        let planned = async {
-            let df = with_versions(model, vars::bind(ctx.sql(&model.sql).await?, model)?)?;
-            let plan = df.logical_plan().clone();
-            ctx.register_table(model.name.as_str(), df.into_view())?;
-            Ok::<_, anyhow::Error>(plan)
-        }
-        .await;
-        out.insert(
-            model.name.clone(),
-            match planned {
-                Ok(plan) => match table_columns(ctx, &model.name).await {
-                    Ok(cols) => {
-                        known.insert(model.name.clone(), cols);
-                        Ok(lineage::trace(&plan, &known).into_iter().collect())
-                    }
-                    Err(e) => Err(reason(&e)),
-                },
-                Err(e) => Err(reason(&e)),
-            },
-        );
-    }
-    Ok(out)
-}
-
-async fn table_columns(
-    ctx: &SessionContext,
-    name: &str,
-) -> Result<Vec<(String, datafusion::arrow::datatypes::DataType)>> {
-    let schema = ctx.table_provider(name).await?.schema();
-    Ok(schema
-        .fields()
-        .iter()
-        .map(|f| (f.name().clone(), f.data_type().clone()))
-        .collect())
 }
 
 fn model_columns(cols: Vec<ColumnEntry>, lineage: &ModelLineage) -> Vec<ModelColumn> {
@@ -671,13 +587,15 @@ async fn model_entry(
     })
 }
 
-fn metric_entry(name: &str, metric: &Metric) -> Result<MetricEntry> {
+fn metric_entry(cfg: &Config, name: &str, metric: &Metric) -> Result<MetricEntry> {
     Ok(MetricEntry {
         name: name.to_string(),
-        table: metric.table.clone().unwrap_or_default(),
-        expression: metric.expression.clone().unwrap_or_default(),
-        dimensions: metric.dimensions.clone(),
-        sql: crate::engine::metrics::sql(name, metric, &[])?,
+        table: metric.table.clone(),
+        expression: metric.expression.clone(),
+        numerator: metric.numerator.clone(),
+        denominator: metric.denominator.clone(),
+        dimensions: metrics::dimensions(cfg, name)?,
+        sql: metrics::sql(cfg, name, &[])?,
     })
 }
 
@@ -726,7 +644,7 @@ pub async fn catalog(work: &Work<'_>) -> Result<Catalog> {
             .config()
             .metrics
             .iter()
-            .map(|(name, metric)| metric_entry(name, metric))
+            .map(|(name, metric)| metric_entry(work.config(), name, metric))
             .collect::<Result<_>>()?,
         data_tests: data_tests::load(work)?
             .into_iter()

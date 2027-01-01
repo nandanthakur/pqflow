@@ -178,7 +178,9 @@ impl Config {
 }
 
 fn read_sources(table: &toml::Table, connectors: &Connectors) -> Result<Sources> {
-    let entries = table.get("sources").context("missing field `sources`")?;
+    let Some(entries) = table.get("sources") else {
+        return Ok(Sources::default());
+    };
     let entries = entries
         .clone()
         .try_into()

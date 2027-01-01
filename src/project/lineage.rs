@@ -7,10 +7,14 @@
 //! What the walk can't follow (a subquery in an expression, `DISTINCT ON`, grouping
 //! sets, an unknown node) gives a reason instead of columns.
 
+use crate::events::outcomes::TracedColumn;
+use crate::project::dag::Model;
+use crate::project::vars::plan_model;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::common::tree_node::TreeNode;
 use datafusion::common::{JoinConstraint, JoinType};
 use datafusion::logical_expr::{Distinct, Expr, LogicalPlan};
+use datafusion::prelude::SessionContext;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,6 +31,32 @@ pub type Lineage = Result<BTreeSet<ColumnRef>, String>;
 /// Every source and model name with its column names and types, to recognise
 /// a view that the planner inlined as a `SubqueryAlias`.
 pub type Boundaries = BTreeMap<String, Vec<(String, DataType)>>;
+
+/// The columns of `model`, whose inputs are registered in `ctx`, and what each is made of.
+pub(crate) async fn trace_model(
+    ctx: &SessionContext,
+    model: &Model,
+) -> anyhow::Result<Vec<TracedColumn>> {
+    let df = plan_model(ctx, model).await?;
+    let mut known = Boundaries::new();
+    for table in model.sources.iter().chain(&model.deps) {
+        let schema = ctx.table_provider(table.as_str()).await?.schema();
+        let columns = schema.fields().iter();
+        let columns = columns.map(|f| (f.name().clone(), f.data_type().clone()));
+        known.insert(table.clone(), columns.collect());
+    }
+    let types = df.schema().fields().iter().map(|f| f.data_type());
+    let traced = trace(df.logical_plan(), &known).into_iter().zip(types);
+    let traced = traced.map(|((name, lineage), data_type)| TracedColumn {
+        name,
+        data_type: data_type.to_string(),
+        reads: lineage.ok().map(|from| {
+            let from = from.into_iter().map(|c| (c.table, c.column));
+            from.collect()
+        }),
+    });
+    Ok(traced.collect())
+}
 
 /// The lineage of each output column of `plan`, by column name.
 pub fn trace(plan: &LogicalPlan, known: &Boundaries) -> Vec<(String, Lineage)> {

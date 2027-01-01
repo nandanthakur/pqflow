@@ -14,6 +14,7 @@ use crate::outputs::output::{register_view, Output};
 use crate::outputs::quarantine::Quarantined;
 use crate::project::config::MemoryLimit;
 use crate::project::dag::Model;
+use crate::project::far_times;
 use crate::project::output_paths::{
     pending_append, quarantine_file, replaced_output, staging_output,
 };
@@ -132,7 +133,10 @@ impl Builds {
             };
             match built {
                 Ok(built) => Ok((build, built)),
-                Err(e) => Err(name_limit(e, &build.model, run_limit)),
+                Err(e) => {
+                    let e = far_times::explained(e, &build.model.name);
+                    Err(name_limit(e, &build.model, run_limit))
+                }
             }
         });
         self.started.insert(task.id(), (name, Instant::now()));

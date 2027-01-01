@@ -73,6 +73,13 @@ pub trait Source: Send + Sync {
         None
     }
 
+    /// The column of this source whose values are read once: those that the output of a model has
+    /// already aren't read again when the model adds rows. pqflow then refuses a model that
+    /// doesn't only add rows.
+    fn keeps(&self) -> Option<&str> {
+        None
+    }
+
     /// As `open`, with the rows of the source that `reads_source` names.
     fn open_with<'a>(
         &'a self,

@@ -11,6 +11,7 @@ pub(crate) mod file_copy;
 pub(crate) mod files;
 pub(crate) mod filters;
 pub(crate) mod json_columns;
+pub(crate) mod mistakes;
 pub(crate) mod requests;
 pub(crate) mod sql;
 pub(crate) mod time;

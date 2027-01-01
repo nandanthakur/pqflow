@@ -24,18 +24,21 @@ use crate::outputs::output::Output;
 use crate::outputs::output_write::OutputWrite;
 use crate::outputs::quarantine::{Again, Aside, Quarantined};
 use crate::outputs::remote_output::{stop_at, Commits, Stop};
+use crate::outputs::snapshot::new_run_id;
+use crate::outputs::widen;
 use crate::outputs::write_checks::{
     check_append_schema, check_bloom_columns, check_columns, check_parquet_columns, date_setting,
 };
 use crate::project::dag::Model;
 use crate::project::history::with_versions;
+use crate::project::kept_values::{not_kept, texts};
 use crate::project::settings::{Materialization, Tier};
 use crate::project::vars;
 use crate::storage::location::Location;
 use crate::util::sql::newer_than;
 use anyhow::{Context, Result};
 use datafusion::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// What a model run wrote.
 pub(super) enum Written {
@@ -99,6 +102,17 @@ enum Strategy<'m> {
     History { updated_at: &'m str },
     /// Replace the output by the SELECT's rows.
     Rebuild,
+}
+
+impl Strategy<'_> {
+    /// Whether rows of an output that has some stay in it.
+    fn keeps_rows(&self) -> bool {
+        match self {
+            Self::Rebuild => false,
+            Self::Merge { existing, .. } => *existing,
+            Self::Refresh(_) | Self::Lookback(_) | Self::Append(_) | Self::History { .. } => true,
+        }
+    }
 }
 
 /// `has_rows` is about the output before the run.
@@ -185,7 +199,6 @@ async fn write_rows(
         ..
     } = replace;
     let mut write = OutputWrite::begin(ctx, model, out, root, run_id, Some(commits), *stop).await?;
-    let output = &write.output;
     let df = match job {
         Some(job) => with_versions(model, ctx.read_table(job.rows().await?)?)?,
         None => vars::plan_model(ctx, model).await?,
@@ -198,10 +211,28 @@ async fn write_rows(
     }
 
     let incremental = matches!(model.materialization, Materialization::Incremental { .. });
-    let has_rows = incremental && output.has_rows(ctx).await?;
+    let has_rows = incremental && write.output.has_rows(ctx).await?;
     let full_refresh = refresh.full_refresh || refresh.restart;
     let plans = &refresh.plans;
-    match strategy(model, has_rows, full_refresh) {
+    let strategy = strategy(model, has_rows, full_refresh);
+    let mut df = df;
+    if has_rows && strategy.keeps_rows() {
+        if let (Some(column), false) = (&model.keeps, full_refresh) {
+            df = without_kept(ctx, &write.output, df, column).await?;
+        }
+        let (fitted, grown) = widen::fitted(ctx, &write.output, df).await?;
+        df = fitted;
+        if !grown.is_empty() {
+            // In remote storage a run's name is in those of its files, and this is a write before
+            // the one of the run.
+            let own = new_run_id();
+            let first = OutputWrite::begin(ctx, model, out, root, &own, Some(commits), *stop);
+            widen::grow(ctx, &first.await?, &grown).await?;
+            write = OutputWrite::begin(ctx, model, out, root, run_id, Some(commits), *stop).await?;
+        }
+    }
+    let output = &write.output;
+    match strategy {
         Strategy::Refresh(tiers) => {
             check_append_schema(ctx, output, &df).await?;
             refresh_partitions(ctx, df, &mut write, aside, tiers, refresh).await
@@ -298,6 +329,24 @@ async fn write_rows(
             }
         }
     }
+}
+
+/// The rows of `df` whose value in `column` isn't in the output yet.
+async fn without_kept(
+    ctx: &SessionContext,
+    output: &Output<'_>,
+    df: DataFrame,
+    column: &str,
+) -> Result<DataFrame> {
+    let name = &output.model.name;
+    let kept = output.read(ctx).await?.select(vec![ident(column)])?;
+    let kept = kept.distinct()?.collect().await;
+    let kept = kept.with_context(|| format!("reading the output of model '{name}'"))?;
+    let mut values = HashSet::new();
+    for batch in &kept {
+        values.extend(texts(batch.column(0))?);
+    }
+    Ok(df.filter(not_kept(ident(column), values))?)
 }
 
 /// What a step returned, such as the rows staged; one that failed leaves nothing behind.

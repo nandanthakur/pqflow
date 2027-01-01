@@ -147,7 +147,9 @@ impl Lines {
             // `run --dry-run` prints them as a whole.
             Event::Decided(_) => return None,
             // `Built` and the command's error say it.
-            Event::Building { .. } | Event::ModelFailed { .. } => return None,
+            Event::Traced { .. } | Event::Building { .. } | Event::ModelFailed { .. } => {
+                return None
+            }
             Event::UpToDate { model } => skipped_line(model, width),
             Event::NotBuilt { model, why } => format!("- {model:<width$}  not built: {why}"),
             Event::Built(stats) => stats.line(width),

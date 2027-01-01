@@ -230,8 +230,24 @@ the append writes the added columns instead:
 SELECT id, ts, country, channel FROM events
 ```
 
-Limits:
-- Only added columns are allowed. A column missing from the new rows, or one that changed
+With `on_schema_change = "widen"` a column can also get a wider type, as when the first file of a CSV source has only
+whole amounts and a later one has `5.5`. The new rows and the output get the type that holds the values of both, and no value changes:
+
+| Types | Become |
+|---|---|
+| two integers | the longer one; `BIGINT` with `BIGINT UNSIGNED` becomes `DECIMAL(20, 0)` |
+| an integer and a `DECIMAL`, or two `DECIMAL`s | the `DECIMAL` with enough digits before and after the point, at most 38 |
+| `REAL` and `DOUBLE` | `DOUBLE` |
+| an integer and a `REAL` or `DOUBLE` | `DOUBLE`, while every whole number is at most 2^53 (9007199254740992) |
+
+It works the other way too: whole amounts that come after the column has become `DOUBLE` are written as `DOUBLE`. The run in which
+a type grows writes the whole output again, once, and keeps no snapshot of it, as the rows are the same. Every other change of a type
+fails as before, such as `DECIMAL` to `DOUBLE` or a number to text, and so does that of a `partition_by` column. A
+[published table](outputs.md#publishing-to-postgres) keeps its type: if the publish fails for it, drop the table, and the next run
+creates it again.
+
+Limits of both:
+- Only added columns are allowed, and wider types with `widen`. A column missing from the new rows, or one that changed
   type, still fails with the `--full-refresh` hint, and the output is left untouched.
 - Rows in older files read the added column as NULL, even if the SELECT declares it
   `NOT NULL`. Queries, later models, `pqflow catalog`, `lookback` runs and
@@ -465,6 +481,10 @@ JOIN (
   AND (o.ordered_at >= c.valid_from OR c.is_first) AND (o.ordered_at < c.valid_to OR c.valid_to IS NULL)
 ```
 
+A history that says "until 9999-12-31" instead can be joined as it is, and `coalesce(valid_to, TIMESTAMP '9999-12-31')` makes
+one of this. A time in the SQL that is too late for nanoseconds, which end in 2262, is read with microseconds. Beside a
+column with nanoseconds it fails: write `CAST(valid_to AS TIMESTAMP(6))` around that.
+
 - **The output is never rebuilt**, as the source doesn't have the old versions any more. `--full-refresh` and a changed
   `[vars]` value read the whole SELECT, write the versions that it has again, add those that are missing, and keep all
   others. To start a new history, delete the output, or move it away. **It is the only copy**, so have a backup or set
@@ -487,8 +507,8 @@ JOIN (
   one replaces the version. A NULL in `updated_at` fails a build of the whole SELECT; later runs [leave it out](#rows-that-a-run-leaves-out).
 - On a model that has an output already, its rows are the first versions. To turn it off, remove the setting and run the
   model with `--full-refresh`, which drops the history.
-- `on_schema_change = "append_new_columns"` adds a column, which is NULL in the older versions. A removed or retyped one
-  fails the model.
+- `on_schema_change = "append_new_columns"` adds a column, which is NULL in the older versions. `"widen"` also lets a
+  type [grow](#adding-columns-on_schema_change). Any other change of a column fails the model.
 - It [publishes](outputs.md#publishing-to-postgres) the versions that a run added or ended, with `unique_key` and
   `valid_from` as the key.
 - `unique` in `[tests]` on the key alone fails, as the key has several versions. Write an
@@ -613,7 +633,10 @@ Limitations of `lookback`:
   With `max_deleted = "100%"` it is accepted: the partitions of the window are removed (`rewrote 7 of 0 partitions`), and if
   those were all, the next run with rows rebuilds the output;
 - a source that has only some of its rows removes the others from the window, unless
-  [`max_deleted`](#a-limit-for-what-a-run-deletes-max_deleted) stops it.
+  [`max_deleted`](#a-limit-for-what-a-run-deletes-max_deleted) stops it;
+- [`replace = "after_tests"`](testing.md#test-before-replacing-replace) is refused, as the partitions are changed in place and there is no
+  whole new output to test. To protect the days of the window, read the source in a model of its own and test that one: `run --test`
+  doesn't build what reads a model whose tests failed.
 
 ## Tiered refresh: `refresh`
 `lookback` rebuilds one fixed window every run. `refresh` gives a date-partitioned

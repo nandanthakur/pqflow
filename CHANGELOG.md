@@ -9,6 +9,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Breaking
+- Rust: `Event::Building` has a new field, `reads`. A `match` that names its fields without `..` no longer compiles: write
+  `Event::Building { model, .. }` ([Events](docs/library.md#events))
+
 ### Added
 - `pqflow run --dry-run` shows what a run would do with each model, and why, without writing anything: `build  stg_orders  its SQL
   has changed`. The reasons are also in `why` of the results file and in the event `decided`, and `Project::plan` returns them. A
@@ -34,6 +38,18 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   a sample and whole outputs are never mixed. `sample_by` of a source names the column of its time, or is `false` to read it whole.
   It is `sample` in `RunOptions`
   ([Try a project with a few days of data](docs/running.md#try-a-project-with-a-few-days-of-data))
+- `on_schema_change = "widen"` lets a column of an incremental model grow when no value changes by it, such as `BIGINT` to `DOUBLE` or
+  `DECIMAL(5, 2)` to `DECIMAL(9, 2)`. It also adds new columns, as `append_new_columns` does
+  ([Adding columns](docs/models.md#adding-columns-on_schema_change))
+- `keep = true` in the `each` of a web API asks only for the values that an incremental model doesn't have yet, for a service that wants
+  money for each request. The value can also be in the `body`, as `{id}`, where that text was sent as it is until now
+  ([Ask for each value only once](docs/sources.md#ask-for-each-value-only-once))
+- A metric can be the ratio of two others, each of its own table, with `numerator` and `denominator`
+  ([The ratio of two metrics](docs/metrics-and-catalog.md#the-ratio-of-two-metrics))
+- `pqflow run --openlineage <file or address>` tells a data catalogue such as Marquez or DataHub what each model reads and writes, its
+  columns and what each of them is made of. A catalogue that can't be reached is a warning. It is `openlineage` in `RunOptions`. The
+  event `building` now has the sources and models that the model `reads`
+  ([Tell a data catalogue](docs/running.md#tell-a-data-catalogue))
 
 ### Changed
 - `pqflow run --test` also runs the column checks of a source, and the SQL tests that read only sources, before the first model that
@@ -47,11 +63,19 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - A run opens no source for a model that is up to date, so one with nothing to do no longer reads the start of each file of a CSV
   or JSON folder. A selected view is still planned every time, which opens what it reads
   ([Skipping up-to-date models](docs/running.md#skipping-up-to-date-models))
+- All mistakes of a project are named at once, one for each model, metric and unit test, and not only the first
+  ([Troubleshooting](docs/troubleshooting.md))
 
 ### Fixed
 - Who was erased by `erase_when` can no longer be read in the bytes of a published DuckDB file. The file is written anew after such
   a run, with the tables of others in it, which needs room for a second copy
   ([Erasing a person](docs/models.md#erasing-a-person-erase_when))
+- `TIMESTAMP '9999-12-31'`, the usual end of a row that is still valid, no longer fails. A time in the SQL that is too late for
+  nanoseconds is read with microseconds; others keep their type
+  ([Keeping the history of a row](docs/models.md#keeping-the-history-of-a-row-keep_history))
+- A JSON file can start with a byte order mark, as Windows programs write it
+  ([Files that aren't UTF-8](docs/sources.md#files-that-arent-utf-8)). `pqflow.toml` needs no `[sources]`. `accepted_values` takes
+  whole numbers and booleans without quotes ([Data tests](docs/testing.md#data-tests))
 
 ## 0.4.4
 

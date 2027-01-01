@@ -17,6 +17,7 @@ use crate::project::settings::{
     ParquetWrite, Tier, VALID_FROM, VALID_TO,
 };
 use crate::util::clock::{clocks, Clock, Clocks};
+use crate::util::mistakes::Mistakes;
 use crate::util::sql::placeholders;
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::common::TableReference;
@@ -69,6 +70,8 @@ pub struct Model {
     pub deletes: Deletes,
     /// More rows than this that the SELECT doesn't have any more fail the run.
     pub(crate) max_deleted: Option<Quota>,
+    /// The column whose values the output has are not read again; set by `with_kept_values`.
+    pub(crate) keeps: Option<String>,
     /// The condition of a row whose key is erased, from the snapshots too. Only with a `unique_key`.
     pub erase_when: Option<String>,
     /// The output has every version of a row; see `project/history`. Only with a `unique_key`.
@@ -100,6 +103,11 @@ pub struct Model {
 }
 
 impl Model {
+    /// The sources and the models that its SQL names.
+    pub(crate) fn reads(&self) -> Vec<String> {
+        self.sources.iter().chain(&self.deps).cloned().collect()
+    }
+
     /// Partitioned and incremental models write a directory, not one file.
     pub fn writes_directory(&self) -> bool {
         !self.partition_by.is_empty() || self.materialization != Materialization::Table
@@ -201,36 +209,68 @@ pub struct Dag {
 impl Dag {
     /// Read the models of the project and order them.
     pub fn load(files: &ProjectFiles, sources: &BTreeSet<String>) -> Result<Self> {
+        Self::of_files(files, sources, |dag, mistakes| mistakes.and(Ok(dag)))
+    }
+
+    /// `load` with the `settings` of the models. Where a model is published is read with the types
+    /// of destination in `connectors`. That setting is only in `[models.<name>]`, never in a header.
+    pub(crate) fn load_with(
+        files: &ProjectFiles,
+        sources: &BTreeSet<String>,
+        settings: &BTreeMap<String, ModelSettings>,
+        connectors: &Connectors,
+    ) -> Result<Self> {
+        let with_destination = |model: Model| {
+            let publish = settings.get(&model.name).and_then(|s| s.publish.as_ref());
+            let publish = publish
+                .map(|publish| publish.read(connectors))
+                .transpose()
+                .map_err(|e| anyhow!("model '{}': publish: {e}", model.name))?;
+            Ok(Model { publish, ..model })
+        };
+        Self::of_files(files, sources, |dag, mistakes| {
+            dag.settled(settings, mistakes, with_destination)
+        })
+    }
+
+    fn of_files(
+        files: &ProjectFiles,
+        sources: &BTreeSet<String>,
+        finish: impl FnOnce(Self, Mistakes) -> Result<Self>,
+    ) -> Result<Self> {
         let files = files.models()?;
         let sql = files.iter().map(|(name, f)| (name.clone(), f.sql.clone()));
-        let dag = Self::from_sql(sql.collect(), sources)?;
-        let models = dag.models.into_iter().map(|model| Model {
-            path: files.get(&model.name).and_then(|f| f.path.clone()),
-            ..model
-        });
-        Ok(Self {
-            models: models.collect(),
+        let (dag, mistakes) = Self::read(sql.collect(), sources)?;
+        finish(dag, mistakes)?.map_models(|model| {
+            let path = files.get(&model.name).and_then(|f| f.path.clone());
+            Ok(Model { path, ..model })
         })
     }
 
     /// Build the graph from model name -> SQL text.
     pub fn from_sql(sql: BTreeMap<String, String>, sources: &BTreeSet<String>) -> Result<Self> {
+        let (dag, mistakes) = Self::read(sql, sources)?;
+        mistakes.and(Ok(dag))
+    }
+
+    /// The graph of the models that can be read, and what is wrong with the others.
+    fn read(sql: BTreeMap<String, String>, sources: &BTreeSet<String>) -> Result<(Self, Mistakes)> {
+        let mut mistakes = Mistakes::default();
         let mut nodes = BTreeMap::new();
         for (name, text) in sql {
-            if sources.contains(&name) {
-                bail!("model '{name}' has the same name as a source");
+            let parsed = parsed(&name, &text, sources);
+            if let Some((refs, header, variables)) = mistakes.sound(&name, parsed) {
+                nodes.insert(name, (text, refs, header, variables));
             }
-            let refs = table_refs(&text).with_context(|| format!("parsing model '{name}'"))?;
-            let variables = placeholders(&text).with_context(|| format!("model '{name}'"))?;
-            let header = parse_header(&text)
-                .with_context(|| format!("reading the header of model '{name}'"))?;
-            nodes.insert(name, (text, refs, header, variables));
         }
 
         let known = nodes.keys().chain(sources).map(String::as_str).collect();
         let mut models = BTreeMap::new();
         for (name, (text, refs, header, variables)) in nodes.iter() {
-            let refs = names_read(refs, &known).with_context(|| format!("model '{name}'"))?;
+            let refs = names_read(refs, &known).with_context(|| format!("model '{name}'"));
+            let Some(refs) = mistakes.sound(name, refs) else {
+                continue;
+            };
             let deps = refs
                 .iter()
                 .filter(|r| nodes.contains_key(*r))
@@ -263,6 +303,7 @@ impl Dag {
                 unique_key: Vec::new(),
                 deletes: Deletes::default(),
                 max_deleted: None,
+                keeps: None,
                 erase_when: None,
                 keep_history: false,
                 late_days: None,
@@ -277,69 +318,49 @@ impl Dag {
                 clocks: clocks(text)?,
                 header: header.clone(),
             }
-            .resolve(&ModelSettings::default())?;
-            models.insert(name.clone(), model);
+            .resolve(&ModelSettings::default());
+            if let Some(model) = mistakes.sound(name, model) {
+                models.insert(name.clone(), model);
+            }
         }
-        Ok(Self {
-            models: topo_sort(models)?,
-        })
+        match topo_sort(models) {
+            Ok(models) => Ok((Self { models }, mistakes)),
+            Err(cycle) => mistakes.and(Err(cycle)),
+        }
     }
 
     /// Apply `[models.<name>]` settings from pqflow.toml. A setting given both
     /// there and in the model's header is an error, so neither silently wins.
     pub fn with_settings(self, settings: &BTreeMap<String, ModelSettings>) -> Result<Self> {
-        if let Some(name) = settings.keys().find(|n| self.get(n).is_none()) {
-            bail!("[models.{name}] in pqflow.toml names no model (no {name}.sql in models/)");
-        }
-        let models = self
-            .models
-            .into_iter()
-            .map(|m| match settings.get(&m.name) {
-                Some(config) => m.resolve(config),
-                None => Ok(m),
-            })
-            .collect::<Result<Vec<Model>>>()?;
-        // Checked here, once the header and config settings are merged.
-        if let Some(m) = models
-            .iter()
-            .find(|m| m.target_rows_per_file.is_some() && !(m.writes_directory() && m.has_output()))
-        {
-            bail!(
-                "model '{}' sets target_rows_per_file but writes a single file (or, for a \
-                 view, nothing); it needs partition_by or materialized = incremental",
-                m.name
-            );
-        }
-        let deletes_missing =
-            |m: &Model| m.deletes.missing || m.lookback_days.is_some() || m.refresh.is_some();
-        if let Some(m) = models
-            .iter()
-            .find(|m| m.max_deleted.is_some() && !deletes_missing(m))
-        {
-            bail!(
-                "model '{}' sets max_deleted, but none of delete_missing, lookback and refresh, \
-                 so no run deletes what its SELECT doesn't have any more",
-                m.name
-            );
-        }
-        Ok(Self { models })
+        self.settled(settings, Mistakes::default(), Ok)
     }
 
-    /// Read where each model is published, with the types of destination in `connectors`. The
-    /// setting is only in `[models.<name>]`, never in a header.
-    pub fn with_destinations(
-        mut self,
+    /// `with_settings`, with `change` made to each model after it. Fails with `mistakes` and
+    /// those of every other model.
+    fn settled(
+        self,
         settings: &BTreeMap<String, ModelSettings>,
-        connectors: &Connectors,
+        mut mistakes: Mistakes,
+        change: impl Fn(Model) -> Result<Model>,
     ) -> Result<Self> {
-        for model in &mut self.models {
-            let publish = settings.get(&model.name).and_then(|s| s.publish.as_ref());
-            model.publish = publish
-                .map(|publish| publish.read(connectors))
-                .transpose()
-                .map_err(|e| anyhow!("model '{}': publish: {e}", model.name))?;
+        let is_missing = |name: &&String| self.get(name).is_none() && !mistakes.has(name);
+        let unknown = match settings.keys().find(is_missing) {
+            Some(name) => Err(anyhow!(
+                "[models.{name}] in pqflow.toml names no model (no {name}.sql in models/)"
+            )),
+            None => Ok(()),
+        };
+        let mut models = Vec::with_capacity(self.models.len());
+        for model in self.models {
+            let name = model.name.clone();
+            let model = match settings.get(&name) {
+                Some(config) => model.resolve(config),
+                None => Ok(model),
+            };
+            let model = model.and_then(check_merged).and_then(&change);
+            models.extend(mistakes.sound(&name, model));
         }
-        Ok(self)
+        mistakes.and(unknown.map(|()| Self { models }))
     }
 
     /// Fill the Parquet settings a model leaves unset from the top-level ones.
@@ -534,6 +555,42 @@ fn find_cycle(pending: &BTreeMap<String, Model>) -> Vec<String> {
         path.push(current);
         current = next;
     }
+}
+
+/// The tables that the SQL of the model `name` reads, its header and its variables.
+fn parsed(
+    name: &str,
+    text: &str,
+    sources: &BTreeSet<String>,
+) -> Result<(BTreeSet<String>, ModelSettings, Vec<String>)> {
+    if sources.contains(name) {
+        bail!("model '{name}' has the same name as a source");
+    }
+    let refs = table_refs(text).with_context(|| format!("parsing model '{name}'"))?;
+    let variables = placeholders(text).with_context(|| format!("model '{name}'"))?;
+    let header =
+        parse_header(text).with_context(|| format!("reading the header of model '{name}'"))?;
+    Ok((refs, header, variables))
+}
+
+/// What can only be checked once the settings of the header and the config are merged.
+fn check_merged(model: Model) -> Result<Model> {
+    let name = &model.name;
+    if model.target_rows_per_file.is_some() && !(model.writes_directory() && model.has_output()) {
+        bail!(
+            "model '{name}' sets target_rows_per_file but writes a single file (or, for a \
+             view, nothing); it needs partition_by or materialized = incremental"
+        );
+    }
+    let deletes_missing =
+        model.deletes.missing || model.lookback_days.is_some() || model.refresh.is_some();
+    if model.max_deleted.is_some() && !deletes_missing {
+        bail!(
+            "model '{name}' sets max_deleted, but none of delete_missing, lookback and refresh, \
+             so no run deletes what its SELECT doesn't have any more"
+        );
+    }
+    Ok(model)
 }
 
 /// The table names a SQL text reads, as DataFusion resolves them (unquoted

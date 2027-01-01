@@ -53,9 +53,13 @@ pub fn validate(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether plain http to `host` stays on this computer.
+pub(crate) fn is_local(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1"
+}
+
 fn check_scheme(scheme: &str, host: &str) -> Result<(), String> {
-    let local = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1";
-    if scheme.eq_ignore_ascii_case("http") && !local {
+    if scheme.eq_ignore_ascii_case("http") && !is_local(host) {
         return Err(
             "uses plain http://, which is allowed only for localhost and \
                     127.0.0.1; use https://"

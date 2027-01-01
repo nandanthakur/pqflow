@@ -97,6 +97,9 @@ pqflow opens the source once in a command, however many models read it, and `SHO
 A source that needs the rows of another one, such as the ids to ask for, names it in `reads_source`. pqflow then
 calls `open_with` in place of `open`, with those rows as a DataFrame.
 
+One whose rows should not be read twice, as each costs money, names a column in `keeps`. pqflow then reads it only for incremental
+models that have the column, and filters it by the values that their output has already.
+
 Two more methods matter to some sources: `file` names the local file it reads, so that no output
 replaces it, and `target` says which destination is the same table, so that no model publishes to it.
 

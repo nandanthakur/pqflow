@@ -12,6 +12,7 @@ use crate::engine::{as_of, clean, defer, metrics, query, test_run, watch};
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::{Compaction, ModelResult, TestResult};
 use crate::inputs::work::Work;
+use crate::interface::lineage_log::LineageLog;
 use crate::interface::options::{RunOptions, TestOptions, WatchOptions};
 use crate::interface::report::{reported, Failed, Leftovers, RunPlan, RunReport, TestReport};
 use crate::outputs::{compact, rename, snapshot};
@@ -196,8 +197,18 @@ impl Project {
         self.loader
             .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
         let (loaded, selected) = self.to_run(options).await?;
-        let options = self.runner_options(options, selected.as_ref());
-        runner::run_recorded(&Work::on(&loaded), &options, models, tests).await?;
+        let lineage = options.openlineage.as_deref();
+        let lineage = lineage.map(|to| LineageLog::open(to, &loaded, self.events()));
+        let lineage = lineage.transpose()?;
+        let mut options = self.runner_options(options, selected.as_ref());
+        if let Some(lineage) = &lineage {
+            options.events = lineage.events();
+        }
+        let result = runner::run_recorded(&Work::on(&loaded), &options, models, tests).await;
+        if let Some(lineage) = lineage {
+            lineage.finish().await;
+        }
+        result?;
         Ok(())
     }
 
@@ -242,6 +253,7 @@ impl Project {
             selector: options.select.as_ref(),
             full_refresh: options.full_refresh || is_sample,
             explain: options.explain,
+            trace: options.openlineage.is_some(),
             jobs: options.jobs,
             skip_up_to_date: !(options.full || is_sample),
             reset_state: options.full || is_sample,

@@ -61,6 +61,14 @@ impl Columns {
         Arc::new(Schema::new(fields.collect::<Vec<_>>()))
     }
 
+    /// `schema` after the column of `each`.
+    pub(super) fn schema_after(&self, first: Option<Field>) -> SchemaRef {
+        let schema = self.schema();
+        let fields = schema.fields().iter().cloned();
+        let first = first.map(Arc::new).into_iter();
+        Arc::new(Schema::new(first.chain(fields).collect::<Vec<_>>()))
+    }
+
     fn read(&self, rows: &[&RawValue]) -> Result<RecordBatch> {
         let builders = self.0.iter().map(|column| Builder::new(&column.data_type));
         let builders: Result<Vec<_>, AnyError> = builders.collect();
@@ -161,14 +169,7 @@ impl<'a> Rows<'a> {
         let kept = match columns {
             Some(columns) => {
                 let file = create(table_file(&folder))?;
-                let fields = columns
-                    .schema()
-                    .fields()
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>();
-                let first = first.map(Arc::new).into_iter();
-                let schema = Arc::new(Schema::new(first.chain(fields).collect::<Vec<_>>()));
+                let schema = columns.schema_after(first);
                 Kept::Typed(Box::new(Typed {
                     columns,
                     writer: StreamWriter::try_new(file, &schema)?,

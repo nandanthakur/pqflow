@@ -133,6 +133,9 @@ tills = { path = "data/tills", format = "csv", encoding = "latin-1" }
 Every file can be read as `latin-1`, so a wrong one gives wrong letters (`MÃ¼ller`) and no error. The files are decoded in memory
 when a command opens the source, so all the text of a source may have 500 MB at most, and a cluster doesn't read it.
 
+A byte order mark at the start of a UTF-8 file, which Windows programs write, needs no setting. The limit of 500 MB
+counts for JSON with such a mark too, and a cluster can't read it: save large files without it.
+
 ### Subfolders
 A source that is a folder reads the files of its subfolders too, at any depth, in every format:
 
@@ -862,7 +865,7 @@ country = { type = "text", from = "/address/country" }
 | `max_pages` | how many pages to read before giving up (1000) |
 | `columns` | the columns and their types |
 | `incremental` | how to ask for [new rows only](#only-the-new-rows-of-a-web-api) |
-| `each` | the other source that has [a value for the address](#a-request-for-each-row-of-another-source) |
+| `each` | the other source that has [a value for the address](#a-request-for-each-row-of-another-source) or the body, and whether to [ask only once](#ask-for-each-value-only-once) |
 
 `${NAME}` works in `url`, `path`, `token`, `user`, `password`, `headers`, `oauth` and `body`. `rows`, and `from` and `more` below, are
 [JSON pointers](https://www.rfc-editor.org/rfc/rfc6901): `/meta/next` is the field `next` of the field `meta`, and
@@ -1032,12 +1035,44 @@ SELECT t.subject, m.body FROM messages m JOIN tickets t ON m.id = t.id
   rows count, also when a model reads only some of them.
 - The column is a text or a whole number. Each value is asked for once, and NULL not at all. A value can't leave its
   place in the address: a `/` in it is sent as `%2F`, and one that is empty, `.` or `..` is an error.
-- `{}` can be in the path or the query of `url` or `path`, not in `body`.
+- `{}` can be in the path or the query of `url` or `path`, or in a text of `body`, where the value is escaped as JSON.
 - `columns` is needed, and can't have the name of the column of `each`: read that field under another name, as
   `message_id` above.
 - `max_pages` is for each value. When one request fails, such as with a 404 for a ticket that was just deleted, the
   source fails: `value 17 of 340` is the 17th in the order of the column.
 - It can't be used together with `incremental`.
+
+#### Ask for each value only once
+Every run asks for all values, as the answers can change. Where they don't, or where each request costs money as with a language
+model, set `keep = true`. Then a model asks only for the values that its output doesn't have yet:
+
+```toml
+[sources.topics]
+type = "http_api"
+url = "https://ai.example.com/topic"
+method = "post"
+body = { question = "What is ticket {id} about?" }
+each = { source = "tickets", column = "id", keep = true }
+columns = { topic = "text" }
+```
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=asked_at
+SELECT id, topic, now() AS asked_at FROM topics
+```
+
+- It is for an `incremental` model, with or without a `unique_key`. Any other model that reads the source is an error, as
+  is one with `lookback`, `refresh` or `delete_missing`: it would lose the rows that aren't asked for again.
+- The output needs the column of `each`, here `id`, as it is in the source or cast to another type. Made in another way, such
+  as with `upper(id)`, or taken from a joined table, the rows are still right, but all values are asked for.
+- The first run asks for all values, and so does one that builds the model whole: with `--full-refresh`, or after a change that
+  rebuilds it. `full_refresh = false` in the model [forbids that](models.md#keeping-rows-that-the-source-forgets-full_refresh).
+- A value without a row in the output is asked for in every run: one whose answer had no rows, whose rows the SELECT
+  leaves out, or whose rows are in quarantine. When a request fails, the answers of that run are not kept.
+- Each model that reads the source asks for itself. So do a query, and a [test of the source](testing.md#test-the-sources-first),
+  which ask for all values: test the model instead.
+- Another source can't have this one in its `each`.
 
 ### Known services
 `service` fills in what is the same for every address of a service: where it is, the headers it needs, where the rows

@@ -1,12 +1,13 @@
-//! CSV and JSON files that aren't UTF-8 (`encoding`).
+//! CSV and JSON files that aren't UTF-8 (`encoding`), and JSON files with a byte order mark.
 //!
-//! DataFusion reads only UTF-8. So the files are decoded when their source is opened, into a
+//! DataFusion reads only UTF-8, and JSON only without a mark. So the files are decoded when their source is opened, into a
 //! store in memory, and the source is read from there as if it had been UTF-8 all along: the
 //! types of the columns, files that differ and the rest work the same.
 //!
 //! Tests: `tests/it/encodings.rs`.
 
 use crate::inputs::file_names::Files;
+use crate::inputs::json_source::MARK;
 use crate::project::config::{Compression, Encoding, FileSource};
 use crate::storage::folder_files::{list, url_of};
 use crate::storage::location::below;
@@ -38,7 +39,7 @@ pub(crate) async fn decode(
     ctx: &SessionContext,
     name: &str,
     source: &FileSource,
-    encoding: Encoding,
+    encoding: Option<Encoding>,
     compression: Compression,
     url: &str,
     single_file: bool,
@@ -71,14 +72,17 @@ pub(crate) async fn decode(
         total += content.len() as u64;
         if total > MAX_BYTES {
             return plan_err!(
-                "{path}: a source with an encoding is decoded in memory, so {} MB of text is the \
-                 most pqflow opens. Convert the files to UTF-8 instead",
+                "{path}: a source with an encoding, or JSON with a byte order mark, is decoded in \
+                 memory, so {} MB of text is the most pqflow opens. Convert the files to UTF-8 \
+                 without a mark instead",
                 MAX_BYTES / (1024 * 1024)
             );
         }
-        let text = encoding
-            .decode(&content)
-            .or_else(|e| plan_err!("{path} {e}"))?;
+        let text = match encoding {
+            Some(encoding) => encoding.decode(&content),
+            None => without_mark(content),
+        };
+        let text = text.or_else(|e| plan_err!("{path} {e}"))?;
         let decoded = match single_file {
             true => folder.clone(),
             // The rest of the reading looks for the names of files that aren't compressed.
@@ -108,6 +112,15 @@ pub(crate) async fn decode(
         url: if single_file { url } else { format!("{url}/") },
         files,
     })
+}
+
+/// UTF-8 as it is, without the mark that may be before it.
+fn without_mark(content: Vec<u8>) -> std::result::Result<String, String> {
+    let text = String::from_utf8(content).map_err(|e| format!("is not UTF-8: {e}"))?;
+    match text.strip_prefix(MARK) {
+        Some(rest) => Ok(rest.to_string()),
+        None => Ok(text),
+    }
 }
 
 /// The store in memory of `ctx`, made for the first source that needs it.

@@ -13,6 +13,7 @@ use crate::outputs::state::Published;
 use crate::project::config::Publish;
 use crate::project::connector::{Destination, Rows};
 use crate::project::dag::Model;
+use crate::project::far_times;
 use crate::project::files::DATA_TESTS;
 use crate::project::history::{output_key, with_versions};
 use crate::project::loaded::Loaded;
@@ -453,7 +454,10 @@ async fn output_rows(ctx: &SessionContext, model: &Model) -> Result<DataFrame> {
     if built && model.partition_by.is_empty() {
         return Ok(ctx.table(name).await?);
     }
-    let planned = with_versions(model, vars::bind(ctx.sql(&model.sql).await?, model)?)?;
+    let planned = with_versions(
+        model,
+        vars::bind(far_times::plan(ctx, &model.sql).await?, model)?,
+    )?;
     // An output with no files left is not registered; it publishes no rows.
     if !built {
         return Ok(planned.limit(0, Some(0))?);

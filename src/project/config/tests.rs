@@ -18,6 +18,9 @@ pub struct Metric {
     /// Columns `--by` may group by.
     #[serde(default)]
     pub dimensions: Vec<String>,
+    /// In place of the others, the names of two metrics: this one is their ratio.
+    pub numerator: Option<String>,
+    pub denominator: Option<String>,
 }
 
 /// One `[unit_tests.<name>]`. `model` and `expect` are `Option` so a missing key
@@ -42,7 +45,7 @@ pub enum Check {
     NotNull,
     Unique,
     /// Compared as text, so numeric columns take values like `["1", "2"]`.
-    AcceptedValues(Vec<String>),
+    AcceptedValues(#[serde(deserialize_with = "texts")] Vec<String>),
     /// Every non-NULL value must exist in `column` of the model or source `table`.
     Relationships {
         table: String,
@@ -100,6 +103,20 @@ impl Check {
             Self::Unique | Self::Relationships { .. } | Self::Columns(_) => return None,
         })
     }
+}
+
+/// A list of texts, whole numbers and booleans, each as the text that SQL gives it.
+fn texts<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let values = Vec::<toml::Value>::deserialize(d)?.into_iter();
+    let text = |value| match value {
+        toml::Value::String(text) => Ok(text),
+        toml::Value::Integer(number) => Ok(number.to_string()),
+        toml::Value::Boolean(is_true) => Ok(is_true.to_string()),
+        other => Err(D::Error::custom(format!(
+            "{other} is not a text, a whole number or a boolean; put it in quotes"
+        ))),
+    };
+    values.map(text).collect()
 }
 
 /// One end of a range.

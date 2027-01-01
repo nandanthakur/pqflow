@@ -281,6 +281,15 @@ impl Sources {
                         "source '{last}' needs the source \"{next}\", which is not in [sources]"
                     ));
                 }
+                if self
+                    .get(next)
+                    .and_then(Source::connector)
+                    .is_some_and(|c| c.source.keeps().is_some())
+                {
+                    return Err(format!(
+                        "source '{last}' needs all rows of '{next}', whose each has keep = true"
+                    ));
+                }
                 if step == self.len() {
                     return Err(format!(
                         "source '{name}' needs its own rows, through '{next}'"

@@ -12,7 +12,7 @@ pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out 
 | `is_incremental()` and a hand-written filter | `updated_at=<column>`; pqflow adds the filter |
 | `unique_key` with the `merge` strategy | `unique_key`; the output is rewritten with the changed rows merged in. `delete_when` and `delete_missing` drop deleted rows |
 | `dbt snapshot` with the `timestamp` strategy | `keep_history = true` on a model with `unique_key`; `valid_from` and `valid_to` are `dbt_valid_from` and `dbt_valid_to`. `delete_missing` is `hard_deletes: invalidate` |
-| `on_schema_change` | `on_schema_change`, with `fail` (default) and `append_new_columns` |
+| `on_schema_change` | `on_schema_change`, with `fail` (default), `append_new_columns` and `widen`, which also lets a type grow |
 | generic tests: `not_null`, `unique`, `accepted_values`, `relationships` | the same four, under `[tests.<table>]`, and `range` and `pattern` |
 | `store_failures` | `severity = "quarantine"` on a check, which also takes the rows out of the model |
 | the columns of a model contract | `[tests.<table>.columns]`, checked by `test` and `run --test` after the model is built |
@@ -31,6 +31,7 @@ pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out 
 | `dbt compile` | `pqflow compile`, which prints query plans |
 | `manifest.json`, `catalog.json` | `pqflow catalog`, which includes column lineage |
 | `run_results.json` | `--results <file>` |
+| `openlineage-dbt` | `pqflow run --openlineage <address>` |
 | `--log-format json` | `--events <file>`, or `--events -` for standard output |
 
 ## Same word, different thing
