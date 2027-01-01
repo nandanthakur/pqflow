@@ -153,6 +153,21 @@ impl OAuth {
         http::accepted(response, "oauth")
     }
 
+    /// What a server could repeat in an answer.
+    pub(crate) async fn secrets(&self) -> Vec<String> {
+        let state = self.state.lock().await;
+        let token = state.token.as_ref();
+        let token = token.map(|token| String::from_utf8_lossy(token.as_bytes()).into_owned());
+        [
+            token,
+            state.refresh_token.clone(),
+            self.client_secret.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
     /// The value of the header `Authorization`: the one there is, unless it is `refused`.
     async fn token(&self, client: &Client, refused: Option<&HeaderValue>) -> Result<HeaderValue> {
         let mut state = self.state.lock().await;

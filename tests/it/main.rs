@@ -112,6 +112,7 @@ mod publish_file;
 mod publish_http;
 mod publish_http_deletes;
 mod publish_http_oauth;
+mod publish_http_refused;
 mod publish_sheet;
 mod publish_together;
 mod quarantine;

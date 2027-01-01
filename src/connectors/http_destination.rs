@@ -9,6 +9,8 @@
 //! Every part of the URL but its origin can be a secret, as in the address of a webhook. So
 //! messages have the origin only. The headers, the client and the tries are in `http`.
 
+mod refusals;
+
 use crate::connectors::encoded_file::{self, in_order, Encoding};
 use crate::connectors::http::{self, PrivateFolder, ANSWER_TIMEOUT};
 use crate::connectors::oauth::OAuth;
@@ -20,6 +22,7 @@ use datafusion::arrow::array::RecordBatch;
 use datafusion::arrow::json::writer::{JsonArray, WriterBuilder};
 use datafusion::prelude::DataFrame;
 use futures::TryStreamExt;
+use refusals::Errors;
 use reqwest::header::{
     HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE,
 };
@@ -47,6 +50,8 @@ struct Endpoint {
     headers: HeaderMap,
     oauth: Option<OAuth>,
     sending: Sending,
+    /// Where an answer lists the rows that the server refused.
+    errors: Option<Errors>,
     /// The address, when it is that of one file.
     file: Option<String>,
 }
@@ -83,6 +88,7 @@ impl DestinationType for Http {
             "token",
             "headers",
             "oauth",
+            "errors",
         ];
         settings.only(&[&own, &encoded_file::KEYS[..]].concat())?;
         let text = settings.text("url")?;
@@ -132,6 +138,7 @@ impl DestinationType for Http {
             file: is_file.then(|| url.to_string()),
             url,
             sending,
+            errors: Errors::parse(settings)?,
         }))
     }
 }
@@ -374,7 +381,7 @@ impl<'a> Requests<'a> {
         self.send(&request).await
     }
 
-    /// Only 2xx is a success. 429 and 503 ask to come later, so the request is sent again.
+    /// Only 2xx is a success, unless the answer says that rows were refused. 429 and 503 ask to come later, so the request is sent again.
     async fn send(&self, request: &Request<'_>) -> Result<()> {
         let is_busy = |status| {
             [
@@ -388,11 +395,29 @@ impl<'a> Requests<'a> {
             None => http::send(is_busy, "token, headers or oauth", made).await?,
             Some(oauth) => oauth.send(&self.client, is_busy, made).await?,
         };
+        let errors = self.endpoint.errors.as_ref();
+        if refusals::can_refuse(response.status(), errors) {
+            return refusals::check(response, errors, &self.secrets().await).await;
+        }
         if response.content_length().is_some_and(|n| n <= SMALL_ANSWER) {
             // The rows have arrived, whatever becomes of the rest of the answer.
             let _ = response.bytes().await;
         }
         Ok(())
+    }
+
+    /// What no message may have, though the server was sent it.
+    async fn secrets(&self) -> Vec<String> {
+        let headers = self.endpoint.headers.values();
+        let headers = headers.map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned());
+        let segments = self.url.path_segments().into_iter().flatten();
+        let segments = segments.map(str::to_string);
+        let query = self.url.query_pairs().map(|(_, value)| value.into_owned());
+        let mut texts: Vec<String> = headers.chain(segments).chain(query).collect();
+        if let Some(oauth) = &self.endpoint.oauth {
+            texts.extend(oauth.secrets().await);
+        }
+        refusals::secrets_in(texts)
     }
 
     async fn made(&self, request: &Request<'_>) -> Result<RequestBuilder> {

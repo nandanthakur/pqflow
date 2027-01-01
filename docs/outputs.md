@@ -617,13 +617,42 @@ for Postgres.
   same rows of the same output are sent again, and another after every build. A view has no output, so
   its keys are new on every run.
 
-Only a `2xx` answer is a success. After `429` and `503` pqflow tries three more times, after 1, 2 and
+Only a `2xx` answer is a success, except `207`: see [rows that the server refused](#rows-that-the-server-refused). After `429` and `503` pqflow tries three more times, after 1, 2 and
 4 seconds or the seconds that `Retry-After` asks for; when those are more than 60, the publish fails.
 Any other answer fails it at once. That includes a redirect, so a token never goes to another host. The
-answer's text is not shown.
+answer's text is not shown, except when the server refused rows.
 
 Two models can't send to one URL, nor `put` to the URL of a source. Changing `url`, `method` or the
 format publishes again without a build.
+
+### Rows that the server refused
+Some services take a request, refuse some of its rows, and still answer with a success. pqflow fails the publish when it can tell:
+
+- **`207 Multi-Status`** means that each part has a result of its own, so it fails the publish.
+- **`errors`** names where the answer lists the refused rows, as a JSON pointer. The publish fails if something is there, whatever
+  the `2xx`, and a `207` with nothing in that place is a success. An empty list, object or text, `null`, `false` and `0` are nothing
+  too. A wrong place is never an error, so try it once with a row that the service refuses.
+
+```toml
+[models.contacts]
+publish = { type = "http", url = "${CONTACTS_URL}", method = "post", errors = "/errors" }
+```
+
+| Answer | Without `errors` | With `errors = "/errors"` |
+|---|---|---|
+| `207` and `{"errors": [{"message": "invalid email"}]}` | fails | fails |
+| `207` and `{"errors": []}`, or JSON without `errors` | fails | success |
+| `200` and `{"errors": [{"message": "invalid email"}]}` | success | fails |
+| `200` without `errors` in it, or an empty answer | success | success |
+| `200` and a text that isn't JSON | success | fails |
+| `207` and no JSON | fails | fails |
+
+The message has the first 300 characters of what the server wrote, as that says which rows it refused. **It can have values of
+your rows**, which then are in the log and the results file too. The token, the headers and the parts of the URL are
+replaced by `***`.
+
+The next run sends the rows again, those that the server took too. A row that it always refuses fails every run: leave it out
+in the model, or put it in [quarantine](testing.md#bad-rows-in-quarantine).
 
 ### Telling the server what was deleted
 ```toml
