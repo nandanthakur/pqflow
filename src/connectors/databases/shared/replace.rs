@@ -204,7 +204,7 @@ async fn write<W: Writer>(
         .into_iter()
         .map(|(name, rows)| Table::of::<W>(to, name, rows).map_err(|e| named(name, e.into())))
         .collect::<Result<Vec<_>>>()?;
-    let mut writer = W::connect(to, project).await?;
+    let mut writer = to.waits.connecting(W::connect(to, project)).await?;
     let written = write_with(&mut writer, tables, named).await;
     if written.is_err() {
         // What failed may be the connection; then closing it rolls back.

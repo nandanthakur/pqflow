@@ -7,9 +7,10 @@
 //! needs none.
 
 use crate::connectors::databases::shared::select::{
-    self, blocking, Abilities, Column, Comparable, LibraryError, Limit,
+    self, Abilities, Column, Comparable, LibraryError, Limit,
 };
 use crate::connectors::databases::shared::select::{Pool, Rows};
+use crate::connectors::databases::shared::waits::{Waits, TIMED_OUT};
 use crate::connectors::databases::Connection;
 use datafusion::arrow::array::{
     ArrayRef, BinaryBuilder, BooleanBuilder, Float32Builder, Float64Builder, RecordBatch,
@@ -23,9 +24,10 @@ use datafusion::physical_plan::stream::RecordBatchReceiverStream;
 use oracle::sql_type::{OracleType, Timestamp};
 use oracle::{Connector, ResultSet, Row, RowValue};
 use std::collections::HashSet;
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
-const CONNECT_TIMEOUT_SECONDS: u32 = 30;
 /// The room for the rows fetched at once, which Oracle's client takes in advance for the
 /// longest value each column may hold.
 const FETCH_BYTES: usize = 32 * 1024 * 1024;
@@ -38,20 +40,24 @@ const BAD_LOGIN: i32 = 1017;
 const NO_SUCH_TABLE: i32 = 942;
 /// ODPI-C's error for a missing client library.
 const NO_CLIENT: i32 = 1047;
+/// Oracle's errors for a connection that took too long.
+const TOO_LONG: [&str; 2] = ["ORA-12170", "ORA-12535"];
 
 pub(super) async fn open(
     source: &str,
     kind: &str,
     name: &str,
     connection: &Connection,
+    waits: Waits,
 ) -> Result<Arc<dyn TableProvider>> {
     let label = select::label(source, kind, name);
     let connection = Arc::new(connection.clone());
-    let server = Oracle(Arc::clone(&connection));
+    let server = Oracle(Arc::clone(&connection), waits);
     let fail = |e: LibraryError| select::failure(&label, &connection.clean(&e.to_string()));
     let from = quoted(name);
     let (for_columns, table) = (server.clone(), from.clone());
-    let columns = blocking(move || for_columns.columns(&table))
+    let columns = waits
+        .connecting(unwaited(move || for_columns.columns(&table)))
         .await
         .map_err(fail)?;
     Ok(select::provider(
@@ -61,6 +67,7 @@ pub(super) async fn open(
         Abilities {
             limit: Limit::Rownum,
             join_keys: false,
+            waits,
         },
         label,
         from,
@@ -76,13 +83,30 @@ pub(crate) fn quoted(table: &str) -> String {
     quoted.collect::<Vec<_>>().join(".")
 }
 
+/// `blocking`, for a call that may never end: the client waits for a server that went silent also
+/// after a limit of its own, to hear that the call was given up. Nothing waits for this thread,
+/// and neither does the end of the process, as it would for one of `spawn_blocking`.
+pub(crate) fn unwaited<T: Send + 'static>(
+    work: impl FnOnce() -> std::result::Result<T, LibraryError> + Send + 'static,
+) -> impl Future<Output = std::result::Result<T, LibraryError>> + Send {
+    let (done, result) = tokio::sync::oneshot::channel();
+    let started = std::thread::Builder::new()
+        .name("oracle".into())
+        // Without a receiver the result is dropped here, which closes its connection.
+        .spawn(move || drop(done.send(work())));
+    async move {
+        started?;
+        result.await?
+    }
+}
+
 /// Every query connects anew.
 #[derive(Clone)]
-struct Oracle(Arc<Connection>);
+struct Oracle(Arc<Connection>, Waits);
 
 impl Oracle {
     fn columns(&self, from: &str) -> std::result::Result<Vec<Column>, LibraryError> {
-        let connection = connect(&self.0)?;
+        let connection = connect(&self.0, self.1)?;
         let described = match types(&connection, &format!("SELECT * FROM {from}")) {
             Ok(described) => described,
             Err(e) if e.oci_code() == Some(NO_SUCH_TABLE) => {
@@ -99,7 +123,7 @@ impl Oracle {
     }
 
     fn read(&self, sql: &str) -> std::result::Result<Running, LibraryError> {
-        let connection = connect(&self.0)?;
+        let connection = connect(&self.0, self.1)?;
         let types = types(&connection, sql).map_err(|e| first_line(&e))?;
         let width: usize = types.iter().map(|(_, kind)| width(kind)).sum();
         let size = (FETCH_BYTES / width.max(1)).clamp(1, FETCH_ROWS);
@@ -123,9 +147,10 @@ impl Oracle {
 
 pub(crate) fn connect(
     connection: &Connection,
+    waits: Waits,
 ) -> std::result::Result<oracle::Connection, LibraryError> {
     let encrypted = connection.sslmode.as_deref() != Some("disable");
-    let address = address(connection, encrypted)?;
+    let address = address(connection, encrypted, waits.connect)?;
     let password = connection.password.as_deref().unwrap_or_default();
     let mut connector = Connector::new(connection.user.as_str(), password, address);
     connector.driver_name("pqflow").connect().map_err(|e| {
@@ -153,7 +178,11 @@ struct Running {
 }
 
 /// The connect descriptor, without the login.
-fn address(connection: &Connection, encrypted: bool) -> std::result::Result<String, String> {
+fn address(
+    connection: &Connection,
+    encrypted: bool,
+    limit: Option<Duration>,
+) -> std::result::Result<String, String> {
     // Anything else could end the value it is in, and turn TLS off.
     let plain = |text: &str, more: &str| {
         text.chars()
@@ -179,10 +208,12 @@ fn address(connection: &Connection, encrypted: bool) -> std::result::Result<Stri
         true => ("tcps", "(SECURITY=(SSL_SERVER_DN_MATCH=yes))"),
         false => ("tcp", ""),
     };
+    let limits = limit.map_or(String::new(), |limit| {
+        let seconds = limit.as_secs();
+        format!("(CONNECT_TIMEOUT={seconds})(TRANSPORT_CONNECT_TIMEOUT={seconds})")
+    });
     Ok(format!(
-        "(DESCRIPTION=(CONNECT_TIMEOUT={CONNECT_TIMEOUT_SECONDS})\
-         (TRANSPORT_CONNECT_TIMEOUT={CONNECT_TIMEOUT_SECONDS})\
-         (ADDRESS=(PROTOCOL={protocol})(HOST={host})(PORT={port}))\
+        "(DESCRIPTION={limits}(ADDRESS=(PROTOCOL={protocol})(HOST={host})(PORT={port}))\
          (CONNECT_DATA=(SERVICE_NAME={database})){security})"
     ))
 }
@@ -191,7 +222,11 @@ fn address(connection: &Connection, encrypted: bool) -> std::result::Result<Stri
 pub(crate) fn first_line(error: &oracle::Error) -> String {
     let text = error.to_string();
     let lines = text.lines().filter(|line| !line.starts_with("Help: "));
-    lines.collect::<Vec<_>>().join("\n")
+    let lines = lines.collect::<Vec<_>>().join("\n");
+    match TOO_LONG.iter().any(|code| lines.contains(code)) {
+        true => format!("{TIMED_OUT}{lines}"),
+        false => lines,
+    }
 }
 
 /// The names and types of a query's columns. It reads no row.
@@ -513,25 +548,27 @@ impl Pool for Oracle {
     fn query<'a>(&'a self, sql: &'a str) -> Rows<'a> {
         let (server, sql) = (self.clone(), sql.to_string());
         Box::pin(async move {
-            let mut running = blocking(move || server.read(&sql)).await?;
+            let mut running = unwaited(move || server.read(&sql)).await?;
             let mut builder = RecordBatchReceiverStream::builder(Arc::clone(&running.schema), 2);
             let tx = builder.tx();
-            builder.spawn_blocking(move || loop {
+            let fetch = move || loop {
                 let rows = running
                     .rows
                     .by_ref()
                     .take(running.size)
                     .collect::<oracle::Result<Vec<_>>>()
-                    .map_err(|e| DataFusionError::Execution(first_line(&e)))?;
+                    .map_err(|e| first_line(&e))?;
                 if rows.is_empty() {
                     return Ok(());
                 }
-                let batch = batch(&running.schema, rows).map_err(DataFusionError::External)?;
+                let batch = batch(&running.schema, rows)?;
                 if tx.blocking_send(Ok(batch)).is_err() {
                     // The query was dropped, or has all the rows it needs.
                     return Ok(());
                 }
-            });
+            };
+            let fetched = unwaited(fetch);
+            builder.spawn(async move { fetched.await.map_err(DataFusionError::External) });
             Ok(builder.build())
         })
     }
@@ -578,7 +615,7 @@ mod tests {
     fn a_connection_cannot_add_to_the_descriptor() {
         let at = |url: &str| {
             let connection = Connection::parse(&super::super::URL, url).unwrap();
-            address(&connection, true)
+            address(&connection, true, None)
         };
         assert!(at("oracle://u:p@h/shop.example").unwrap().contains("tcps"));
         assert!(at("oracle://u:p@h/x)(SECURITY=(A=b)").is_err());

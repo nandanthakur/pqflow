@@ -73,6 +73,9 @@ fn with<D: Database>(connectors: Connectors) -> Connectors {
     }
 }
 
+/// The `KEYS` of a server that pqflow stops waiting for.
+const SERVER_KEYS: &[&str] = &["connection", shared::waits::KEY];
+
 /// One type of database.
 pub(crate) trait Database: Sized + Send + Sync + 'static {
     /// The `type` value, which is also the Cargo feature.
@@ -88,7 +91,8 @@ pub(crate) trait Database: Sized + Send + Sync + 'static {
     /// `None` for a type that is only read.
     const WRITE: Option<&'static Writable<Self>> = None;
 
-    /// The keys that say where a database is. Their texts may hold `${NAME}`.
+    /// The keys that say where a database is, and how long pqflow waits for it if that has a
+    /// limit (`shared::waits`). Their texts may hold `${NAME}`.
     const KEYS: &'static [&'static str] = &["connection"];
 
     /// Where a database is: a file, a server, or a text that only this type can read.

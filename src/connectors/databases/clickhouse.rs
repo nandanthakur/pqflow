@@ -12,7 +12,7 @@ use super::destination::{database_target, Writable};
 use super::shared::swap;
 #[cfg(feature = "clickhouse")]
 use super::source::Open;
-use super::{Connection, Database, ServerUrl};
+use super::{Connection, Database, ServerUrl, SERVER_KEYS};
 
 pub struct Clickhouse;
 
@@ -28,6 +28,7 @@ impl Database for Clickhouse {
             Self::NAME,
             opening.name,
             &from.table,
+            from.waits,
         ))
     });
     const WRITE: Option<&'static Writable<Self>> = Some(&Writable {
@@ -42,6 +43,7 @@ impl Database for Clickhouse {
         together: None,
     });
 
+    const KEYS: &'static [&'static str] = SERVER_KEYS;
     type At = Connection;
 
     fn locate(connection: &str) -> Result<Connection, String> {

@@ -1,6 +1,7 @@
 //! What several databases use: the connection, reading, and publishing.
 //!
 //! - `connection`: a server's URL, and errors without its secrets; `file`: the path of a file;
+//! - `waits`: how long pqflow waits for an answer;
 //! - `scan`: the table DataFusion sees, and which filters the database runs; `join_keys` sends it
 //!   the keys of a join;
 //! - `select`: the SELECT of those that take SQL; `server`: listing a table's columns first;
@@ -54,3 +55,4 @@ pub(crate) mod server;
     allow(dead_code)
 )]
 pub(crate) mod swap;
+pub(crate) mod waits;

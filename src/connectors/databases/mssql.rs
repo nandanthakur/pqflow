@@ -12,7 +12,7 @@ use super::destination::{server_login, server_target, Together, Writable};
 use super::shared::replace;
 #[cfg(feature = "mssql")]
 use super::source::Open;
-use super::{Connection, Database, ServerUrl};
+use super::{Connection, Database, ServerUrl, SERVER_KEYS};
 
 pub struct Mssql;
 
@@ -28,6 +28,7 @@ impl Database for Mssql {
             Self::NAME,
             opening.name,
             &from.table,
+            from.waits,
         ))
     });
     const WRITE: Option<&'static Writable<Self>> = Some(&Writable {
@@ -47,6 +48,7 @@ impl Database for Mssql {
         }),
     });
 
+    const KEYS: &'static [&'static str] = SERVER_KEYS;
     type At = Connection;
 
     fn locate(connection: &str) -> Result<Connection, String> {

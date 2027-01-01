@@ -1008,6 +1008,79 @@ async fn a_lost_connection_builds_the_model_again() {
     }
 }
 
+/// Sets `timeout` for the source of `project`.
+fn with_timeout(p: &TempProject, timeout: &str) {
+    let config = std::fs::read_to_string(p.path().join("pqflow.toml")).unwrap();
+    let table = "table = ";
+    p.write(
+        "pqflow.toml",
+        &config.replace(table, &format!("timeout = \"{timeout}\", {table}")),
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs the servers: dev/run databases"]
+async fn rows_that_stop_coming_build_the_model_again() {
+    for (kind, connection) in servers() {
+        let proxy = Proxy::stalling(&connection, 1);
+        let p = project(kind, "many", "SELECT * FROM t");
+        with_timeout(&p, "5s");
+        let o = cli(&p, &proxy.url(&connection), &["run"]);
+        let printed = text(&o);
+        assert!(o.status.success(), "{kind}: {printed}");
+        assert_eq!(proxy.left(), 0, "{kind}: {printed}");
+        assert!(printed.contains("timed out"), "{kind}: {printed}");
+        assert!(!printed.contains("pqflow_reader"), "{kind}: {printed}");
+        let counted = rows(&p, "SELECT count(*) - count(DISTINCT id) FROM m").await;
+        assert_eq!(counted, ["0"], "{kind}");
+    }
+}
+
+/// The other servers need no test with a server (`database_timeouts.rs`). Oracle's client does, as
+/// not every machine has it.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "needs the servers: dev/run databases"]
+fn a_server_that_never_answers_ends_the_run_of_oracle() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || listener.incoming().collect::<Vec<_>>());
+    let connection = format!("oracle://etl:hunter2@{address}/shop?sslmode=disable");
+    let source = project("oracle", "t", "SELECT * FROM t");
+    with_timeout(&source, "2s");
+    let published = TempProject::new();
+    published.write(
+        "pqflow.toml",
+        "[sources]\n[models.m]\npublish = { type = \"oracle\", connection = \"${TEST_DB}\", \
+         table = \"t\", timeout = \"2s\" }",
+    );
+    published.write("models/m.sql", "SELECT 1 AS n");
+    for p in [source, published] {
+        let started = Instant::now();
+        let o = cli(&p, &connection, &["run"]);
+        assert!(!o.status.success());
+        assert!(text(&o).contains("timed out"), "{}", text(&o));
+        assert!(!text(&o).contains("hunter2"), "{}", text(&o));
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(20), "{took:?}: {}", text(&o));
+    }
+}
+
+/// The server works for three seconds before the first row.
+#[cfg(feature = "postgres")]
+#[test]
+#[ignore = "needs the servers: dev/run databases"]
+fn a_timeout_ends_a_query_of_postgres_without_a_row() {
+    let p = project("postgres", "slow", "SELECT * FROM t");
+    with_timeout(&p, "1s");
+    let o = cli(&p, &connection("postgres"), &["query", "SELECT * FROM t"]);
+    assert!(!o.status.success());
+    assert!(text(&o).contains("within 1s"), "{}", text(&o));
+    let p = project("postgres", "slow", "SELECT * FROM t");
+    let o = cli(&p, &connection("postgres"), &["run"]);
+    assert!(o.status.success(), "{}", text(&o));
+}
+
 #[cfg(feature = "postgres")]
 #[test]
 #[ignore = "needs the servers: dev/run databases"]

@@ -120,7 +120,7 @@ version will refuse it, so don't keep settings of your own there. Further down, 
 | `max_quarantined` | how many bad rows a run accepts, a number or a share such as `"5%"` of the rows it read ([when too much is bad](testing.md#bad-rows-in-quarantine)) | none: only a build whose rows are all bad fails, if it replaces something; only with a check that has `severity = "quarantine"` |
 | `cluster` | `always` or `never`: whether a Ballista cluster computes the model, whatever its input size ([large models](running.md#large-models-on-a-cluster)) | the size decides, when there is a `[cluster]`; not with `view` |
 | `tags` | non-empty list of names for groups of models, for `--select tag:hourly` ([tags](models.md#tags)) | none |
-| `publish` | `{ type = "postgres", connection, table }` ([publishing to Postgres](outputs.md#publishing-to-postgres)), the same for `"mysql"`, `"sqlite"`, `"duckdb"`, `"mssql"`, `"oracle"`, `"clickhouse"` and `"mongodb"`, and `{ type = "adbc", driver, connection, options, table }` ([to other databases](outputs.md#publishing-to-other-databases)), `{ type = "file", path, format, compression, has_header, delimiter }` ([to a file](outputs.md#publishing-to-a-file)), `{ type = "google_sheet", url, sheet }` ([to a Google Sheet](outputs.md#publishing-to-a-google-sheet)), or `{ type = "http", url, method, token, headers, batch_rows, only_new, delete_url }` with the format keys of a file ([over HTTP](outputs.md#publishing-over-http)); for some databases also `together`, a name, to publish [several tables in one transaction](outputs.md#publishing-several-tables-together); not in a model header | none |
+| `publish` | `{ type = "postgres", connection, table }` ([publishing to Postgres](outputs.md#publishing-to-postgres)), the same for `"mysql"`, `"sqlite"`, `"duckdb"`, `"mssql"`, `"oracle"`, `"clickhouse"` and `"mongodb"`, and `{ type = "adbc", driver, connection, options, table }` ([to other databases](outputs.md#publishing-to-other-databases)), `{ type = "file", path, format, compression, has_header, delimiter }` ([to a file](outputs.md#publishing-to-a-file)), `{ type = "google_sheet", url, sheet }` ([to a Google Sheet](outputs.md#publishing-to-a-google-sheet)), or `{ type = "http", url, method, token, headers, batch_rows, only_new, delete_url, errors }` with the format keys of a file ([over HTTP](outputs.md#publishing-over-http)); for some databases also `together`, a name, to publish [several tables in one transaction](outputs.md#publishing-several-tables-together); not in a model header | none |
 
 ## Connections
 `[connections]` gives a database a name, so its address is written once, however many tables of it the project
@@ -142,8 +142,9 @@ publish = { connection = "bi", table = "bi.daily_revenue" }
 
 - **Without a `type`, `connection` is a name.** With a `type` it is the address, as in a project that has no
   `[connections]`. Both can be used in one project.
-- A connection takes the `type` and `connection` of any [database](sources.md#databases), and for
-  [ADBC](sources.md#adbc) also `driver` and `options`. `table`, and `columns` for MongoDB, stay with the source or
+- A connection takes the `type` and `connection` of any [database](sources.md#databases), for
+  [ADBC](sources.md#adbc) also `driver` and `options`, and for Postgres, MySQL, ClickHouse, SQL Server and Oracle `timeout`:
+  [how long pqflow waits](sources.md#databases) for an answer. `table`, and `columns` for MongoDB, stay with the source or
   `publish`. A key that the connection sets can't be set again next to its name.
 - One connection can serve sources and `publish`, if its type can do both. Two are safer: one with a login that may
   only read, and one for publishing.

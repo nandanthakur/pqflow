@@ -2,6 +2,7 @@
 
 use crate::connectors::databases::shared::select::{Column, Comparable, LibraryError, Pool};
 use crate::connectors::databases::shared::server::{self, decimal, Server};
+use crate::connectors::databases::shared::waits::Waits;
 use crate::connectors::databases::Connection;
 use datafusion::arrow::datatypes::{DataType, TimeUnit};
 use datafusion_table_providers::sql::db_connection_pool::mysqlpool::MySQLConnectionPool;
@@ -11,8 +12,13 @@ use std::collections::HashMap;
 pub(super) struct Mysql(pub(super) Connection);
 
 impl Server for Mysql {
-    async fn connect(&mut self) -> Result<Box<dyn Pool>, LibraryError> {
-        Ok(server::pool(connect(&self.0).await?))
+    async fn connect(&mut self, waits: Waits) -> Result<Box<dyn Pool>, LibraryError> {
+        let connection = self.0.clone();
+        let open = move || {
+            let connection = connection.clone();
+            async move { connect(&connection).await }
+        };
+        server::pool(open, waits).await
     }
 
     fn clean(&self, error: &str) -> String {

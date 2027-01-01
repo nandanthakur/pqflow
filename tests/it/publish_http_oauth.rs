@@ -135,3 +135,12 @@ fn a_secret_that_is_written_down_is_warned_about_and_never_shown() {
         assert!(!error.contains("hunter2"), "{error}");
     }
 }
+
+#[test]
+fn an_answer_that_repeats_the_token_is_shown_without_it() {
+    let server = Server::start();
+    token(&server, "tok-123");
+    server.send(207, "", "refused tok-123 of hunter2");
+    let error = fails(&oauth_project(&server, "method = \"post\""), &["run"]);
+    assert!(error.contains("refused *** of ***"), "{error}");
+}

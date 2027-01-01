@@ -11,6 +11,7 @@
 //! `publish_adbc.rs`.
 
 use crate::connectors::databases::shared::file::File;
+use crate::connectors::databases::shared::waits::Waits;
 use crate::connectors::databases::{Connection, Database};
 use crate::project::config::PUBLISH_SHAPE;
 use crate::project::connector::{BoxFuture, Destination, DestinationType, Rows, Settings, Written};
@@ -59,6 +60,17 @@ pub(crate) struct DatabaseTable<D: Database> {
     /// As written, with or without a schema.
     pub(super) table: String,
     pub(super) at: D::At,
+    #[cfg_attr(
+        not(any(
+            feature = "postgres",
+            feature = "mysql",
+            feature = "clickhouse",
+            feature = "mssql",
+            feature = "oracle"
+        )),
+        allow(dead_code)
+    )]
+    pub(super) waits: Waits,
 }
 
 /// The `target` of a table on a server. `schema` is that of a table named without one, and `fold`
@@ -144,6 +156,7 @@ impl<D: Database> DestinationType for PublishesTo<D> {
             how: self.0,
             table: table.to_string(),
             at,
+            waits: Waits::read(settings, D::KEYS)?,
         }))
     }
 }

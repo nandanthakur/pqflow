@@ -12,7 +12,7 @@ use super::destination::{server_login, server_target, Together, Writable};
 use super::shared::replace;
 #[cfg(feature = "oracle")]
 use super::source::Open;
-use super::{Connection, Database, ServerUrl};
+use super::{Connection, Database, ServerUrl, SERVER_KEYS};
 
 pub struct Oracle;
 
@@ -21,8 +21,15 @@ impl Database for Oracle {
     const TITLE: &'static str = "Oracle";
     const SCHEMES: &'static [&'static str] = URL.schemes;
     #[cfg(feature = "oracle")]
-    const OPEN: Option<Open<Self>> =
-        Some(|from, opening| Box::pin(read::open(opening.name, Self::NAME, &from.table, &from.at)));
+    const OPEN: Option<Open<Self>> = Some(|from, opening| {
+        Box::pin(read::open(
+            opening.name,
+            Self::NAME,
+            &from.table,
+            &from.at,
+            from.waits,
+        ))
+    });
     const WRITE: Option<&'static Writable<Self>> = Some(&Writable {
         max_name: 128,
         target: |at, table| server_target(Self::NAME, at, table, &at.user, str::to_ascii_uppercase),
@@ -40,6 +47,7 @@ impl Database for Oracle {
         }),
     });
 
+    const KEYS: &'static [&'static str] = SERVER_KEYS;
     type At = Connection;
 
     fn locate(connection: &str) -> Result<Connection, String> {
@@ -57,4 +65,4 @@ pub const URL: ServerUrl = ServerUrl {
 };
 
 #[cfg(feature = "oracle")]
-pub(crate) use read::{connect, first_line, quoted};
+pub(crate) use read::{connect, first_line, quoted, unwaited};

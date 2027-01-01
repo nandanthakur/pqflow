@@ -14,8 +14,16 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   numbers were too high. Export the table to a folder of its own and read that, or set `all_files = true` if rows were only ever
   added to it. A model that is up to date isn't opened, so it can keep wrong numbers until its source changes: `pqflow run --full`
   finds it at once ([Delta and Iceberg tables](docs/sources.md#delta-and-iceberg-tables))
+- **Publishing over HTTP fails when the server answers `207 Multi-Status`**, with the start of what it wrote. It means that parts of
+  the request can have failed, and was taken for success. If the service always answers so, set `errors` to where its answer lists
+  the refused rows ([Rows that the server refused](docs/outputs.md#rows-that-the-server-refused))
 
 ### Added
+- `timeout = "5m"` on a connection, source or `publish` of Postgres, MySQL, ClickHouse, SQL Server or Oracle sets how long pqflow
+  waits for the database: to connect, and then each time for the next rows. A model whose rows stop coming is built again
+  ([Databases](docs/sources.md#databases))
+- `errors = "/errors"` in `publish` over HTTP fails the publish when the answer lists refused rows in that place, also with a `200`
+  ([Rows that the server refused](docs/outputs.md#rows-that-the-server-refused))
 - `max_deleted = "20%"` on a model with `delete_missing`, `lookback` or `refresh` stops a run that would delete more, such as after a
   delivery that broke off. The output stays as it was. Without the setting there is no limit
   ([A limit for what a run deletes](docs/models.md#a-limit-for-what-a-run-deletes-max_deleted))
@@ -23,6 +31,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   ([Delta and Iceberg tables](docs/sources.md#delta-and-iceberg-tables))
 
 ### Changed
+- **A database that takes the connection and then never answers fails the run after 30 seconds** with `timed out`. Before, the run
+  waited without end and kept the next one out. If yours needs longer to wake up, set `timeout`. Rows still have no limit unless you
+  set one ([Databases](docs/sources.md#databases))
 - **A `lookback` model whose SELECT has no rows at all fails** and keeps its output, as one with `delete_missing` does. Before, it
   lost every day of its window, and the run was green. If that is what you want, set `max_deleted = "100%"`
   ([Late-arriving data](docs/models.md#late-arriving-data-lookback))

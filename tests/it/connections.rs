@@ -88,7 +88,8 @@ fn a_connection_is_checked_also_when_nothing_uses_it() {
         ),
         (
             format!("{{ type = \"postgres\", connection = \"{ADDRESS}\", table = \"t\" }}"),
-            "\"table\" does not apply to a postgres connection; it takes only type and connection"
+            "\"table\" does not apply to a postgres connection; it takes only type, \
+             connection and timeout"
                 .to_string(),
         ),
         (

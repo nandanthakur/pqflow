@@ -8,6 +8,7 @@
 use crate::connectors::databases::shared::select::{
     self, Abilities, Column, LibraryError, Limit, Pool, Rows,
 };
+use crate::connectors::databases::shared::waits::Waits;
 use crate::connectors::databases::Connection;
 use arrow_flight::decode::FlightRecordBatchStream;
 use arrow_flight::error::FlightError;
@@ -71,6 +72,7 @@ pub(super) async fn open(
         Abilities {
             limit: Limit::There,
             join_keys: false,
+            waits: Waits::default(),
         },
         label,
         from,

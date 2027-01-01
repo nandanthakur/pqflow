@@ -114,7 +114,7 @@ async fn write<S: Swapper>(to: &DatabaseTable<S::Of>, rows: Rows<'_>) -> Result<
     let schema = rows.all.schema().inner();
     let columns = columns(to, schema, rows.unique_key, S::column_type)?;
     let mark = mark(rows.model);
-    let mut database = S::connect(to).await?;
+    let mut database = to.waits.connecting(S::connect(to)).await?;
     let replaces = is_ours(&mut database, &mark).await?;
     // Those of two tables can start alike when they are cut. The marks tell them apart.
     let room = S::MAX_NAME - ASIDE.len() - DIGITS;
