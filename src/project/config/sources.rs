@@ -63,6 +63,8 @@ pub struct Connector {
     pub source: Arc<dyn connector::Source>,
     /// How old its newest row may be.
     pub freshness: Option<ColumnFreshness>,
+    /// As in `FileSource`.
+    pub sample_by: Option<SampleBy>,
 }
 
 // What it connects to can hold a password.
@@ -98,6 +100,17 @@ pub struct FileSource {
     /// Whether to read a folder that is a Delta or Iceberg table as it is, with the files that
     /// no longer count. Not in the run state, as it changes no row of what can be read.
     pub all_files: bool,
+    /// What `run --sample` goes by, where the source doesn't make that clear.
+    pub sample_by: Option<SampleBy>,
+}
+
+/// Which rows of a source `run --sample` takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SampleBy {
+    /// The last ones by this column of dates or times.
+    Column(String),
+    /// All of them (`sample_by = false`), as of a list that the others are joined to.
+    All,
 }
 
 impl FileSource {
@@ -418,6 +431,7 @@ mod tests {
             file_name: None,
             encoding: None,
             all_files: false,
+            sample_by: None,
         };
         source.reads(below)
     }

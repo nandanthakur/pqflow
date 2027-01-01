@@ -5,7 +5,7 @@
 use crate::engine::runner::run_loop::unix_now;
 use crate::engine::runner::testing::Gate;
 use crate::engine::runner::{
-    check_project, check_selected, check_upstream_built, due, renamed, RunOptions,
+    apart, check_project, check_selected, check_upstream_built, due, renamed, RunOptions,
 };
 use crate::events::event::Event;
 use crate::events::outcomes::{Action, Decision};
@@ -32,7 +32,7 @@ pub async fn plan(work: &Work<'_>, options: &RunOptions<'_>) -> Result<Vec<Decis
     options.events.attach(&ctx);
     let root = output_root(work)?;
     let (_, mut state) = StateFile::open(&ctx, &root, !options.reset_state).await?;
-    state.check_no_rename()?;
+    apart::check(&ctx, work, &mut state).await?;
     // As the run does, which then saves it.
     state.retain_models(work.dag());
     check_upstream_built(&ctx, work, &state, options).await?;

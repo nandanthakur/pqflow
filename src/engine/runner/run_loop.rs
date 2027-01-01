@@ -38,7 +38,7 @@ use crate::engine::runner::testing::{Gate, Outcome, Planned};
 use crate::engine::runner::untouched::Untouched;
 use crate::engine::runner::up_to_date::open_sources;
 use crate::engine::runner::{
-    add_warning, check_upstream_built, record_built, record_failure, record_left_out,
+    add_warning, apart, check_upstream_built, record_built, record_failure, record_left_out,
     record_quarantined, RunOptions,
 };
 use crate::events::event::Event;
@@ -160,8 +160,8 @@ impl<'a> Run<'a> {
         let root = output_root(work)?;
         // A reset starts empty, but a remote state's version is still read, so the
         // first save replaces that object only if no other run changed it.
-        let (state_file, state) = StateFile::open(&ctx, &root, !options.reset_state).await?;
-        state.check_no_rename()?;
+        let (state_file, mut state) = StateFile::open(&ctx, &root, !options.reset_state).await?;
+        apart::check(&ctx, work, &mut state).await?;
         let due = due::decide(&ctx, work, options, &state, now).await;
         let up_to_date = due::report(&due, records, &options.events);
         let failures = open_sources(&ctx, work, options, &up_to_date).await?;
@@ -324,9 +324,10 @@ impl<'a> Run<'a> {
     }
 
     /// Nothing renames a remote output into place atomically, so a run that
-    /// dies mid-build must not leave an entry saying the model is up to date.
+    /// dies mid-build must not leave an entry saying the model is up to date. Nor may it leave a
+    /// sample that doesn't say that it is one.
     async fn forget_before_build(&mut self) -> Result<()> {
-        if !self.is_local() {
+        if !self.is_local() || self.work.sample().is_some() {
             for build in &self.pending {
                 self.commits.state().forget(&build.model.name);
             }

@@ -55,6 +55,7 @@ src/engine/runner/untouched.rs         docs/running.md wiki/How-a-Run-Works.md
 src/engine/runner/up_to_date.rs        docs/running.md wiki/How-a-Run-Works.md
 src/engine/runner/due.rs               docs/running.md wiki/How-a-Run-Works.md
 src/engine/runner/dry_run.rs           docs/running.md wiki/How-a-Run-Works.md
+src/engine/runner/apart.rs             docs/running.md wiki/How-a-Run-Works.md
 src/engine/runner/renamed.rs           docs/outputs.md docs/models.md
 src/engine/runner/late.rs              docs/models.md wiki/Choosing-an-Update-Strategy.md
 src/engine/runner/left_out.rs          docs/models.md wiki/Choosing-an-Update-Strategy.md

@@ -76,6 +76,10 @@ enum Cmd {
         /// production, instead of building them. Nothing is written there
         #[arg(long, value_name = "OUTPUT_DIR")]
         defer: Option<String>,
+        /// Read only the rows of this length before the newest one of each source, such as "3 days".
+        /// Needs an output_dir of its own, and publishes nothing
+        #[arg(long, value_name = "LENGTH", conflicts_with = "defer")]
+        sample: Option<String>,
         /// Publish nothing. What is built waits for a run without this
         #[arg(long)]
         no_publish: bool,
@@ -84,7 +88,7 @@ enum Cmd {
         jobs: Option<u16>,
         /// Keep running: rerun changed models and everything downstream when
         /// pqflow.toml, a model or a local source changes
-        #[arg(short, long, conflicts_with_all = ["select", "full_refresh", "explain", "analyze", "full", "include_frozen", "keep_going", "defer", "no_publish", "results"])]
+        #[arg(short, long, conflicts_with_all = ["select", "full_refresh", "explain", "analyze", "full", "include_frozen", "keep_going", "defer", "sample", "no_publish", "results"])]
         watch: bool,
         /// Write a JSON account of every model's outcome to FILE (local path)
         #[arg(long, value_name = "FILE", value_parser = local_path)]
@@ -340,6 +344,7 @@ async fn main() -> Result<()> {
             test,
             keep_going,
             defer,
+            sample,
             no_publish,
             jobs,
             watch,
@@ -367,6 +372,7 @@ async fn main() -> Result<()> {
                 options.test = test;
                 options.keep_going = keep_going;
                 options.defer = defer;
+                options.sample = sample.clone();
                 options.no_publish = no_publish;
                 options.jobs = jobs;
                 options.explain = explain;
@@ -383,6 +389,7 @@ async fn main() -> Result<()> {
                 finish(results.as_deref(), result, |error| {
                     let elapsed = started.1.elapsed();
                     Results::run(started.0, elapsed, error, report.models, report.tests)
+                        .with_sample(sample)
                 })
             };
             ended(&log, result.await)

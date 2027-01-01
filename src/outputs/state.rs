@@ -104,6 +104,9 @@ pub struct State {
     /// (`definition`). Apart from `models` for the same reason as `sql`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     definitions: BTreeMap<String, String>,
+    /// The outputs are made from this much of the data (`run --sample`), such as `3 days`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sample: Option<String>,
     /// The models that have gone from the project since they were built.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     orphans: BTreeMap<String, Orphan>,
@@ -122,6 +125,7 @@ impl Default for State {
             sql: BTreeMap::new(),
             vars: BTreeMap::new(),
             definitions: BTreeMap::new(),
+            sample: None,
             orphans: BTreeMap::new(),
             renaming: None,
         }

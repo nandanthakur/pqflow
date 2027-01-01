@@ -141,6 +141,7 @@ mod run_queue;
 mod run_tests;
 mod s3;
 mod safe_outputs;
+mod sample;
 mod schema_change;
 mod server_sources;
 mod severity;

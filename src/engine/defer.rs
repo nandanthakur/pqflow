@@ -68,6 +68,9 @@ pub(crate) async fn defer(
             "--defer {from}: there is no run state in {from}, so no run has built anything there"
         );
     }
+    if let Some(length) = &over_there.sample {
+        bail!("--defer {from}: {from} has a sample of {length}, made by `run --sample`");
+    }
     let tables = loaded.dag().models().iter().filter(|m| m.has_output());
     let only_there = tables.map(|model| {
         let listed = over_there.output_list(&model.name).map(<[_]>::to_vec);

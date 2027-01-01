@@ -1,12 +1,12 @@
 //! A project as one load found it: its folder, its config, its models and the values of its
 //! variables. Nothing changes it, so what a function gets of it belongs together.
 
-use crate::project::config::Config;
-use crate::project::dag::{names_read, Dag};
+use crate::project::config::{Config, Freshness};
+use crate::project::dag::{names_read, Dag, Model};
 use crate::project::files::ProjectFiles;
 use crate::project::vars;
 use crate::storage::location::Location;
-use anyhow::Result;
+use anyhow::{bail, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -17,6 +17,7 @@ pub struct Loaded {
     dag: Dag,
     vars: vars::Values,
     elsewhere: BTreeMap<String, Elsewhere>,
+    sample: Option<Freshness>,
 }
 
 /// An output that is read from another `output_dir` than the project's (`run --defer`).
@@ -35,6 +36,7 @@ impl Loaded {
             dag,
             vars,
             elsewhere: BTreeMap::new(),
+            sample: None,
         }
     }
 
@@ -52,6 +54,41 @@ impl Loaded {
             elsewhere,
             ..self.clone()
         }
+    }
+
+    /// The same project on a sample of its data: of each source the rows in the last `length`
+    /// before its newest one, such as `3 days`. None of it is published or kept as a snapshot, and
+    /// it runs here, as a cluster reads the files of a source itself.
+    pub fn sampled(&self, length: &str) -> Result<Self> {
+        let Some(sample) = Freshness::parse(length) else {
+            bail!(
+                "--sample must be a length of time such as \"24h\" or \"3 days\", got \"{length}\""
+            );
+        };
+        let config = Config {
+            cluster: None,
+            ..self.config.clone()
+        };
+        let dag = self.dag.clone().map_models(|model| {
+            Ok(Model {
+                publish: None,
+                keep_snapshots: Some(0),
+                full_refresh: true,
+                cluster: None,
+                ..model
+            })
+        })?;
+        Ok(Self {
+            config,
+            dag,
+            sample: Some(sample),
+            ..self.clone()
+        })
+    }
+
+    /// How much of its sources it reads; all when `None`.
+    pub(crate) fn sample(&self) -> Option<&Freshness> {
+        self.sample.as_ref()
     }
 
     pub(crate) fn elsewhere(&self) -> &BTreeMap<String, Elsewhere> {

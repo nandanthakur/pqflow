@@ -62,8 +62,8 @@ pub struct StateFile {
 impl StateFile {
     /// Open the state file in `root`. With `read` its contents are loaded;
     /// without it (`--full`) only what doesn't make a model up to date is: the
-    /// SQL hashes, where models were published, and a remote state's object lists. A state that
-    /// can't be parsed is then taken as empty, so the first save replaces it.
+    /// SQL hashes, where models were published, that the outputs are a sample, and a remote
+    /// state's object lists. A state that can't be parsed is then taken as empty, so the first save replaces it.
     pub async fn open(ctx: &SessionContext, root: &Location, read: bool) -> Result<(Self, State)> {
         let opened = Self::read(ctx, root, read).await;
         opened.of_kind(ErrorKind::Storage)
@@ -87,6 +87,7 @@ impl StateFile {
                     sql: saved.sql,
                     orphans: saved.orphans,
                     renaming: saved.renaming,
+                    sample: saved.sample,
                     published: saved.published.into_iter().map(unpublished).collect(),
                     ..State::default()
                 }

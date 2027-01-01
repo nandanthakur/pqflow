@@ -9,6 +9,7 @@ use crate::inputs::decoded::{decode, Decoded};
 use crate::inputs::excel;
 use crate::inputs::file_names::{Files, Named};
 use crate::inputs::json_source;
+use crate::inputs::sampled;
 use crate::inputs::source_columns::{self, Folder};
 use crate::inputs::work::Work;
 use crate::project::config::{
@@ -142,6 +143,21 @@ pub(crate) async fn open_each(
 }
 
 async fn register(
+    ctx: &SessionContext,
+    work: &Work<'_>,
+    name: &str,
+    source: &Source,
+) -> Result<()> {
+    register_whole(ctx, work, name, source).await?;
+    match work.sample() {
+        Some(length) => sampled::keep_last(ctx, name, source, length)
+            .await
+            .with_context(|| format!("taking a sample of source '{name}'")),
+        None => Ok(()),
+    }
+}
+
+async fn register_whole(
     ctx: &SessionContext,
     work: &Work<'_>,
     name: &str,

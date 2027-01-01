@@ -209,7 +209,7 @@ for the other cases. `${NAME}` is only replaced when a project is loaded. The te
   [up to date](running.md#skipping-up-to-date-models): what is behind the source can change unseen.
 - `freshness = { column = "...", within = "24h" }` works for every type
   ([Testing](testing.md#freshness-of-databases-web-apis-and-sheets)). pqflow takes it out of the settings, so `parse`
-  doesn't see it.
+  doesn't see it. So it does with `sample_by`, the column of [`run --sample`](running.md#try-a-project-with-a-few-days-of-data).
 - `run --watch` and [clusters](running.md#large-models-on-a-cluster) are for file sources only.
 - The `pqflow` program knows only its own types; a project that names yours needs your program.
 - Before 1.0 these traits can change between versions. New methods get a default.

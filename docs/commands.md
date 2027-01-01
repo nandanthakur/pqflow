@@ -17,6 +17,7 @@ Every command and flag. The [README](../README.md) has the short list.
 | `pqflow run --vars key=value` | Sets a model variable `$key`; repeatable. Also on `compile`, `query` and `test` ([variables](models.md#variables)) |
 | `pqflow run --dry-run` | Shows which models a run would build and why, and writes nothing ([see what a run would do](running.md#see-what-a-run-would-do)) |
 | `pqflow run --defer <output_dir>` | Reads the models that haven't changed from another `output_dir`, such as that of production, and builds only the others ([try a change](running.md#try-a-change-without-building-everything)) |
+| `pqflow run --sample <length>` | Reads only the last days of each source, such as `"3 days"`, into an `output_dir` of its own, and publishes nothing ([try a project with a few days of data](running.md#try-a-project-with-a-few-days-of-data)) |
 | `pqflow run --no-publish` | Publishes nothing; what is built waits for a run without it ([try a change](running.md#try-a-change-without-building-everything)) |
 | `pqflow run --explain` | Prints each model's physical plan before running it |
 | `pqflow run --analyze` | Prints each built model's executed plan with per-operator metrics after it writes |

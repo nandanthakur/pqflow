@@ -242,6 +242,25 @@ fn sends_filters_to_duckdb() {
     assert!(e.contains("row 1 was read"), "{e}");
 }
 
+/// The view fails for the row with id 1, as in `sends_filters_to_duckdb`. The time of the row in
+/// the year 9999 is a placeholder, not the newest.
+#[tokio::test]
+async fn a_sample_is_filtered_by_duckdb() {
+    let script = format!(
+        "{ORDERS} CREATE VIEW guarded AS SELECT day, placed, \
+         CASE WHEN id = 1 THEN error('row 1 was read') ELSE id END AS q FROM orders;"
+    );
+    let p = project(&script, "guarded", "SELECT q FROM shop");
+    for column in ["day", "placed"] {
+        let sample_by = format!("sample_by = \"{column}\", type = \"duckdb\"");
+        let config = config("guarded").replace("type = \"duckdb\"", &sample_by);
+        p.write("pqflow.toml", &config);
+        let o = cli(&p, &["run", "--sample", "1 day"]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(rows(&p, "SELECT q FROM m").await, ["2"], "{column}");
+    }
+}
+
 #[tokio::test]
 async fn empty_tables_views_and_other_schemas_work() {
     let p = build(

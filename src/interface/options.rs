@@ -26,6 +26,10 @@ pub struct RunOptions {
     /// production, instead of building them. Only without `select` are they looked for among all
     /// models; with it, among those that the selected ones read.
     pub defer: Option<String>,
+    /// Read only this much of each source, such as `3 days`, counted back from its newest row. Every
+    /// selected model is built anew, in an `output_dir` that has nothing but samples, and none is
+    /// published. Not with `defer`.
+    pub sample: Option<String>,
     /// Publish nothing. What is built waits for a run without this.
     pub no_publish: bool,
     /// Send each model's physical plan (`Event::Planned`) before it is built.

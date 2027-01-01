@@ -30,6 +30,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   production: the rows that only one has, those with other values for a model with a `unique_key`, and the columns. With `--exit-code` a
   difference is an error, for CI. `Project::diff` returns the same
   ([Compare with another output](docs/running.md#compare-with-another-output))
+- `pqflow run --sample "3 days"` tries a project with the last days of its data, in an `output_dir` of its own. It publishes nothing, and
+  a sample and whole outputs are never mixed. `sample_by` of a source names the column of its time, or is `false` to read it whole.
+  It is `sample` in `RunOptions`
+  ([Try a project with a few days of data](docs/running.md#try-a-project-with-a-few-days-of-data))
 
 ### Changed
 - `pqflow run --test` also runs the column checks of a source, and the SQL tests that read only sources, before the first model that

@@ -38,6 +38,8 @@ Then, in this order, `run`:
 
 `run --defer <output_dir>` comes before all of them. It reads the run state of that other folder, compares the definition of each model with the one it was built with there, and leaves out the models that are the same, with all they read, and aren't built here. The run then reads their files over there, as it reads those of models outside a selection, and measures them like any input: when production builds one again, what was built here from it is out of date. Nothing is written there, and no lock is taken: a run over there that replaces a local output at that moment can make this one fail, and the next one repairs it.
 
+`run --sample <length>` changes what the sources are: each is registered with a filter on its newest days, so everything after that works as always. It starts from an empty run state and builds every selected model. The run state says that it is a sample, and is saved before the first output changes, so that a run which dies halfway can't leave a sample that looks like the whole. An ordinary run stops when it finds that mark, and a sample stops when it finds outputs without it.
+
 `run --dry-run` does these steps without the lock and without opening a source, and prints what it decided in step 6 with the reasons.
 
 ## Which model runs when
