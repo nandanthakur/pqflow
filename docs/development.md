@@ -289,7 +289,7 @@ breaks it fails `cargo test`.
    Leave the image of `last-release` in `dev/compose.yml`: the new one doesn't exist yet.
 2. `dev/run upgrade` passes. The changelog says what is rebuilt once, which `REBUILT_ONCE` in
    `tests/it/upgrade.rs` lists, and what going back takes.
-3. Once `main` is green, push an annotated tag: `git tag -a v0.4.4 -m "pqflow v0.4.4"`. `image.yml` does the
+3. Once `main` is green, push an annotated tag: `git tag -a v0.5.0 -m "pqflow v0.5.0"`. `image.yml` does the
    rest. `main` has built and tested the image and the programs of this commit and keeps them for 14 days, so the tag
    publishes those, and makes the release with the text of the version in the changelog. It waits for a run on `main` that
    hasn't finished. When there is none that passed, it builds and tests everything itself, which takes as long as

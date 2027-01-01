@@ -15,7 +15,7 @@ what is promised, and [the changelog](../CHANGELOG.md) what changed.
   `pqflow.toml`, source folders that are a Delta or Iceberg table, and a `207` when publishing over HTTP are errors. Each
   passed for a success before. Read "Breaking" in the [changelog](../CHANGELOG.md) before you move to it.
 
-Pin a version: the tag in `Cargo.toml` or `cargo install`, and the image `ghcr.io/nandanthakur/pqflow:v0.4.4`,
+Pin a version: the tag in `Cargo.toml` or `cargo install`, and the image `ghcr.io/nandanthakur/pqflow:v0.5.0`,
 not `latest`, which is the newest commit of `main`.
 
 ## What is promised
