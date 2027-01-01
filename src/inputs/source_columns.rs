@@ -52,7 +52,7 @@ pub(crate) async fn register_by_name(
     compression: Compression,
     called: &Files,
 ) -> Result<Folder> {
-    let files = source_files(ctx, source, url, compression).await?;
+    let files = source_files(ctx, name, source, url, compression).await?;
     if files.len() < 2 {
         return one_table(&files);
     }
@@ -125,7 +125,7 @@ fn with_declared(source: &FileSource, guessed: &Schema) -> Schema {
     Schema::new(fields.collect::<Vec<_>>())
 }
 
-/// The columns of a CSV source that one table reads: those it declares, and the others as
+/// The columns of a CSV or JSON source that one table reads: those it declares, and the others as
 /// `guessed` has them.
 pub(crate) fn declared_schema(name: &str, source: &FileSource, guessed: &Schema) -> Result<Schema> {
     let schema = with_declared(source, guessed);
@@ -190,16 +190,18 @@ pub(crate) async fn folder_schema(
     url: &str,
     compression: Compression,
 ) -> Result<Option<Found>> {
-    let files = source_files(ctx, source, url, compression).await?;
+    let files = source_files(ctx, name, source, url, compression).await?;
     // DataFusion infers one Parquet file as well as this does, but not the order
     // of a JSON file's columns: see `json_source`.
     let is_own = files.len() == 1 && source.format != SourceFormat::Json;
     if files.is_empty() || is_own {
         return Ok(None);
     }
+    let union = union_columns(name, &files)?;
+    check_declared(name, source, &union)?;
     Ok(Some(Found {
         is_array: json_source::are_arrays(ctx, name, &files)?,
-        schema: Arc::new(Schema::new(union_columns(name, &files)?)),
+        schema: Arc::new(Schema::new(union)),
     }))
 }
 
@@ -256,6 +258,7 @@ pub(crate) fn combine(
 /// compression's).
 async fn source_files(
     ctx: &SessionContext,
+    name: &str,
     source: &FileSource,
     url: &str,
     compression: Compression,
@@ -277,10 +280,16 @@ async fn source_files(
         }
         SourceFormat::Json => {
             let suffix = format!(".json{suffix}");
-            file_schemas(ctx, url, all, &suffix, Some("json"), |store, meta| async move {
+            let read = |store, meta| async move {
                 json_source::of_object(&store, &meta, compression).await
-            })
-            .await
+            };
+            let mut files = file_schemas(ctx, url, all, &suffix, Some("json"), read).await?;
+            let schemas = files.iter().map(|f| (f.path.as_str(), f.schema.as_ref()));
+            json_source::check_values(ctx, name, source, schemas)?;
+            for file in &mut files {
+                file.schema = Arc::new(with_declared(source, &file.schema));
+            }
+            Ok(files)
         }
         SourceFormat::Arrow => {
             let state = &ctx.state();

@@ -129,7 +129,7 @@ fn check_keys_apply(table: &toml::Table, format: SourceFormat, of: FileOf) -> Re
     for (key, applies, to) in [
         ("has_header", csv || excel, with_header),
         ("delimiter", csv, "csv"),
-        ("columns", csv, "csv"),
+        ("columns", csv || json, "csv and json"),
         ("encoding", csv || json, "csv and json"),
         ("sheet", excel, "excel"),
     ] {

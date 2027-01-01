@@ -423,14 +423,16 @@ async fn register_files(
             // Always: DataFusion infers from the first 1,000 rows of the whole
             // folder, so it can miss a later file's types and columns.
             let found = match single_file {
-                true => json_source::of_file(ctx, url, compression).await?,
+                true => json_source::of_file(ctx, name, source, url, compression).await?,
                 false => source_columns::folder_schema(ctx, name, source, url, compression).await?,
             };
             let options = JsonReadOptions::default()
                 .file_compression_type(compression.to_file_compression())
                 .file_extension(&extension)
                 .newline_delimited(!found.as_ref().is_some_and(|found| found.is_array));
-            let schema = found.map(|found| Arc::unwrap_or_clone(found.schema));
+            let declared =
+                |found: Found| source_columns::declared_schema(name, source, &found.schema);
+            let schema = found.map(declared).transpose()?;
             register_table(ctx, name, url, reads, options, schema.as_ref()).await?
         }
         SourceFormat::Arrow => {

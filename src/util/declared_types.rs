@@ -1,5 +1,5 @@
 //! The types that `columns` can give the columns of a source that has none of its own: one whose
-//! rows are documents, and a CSV file.
+//! rows are documents, and a CSV or JSON file.
 
 use anyhow::{anyhow, bail, Result};
 use datafusion::arrow::datatypes::{DataType, Field, TimeUnit};
@@ -9,8 +9,8 @@ use std::sync::Arc;
 const COLUMN_TYPES: &str =
     "text, bigint, double, decimal, decimal(p, s), boolean, timestamp, date, binary or text[]";
 
-/// Those that a CSV reader knows.
-const CSV_TYPES: &str = "text, bigint, double, decimal, decimal(p, s), boolean, date or timestamp";
+/// Those of a CSV or JSON file.
+const FILE_TYPES: &str = "text, bigint, double, decimal, decimal(p, s), boolean, date or timestamp";
 
 /// Digits of a `decimal` without any, which is also how a sampled decimal is read.
 const BARE_DECIMAL: (u8, i8) = (38, 20);
@@ -64,13 +64,13 @@ pub(crate) fn column_type(text: &str) -> Result<DataType, String> {
     })
 }
 
-/// `column_type` for a column of a CSV file.
-pub(crate) fn csv_column_type(text: &str) -> Result<DataType, String> {
+/// `column_type` for a column of a CSV or JSON file.
+pub(crate) fn file_column_type(text: &str) -> Result<DataType, String> {
     match column_type(text) {
         // Without a zone, as one that is guessed: a file rarely says whose time it has.
         Ok(DataType::Timestamp(unit, _)) => Ok(DataType::Timestamp(unit, None)),
         Ok(DataType::Binary | DataType::List(_)) | Err(_) => Err(format!(
-            "\"{text}\" is not a type of a CSV column; use {CSV_TYPES}"
+            "\"{text}\" is not a type of a column in a CSV or JSON file; use {FILE_TYPES}"
         )),
         Ok(data_type) => Ok(data_type),
     }

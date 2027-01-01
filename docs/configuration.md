@@ -15,6 +15,9 @@ memory_limit = "2GB"
 # Optional: calculate amounts with numbers such as 1.19 exactly (see "Exact amounts")
 # exact_decimals = true
 
+# Optional: leave the tests of sources out of `pqflow run --test` (see "Test the sources first")
+# test_sources = false
+
 # Optional: compute large models on a Ballista cluster (see "Large models on a cluster")
 # [cluster]
 # scheduler = "${PQFLOW_SCHEDULER}"
@@ -71,7 +74,7 @@ model = "stg_orders"
 ```
 
 A source is a path string or a table with `path` and the optional keys `freshness`, `format`, [`file_name`](sources.md#the-file-of-each-row),
-`compression` and [`encoding`](sources.md#files-that-arent-utf-8) (CSV and JSON), `has_header` (CSV and Excel), `delimiter` and [`columns`](sources.md#the-types-of-csv-columns) (CSV), `sheet` (Excel) and [`all_files`](sources.md#delta-and-iceberg-tables);
+`compression` and [`encoding`](sources.md#files-that-arent-utf-8) (CSV and JSON), `has_header` (CSV and Excel), `delimiter` (CSV), `columns` ([CSV](sources.md#the-types-of-csv-columns) and [JSON](sources.md#the-types-of-json-columns)), `sheet` (Excel) and [`all_files`](sources.md#delta-and-iceberg-tables);
 no other key is allowed ([formats](sources.md#sources-and-formats)). A table with `type = "google_sheet"` is
 a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet` and `freshness`; one with `type = "http_api"` is a [web API](sources.md#web-apis); one with `type =
 "postgres"`, `"mysql"`, `"sqlite"`, `"duckdb"`, `"clickhouse"`, `"mssql"`, `"oracle"`, `"flight_sql"`, `"odbc"`, `"adbc"`, `"mongodb"` or `"cassandra"` is a [database table](sources.md#databases) and takes only `type`,
@@ -84,6 +87,9 @@ a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet`
 
 `exact_decimals` is `true` or `false`, the default: whether a number with a point is a `DECIMAL` where it is calculated with
 one ([exact amounts](models.md#for-the-whole-project-exact_decimals)). Changing it builds every table once.
+
+`test_sources` is `true`, the default, or `false`: whether `pqflow run --test` [tests the sources](testing.md#test-the-sources-first) before
+the models that read them. `pqflow test` always does.
 
 A key or a table that pqflow doesn't know is an error. At the top level it names the known one that is nearest:
 `[test.stg_orders]` instead of `[tests.stg_orders]` would otherwise pass for a project whose checks run. So don't keep settings

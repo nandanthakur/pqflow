@@ -48,7 +48,7 @@ builds it, such as `+model` or `+tag:hourly`. Only the [sources that the selecte
 are opened, and none for a model that is [up to date](#skipping-up-to-date-models). So a missing source stops a run only
 when one of those models reads it, and then before anything is built.
 `pqflow test` takes the same selectors ([testing part of the graph](testing.md#test-part-of-the-graph)), and `pqflow run --test` runs the
-tests of the selected models as it builds them ([test during the run](testing.md#test-during-the-run)).
+tests of the selected models, and of the sources they read, as it builds them ([test during the run](testing.md#test-during-the-run)).
 
 ## See what a run would do
 `pqflow run --dry-run` decides about each model as a run does, prints it with the reason, and stops there:
@@ -374,7 +374,7 @@ are `not_run` with the reason in `error`, and one it keeps from being published 
 A selection that matches nothing writes `models: []`, or `tests: []` for `pqflow test`.
 
 A `tests` entry has `kind` (`unit`, `freshness`, `column` or `sql`), `name`, `status` (`passed`,
-`failed` or, in `run --test` only, `not_run` when a model it reads isn't built), `failing_rows` and `error`. The name is the unit test's name, the source's name,
+`failed` or, in `run --test` only, `not_run` when a model it reads isn't built or a source can't be opened), `failing_rows` and `error`. The name is the unit test's name, the source's name,
 `<table>.<column> <check>` for a column check, `<table> columns` for the [expected columns](testing.md#expected-columns), or the file name without `.sql` for a SQL test.
 `failing_rows` is set for SQL tests and column checks that ran, but not for the expected columns; `error` holds a failed unit
 test's detail, the columns that are wrong, a failed freshness check's detail (`missing at <path>`), why a SQL test

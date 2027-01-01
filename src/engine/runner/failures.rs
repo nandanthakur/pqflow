@@ -47,6 +47,11 @@ impl<'a> Failures<'a> {
         self.failed.push((&model.name, Down::new(e)));
     }
 
+    /// Whether the source `name` could not be opened.
+    pub(super) fn has_source(&self, name: &str) -> bool {
+        self.sources.contains_key(name)
+    }
+
     /// The error of the first source that `model` names and that could not be opened.
     pub(super) fn of_source(&self, model: &Model) -> Option<Error> {
         let mut sources = model.sources.iter();

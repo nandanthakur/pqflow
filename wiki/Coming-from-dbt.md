@@ -25,7 +25,7 @@ pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out 
 | `dbt test --select model+` | `pqflow test --select model+` |
 | `dbt run --select tag:hourly` | `pqflow run --select tag:hourly` |
 | `dbt run --select path:models/staging` | `pqflow run --select path:staging` |
-| `dbt build` | `pqflow run --test`, for column checks and SQL tests on models |
+| `dbt build` | `pqflow run --test`, for column checks and SQL tests on sources and models |
 | `dbt run --full-refresh` | `pqflow run --full-refresh` |
 | `full_refresh: false` in a model's config | [`full_refresh = false`](https://github.com/nandanthakur/pqflow/blob/main/docs/models.md#keeping-rows-that-the-source-forgets-full_refresh) |
 | `dbt compile` | `pqflow compile`, which prints query plans |
@@ -43,7 +43,7 @@ pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out 
 - **`run` skips models by default.** A model whose SQL, settings and inputs are unchanged isn't built again. Use `--full` to run it anyway.
 - **No Jinja, macros or packages.** Model files are plain SQL. Shared logic goes in a model that others read.
 - **A setting has one home.** Setting a key in both the model header and `pqflow.toml` is an error; neither overrides the other.
-- **There is no `build` command.** `pqflow run --test` tests each model as it is built, doesn't publish one that fails, and doesn't build what reads it. It leaves out unit tests, `freshness` and checks on sources, so schedule `pqflow run --test && pqflow test`.
+- **There is no `build` command.** `pqflow run --test` tests each model as it is built, doesn't publish one that fails, and doesn't build what reads it. It tests a source before the models that read it. It leaves out unit tests and `freshness`, so schedule `pqflow run --test && pqflow test`.
 - **`--select` takes one selector**: a model, `tag:<tag>` or `path:<folder>`, with `+` on either side. A path starts below `models/`. There is no list of selectors, no `--exclude`, and a folder can't have settings or tags of its own.
 - **The dialect is DataFusion's.** See its [SQL reference](https://datafusion.apache.org/user-guide/sql/index.html).
 - **A number with a point is a `DOUBLE`**, not an exact number as in most warehouses, so `amount * 1.19` can be a cent off. Set `exact_decimals = true`, or cast the number: see [Exact amounts](https://github.com/nandanthakur/pqflow/blob/main/docs/models.md#exact-amounts).

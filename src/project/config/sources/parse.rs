@@ -3,7 +3,7 @@
 use super::file_format::{flag, FileFormat, FileOf};
 use super::{ColumnFreshness, Connector, Encoding, FileSource, Freshness, Source, Sources};
 use crate::project::connector::{quoted_list, Connectors, Settings, SourceType};
-use crate::util::declared_types::{csv_column_type, declared, table_of};
+use crate::util::declared_types::{declared, file_column_type, table_of};
 use datafusion::arrow::datatypes::DataType;
 use std::collections::BTreeMap;
 
@@ -157,7 +157,7 @@ fn columns(table: &toml::Table) -> Result<BTreeMap<String, DataType>, String> {
         return Ok(BTreeMap::new());
     };
     let typed = |(name, text): (&String, &toml::Value)| {
-        Ok((name.clone(), declared(name, text, csv_column_type)?))
+        Ok((name.clone(), declared(name, text, file_column_type)?))
     };
     let columns = table_of(columns).and_then(|c| c.iter().map(typed).collect());
     columns.map_err(|e: anyhow::Error| format!("{e:#}"))

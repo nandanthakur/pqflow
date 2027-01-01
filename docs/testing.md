@@ -335,6 +335,8 @@ runs the tests as it builds, and stops the bad rows on their way:
 - the models that don't depend on it are built, tested and published as usual, and the run
   exits non-zero at the end.
 
+A source is tested [before any model reads it](#test-the-sources-first).
+
 ```
 ✓ stg_orders        1,000 rows    24.1 KB     12ms  -> target/pqflow/stg_orders.parquet
 ✗ unique  stg_orders.order_id  2 failing rows
@@ -344,8 +346,8 @@ tests: 3 passed, 1 failed
 ```
 
 **Which tests.** The column checks of the selected models, and the [SQL tests](#tests-written-in-sql)
-that read one, directly or through views. Unit tests, `freshness` and column checks on sources
-stay in `pqflow test`, so keep that on the schedule too. A check with `severity = "warn"` is printed and
+that read one, directly or through views; and the tests of the [sources that these models read](#test-the-sources-first).
+Unit tests, `freshness` and `relationships` checks between a source and a model stay in `pqflow test`, so keep that on the schedule too. A check with `severity = "warn"` is printed and
 stops nothing. One that can't run counts as failed, and a SQL test that can't be parsed stops the
 run before it builds anything, because pqflow can't tell which models it is about.
 
@@ -371,6 +373,31 @@ Good to know:
 - A SQL test that reads a model that is neither selected nor built is reported as `not run`. It blocks nothing.
 - A test holds back nothing if it compares a model with one that [the run left out](#tests-that-compare-models-of-different-days).
 - Tests run one at a time and count toward the run's [`memory_limit`](running.md#memory-limits).
+
+### Test the sources first
+A column check on a source, and a SQL test that reads only sources, run before the first model that reads one of them. When one
+fails, no model that reads the source is built, also not through a view, and they all keep their previous output. So a file
+with a renamed column stops the run before its rows are in a model. Here `minutes` is called `duration` in the newest file:
+
+```toml
+[tests.tickets.columns]
+id = "bigint"
+minutes = "bigint"
+```
+
+```
+✗ columns  tickets  1 wrong column
+    duration is not expected, a column of type bigint
+- total  not built: reads 'tickets', which failed its tests
+tests: 0 passed, 1 failed
+```
+
+- The check of the `columns` needs only the types. Any other reads the rows of the source once more, also when its
+  models are up to date. If that takes too long, or asks too much of a database, leave these tests to `pqflow test` with
+  `test_sources = false` at the top of `pqflow.toml`.
+- Only the sources that a selected model reads are tested.
+- A SQL test that also reads a model runs after that model, and holds back nothing because of the source.
+- With [`--keep-going`](running.md#when-something-fails), the tests of a source that can't be opened are reported as `not run`.
 
 ### Tests that compare models of different days
 A test of two models fails when one has today's rows and the other still has yesterday's. That doesn't say that the data is

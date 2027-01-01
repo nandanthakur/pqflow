@@ -174,7 +174,7 @@ Error: 1 of 1 tests failed
 
 The command exits non-zero, so CI notices. Put the line back.
 
-`pqflow test` looks at what a run has built. `pqflow run --test` runs the column checks and SQL tests of the models while it builds them, and stops at a model that fails: what reads it isn't built.
+`pqflow test` looks at what a run has built. `pqflow run --test` runs the column checks and SQL tests of the sources and models while it builds them, and stops at one that fails: what reads it isn't built.
 
 ## 8. Name a metric
 

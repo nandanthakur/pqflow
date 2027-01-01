@@ -12,7 +12,7 @@
 //! Making a `Value` of each row takes most of the time, so `Seen` first tells whether a row can
 //! add anything to the rows before it. Few can.
 
-use datafusion::arrow::datatypes::Schema;
+use datafusion::arrow::datatypes::{Field, Schema};
 use datafusion::arrow::error::ArrowError;
 use datafusion::arrow::json::reader::infer_json_schema_from_iterator;
 use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
@@ -22,10 +22,67 @@ use std::fmt;
 use std::io::BufRead;
 
 /// The columns of `lines`, which have a row each.
-pub(crate) fn infer(mut lines: impl BufRead) -> Result<Schema, ArrowError> {
+pub(crate) fn infer(lines: impl BufRead) -> Result<Schema, ArrowError> {
+    Ok(read(lines)?.0)
+}
+
+/// `infer`, with what `Values` tells of each column in its field's metadata.
+pub(crate) fn infer_with_values(lines: impl BufRead) -> Result<Schema, ArrowError> {
+    let (schema, seen) = read(lines)?;
+    let fields = schema.fields().iter().map(|field| {
+        let kinds = seen.fields.get(field.name()).map_or(0, Seen::all_kinds);
+        let values = (VALUES.to_string(), kinds.to_string());
+        field.as_ref().clone().with_metadata([values])
+    });
+    Ok(Schema::new(fields.collect::<Vec<_>>()))
+}
+
+/// `schema` as `infer` has it.
+pub(crate) fn without_values(schema: &Schema) -> Schema {
+    let fields = schema.fields().iter().map(|field| {
+        let mut field = field.as_ref().clone();
+        field.metadata_mut().remove(VALUES);
+        field
+    });
+    Schema::new(fields.collect::<Vec<_>>())
+}
+
+/// The key of a field's metadata with the kinds of its values. There, as a schema is what is
+/// remembered of a remote file.
+const VALUES: &str = "pqflow.json.values";
+
+/// What a column's type doesn't tell about its values.
+pub(crate) struct Values(u16);
+
+impl Values {
+    /// Of a field of `infer_with_values`.
+    pub(crate) fn of(field: &Field) -> Self {
+        let kinds = field.metadata().get(VALUES);
+        Self(kinds.and_then(|kinds| kinds.parse().ok()).unwrap_or(0))
+    }
+
+    /// Whether there are whole numbers that no 64 bits hold, also inside an object or a list.
+    pub(crate) fn has_long(&self) -> bool {
+        self.0 & LONG != 0
+    }
+
+    pub(crate) fn has_decimals(&self) -> bool {
+        self.0 & DECIMAL != 0
+    }
+
+    pub(crate) fn has_numbers(&self) -> bool {
+        self.0 & NUMBERS != 0
+    }
+
+    pub(crate) fn has_other_than_text(&self) -> bool {
+        self.0 & !(TEXT | NULL) != 0
+    }
+}
+
+fn read(mut lines: impl BufRead) -> Result<(Schema, Seen), ArrowError> {
     let mut seen = Seen::default();
     let mut line = String::new();
-    infer_json_schema_from_iterator(std::iter::from_fn(|| loop {
+    let schema = infer_json_schema_from_iterator(std::iter::from_fn(|| loop {
         line.clear();
         match lines.read_line(&mut line) {
             Ok(0) => return None,
@@ -42,26 +99,32 @@ pub(crate) fn infer(mut lines: impl BufRead) -> Result<Schema, ArrowError> {
             row
         });
         return Some(row.map_err(|e| error("Not valid JSON", e)));
-    }))
+    }))?;
+    Ok((schema, seen))
 }
 
 fn error(what: &str, e: impl fmt::Display) -> ArrowError {
     ArrowError::JsonError(format!("{what}: {e}"))
 }
 
-// The kinds of values that Arrow tells apart when it infers a type.
-const NULL: u8 = 1;
-const BOOLEAN: u8 = 1 << 1;
-const WHOLE: u8 = 1 << 2;
-const DECIMAL: u8 = 1 << 3;
-const TEXT: u8 = 1 << 4;
-const LIST: u8 = 1 << 5;
-const OBJECT: u8 = 1 << 6;
+// The kinds of values. Arrow infers one type for the last three.
+const NULL: u16 = 1;
+const BOOLEAN: u16 = 1 << 1;
+const TEXT: u16 = 1 << 2;
+const LIST: u16 = 1 << 3;
+const OBJECT: u16 = 1 << 4;
+const WHOLE: u16 = 1 << 5;
+const DECIMAL: u16 = 1 << 6;
+/// Without a fraction, such as `2.0`.
+const ROUND: u16 = 1 << 7;
+/// Too long for an `i64`.
+const LONG: u16 = 1 << 8;
+const NUMBERS: u16 = WHOLE | DECIMAL | ROUND | LONG;
 
 /// What the rows so far had in one place: a row, a field, or the items of a list.
 #[derive(Default)]
 struct Seen {
-    kinds: u8,
+    kinds: u16,
     fields: HashMap<String, Seen>,
     items: Option<Box<Seen>>,
 }
@@ -81,7 +144,7 @@ impl Seen {
             Value::Null => NULL,
             Value::Bool(_) => BOOLEAN,
             Value::Number(number) if number.is_i64() => WHOLE,
-            Value::Number(_) => DECIMAL,
+            Value::Number(number) => number.as_f64().map_or(DECIMAL, kind_of),
             Value::String(_) => TEXT,
             Value::Array(items) => {
                 for item in items {
@@ -98,11 +161,28 @@ impl Seen {
         };
     }
 
-    fn known<E: Error>(&self, kind: u8) -> Result<(), E> {
+    /// Its own, and `LONG` from inside it too.
+    fn all_kinds(&self) -> u16 {
+        let inside = self.fields.values().chain(self.items.as_deref());
+        inside.fold(self.kinds, |kinds, seen| kinds | (seen.all_kinds() & LONG))
+    }
+
+    fn known<E: Error>(&self, kind: u16) -> Result<(), E> {
         match self.kinds & kind {
             0 => Err(new()),
             _ => Ok(()),
         }
+    }
+}
+
+/// The kind of a number that serde_json doesn't have as an `i64`. It has one with more than 64 bits
+/// as a double, like `1e30`.
+fn kind_of(number: f64) -> u16 {
+    const LONGEST: f64 = i64::MAX as f64;
+    match number {
+        _ if number.fract() != 0.0 => DECIMAL,
+        _ if number.abs() >= LONGEST => LONG,
+        _ => ROUND,
     }
 }
 
@@ -141,12 +221,12 @@ impl<'de> Visitor<'de> for &Seen {
     fn visit_u64<E: Error>(self, number: u64) -> Result<(), E> {
         self.known(match i64::try_from(number) {
             Ok(_) => WHOLE,
-            Err(_) => DECIMAL,
+            Err(_) => LONG,
         })
     }
 
-    fn visit_f64<E: Error>(self, _: f64) -> Result<(), E> {
-        self.known(DECIMAL)
+    fn visit_f64<E: Error>(self, number: f64) -> Result<(), E> {
+        self.known(kind_of(number))
     }
 
     fn visit_str<E: Error>(self, _: &str) -> Result<(), E> {
@@ -238,6 +318,30 @@ mod tests {
         // The keys of each row are in order already.
         let (expected, _) = infer_json_schema(rows.as_bytes(), None).unwrap();
         assert_eq!(infer(rows.as_bytes()).unwrap(), expected);
+    }
+
+    #[test]
+    fn the_values_of_a_column_are_told_without_changing_it() {
+        let rows = concat!(
+            "{\"a\": 1, \"b\": 2.0, \"c\": \"x\", \"d\": [{\"e\": 1}]}\n",
+            "{\"a\": 1.5, \"b\": 3, \"c\": null, \"d\": [{\"e\": 12345678901234567891}]}\n",
+        );
+        let schema = infer_with_values(rows.as_bytes()).unwrap();
+        let told = |name| {
+            let values = Values::of(schema.field_with_name(name).unwrap());
+            let (long, decimals) = (values.has_long(), values.has_decimals());
+            (
+                long,
+                decimals,
+                values.has_numbers(),
+                values.has_other_than_text(),
+            )
+        };
+        assert_eq!(told("a"), (false, true, true, true));
+        assert_eq!(told("b"), (false, false, true, true));
+        assert_eq!(told("c"), (false, false, false, false));
+        assert_eq!(told("d"), (true, false, true, true));
+        assert_eq!(without_values(&schema), infer(rows.as_bytes()).unwrap());
     }
 
     /// The first value of a key that is there twice isn't in the schema, so it isn't known.

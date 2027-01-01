@@ -92,7 +92,7 @@ The two files can't change in one step, so the quarantine goes first. An append 
 
 ## Testing on the way
 
-`pqflow run --test` puts the column checks and SQL tests of the selected models inside the loop. A test runs as soon as the last model it reads is built, next to the builds of models that don't read what it tests. A model waits for the tests of what it reads, except for a test that also reads something built later. When a test fails:
+`pqflow run --test` puts the column checks and SQL tests of the selected models inside the loop. A test runs as soon as the last model it reads is built, next to the builds of models that don't read what it tests. A model waits for the tests of what it reads, except for a test that also reads something built later. The tests that read only sources come first, before any model that reads one of those, and when one fails none of these models is built ([Test the sources first](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md#test-the-sources-first)). When a test of a model fails:
 
 - the models it reads aren't published, so the tables, files and sheets they are copied to keep the old rows;
 - the models that read those aren't built, and keep their previous output;
