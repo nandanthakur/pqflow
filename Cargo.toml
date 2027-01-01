@@ -1,6 +1,6 @@
 [package]
 name = "pqflow"
-version = "0.4.3"
+version = "0.4.4"
 edition = "2021"
 # The oldest that is tested: RUST_VERSION of dev/Dockerfile, without its patch release.
 rust-version = "1.100"
