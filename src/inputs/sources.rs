@@ -338,10 +338,9 @@ pub(crate) async fn register_file(
         return excel::register(ctx, name, source, url, single_file).await;
     }
     let compression = resolve_compression(ctx, name, source, url, single_file).await?;
-    let Decoded { source, url, files } = match source.encoding {
-        Some(encoding) => {
-            decode(ctx, name, source, encoding, compression, url, single_file).await?
-        }
+    let decoded = |encoding| decode(ctx, name, source, encoding, compression, url, single_file);
+    let mut reading = match source.encoding {
+        Some(_) => decoded(source.encoding).await?,
         None => Decoded {
             source: FileSource {
                 compression: Some(compression),
@@ -351,7 +350,13 @@ pub(crate) async fn register_file(
             files: Files::new(&ListingTableUrl::parse(url)?, single_file),
         },
     };
-    let is_one_table = register_files(ctx, name, &source, &url, single_file, &files).await?;
+    let mut registered = register_files(ctx, name, &reading, single_file).await;
+    if registered.as_ref().is_err_and(json_source::is_marked) {
+        reading = decoded(None).await?;
+        registered = register_files(ctx, name, &reading, single_file).await;
+    }
+    let is_one_table = registered?;
+    let Decoded { source, files, .. } = reading;
     if let Some(column) = source.file_name.as_ref().filter(|_| is_one_table) {
         let table = ctx.table_provider(name).await?;
         let table = table.downcast_ref::<ListingTable>();
@@ -368,11 +373,14 @@ pub(crate) async fn register_file(
 async fn register_files(
     ctx: &SessionContext,
     name: &str,
-    source: &FileSource,
-    url: &str,
+    reading: &Decoded,
     single_file: bool,
-    called: &Files,
 ) -> datafusion::error::Result<bool> {
+    let Decoded {
+        source,
+        url,
+        files: called,
+    } = reading;
     let compression = source.compression.unwrap_or(Compression::None);
     let suffix = compression.extension();
     let reads = (single_file, source.all_files);

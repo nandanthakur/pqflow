@@ -133,6 +133,9 @@ tills = { path = "data/tills", format = "csv", encoding = "latin-1" }
 Every file can be read as `latin-1`, so a wrong one gives wrong letters (`MÃ¼ller`) and no error. The files are decoded in memory
 when a command opens the source, so all the text of a source may have 500 MB at most, and a cluster doesn't read it.
 
+A byte order mark at the start of a UTF-8 file, which Windows programs write, needs no setting. The limit of 500 MB
+counts for JSON with such a mark too, and a cluster can't read it: save large files without it.
+
 ### Subfolders
 A source that is a folder reads the files of its subfolders too, at any depth, in every format:
 

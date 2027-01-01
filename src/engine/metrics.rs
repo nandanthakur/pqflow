@@ -5,14 +5,15 @@ use crate::inputs::work::Work;
 use crate::project::config::{Config, Metric};
 use crate::project::dag::Dag;
 use crate::project::vars;
+use crate::util::mistakes::check_all;
 use crate::util::sql::quote_ident;
 use anyhow::{bail, Result};
 use datafusion::prelude::DataFrame;
 use std::collections::BTreeSet;
 
-/// Check every `[metrics.<name>]` entry; the first problem names the metric.
+/// Check every `[metrics.<name>]` entry; the problem names the metric.
 pub fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
-    for (name, metric) in &cfg.metrics {
+    check_all(&cfg.metrics, |(name, metric)| {
         let valid_name = !name.is_empty()
             && name
                 .chars()
@@ -44,8 +45,8 @@ pub fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
                 bail!("metric '{name}' lists dimension '{dimension}' twice");
             }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 pub fn lookup<'a>(cfg: &'a Config, name: &str) -> Result<&'a Metric> {

@@ -15,6 +15,7 @@ use crate::project::loaded::Loaded;
 use crate::storage::location::Location;
 use crate::util::column_types::{is_type, type_name};
 use crate::util::errors::{ErrorKind, ResultExt};
+use crate::util::mistakes::check_all;
 use crate::util::sql::quote_ident;
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::datatypes::Schema;
@@ -172,7 +173,7 @@ pub fn cases(cfg: &Config) -> Vec<Case> {
 
 /// Fails when a relationship targets something that is neither a model nor a source.
 pub fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
-    for case in cases(cfg) {
+    check_all(cases(cfg), |case| {
         if let Check::Relationships { table, .. } = &case.check {
             if dag.get(table).is_none() && !cfg.sources.contains_key(table) {
                 bail!(
@@ -182,8 +183,8 @@ pub fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
                 );
             }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// `run_with` in a context of its own.

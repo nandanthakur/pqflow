@@ -38,7 +38,7 @@ statistics = "page"
 max_page_rows = 20000
 writer_version = "1.0"
 
-# Each source becomes a table models can select from
+# Each source becomes a table models can select from. Optional, as is every other table
 [sources]
 orders    = "data/orders.parquet"
 customers = "data/customers.parquet"

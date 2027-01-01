@@ -113,7 +113,6 @@ country code, a source that stopped arriving.
   [database, web API or sheet](testing.md#freshness-of-databases-web-apis-and-sheets), and needs no run.
 - Every primary key gets `["not_null", "unique"]`.
 - `unique` and `accepted_values` ignore NULLs, so pair them with `not_null`.
-- `accepted_values` compares as text: a numeric column uses `["1", "2"]`.
 - Give a source that others change its [expected columns](testing.md#expected-columns), so a renamed column is named before
   the models that read it fail.
 - Foreign keys get `{ relationships = { table = "customers", column = "customer_id" } }`;

@@ -173,7 +173,7 @@ model_settings! {
         /// Names for groups of models, which `--select` takes; validated in `settings`.
         #[serde(default)]
         pub tags: Option<Vec<String>>,
-        /// Where a run copies the output; read by `Dag::with_destinations`.
+        /// Where a run copies the output; read by `Dag::load_with`.
         #[serde(default)]
         pub publish: Option<RawPublish>,
     }

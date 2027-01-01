@@ -22,6 +22,7 @@ use datafusion::prelude::SessionContext;
 use futures::TryStreamExt;
 use object_store::{GetResultPayload, ObjectMeta, ObjectStore, ObjectStoreExt};
 use std::collections::BTreeSet;
+use std::fmt;
 use std::io::{self, BufRead, BufReader, Cursor, Read};
 use std::sync::Arc;
 
@@ -80,6 +81,9 @@ pub(crate) async fn of_object(
 fn columns(content: Box<dyn Read + Send>, compression: Compression) -> Result<Found> {
     let content = compression.to_file_compression().convert_read(content)?;
     let mut content = BufReader::new(content);
+    if content.fill_buf()?.starts_with(MARK.as_bytes()) {
+        return Err(DataFusionError::External(Box::new(Marked)));
+    }
     let is_array = starts_with_bracket(&mut content)?;
     let schema = match is_array {
         true => json_columns::infer_with_values(BufReader::new(Lines::new(content))),
@@ -89,6 +93,29 @@ fn columns(content: Box<dyn Read + Send>, compression: Compression) -> Result<Fo
         schema: Arc::new(schema?),
         is_array,
     })
+}
+
+/// The byte order mark that programs on Windows put before the text of a file.
+pub(crate) const MARK: &str = "\u{feff}";
+
+/// DataFusion's reader takes the mark for a part of the JSON, so the file has to be read without.
+#[derive(Debug)]
+struct Marked;
+
+impl fmt::Display for Marked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the file starts with a byte order mark")
+    }
+}
+
+impl std::error::Error for Marked {}
+
+/// Whether reading a source failed for such a mark.
+pub(crate) fn is_marked(error: &DataFusionError) -> bool {
+    match error.find_root() {
+        DataFusionError::External(e) => e.is::<Marked>(),
+        _ => false,
+    }
 }
 
 /// Whether the first character is a `[`. Reads only the space before it.

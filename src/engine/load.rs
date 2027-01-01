@@ -16,6 +16,7 @@ use crate::project::loaded::Loaded;
 use crate::project::settings;
 use crate::project::vars;
 use crate::util::errors::{ErrorKind, ResultExt};
+use crate::util::mistakes;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
@@ -66,19 +67,21 @@ impl Loading {
         }
         let vars = vars::resolve(&vars::from_config(&cfg.vars)?, &self.vars)?;
         let defaults = settings::ParquetWrite::of_config(&cfg)?;
-        let dag = Dag::load(&self.files, &cfg.source_names())?
-            .with_settings(&cfg.models.settings)?
-            .with_destinations(&cfg.models.settings, &self.connectors)?
+        let settings = &cfg.models.settings;
+        let dag = Dag::load_with(&self.files, &cfg.source_names(), settings, &self.connectors)?
             .with_parquet_defaults(&defaults)
             .with_exact_decimals(cfg.exact_decimals)
             .with_quarantine(&cfg)?
             .with_vars(&vars);
-        metrics::validate(&cfg, &dag)?;
-        unit_tests::validate(&cfg, &dag)?;
-        cluster::validate(&cfg, &dag)?;
-        checks::validate(&cfg, &dag)?;
         let loaded = Loaded::new(self.files.clone(), cfg, dag, vars);
-        publish::validate(&loaded)?;
+        let (cfg, dag) = (loaded.config(), loaded.dag());
+        mistakes::all([
+            metrics::validate(cfg, dag),
+            unit_tests::validate(cfg, dag),
+            cluster::validate(cfg, dag),
+            checks::validate(cfg, dag),
+            publish::validate(&loaded),
+        ])?;
         Ok(loaded)
     }
 }

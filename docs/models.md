@@ -617,7 +617,10 @@ Limitations of `lookback`:
   With `max_deleted = "100%"` it is accepted: the partitions of the window are removed (`rewrote 7 of 0 partitions`), and if
   those were all, the next run with rows rebuilds the output;
 - a source that has only some of its rows removes the others from the window, unless
-  [`max_deleted`](#a-limit-for-what-a-run-deletes-max_deleted) stops it.
+  [`max_deleted`](#a-limit-for-what-a-run-deletes-max_deleted) stops it;
+- [`replace = "after_tests"`](testing.md#test-before-replacing-replace) is refused, as the partitions are changed in place and there is no
+  whole new output to test. To protect the days of the window, read the source in a model of its own and test that one: `run --test`
+  doesn't build what reads a model whose tests failed.
 
 ## Tiered refresh: `refresh`
 `lookback` rebuilds one fixed window every run. `refresh` gives a date-partitioned

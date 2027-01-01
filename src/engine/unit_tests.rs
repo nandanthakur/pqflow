@@ -16,6 +16,7 @@ use crate::project::selector::Selector;
 use crate::project::session::project_session;
 use crate::project::vars;
 use crate::storage::location::Location;
+use crate::util::mistakes::check_all;
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::arrow::array::{new_empty_array, Array, ArrayRef, RecordBatch};
 use datafusion::arrow::compute::concat;
@@ -71,7 +72,7 @@ fn check_cells(name: &str, what: &str, rows: &[Row]) -> Result<()> {
 
 /// Check every `[unit_tests.<name>]` entry; the first problem names the test.
 pub fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
-    for (name, test) in &cfg.unit_tests {
+    check_all(&cfg.unit_tests, |(name, test)| {
         let model_name = test.model.as_deref().unwrap_or("");
         if model_name.trim().is_empty() {
             bail!("unit test '{name}' has no model");
@@ -92,9 +93,8 @@ pub fn validate(cfg: &Config, dag: &Dag) -> Result<()> {
         for (table, rows) in &test.given {
             check_cells(name, &format!("given '{table}'"), rows)?;
         }
-        check_cells(name, "expect", expect)?;
-    }
-    Ok(())
+        check_cells(name, "expect", expect)
+    })
 }
 
 fn reads(model: &Model, table: &str) -> bool {

@@ -102,6 +102,7 @@ mod model_settings;
 mod mongodb_sources;
 mod needed_outputs;
 mod needed_sources;
+mod new_project;
 mod observability;
 mod odbc_sources;
 mod on_vars_change;

@@ -47,6 +47,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - A run opens no source for a model that is up to date, so one with nothing to do no longer reads the start of each file of a CSV
   or JSON folder. A selected view is still planned every time, which opens what it reads
   ([Skipping up-to-date models](docs/running.md#skipping-up-to-date-models))
+- All mistakes of a project are named at once, one for each model, metric and unit test, and not only the first
+  ([Troubleshooting](docs/troubleshooting.md))
 
 ### Fixed
 - Who was erased by `erase_when` can no longer be read in the bytes of a published DuckDB file. The file is written anew after such
@@ -55,6 +57,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - `TIMESTAMP '9999-12-31'`, the usual end of a row that is still valid, no longer fails. A time in the SQL that is too late for
   nanoseconds is read with microseconds; others keep their type
   ([Keeping the history of a row](docs/models.md#keeping-the-history-of-a-row-keep_history))
+- A JSON file can start with a byte order mark, as Windows programs write it
+  ([Files that aren't UTF-8](docs/sources.md#files-that-arent-utf-8)). `pqflow.toml` needs no `[sources]`. `accepted_values` takes
+  whole numbers and booleans without quotes ([Data tests](docs/testing.md#data-tests))
 
 ## 0.4.4
 
