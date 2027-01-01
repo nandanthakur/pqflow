@@ -47,16 +47,13 @@ pub(crate) async fn decode(
     let from = ctx.runtime_env().object_store(&root)?;
     let metas = match single_file {
         true => vec![from.head(root.prefix()).await?],
-        false => list(ctx, &root).await?,
+        false => list(ctx, &root, source.all_files, |file| source.reads(file)).await?,
     };
     let to = store(ctx)?;
     let folder = Path::from_iter([name]);
     let mut total = 0;
     for meta in metas {
         let place = below(&meta.location, root.prefix());
-        if !single_file && !source.reads(&place) {
-            continue;
-        }
         let path = format!(
             "{}/{}",
             root.object_store().as_str().trim_end_matches('/'),

@@ -232,7 +232,7 @@ pub(crate) async fn resolve_compression(
         return Ok(configured);
     }
     let table_url = ListingTableUrl::parse(url)?;
-    let metas = list(ctx, &table_url).await?;
+    let metas = list(ctx, &table_url, source.all_files, |file| source.reads(file)).await?;
     let mut kinds: Vec<(Compression, String)> = Vec::new();
     for meta in &metas {
         let file = meta.location.as_ref();
@@ -260,13 +260,14 @@ pub(crate) async fn resolve_compression(
     }
 }
 
-/// Registers `url` as the table `name`: one file, or a folder with its subfolders. Without a
-/// `schema`, DataFusion finds one that fits all the files.
+/// Registers `url` as the table `name`: one file, or a folder with its subfolders, also
+/// one that is another program's table when `all_files`. Without a `schema`, DataFusion finds one
+/// that fits all the files.
 async fn register_table<'a>(
     ctx: &SessionContext,
     name: &str,
     url: &str,
-    single_file: bool,
+    (single_file, all_files): (bool, bool),
     options: impl ReadOptions<'a>,
     schema: Option<&Schema>,
 ) -> datafusion::error::Result<()> {
@@ -275,7 +276,7 @@ async fn register_table<'a>(
     let table_url = ListingTableUrl::parse(url)?;
     let files = match single_file {
         true => Vec::new(),
-        false => read_files(ctx, &table_url, &listing.file_extension).await?,
+        false => read_files(ctx, &table_url, all_files, &listing.file_extension).await?,
     };
     // Of a folder without files, DataFusion says what is wrong with it.
     if files.is_empty() {
@@ -357,6 +358,7 @@ async fn register_files(
 ) -> datafusion::error::Result<bool> {
     let compression = source.compression.unwrap_or(Compression::None);
     let suffix = compression.extension();
+    let reads = (single_file, source.all_files);
     let suffix_for = |default: &str| {
         if single_file {
             String::new()
@@ -373,7 +375,7 @@ async fn register_files(
             });
             // Files that agree keep DataFusion's own schema. It refuses a column
             // whose type differs between files; those are widened or named.
-            let registered = register_table(ctx, name, url, single_file, options.clone(), None);
+            let registered = register_table(ctx, name, url, reads, options.clone(), None);
             let Err(error) = registered.await else {
                 return Ok(true);
             };
@@ -382,7 +384,7 @@ async fn register_files(
             }
             match source_columns::folder_schema(ctx, name, source, url, compression).await? {
                 Some(Found { schema, .. }) => {
-                    register_table(ctx, name, url, single_file, options, Some(&schema)).await?
+                    register_table(ctx, name, url, reads, options, Some(&schema)).await?
                 }
                 None => return Err(error),
             }
@@ -414,7 +416,7 @@ async fn register_files(
             };
             let declared = |guessed| source_columns::declared_schema(name, source, guessed);
             let schema = guessed.as_ref().map(declared).transpose()?;
-            register_table(ctx, name, url, single_file, options, schema.as_ref()).await?
+            register_table(ctx, name, url, reads, options, schema.as_ref()).await?
         }
         SourceFormat::Json => {
             let extension = suffix_for(".json");
@@ -429,7 +431,7 @@ async fn register_files(
                 .file_extension(&extension)
                 .newline_delimited(!found.as_ref().is_some_and(|found| found.is_array));
             let schema = found.map(|found| Arc::unwrap_or_clone(found.schema));
-            register_table(ctx, name, url, single_file, options, schema.as_ref()).await?
+            register_table(ctx, name, url, reads, options, schema.as_ref()).await?
         }
         SourceFormat::Arrow => {
             if url.starts_with(&Scheme::Azure.store_url("")) {
@@ -449,7 +451,7 @@ async fn register_files(
                 file_extension: if single_file { "" } else { ".arrow" },
                 ..Default::default()
             };
-            register_table(ctx, name, url, single_file, options, schema.as_ref()).await?
+            register_table(ctx, name, url, reads, options, schema.as_ref()).await?
         }
         SourceFormat::Excel => unreachable!("registered above"),
     }

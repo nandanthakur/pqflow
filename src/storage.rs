@@ -10,4 +10,5 @@ pub mod lock;
 pub(crate) mod object_copy;
 pub(crate) mod parquet_footer;
 pub(crate) mod remote_lock;
+pub(crate) mod table_formats;
 pub mod web;

@@ -30,36 +30,46 @@ pub(crate) struct FileSchema {
 pub(crate) async fn parquet_file_schemas(
     ctx: &SessionContext,
     url: &str,
+    all_files: bool,
 ) -> Result<Vec<FileSchema>> {
     let options = ctx.state().default_table_options().parquet.clone();
     let format = ParquetFormat::default().with_options(options);
     // Its footer is a small part of a file, and is needed for the statistics too.
-    format_schemas(ctx, url, ".parquet", None, &format).await
+    format_schemas(ctx, url, all_files, ".parquet", None, &format).await
 }
 
 /// `file_schemas`, as DataFusion infers them for `format`.
 pub(crate) async fn format_schemas(
     ctx: &SessionContext,
     url: &str,
+    all_files: bool,
     suffix: &str,
     kind: Option<&str>,
     format: &dyn FileFormat,
 ) -> Result<Vec<FileSchema>> {
     let state = &ctx.state();
-    file_schemas(ctx, url, suffix, kind, |store, meta| async move {
-        let object = std::slice::from_ref(&meta);
-        format.infer_schema(state, &store, object).await
-    })
+    file_schemas(
+        ctx,
+        url,
+        all_files,
+        suffix,
+        kind,
+        |store, meta| async move {
+            let object = std::slice::from_ref(&meta);
+            format.infer_schema(state, &store, object).await
+        },
+    )
     .await
 }
 
 /// The files of the folder `url` that a source reads and that end in `suffix`, in path
 /// order, each with the schema `read` finds in it alone. `kind` is what the schema depends on
 /// beside the file, such as the delimiter: with it, a remote file that a run has read before
-/// isn't read again (`known_columns`).
+/// isn't read again (`known_columns`). `all_files` is for `folder_files::list`.
 pub(crate) async fn file_schemas<F, T>(
     ctx: &SessionContext,
     url: &str,
+    all_files: bool,
     suffix: &str,
     kind: Option<&str>,
     read: impl Fn(Arc<dyn ObjectStore>, ObjectMeta) -> F,
@@ -70,7 +80,7 @@ where
 {
     let table_url = ListingTableUrl::parse(url)?;
     let store = ctx.runtime_env().object_store(&table_url)?;
-    let metas = read_files(ctx, &table_url, suffix).await?;
+    let metas = read_files(ctx, &table_url, all_files, suffix).await?;
     let store_url = table_url.object_store();
     let root = store_url.as_str().trim_end_matches('/');
     let is_remote = ["s3", "gs", "az"].contains(&table_url.scheme());

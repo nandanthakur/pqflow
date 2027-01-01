@@ -145,6 +145,7 @@ mod sqlite_sources;
 mod stopped_runs;
 mod structure;
 mod substrait;
+mod table_folders;
 mod test_select;
 mod tests_across_days;
 mod unit_tests;

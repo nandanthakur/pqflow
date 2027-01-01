@@ -123,8 +123,26 @@ A source that is a folder reads the files of its subfolders too, at any depth, i
 | `.ipynb_checkpoints/monday.csv`, `_old/monday.csv` | left out, with everything below |
 
 A subfolder whose name starts with `.` or `_` is left out, unless it has a `=` in its name. Other tools keep there what
-isn't data, such as the `_delta_log` of a Delta table. In object storage, each subfolder with files costs one more request
+isn't data, such as `_temporary`. In object storage, each subfolder with files costs one more request
 to list it.
+
+### Delta and Iceberg tables
+pqflow doesn't read Delta or Iceberg tables. **A source folder that is one, or has one in a subfolder, is refused** when the source
+would read its files. Such a table changes and deletes rows by writing new files, and keeps the old ones for a while. Read as a
+folder, it would have both, and your numbers would be too high. pqflow knows a Delta table by its folder `_delta_log`, and an
+Iceberg table by a `*.metadata.json` in its folder `metadata`.
+
+Export the table to a folder of its own, with the program that writes it, and read that folder. Reading Iceberg is
+[planned](https://github.com/nandanthakur/pqflow/issues/243).
+
+If rows were only ever added to the table, and its files never rewritten (Delta's `OPTIMIZE` does that), each file counts. Then read them all with `all_files`:
+
+```toml
+[sources]
+events = { path = "data/events", all_files = true }
+```
+
+A source that names a folder inside the table, such as the `data` of an Iceberg table, isn't recognised, as its log is elsewhere.
 
 ### The file of each row
 Sometimes only the name of a file says what is in it, such as the shop or the day. `file_name` adds a last column of that name,
