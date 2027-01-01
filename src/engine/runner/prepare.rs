@@ -289,8 +289,9 @@ impl<'a> Run<'a> {
         self.skip(model);
         let quarantined = quarantine::saved(&self.ctx, &self.root, model).await?;
         record_quarantined(self.records, &self.options.events, &model.name, quarantined);
-        // State from before the SQL was kept learns it here.
+        // State from before the SQL and the parts of a definition were kept learns them here.
         self.commits.state().record_sql(model);
+        self.commits.state().learn_parts(model);
         if model.publish.is_some() && !is_published(&self.ctx, &output, &self.commits).await {
             // A publish takes an output that is not registered for an empty one.
             self.register(model).await?;
@@ -391,6 +392,7 @@ impl<'a> Run<'a> {
         self.skipped += 1;
         if let Some(r) = self.records.iter_mut().find(|r| r.name == model.name) {
             r.status = ModelStatus::Skipped;
+            r.why.clear();
         }
     }
 

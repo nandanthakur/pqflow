@@ -12,7 +12,7 @@ use crate::events::event::{Event, Events};
 use crate::events::outcomes::{Compaction, ModelResult, TestResult};
 use crate::inputs::work::Work;
 use crate::interface::options::{RunOptions, TestOptions, WatchOptions};
-use crate::interface::report::{reported, Failed, RunReport, TestReport};
+use crate::interface::report::{reported, Failed, RunPlan, RunReport, TestReport};
 use crate::outputs::{compact, snapshot};
 use crate::project::connector::{DestinationType, SourceType};
 use crate::project::dag::{render_dag, Dag};
@@ -21,6 +21,7 @@ use crate::project::vars;
 use crate::util::errors::{ErrorKind, ResultExt};
 use anyhow::{anyhow, Result};
 use datafusion::prelude::DataFrame;
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -171,6 +172,18 @@ impl Project {
         reported(result, RunReport { models, tests })
     }
 
+    /// What `run` would do with each model, and why, without writing anything. It opens no
+    /// source, so one that is broken is only found by the run.
+    pub async fn plan(&self, options: &RunOptions) -> Result<RunPlan> {
+        let sql_tests = tests_of_run(&self.loaded, options.test)?;
+        self.loader
+            .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
+        let selected = self.selected(options)?;
+        let options = self.runner_options(options, selected.as_ref());
+        let models = runner::plan(&self.work(), &options).await?;
+        Ok(RunPlan { models })
+    }
+
     async fn run_models(
         &self,
         options: &RunOptions,
@@ -180,11 +193,25 @@ impl Project {
         let sql_tests = tests_of_run(&self.loaded, options.test)?;
         self.loader
             .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
+        let selected = self.selected(options)?;
+        let options = self.runner_options(options, selected.as_ref());
+        runner::run_recorded(&self.work(), &options, models, tests).await?;
+        Ok(())
+    }
+
+    fn selected(&self, options: &RunOptions) -> Result<Option<BTreeSet<String>>> {
         let selector = options.select.as_ref();
-        let selected = selector.map(|s| self.loaded.dag().select(s)).transpose()?;
-        let options = runner::RunOptions {
-            selected: selected.as_ref(),
-            selector,
+        selector.map(|s| self.loaded.dag().select(s)).transpose()
+    }
+
+    fn runner_options<'a>(
+        &self,
+        options: &'a RunOptions,
+        selected: Option<&'a BTreeSet<String>>,
+    ) -> runner::RunOptions<'a> {
+        runner::RunOptions {
+            selected,
+            selector: options.select.as_ref(),
             full_refresh: options.full_refresh,
             explain: options.explain,
             jobs: options.jobs,
@@ -197,9 +224,7 @@ impl Project {
             keep_going: options.keep_going,
             events: self.events().clone(),
             stop: None,
-        };
-        runner::run_recorded(&self.work(), &options, models, tests).await?;
-        Ok(())
+        }
     }
 
     /// Run the unit tests, the freshness and column checks and the SQL tests. The last

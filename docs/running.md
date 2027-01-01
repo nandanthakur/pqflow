@@ -50,6 +50,36 @@ when one of those models reads it, and then before anything is built.
 `pqflow test` takes the same selectors ([testing part of the graph](testing.md#test-part-of-the-graph)), and `pqflow run --test` runs the
 tests of the selected models as it builds them ([test during the run](testing.md#test-during-the-run)).
 
+## See what a run would do
+`pqflow run --dry-run` decides about each model as a run does, prints it with the reason, and stops there:
+
+```text
+$ pqflow run --dry-run
+build  stg_orders     its SQL has changed
+skip   stg_customers  up to date
+build  daily_revenue  reads 'stg_orders', which is built
+maybe  order_report   reads 'order_log', which is built
+dry run: 2 to build, 1 maybe, 1 up to date; nothing was written
+```
+
+- `build`: the model is built. With several reasons, all of them are there.
+- `maybe`: it reads an incremental model that is built, and is itself built only if that one gets new rows.
+- `skip`: it is [up to date](#skipping-up-to-date-models).
+- `view`: every run plans it.
+
+The reasons name what is different from the last build: the SQL, a setting, a variable, a source, a model that it reads, or an output that is
+gone. Or they say why the model is built by every run, such as a database source, which can't be checked for changes.
+
+It works with `--select`, `--full`, `--full-refresh`, `--include-frozen`, `--test`, `--keep-going`, `--jobs`, `--vars` and `--events`. With `--select` it also warns about a
+model outside the selection that is out of date and that a selected one reads, as the run would read its old output. A run
+itself doesn't look for that.
+
+Nothing is written, the run state included, and no [lock](outputs.md#output-safety) is taken, so it can run during another run; it then sees what that one has saved so far.
+It makes the checks that come before the first model, but opens no source and plans no SQL: a missing
+database or a wrong column is only found by the run, or by [`pqflow compile`](commands.md).
+
+The run gives the same reasons in `why` of its [results file](#results-file) and in the event [`decided`](#follow-a-run-from-a-program).
+
 ## Skipping up-to-date models
 After a run, pqflow writes `.pqflow-state.toml` into `output_dir`. The next `pqflow run`
 skips a model (printing `- name  up to date`) when all of this still holds:
@@ -77,7 +107,8 @@ A `unique_key` model rewrites its whole output, so its readers are always rebuil
 after it runs. The file also keeps, for each `refresh` model, when
 each of its partitions was last refreshed (a `refreshed` table of date to unix seconds), and a
 hash of the SQL each model was last built with, for the
-[warning about changed SQL](models.md#incremental-models). Of the files a model read it keeps
+[warning about changed SQL](models.md#incremental-models). Each entry has a hash of every part of the model's definition that is set, to [say which one
+changed](#see-what-a-run-would-do); they decide nothing. Of the files a model read it keeps
 one hash per source or model, not a list, so a source of thousands of files doesn't make it large.
 A model that fails loses its entry, so it runs again next time. `--select` only considers
 the selected models and leaves the other entries in the file as they are.
@@ -310,14 +341,15 @@ failed.
 | `models` | array | `run` only: one entry per selected model, in run order |
 | `tests` | array | `test`: unit tests, then freshness checks, column checks and SQL tests. `run --test`: column checks and SQL tests, in the order they ran |
 
-A `models` entry has `name`, `status`, `rows`, `bytes`, `elapsed_ms`, `error`, `error_kind`, `warning`, `quarantined` and `rows_left_out`. `status` is
+A `models` entry has `name`, `status`, `rows`, `bytes`, `elapsed_ms`, `error`, `error_kind`, `warning`, `quarantined`, `rows_left_out` and `why`. `status` is
 `built`, `skipped` (up to date), `failed`, `tests_failed` or `not_run` (never started, because an earlier
 model failed or the run stopped first). `rows` (the rows the output holds after the run, so an incremental append counts old rows
 too) and `bytes` are set for a built table only (a view is `built` with both null),
 `elapsed_ms` for a built model and for a failed one that was being built, `error` and its `error_kind` for a
 failed one, `warning` for a model whose [old rows were written by other
 SQL](models.md#incremental-models) or that lost its old rows to
-[a new value of a variable](models.md#a-day-per-run-on_vars_change), or that left rows out. `rows_left_out` is their number: rows that
+[a new value of a variable](models.md#a-day-per-run-on_vars_change), or that left rows out. `why` is a list of the [reasons](#see-what-a-run-would-do) for which the run built the model or was going to, empty for a view and for a
+skipped one. `rows_left_out` is their number: rows that
 an incremental run found, but [can't tell are new](models.md#rows-that-a-run-leaves-out), 0 for any other table that was built. `quarantined` is the number of rows that the model has in [quarantine](testing.md#bad-rows-in-quarantine), also when
 it was skipped, and null for a model without such a check. A model that built but couldn't be [published](outputs.md#publishing-to-postgres) is `failed`
 with all of them set, or without `rows` and `bytes` if it was up to date. `run --test` makes a model
@@ -358,6 +390,7 @@ Every line has `v`, `time` (UTC) and `event`. These come from every run:
 | `event` | Its other fields |
 |---|---|
 | `run_started` | `run_id`, and `models`, the selected ones in run order |
+| `decided` | `model`, `action` (`build`, `maybe`, `skip` or `view`) and `why`, a list of [reasons](#see-what-a-run-would-do). Sent for each selected model before the first one starts, and by `--dry-run` |
 | `building` | `model`. It is followed by `built` or `model_failed` |
 | `built` | `model`, `view`, `location`, `rows` (in the output), `rows_written` (by this run), `bytes`, `on_cluster`, `elapsed_ms`; the numbers of rows and bytes are null for a view |
 | `skipped` | `model`, which is up to date |

@@ -3,8 +3,10 @@
 //!
 //! - `fingerprint`: the definition, as a hash;
 //! - `inputs`: what the model read, measured once in a run;
+//! - `changes`: what is different from the last build, in words;
 //! - `file`: loading and saving all of it.
 
+mod changes;
 mod file;
 mod fingerprint;
 mod inputs;
@@ -12,8 +14,8 @@ mod inputs;
 use crate::project::dag::{Dag, Model};
 use file::VERSION;
 pub use file::{read_saved, StateFile, STATE_FILE};
-use fingerprint::{canonical_vars, fingerprint, sql_hash};
-pub(crate) use inputs::output_id;
+use fingerprint::{canonical_vars, fingerprint, parts, sql_hash};
+pub(crate) use inputs::{is_never_measured, output_id};
 pub use inputs::{Inputs, Measured};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,6 +23,10 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Entry {
     fingerprint: String,
+    /// A hash of each part of the definition, to say which one has changed. Empty in an
+    /// entry of version 0.4 until the model is skipped or built again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    parts: BTreeMap<String, String>,
     inputs: Inputs,
     /// A `refresh` model's partitions: date text -> unix seconds of the last
     /// refresh. Empty for every other model.
@@ -89,7 +95,7 @@ impl State {
     /// `refresh` model never is: its partitions come due as time passes.
     pub fn is_up_to_date(&self, model: &Model, inputs: &Inputs) -> bool {
         model.refresh.is_none()
-            && !inputs.remote
+            && inputs.unmeasured.is_empty()
             && self
                 .models
                 .get(&model.name)
@@ -170,12 +176,13 @@ impl State {
     /// Remember that `model` was just built from `inputs`, with its
     /// partitions' refresh times.
     pub fn record(&mut self, model: &Model, inputs: Inputs, refreshed: BTreeMap<String, i64>) {
-        if inputs.remote {
+        if !inputs.unmeasured.is_empty() {
             self.models.remove(&model.name);
             return;
         }
         let entry = Entry {
             fingerprint: fingerprint(model),
+            parts: parts(model),
             inputs,
             refreshed,
             day: None,
@@ -329,6 +336,7 @@ mod tests {
             "a".into(),
             Entry {
                 fingerprint: fingerprint(&m),
+                parts: Map::new(),
                 inputs: remote.clone(),
                 refreshed: Map::new(),
                 day: None,

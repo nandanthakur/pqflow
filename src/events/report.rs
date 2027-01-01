@@ -130,6 +130,8 @@ impl Lines {
                 };
                 format!("{model} runs {side}: {why}")
             }
+            // `run --dry-run` prints them as a whole.
+            Event::Decided(_) => return None,
             // `Built` and the command's error say it.
             Event::Building { .. } | Event::ModelFailed { .. } => return None,
             Event::UpToDate { model } => skipped_line(model, width),

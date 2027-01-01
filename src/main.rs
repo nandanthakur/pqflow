@@ -45,6 +45,10 @@ enum Cmd {
         /// those with `full_refresh = false`
         #[arg(long)]
         full_refresh: bool,
+        /// Only print what a run would do with each model, and why. Nothing is built or
+        /// written, and no source is opened
+        #[arg(long, conflicts_with_all = ["watch", "explain", "analyze", "results"])]
+        dry_run: bool,
         /// Print each selected model's physical plan before running it
         #[arg(long)]
         explain: bool,
@@ -293,6 +297,7 @@ async fn main() -> Result<()> {
         Cmd::Run {
             select,
             full_refresh,
+            dry_run,
             explain,
             analyze,
             full,
@@ -327,6 +332,14 @@ async fn main() -> Result<()> {
                 options.jobs = jobs;
                 options.explain = explain;
                 options.analyze = analyze;
+                if dry_run {
+                    let plan = project.plan(&options).await?;
+                    match events.as_deref() == Some(Path::new(STANDARD_OUTPUT)) {
+                        true => eprintln!("{plan}"),
+                        false => println!("{plan}"),
+                    }
+                    return Ok(());
+                }
                 let (result, report) = parts(project.run(&options).await);
                 finish(results.as_deref(), result, |error| {
                     let elapsed = started.1.elapsed();

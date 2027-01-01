@@ -41,6 +41,7 @@ mod db_source_load;
 mod decimal;
 mod doc_links;
 mod docs;
+mod dry_run;
 mod duckdb_sources;
 mod empty_outputs;
 mod encodings;

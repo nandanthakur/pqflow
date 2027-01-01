@@ -38,7 +38,7 @@ type Files = BTreeMap<String, Stamp>;
 /// A hash of `Files`: another one means that a file was added, changed or removed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "SavedFiles")]
-struct FilesHash(String);
+pub(super) struct FilesHash(String);
 
 impl FilesHash {
     /// A hash that differs between Rust versions only causes one rebuild.
@@ -68,7 +68,7 @@ impl From<SavedFiles> for FilesHash {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct SourceInput {
+pub(super) struct SourceInput {
     /// The path as written in `pqflow.toml`.
     path: String,
     /// Absent in state written before M27, which only read Parquet.
@@ -91,7 +91,7 @@ struct SourceInput {
     file_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     encoding: Option<Encoding>,
-    files: FilesHash,
+    pub(super) files: FilesHash,
 }
 
 /// What a model read: its sources (through views too) and the outputs of the
@@ -99,12 +99,13 @@ struct SourceInput {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Inputs {
     #[serde(default)]
-    sources: BTreeMap<String, SourceInput>,
+    pub(super) sources: BTreeMap<String, SourceInput>,
     #[serde(default)]
-    models: BTreeMap<String, FilesHash>,
-    /// An input could not be measured (a remote listing failed): never up to date.
+    pub(super) models: BTreeMap<String, FilesHash>,
+    /// The inputs that could not be measured, such as `source 'orders'`. With one (a database, or
+    /// a remote listing that failed) the model is never up to date.
     #[serde(skip)]
-    pub(super) remote: bool,
+    pub(super) unmeasured: BTreeSet<String>,
 }
 
 /// What a run has measured. Everything is measured once: a source when the first model that
@@ -169,7 +170,9 @@ impl Measured {
                 Some(input) => {
                     inputs.sources.insert(name.to_string(), input);
                 }
-                None => inputs.remote = true,
+                None => {
+                    inputs.unmeasured.insert(format!("source '{name}'"));
+                }
             }
         }
         for (name, table) in tables {
@@ -181,7 +184,9 @@ impl Measured {
                 Some(files) => {
                     inputs.models.insert(name.to_string(), files);
                 }
-                None => inputs.remote = true,
+                None => {
+                    inputs.unmeasured.insert(format!("model '{name}'"));
+                }
             }
         }
         Ok(inputs)
@@ -195,6 +200,18 @@ async fn output_files(
 ) -> Result<Option<FilesHash>> {
     let files = stamps_of(ctx, &model_output(loaded, table)?, |_| true).await;
     Ok(files.as_ref().map(FilesHash::of))
+}
+
+/// Whether nothing can tell if the source `name` has changed, so that a model which reads it is
+/// built by every run.
+pub(crate) fn is_never_measured(loaded: &Loaded, name: &str) -> bool {
+    match loaded.config().sources.get(name) {
+        Some(Source::File(file)) => {
+            Location::parse(loaded.root(), &file.path).is_ok_and(|location| location.is_web())
+        }
+        Some(Source::Connector(_)) => true,
+        None => false,
+    }
 }
 
 /// The source `name` right now; `None` when whether it changed can't be told.
@@ -405,7 +422,7 @@ etag = "\"abc\""
     /// `inputs` with one that could not be measured.
     pub(in crate::outputs::state) fn unmeasured(inputs: Inputs) -> Inputs {
         Inputs {
-            remote: true,
+            unmeasured: BTreeSet::from(["source 'orders'".to_string()]),
             ..inputs
         }
     }

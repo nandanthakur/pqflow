@@ -27,6 +27,7 @@
 use crate::engine::publish::Since;
 use crate::engine::runner::build::{report_built, Build, Builds, Built, Ended};
 use crate::engine::runner::deciding::is_rejected;
+use crate::engine::runner::due;
 use crate::engine::runner::failures::Failures;
 use crate::engine::runner::prepare::Starting;
 use crate::engine::runner::publishing::{
@@ -158,7 +159,9 @@ impl<'a> Run<'a> {
         // A reset starts empty, but a remote state's version is still read, so the
         // first save replaces that object only if no other run changed it.
         let (state_file, state) = StateFile::open(&ctx, &root, !options.reset_state).await?;
-        let (up_to_date, failures) = open_sources(&ctx, work, options, &state, now).await?;
+        let due = due::decide(&ctx, work, options, &state, now).await;
+        let up_to_date = due::report(&due, records, &options.events);
+        let failures = open_sources(&ctx, work, options, &up_to_date).await?;
         check_upstream_built(&ctx, work, &state, options).await?;
         if let Some(dir) = root.local_path() {
             std::fs::create_dir_all(dir)
@@ -733,7 +736,7 @@ fn old_rows(model: &Model) -> String {
     )
 }
 
-fn unix_now() -> i64 {
+pub(super) fn unix_now() -> i64 {
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
