@@ -33,16 +33,25 @@ pub(crate) struct Writable<D: Database> {
     /// Whether the database is a file that nothing else in the process may have open.
     pub(super) alone: bool,
     /// `None` in a build without the feature.
-    pub(super) write: Option<Write<D>>,
+    pub(super) write: Option<Writes<D>>,
     /// `None` when the database can't write several tables in one transaction.
     pub(super) together: Option<Together<D>>,
 }
 
 type Write<D> = for<'a> fn(&'a DatabaseTable<D>, Rows<'a>) -> BoxFuture<'a, Result<Written>>;
+type Drop<D> = for<'a> fn(&'a DatabaseTable<D>, &'a Path, &'a str) -> BoxFuture<'a, Result<bool>>;
 type WriteAll<D> = for<'a> fn(
     &'a DatabaseTable<D>,
     Vec<(&'a str, Rows<'a>)>,
 ) -> BoxFuture<'a, Result<Vec<Written>>>;
+
+/// What a type of database does with one table. `replace::writes` and `swap::writes` make it.
+pub(crate) struct Writes<D: Database> {
+    pub(super) rows: Write<D>,
+    /// Drop the table if it is there and marked for the model that is given, and say whether it
+    /// was there.
+    pub(super) drop: Drop<D>,
+}
 
 /// How several tables are written in one transaction.
 pub(crate) struct Together<D: Database> {
@@ -162,9 +171,9 @@ impl<D: Database> DestinationType for PublishesTo<D> {
 }
 
 impl<D: Database> DatabaseTable<D> {
-    fn write(&self) -> Result<Write<D>> {
+    fn writes(&self) -> Result<&'static Writes<D>> {
         let (name, title) = (D::NAME, D::TITLE);
-        self.how.write.ok_or_else(|| {
+        self.how.write.as_ref().ok_or_else(|| {
             ErrorKind::MissingFeature.error(anyhow!(
                 "this build has no {title} support; rebuild with `cargo build --features {name}`"
             ))
@@ -190,14 +199,40 @@ impl<D: Database> Destination for DatabaseTable<D> {
     }
 
     fn check(&self) -> Result<()> {
-        self.write().map(drop)
+        self.writes().map(|_| ())
     }
 
     fn write<'a>(&'a self, rows: Rows<'a>) -> BoxFuture<'a, Result<Written>> {
-        match self.write() {
-            Ok(write) => write(self, rows),
+        match self.writes() {
+            Ok(writes) => (writes.rows)(self, rows),
             Err(error) => Box::pin(async { Err(error) }),
         }
+    }
+
+    fn target_of(&self, table: &str) -> Option<String> {
+        Some((self.how.target)(&self.at, table))
+    }
+
+    fn drop_table<'a>(
+        &'a self,
+        project: &'a Path,
+        table: &'a str,
+        model: &'a str,
+    ) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            let writes = self.writes()?;
+            // It goes into SQL, and comes from a file that anybody can edit.
+            if !is_table_name(table) {
+                bail!("\"{table}\" is no name of a table");
+            }
+            let other = Self {
+                how: self.how,
+                table: table.to_string(),
+                at: self.at.clone(),
+                waits: self.waits,
+            };
+            (writes.drop)(&other, project, model).await
+        })
     }
 
     fn transaction(&self) -> Option<String> {

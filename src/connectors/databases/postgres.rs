@@ -37,7 +37,7 @@ impl Database for Postgres {
         target,
         alone: false,
         #[cfg(feature = "postgres")]
-        write: Some(|to, rows| Box::pin(replace::write_rows::<write::Postgres>(to, rows))),
+        write: Some(replace::writes::<write::Postgres>()),
         #[cfg(not(feature = "postgres"))]
         write: None,
         together: Some(Together {

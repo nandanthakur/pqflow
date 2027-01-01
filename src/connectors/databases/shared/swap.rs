@@ -9,8 +9,8 @@
 //! The second table has pqflow's mark too: the next publish finds the one that a killed publish
 //! left, and drops it.
 
-use super::replace::{check_mark, columns, mark, message, Column, Result};
-use crate::connectors::databases::destination::DatabaseTable;
+use super::replace::{check_mark, columns, mark, message, Column, LibraryError, Result};
+use crate::connectors::databases::destination::{DatabaseTable, Writes};
 use crate::connectors::databases::Database;
 use crate::project::connector::{Rows, Written};
 use datafusion::arrow::datatypes::DataType;
@@ -101,6 +101,30 @@ pub(crate) trait Swapper: Send + Sized {
     fn drop(&mut self, table: &str) -> impl Future<Output = Result<()>> + Send;
 }
 
+pub(crate) const fn writes<S: Swapper + 'static>() -> Writes<S::Of> {
+    Writes {
+        rows: |to, rows| Box::pin(write_rows::<S>(to, rows)),
+        drop: |to, _, model| Box::pin(drop_marked::<S>(to, model)),
+    }
+}
+
+async fn drop_marked<S: Swapper>(to: &DatabaseTable<S::Of>, model: &str) -> anyhow::Result<bool> {
+    let dropped = async {
+        let mark = mark(model);
+        let mut database = to.waits.connecting(S::connect(to)).await?;
+        let is_there = is_ours(&mut database, &mark).await?;
+        drop_left(&mut database, &mark).await?;
+        if is_there {
+            let table = database.table().to_string();
+            database.drop(&table).await?;
+        }
+        Ok(is_there)
+    };
+    dropped
+        .await
+        .map_err(|e: LibraryError| anyhow::anyhow!(S::clean(to, &message(e.as_ref()))))
+}
+
 pub(crate) async fn write_rows<S: Swapper>(
     to: &DatabaseTable<S::Of>,
     rows: Rows<'_>,
@@ -116,15 +140,7 @@ async fn write<S: Swapper>(to: &DatabaseTable<S::Of>, rows: Rows<'_>) -> Result<
     let mark = mark(rows.model);
     let mut database = to.waits.connecting(S::connect(to)).await?;
     let replaces = is_ours(&mut database, &mark).await?;
-    // Those of two tables can start alike when they are cut. The marks tell them apart.
-    let room = S::MAX_NAME - ASIDE.len() - DIGITS;
-    let start: String = database.table().chars().take(room).collect();
-    let aside = format!("{start}{ASIDE}");
-    for (left, found) in database.marks(&aside).await? {
-        if found.as_deref() == Some(&mark) {
-            database.drop(&left).await?;
-        }
-    }
+    let aside = drop_left(&mut database, &mark).await?;
     let second = format!("{aside}{:0DIGITS$x}", nanoseconds());
     let written = fill(&mut database, &second, &columns, rows, &mark, replaces).await;
     if written.is_err() {
@@ -132,6 +148,20 @@ async fn write<S: Swapper>(to: &DatabaseTable<S::Of>, rows: Rows<'_>) -> Result<
         let _ = database.drop(&second).await;
     }
     written
+}
+
+/// Drop the second tables that killed publishes left. Returns what their names start with.
+async fn drop_left<S: Swapper>(database: &mut S, mark: &str) -> Result<String> {
+    // Those of two tables can start alike when they are cut. The marks tell them apart.
+    let room = S::MAX_NAME - ASIDE.len() - DIGITS;
+    let start: String = database.table().chars().take(room).collect();
+    let aside = format!("{start}{ASIDE}");
+    for (left, found) in database.marks(&aside).await? {
+        if found.as_deref() == Some(mark) {
+            database.drop(&left).await?;
+        }
+    }
+    Ok(aside)
 }
 
 async fn fill<S: Swapper>(

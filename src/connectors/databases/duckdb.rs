@@ -39,7 +39,7 @@ impl Database for Duckdb {
         // DuckDB's lock on the file is the process's, so it would not see a source of this project.
         alone: true,
         #[cfg(feature = "duckdb")]
-        write: Some(|to, rows| Box::pin(replace::write_rows::<write::DuckDb>(to, rows))),
+        write: Some(replace::writes::<write::DuckDb>()),
         #[cfg(not(feature = "duckdb"))]
         write: None,
         together: Some(Together {

@@ -38,7 +38,7 @@ impl Database for Sqlite {
         target: |at, table| file_target(Self::NAME, at, table, "main"),
         alone: false,
         #[cfg(feature = "sqlite")]
-        write: Some(|to, rows| Box::pin(replace::write_rows::<write::Sqlite>(to, rows))),
+        write: Some(replace::writes::<write::Sqlite>()),
         #[cfg(not(feature = "sqlite"))]
         write: None,
         together: Some(Together {

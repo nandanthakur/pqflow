@@ -41,7 +41,7 @@ impl Database for Mongodb {
         target,
         alone: false,
         #[cfg(feature = "mongodb")]
-        write: Some(|to, rows| Box::pin(swap::write_rows::<write::Mongo>(to, rows))),
+        write: Some(swap::writes::<write::Mongo>()),
         #[cfg(not(feature = "mongodb"))]
         write: None,
         together: None,

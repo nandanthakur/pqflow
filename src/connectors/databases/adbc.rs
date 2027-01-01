@@ -34,6 +34,7 @@ pub(crate) struct Adbc;
 
 /// A driver, and what it needs to reach the database. It has no `Debug`, so that nothing prints it.
 #[cfg_attr(not(feature = "adbc"), allow(dead_code))]
+#[derive(Clone)]
 pub(crate) struct Driver {
     /// A name, or the absolute path of a library.
     name: String,
@@ -55,7 +56,7 @@ impl Database for Adbc {
         target,
         alone: false,
         #[cfg(feature = "adbc")]
-        write: Some(|to, rows| Box::pin(swap::write_rows::<write::Publisher>(to, rows))),
+        write: Some(swap::writes::<write::Publisher>()),
         #[cfg(not(feature = "adbc"))]
         write: None,
         together: None,

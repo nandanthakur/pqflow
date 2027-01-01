@@ -121,6 +121,37 @@ pub struct Decision {
     pub why: Vec<String>,
 }
 
+/// What a model that is gone from the project has left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Leftover {
+    /// The model it is of. `None` for a file that the run state doesn't know.
+    pub model: Option<String>,
+    pub what: LeftWhat,
+    /// The path of a file or a folder below `output_dir`, or the name of a table.
+    pub at: String,
+    /// Why pqflow doesn't remove it, if it can't.
+    pub kept: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LeftWhat {
+    /// A file or a folder: an output, its snapshots or its rows in quarantine.
+    File,
+    /// What the model was published to: a table, or a file or an address elsewhere.
+    Table,
+}
+
+impl LeftWhat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LeftWhat::File => "file",
+            LeftWhat::Table => "table",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TestStatus {

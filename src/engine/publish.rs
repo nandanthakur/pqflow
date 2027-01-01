@@ -51,8 +51,22 @@ impl Publish {
             table: self.destination.table().to_string(),
             target: self.target_id(&output_key(model)),
             output,
+            place: Some(self.place()),
+            owner: None,
         }
     }
+
+    /// A hash of the table and its server, whatever the key.
+    pub(crate) fn place(&self) -> String {
+        place_id(&self.destination.target())
+    }
+}
+
+/// What the run state has of a `Destination::target`.
+pub(crate) fn place_id(target: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    target.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
 }
 
 /// Two models must not replace each other's rows, and no model may write to
@@ -269,13 +283,13 @@ pub(crate) struct Since {
 
 /// Copies the model's output, as registered in `ctx`, into its table and
 /// returns the line to print. With `since`, only the rows that changed are written.
-/// `version` is the `output_id` of the output, `None` for a view. `root` is the `output_dir`.
+/// `record` is of the output, with the owner that the table has, and `None` for a view. `root` is the `output_dir`.
 pub(crate) async fn publish(
     (project, root): (&Path, &Location),
     ctx: &SessionContext,
     model: &Model,
     publish: &Publish,
-    version: Option<&str>,
+    record: Option<&Published>,
     since: Option<Since>,
 ) -> Result<Event> {
     let started = Instant::now();
@@ -298,9 +312,9 @@ pub(crate) async fn publish(
     };
     let newer = newer.filter(|_| !gone.as_ref().is_some_and(|gone| gone.has_new_type));
     let deleted = gone.as_ref().map(|gone| gone.keys.clone()).or(deleted);
-    let mut rows = Rows::new(project, &model.name, all);
+    let mut rows = Rows::new(project, owner_of(model, record), all);
     rows.unique_key = &key;
-    rows.version = version;
+    rows.version = record.map(|record| record.output.as_str());
     rows.deleted = deleted;
     rows.can_erase = model.erase_when.is_some();
     set_newer(&mut rows, model, newer);
@@ -339,6 +353,12 @@ async fn read(
     Ok((all, Some(newer), since.deleted))
 }
 
+/// The name that the table of `model` is marked with.
+fn owner_of<'a>(model: &'a Model, record: Option<&'a Published>) -> &'a str {
+    let owner = record.and_then(|record| record.owner.as_deref());
+    owner.unwrap_or(&model.name)
+}
+
 fn is_merged(model: &Model) -> bool {
     !model.unique_key.is_empty()
 }
@@ -354,8 +374,8 @@ fn set_newer(rows: &mut Rows<'_>, model: &Model, newer: Option<DataFrame>) {
 pub(crate) struct Member<'a> {
     pub(crate) model: &'a Model,
     pub(crate) publish: &'a Publish,
-    /// As `version` of `publish`.
-    pub(crate) version: Option<String>,
+    /// As in `publish`.
+    pub(crate) record: Option<Published>,
     pub(crate) since: Option<Since>,
 }
 
@@ -379,9 +399,10 @@ pub(crate) async fn publish_together(
         let (all, newer, deleted) = read
             .with_context(|| format!("reading model '{}'", model.name))
             .with_context(failed)?;
-        let mut rows = Rows::new(project, &model.name, all);
+        let record = member.record.as_ref();
+        let mut rows = Rows::new(project, owner_of(model, record), all);
         rows.unique_key = key;
-        rows.version = member.version.as_deref();
+        rows.version = record.map(|record| record.output.as_str());
         rows.deleted = deleted;
         rows.can_erase = model.erase_when.is_some();
         set_newer(&mut rows, model, newer);

@@ -37,7 +37,7 @@ pub(super) struct Dialect {
 }
 
 /// Where a table is that is named without a schema.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub(super) struct Home {
     /// The same text however the connection is written, and whoever logs in.
     pub(super) server: String,

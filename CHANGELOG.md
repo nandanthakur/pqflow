@@ -17,6 +17,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - A run warns when a model with `keep_history` or `full_refresh = false` starts empty while the output of a model that is gone is
   still there, as happens when it gets another name. `pqflow rename <old> <new>`, and `Project::rename`, give that output to the
   new name, with its snapshots and its rows in quarantine ([Renaming a model](docs/outputs.md#renaming-a-model))
+- `pqflow clean` lists the outputs and published tables of models that were deleted. `--yes` deletes the files, and with `--tables`
+  also drops the tables. `Project::leftovers` and `Project::clean` do the same, and a destination of your own can drop its tables with
+  `target_of` and `drop_table` ([What deleted models leave](docs/outputs.md#what-deleted-models-leave))
 
 ### Changed
 - A run opens no source for a model that is up to date, so one with nothing to do no longer reads the start of each file of a CSV

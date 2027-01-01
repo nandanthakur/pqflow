@@ -43,6 +43,7 @@ impl fmt::Debug for Connection {
 }
 
 /// A connection only its type can read. It has no `Debug`, so that nothing prints it.
+#[derive(Clone)]
 pub(crate) struct RawConnection(pub(crate) String);
 
 impl Connection {

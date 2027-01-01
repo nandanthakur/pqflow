@@ -1,7 +1,7 @@
 //! What commands return. One that can fail halfway returns `Failed`, which has the report of
 //! what was done until then.
 
-use crate::events::outcomes::{Action, Decision, ModelResult, TestResult};
+use crate::events::outcomes::{Action, Decision, Leftover, ModelResult, TestResult};
 use crate::storage::lock::LockHeld;
 use crate::util::errors::{causes, kind_of, ErrorKind};
 use std::fmt;
@@ -51,6 +51,38 @@ impl fmt::Display for RunPlan {
             false => counts.join(", "),
         };
         write!(f, "dry run: {counts}; nothing was written")
+    }
+}
+
+/// What models that are gone from the project have left. Its text is what `pqflow clean` prints:
+/// a line for each, such as `old_report  file   old_report.parquet`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Leftovers {
+    pub found: Vec<Leftover>,
+}
+
+impl Leftovers {
+    /// Whether `pqflow clean --yes`, with `--tables` or without, would remove some of it.
+    pub fn any_removable(&self) -> bool {
+        self.found.iter().any(|left| left.kept.is_none())
+    }
+}
+
+impl fmt::Display for Leftovers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = |left: &Leftover| left.model.clone().unwrap_or_else(|| "?".to_string());
+        let width = self.found.iter().map(|left| name(left).len()).max();
+        let width = width.unwrap_or(0);
+        for left in &self.found {
+            let what = left.what.as_str();
+            write!(f, "{:<width$}  {what:<5}  {}", name(left), left.at)?;
+            match &left.kept {
+                Some(why) => writeln!(f, "  ({why})")?,
+                None => writeln!(f)?,
+            }
+        }
+        Ok(())
     }
 }
 

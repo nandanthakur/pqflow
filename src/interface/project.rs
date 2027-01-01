@@ -7,12 +7,12 @@ use crate::engine::compile;
 use crate::engine::data_tests::{self, SqlTest};
 use crate::engine::load::Loading;
 use crate::engine::runner;
-use crate::engine::{as_of, metrics, query, test_run, watch};
+use crate::engine::{as_of, clean, metrics, query, test_run, watch};
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::{Compaction, ModelResult, TestResult};
 use crate::inputs::work::Work;
 use crate::interface::options::{RunOptions, TestOptions, WatchOptions};
-use crate::interface::report::{reported, Failed, RunPlan, RunReport, TestReport};
+use crate::interface::report::{reported, Failed, Leftovers, RunPlan, RunReport, TestReport};
 use crate::outputs::{compact, rename, snapshot};
 use crate::project::connector::{DestinationType, SourceType};
 use crate::project::dag::{render_dag, Dag};
@@ -280,6 +280,20 @@ impl Project {
     /// is deleted; without, having one is an error.
     pub async fn rename(&self, from: &str, to: &str, replace: bool) -> Result<()> {
         rename::rename(&self.loaded, (from, to), replace, self.events()).await
+    }
+
+    /// What models that are gone from the project have left: their files in `output_dir`, and the
+    /// tables they were published to. Changes nothing.
+    pub async fn leftovers(&self) -> Result<Leftovers> {
+        let found = clean::leftovers(&self.loaded, self.events()).await?;
+        Ok(Leftovers { found })
+    }
+
+    /// Delete the files that models which are gone have left, and with `tables` also drop their
+    /// tables. Returns what is left then.
+    pub async fn clean(&self, tables: bool) -> Result<Leftovers> {
+        let found = clean::clean(&self.loaded, tables, self.events()).await?;
+        Ok(Leftovers { found })
     }
 
     /// Plan every model without reading outputs; `substrait` also writes Substrait plans.

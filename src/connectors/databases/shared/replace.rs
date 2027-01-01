@@ -4,7 +4,7 @@
 //! The rows are written in one transaction, so readers see the old rows until it commits and a
 //! failure leaves them.
 
-use crate::connectors::databases::destination::DatabaseTable;
+use crate::connectors::databases::destination::{DatabaseTable, Writes};
 use crate::connectors::databases::Database;
 use crate::project::connector::{Rows, Written};
 use anyhow::Context;
@@ -114,6 +114,17 @@ pub(crate) trait Writer: Send + Sized {
         rows: SendableRecordBatchStream,
     ) -> impl Future<Output = Result<u64>> + Send;
 
+    /// The table's name as SQL has it.
+    fn quoted(&self) -> &str;
+
+    /// Drop the table.
+    fn drop_table(&mut self) -> impl Future<Output = Result<()>> + Send {
+        async {
+            let sql = format!("DROP TABLE {}", self.quoted());
+            self.run(&sql).await
+        }
+    }
+
     /// After the transaction, when it may have erased a person: see that nobody can read the
     /// deleted rows in the database's file. For a database whose file is handed around.
     fn wipe_deleted(&mut self) -> impl Future<Output = Result<()>> + Send {
@@ -125,6 +136,48 @@ pub(crate) trait Writer: Send + Sized {
 pub(crate) fn key_columns(columns: &[Column], keys: &[String]) -> Vec<Column> {
     let column = |key: &String| columns.iter().find(|c| c.name == *key).cloned();
     keys.iter().filter_map(column).collect()
+}
+
+pub(crate) const fn writes<W: Writer + 'static>() -> Writes<W::Of> {
+    Writes {
+        rows: |to, rows| Box::pin(write_rows::<W>(to, rows)),
+        drop: |to, project, model| Box::pin(drop_marked::<W>(to, project, model)),
+    }
+}
+
+async fn drop_marked<W: Writer>(
+    to: &DatabaseTable<W::Of>,
+    project: &Path,
+    model: &str,
+) -> anyhow::Result<bool> {
+    let dropped = async {
+        let mut writer = to.waits.connecting(W::connect(to, project)).await?;
+        let dropped = drop_with(&mut writer, &mark(model)).await;
+        if dropped.is_err() {
+            // What failed may be the connection; then closing it rolls back.
+            let _ = writer.rollback().await;
+        }
+        dropped
+    };
+    dropped
+        .await
+        .map_err(|e: LibraryError| anyhow::anyhow!(W::clean(to, project, &message(e.as_ref()))))
+}
+
+async fn drop_with<W: Writer>(writer: &mut W, mark: &str) -> Result<bool> {
+    // Before the transaction: beginning one can lock the table, which has to be there then.
+    let Some(comment) = writer.comment().await? else {
+        return Ok(false);
+    };
+    check_mark(comment, mark)?;
+    writer.begin().await?;
+    writer.lock().await?;
+    // Read again: the table may have been replaced before the lock was granted.
+    let comment = writer.comment().await?;
+    check_mark(comment.ok_or("the table was dropped meanwhile")?, mark)?;
+    writer.drop_table().await?;
+    writer.commit().await?;
+    Ok(true)
 }
 
 pub(crate) async fn write_rows<W: Writer>(

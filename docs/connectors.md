@@ -113,6 +113,7 @@ A `DestinationType` reads the settings of a model's `publish`, and a `Destinatio
 | `keeps_old_rows()` | whether rows from an earlier `write` stay whatever this one does; pqflow then refuses a model with `erase_when`. `false` unless you write it |
 | `deletes_apart()` | where the keys of deleted rows go, when a write that fails can leave some of its rows; `None` unless you write it |
 | `only_new()` | whether the settings ask for only the rows in `appended`; `false` unless you write it. `load` then refuses a model that doesn't only append |
+| `target_of(table)`, `drop_table(project, table, model)` | the `target()` that another table of the same database has, and dropping that table, if it is the one of `model`, for [`pqflow clean --tables`](outputs.md#what-deleted-models-leave). Without them it only names the table |
 | `transaction()` | the same text for all tables that one `write_together` can write; `None` unless you write it. `load` then refuses [`together`](outputs.md#publishing-several-tables-together) |
 | `write_together(tables)` | as `write`, for the tables of several models in one step |
 
@@ -121,7 +122,7 @@ project or a URL such as `s3://bucket/key`. A path that the project needs, such 
 output, then fails `load`. `alone_in` names a database file that nothing else may have open during the
 write, and refuses a source that reads it.
 
-`write` gets the project's directory, the model's name, its `unique_key`, a `version` that names the output (`None` for a view), `all` its rows as a DataFrame, and `changed`: only the
+`write` gets the project's directory, the model's name (after a [`rename`](outputs.md#renaming-a-model) the one that it had first), its `unique_key`, a `version` that names the output (`None` for a view), `all` its rows as a DataFrame, and `changed`: only the
 rows that are new or changed since the output the table holds, or `None` when the whole table must be
 replaced. A model without `unique_key` that only appends has them in `appended` instead. A destination that ignores both
 and writes `all` is right too.

@@ -96,7 +96,7 @@ pub(crate) trait Database: Sized + Send + Sync + 'static {
     const KEYS: &'static [&'static str] = &["connection"];
 
     /// Where a database is: a file, a server, or a text that only this type can read.
-    type At: Send + Sync;
+    type At: Clone + Send + Sync;
 
     /// Reads a `connection`. The error never quotes it.
     fn locate(connection: &str) -> std::result::Result<Self::At, String>;

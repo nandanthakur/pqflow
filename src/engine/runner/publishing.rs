@@ -153,7 +153,7 @@ async fn publish_group<'a>(
         let Some(publish) = &model.publish else {
             continue;
         };
-        let record = record(&ctx, model, publish, out.as_ref()).await;
+        let record = record(&ctx, &commits, model, publish, out.as_ref()).await;
         let is_current = |r| commits.state().is_published(&model.name, r);
         if record.as_ref().is_some_and(is_current) {
             continue;
@@ -161,7 +161,7 @@ async fn publish_group<'a>(
         members.push(Member {
             model,
             publish,
-            version: record.as_ref().map(|r| r.output.clone()),
+            record: record.clone(),
             since,
         });
         records.push((model, record));
@@ -195,12 +195,15 @@ async fn publish_group<'a>(
 /// output to compare, so it is published every time.
 async fn record(
     ctx: &SessionContext,
+    commits: &Commits,
     model: &Model,
     publish: &Publish,
     out: Option<&Location>,
 ) -> Option<PublishRecord> {
     let id = state::output_id(ctx, out?).await?;
-    Some(publish.record(model, id))
+    let record = publish.record(model, id);
+    let owner = commits.state().owner(&model.name, &record);
+    Some(PublishRecord { owner, ..record })
 }
 
 /// Publish a model, unless its table holds its current output.
@@ -218,13 +221,13 @@ async fn publish_model<'a>(
     let Some(publish) = &model.publish else {
         return nothing;
     };
-    let record = record(&ctx, model, publish, out.as_ref()).await;
+    let record = record(&ctx, &commits, model, publish, out.as_ref()).await;
     let is_current = |r| commits.state().is_published(&model.name, r);
     if record.as_ref().is_some_and(is_current) {
         return nothing;
     }
-    let version = record.as_ref().map(|r| r.output.as_str());
-    let published = publish::publish((project, root), &ctx, model, publish, version, since);
+    let of = record.as_ref();
+    let published = publish::publish((project, root), &ctx, model, publish, of, since);
     Published {
         model,
         outcome: published.await.of_kind(ErrorKind::Publish).map(Some),

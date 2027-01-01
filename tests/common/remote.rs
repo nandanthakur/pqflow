@@ -540,6 +540,56 @@ pub async fn renames(remote: &Remote) {
     }
 }
 
+/// A deleted model's objects are listed, with one that pqflow doesn't know, and only its own go.
+pub async fn cleans(remote: &Remote) {
+    let project = project(remote).await;
+    let config = std::fs::read_to_string(project.path().join("pqflow.toml")).unwrap();
+    project.write("pqflow.toml", &format!("keep_snapshots = 1\n{config}"));
+    let double = "(SELECT * FROM customers UNION ALL SELECT * FROM customers)";
+    for from in ["customers", double] {
+        project.write("models/old_file.sql", &format!("SELECT * FROM {from}"));
+        project.write(
+            "models/old_folder.sql",
+            &format!("-- pqflow: partition_by=country\nSELECT customer_id, country FROM {from}"),
+        );
+        try_run(&project, None).await.unwrap();
+    }
+    for name in ["old_file", "old_folder"] {
+        std::fs::remove_file(project.path().join(format!("models/{name}.sql"))).unwrap();
+    }
+    remote.upload_text("not ours", "out/stray/a.parquet").await;
+    let others = async || {
+        let objects = remote.objects("out").await.into_iter();
+        let objects = objects.filter(|(path, _)| !path.contains("old_"));
+        objects
+            .filter(|(path, _)| !path.ends_with(STATE_FILE))
+            .collect::<Vec<_>>()
+    };
+    let before = others().await;
+    let loaded = pqflow::Project::load(project.path()).unwrap();
+
+    let found = loaded.leftovers().await.unwrap().found;
+    let places: Vec<&str> = found.iter().map(|left| left.at.as_str()).collect();
+    let expected = [
+        "old_file.parquet",
+        ".snapshots/old_file/",
+        "old_folder/",
+        ".snapshots/old_folder/",
+        "stray/",
+    ];
+    assert_eq!(places, expected);
+    let left = loaded.clean(false).await.unwrap().found;
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].at == "stray/" && left[0].kept.is_some(), "{left:?}");
+    assert_eq!(others().await, before);
+    let all = remote.objects("out").await;
+    assert!(
+        all.iter().all(|(path, _)| !path.contains("old_")),
+        "{all:?}"
+    );
+    assert!(built(&project).await.is_empty(), "nothing has changed");
+}
+
 /// Uploading different content to a source object's path rebuilds its readers.
 pub async fn rebuilds_after_a_source_object_changes(remote: &Remote) {
     let project = project(remote).await;

@@ -145,6 +145,7 @@ src/outputs/local_output.rs                  tests upgrade
 src/outputs/published_keys.rs                publish_http_deletes:: structure:: layers::
 src/outputs/*                                tests storage cluster upgrade
 src/engine/cluster*                          cluster_rules:: cluster
+src/engine/clean.rs                          clean:: structure:: layers:: storage databases
 src/engine/publish.rs                        tests storage databases upgrade
 src/engine/runner/publishing.rs              tests storage databases upgrade
 src/engine/runner/together.rs                publish_together:: publish_databases:: structure:: layers:: databases

@@ -782,4 +782,50 @@ mod server {
         let e = fails(&p);
         assert!(e.contains("schema \"nowhere\" does not exist"), "{e}");
     }
+
+    /// A model that gets another name keeps its table, and only the table of a model that is
+    /// gone is dropped.
+    #[tokio::test]
+    #[ignore = "needs Postgres: dev/run postgres"]
+    async fn tables_of_renamed_and_deleted_models() {
+        let (p, db) = start("kept", "", "SELECT * FROM t").await;
+        db.exec("DROP TABLE IF EXISTS bi.gone").await;
+        let models = |m: &str, more: &str| {
+            let m = format!("[models.{m}]\n{}{more}", publish_to("bi.kept"));
+            config(&p, &m);
+        };
+        let pqflow = |args: &[&str]| {
+            let o = cli(&p, &url(), args);
+            assert!(o.status.success(), "{args:?}: {}", text(&o));
+            text(&o)
+        };
+        models("m", &format!("[models.old]\n{}", publish_to("bi.gone")));
+        p.write("models/old.sql", "SELECT * FROM t");
+        run(&p, &[]);
+
+        std::fs::remove_file(p.path().join("models/old.sql")).unwrap();
+        std::fs::remove_file(p.path().join("models/m.sql")).unwrap();
+        p.write("models/fresh.sql", "SELECT * FROM t");
+        models("fresh", "");
+        pqflow(&["rename", "m", "fresh"]);
+        p.write("data/t.csv", "id,n\n3,30\n");
+        run(&p, &[]);
+        assert_eq!(db.table("kept").await, ["(3,30)"]);
+
+        // Somebody has put a table of their own there.
+        db.exec("ALTER TABLE bi.gone RENAME TO ours; CREATE TABLE bi.gone (id int)")
+            .await;
+        let o = cli(&p, &url(), &["clean", "--yes", "--tables"]);
+        assert!(!o.status.success(), "{}", text(&o));
+        assert!(text(&o).contains("not created by pqflow"), "{}", text(&o));
+        db.exec("DROP TABLE bi.gone; ALTER TABLE bi.ours RENAME TO gone")
+            .await;
+
+        let o = pqflow(&["clean", "--yes", "--tables"]);
+        assert!(o.contains("bi.gone") && !o.contains("bi.kept"), "{o}");
+        let tables = "SELECT tablename::text FROM pg_tables \
+                      WHERE schemaname = 'bi' AND tablename IN ('kept', 'gone')";
+        assert_eq!(db.rows(tables).await, ["kept"]);
+        assert!(pqflow(&["clean"]).contains("nothing is left"));
+    }
 }

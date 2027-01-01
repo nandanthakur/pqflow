@@ -35,7 +35,7 @@ impl Database for Oracle {
         target: |at, table| server_target(Self::NAME, at, table, &at.user, str::to_ascii_uppercase),
         alone: false,
         #[cfg(feature = "oracle")]
-        write: Some(|to, rows| Box::pin(replace::write_rows::<write::Oracle>(to, rows))),
+        write: Some(replace::writes::<write::Oracle>()),
         #[cfg(not(feature = "oracle"))]
         write: None,
         together: Some(Together {

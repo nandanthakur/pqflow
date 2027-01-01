@@ -7,6 +7,7 @@ How outputs are written, kept, tuned and copied elsewhere.
 - [Rows in quarantine](#rows-in-quarantine)
 - [Snapshots and rollback](#snapshots-and-rollback)
 - [Renaming a model](#renaming-a-model)
+- [What deleted models leave](#what-deleted-models-leave)
 - [Compaction](#compaction)
 - [Sorted outputs: `sort_by`](#sorted-outputs-sort_by)
 - [Parquet write options](#parquet-write-options)
@@ -95,7 +96,7 @@ path, overlaps a source (the same path, or one inside the other, local or remote
 and symlinks are resolved). It checks paths only, before anything is written or removed,
 so a mistyped `output_dir` can't delete your raw data.
 
-`run`, `compact`, `rollback` and `rename` on a local `output_dir` first take an exclusive OS lock on
+`run`, `compact`, `rollback`, `rename` and `clean --yes` on a local `output_dir` first take an exclusive OS lock on
 `<output_dir>/.pqflow.lock` (`File::try_lock`). If another command holds it they fail,
 after retrying for about 250 ms, naming the directory, with nothing changed; they never
 wait for the other command to finish. The file stays on disk and is never read, and the lock goes away when the command ends or is killed, so there is
@@ -201,10 +202,34 @@ pqflow rename customers report
   with its snapshots and its rows in quarantine**, and puts the old one in its place. The next run adds what has changed since.
 - The warning names an output with the same SQL. If there is none, it names those that kept a history, or that may have: for a
   model that only an older pqflow has built, the run state doesn't say.
-- A table in a database, or a file, that the model [published](#publishing-to-postgres) to has the name from its
-  `publish` setting, and isn't renamed.
+- A table or a file that the model [published](#publishing-to-postgres) to has the name from its `publish` setting, and keeps
+  it. The next run goes on writing to it. pqflow's mark on a table still has the old name of the model, which the run state remembers.
 - In object storage each object is copied and then deleted, by the store itself.
-- **If the command is killed**, `run`, `compact` and `rollback` fail until the same command has run again, which goes on where it stopped.
+- **If the command is killed**, `run`, `compact`, `rollback` and `clean` fail until the same command has run again, which goes on where it stopped.
+
+## What deleted models leave
+After you delete a model, its output stays, and so does the table it was [published](#publishing-to-postgres) to. Nobody
+updates them any more, so whoever still reads them reads old numbers. No run deletes them. `pqflow clean` lists them, and
+changes nothing:
+
+```text
+old_report  file   old_report.parquet
+old_report  file   .snapshots/old_report/
+old_report  table  old_report
+?           file   stray.parquet  (the run state doesn't know it, so it may not be from pqflow; delete it yourself)
+nothing was removed; `pqflow clean --yes` deletes the files, and with --tables also drops the tables
+```
+
+- **`pqflow clean --yes` deletes the files for good**: the outputs, their snapshots and their rows in
+  [quarantine](testing.md#bad-rows-in-quarantine). If a model has only got another name, [rename it](#renaming-a-model) first.
+  Look at the list before: on a branch without some of the models, or with the wrong `output_dir`, it names outputs that are still needed.
+- **`pqflow clean --yes --tables` also drops the published tables.** A table has to have pqflow's mark for that model. Any
+  other is left, and the command fails.
+- **A table can only be dropped while another model publishes to the same database**, as the run state doesn't keep the
+  connection. Otherwise, and for a file, a Google Sheet, a web server and a table that only 0.4.4 or older has published, the
+  list says so. Delete these yourself: `--tables` names them one last time, and then forgets them.
+- Only what the run state names is removed. An output of a model that was deleted before pqflow remembered them has a `?`.
+- A published view isn't listed, nor the table of a model that is still there but has no `publish`, or another `table`, by now.
 
 ## Compaction
 Each incremental run adds a file, so a directory output slowly fills with small files.
@@ -407,7 +432,8 @@ Parquet file stays the model's real output; the copy is made from it once it is 
 - **The table.** pqflow creates it on the first publish, with a primary key on `unique_key` if the
   model has one. The schema must exist. pqflow marks the table with a comment and **writes only to a
   table that has its mark for that model**: any other table is refused and left as it is, so keep
-  the comment. It never drops a table, so removing `publish` or changing `table` leaves the old one.
+  the comment. No run drops a table, so removing `publish` or changing `table` leaves the old one. That of a deleted model
+  can go with [`pqflow clean`](#what-deleted-models-leave).
 - **Rows.** Every publish is one transaction: readers see the old rows until the new ones are
   committed. All rows are replaced, except that a model with `unique_key` only updates the rows
   its run added or changed and deletes those it [removed](models.md#removing-deleted-rows), and any other incremental

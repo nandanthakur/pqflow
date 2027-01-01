@@ -206,7 +206,7 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
   To follow a long run while it goes on, add
   [`--events`](running.md#follow-a-run-from-a-program).
 - **Never let two runs overlap.** A local `output_dir` is locked on one machine
-  (`<output_dir>/.pqflow.lock`): a second `pqflow run`, `compact`, `rollback` or `rename` fails
+  (`<output_dir>/.pqflow.lock`): a second `pqflow run`, `compact`, `rollback`, `rename` or `clean --yes` fails
   after retrying for about 250 ms instead of waiting for the first to finish. For a remote `output_dir`, set
   [`remote_lock = true`](outputs.md#locking-a-remote-output_dir). Also keep
   `concurrencyPolicy: Forbid` on a Kubernetes CronJob, and a schedule interval longer than

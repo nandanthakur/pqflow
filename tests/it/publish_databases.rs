@@ -47,6 +47,8 @@ macro_rules! tests {
             a_failure_part_way_keeps_the_old_rows,
             readers_never_see_part_of_the_rows,
             passes_the_checks_for_connectors,
+            a_renamed_model_keeps_its_table,
+            clean_drops_only_the_table_of_a_model_that_is_gone,
             $($more),+
         );
     };
@@ -142,20 +144,27 @@ impl Db {
             table,
         };
         db.config(settings);
-        match kind {
+        db.drop_if_there().await;
+        db
+    }
+
+    async fn drop_if_there(&self) {
+        match self.kind {
             "sqlite" | "duckdb" => {}
             "oracle" => {
                 let sql = format!(
                     "BEGIN EXECUTE IMMEDIATE 'DROP TABLE {}'; EXCEPTION WHEN OTHERS THEN \
                      IF SQLCODE != -942 THEN RAISE; END IF; END;",
-                    db.table
+                    self.table
                 );
-                db.exec(&sql).await;
+                self.exec(&sql).await;
             }
-            "mongodb" => db.exec(&format!(r#"{{"drop": "{}"}}"#, db.table)).await,
-            _ => db.exec(&format!("DROP TABLE IF EXISTS {}", db.table)).await,
+            "mongodb" => self.exec(&format!(r#"{{"drop": "{}"}}"#, self.table)).await,
+            _ => {
+                let sql = format!("DROP TABLE IF EXISTS {}", self.table);
+                self.exec(&sql).await;
+            }
         }
-        db
     }
 
     fn config(&self, settings: &str) {
@@ -186,6 +195,22 @@ impl Db {
         let (ok, text) = self.try_run(args);
         assert!(ok, "{}: {text}", self.kind);
         text
+    }
+
+    /// Any other command, which has to succeed.
+    fn pqflow(&self, args: &[&str]) -> String {
+        let o = cli(&self.p, &self.connection, args);
+        assert!(o.status.success(), "{}: {args:?}: {}", self.kind, text(&o));
+        text(&o)
+    }
+
+    fn rename_model(&self, from: &str, to: &str) {
+        let models = self.p.path().join("models");
+        let file = |name: &str| models.join(format!("{name}.sql"));
+        std::fs::rename(file(from), file(to)).unwrap();
+        let config = std::fs::read_to_string(self.p.path().join("pqflow.toml")).unwrap();
+        let config = config.replace(&format!("[models.{from}]"), &format!("[models.{to}]"));
+        self.p.write("pqflow.toml", &config);
     }
 
     fn fails(&self) -> String {
@@ -1185,6 +1210,77 @@ async fn a_replaced_row_is_overwritten_in_a_sqlite_file() {
     db.run(&[]);
     let bytes = std::fs::read(db.p.path().join(MARK).join("bi.db")).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("Aigner"));
+}
+
+async fn a_renamed_model_keeps_its_table(kind: &'static str) {
+    let db = Db::start(kind, "renamed", MERGE, "SELECT * FROM t").await;
+    db.run(&[]);
+    db.rename_model("m", "people");
+    db.pqflow(&["rename", "m", "people"]);
+    // The whole table, a part of it, and the whole again with a state that `--full` has reset.
+    for (n, args) in [(30, &[][..]), (40, &[]), (50, &["--full"])] {
+        db.p.write("data/t.csv", &format!("id,n\n1,10\n2,{n}\n"));
+        db.run(args);
+        let second = format!("2|{n}");
+        assert_eq!(db.rows().await, ["1|10", &second], "{kind}");
+    }
+}
+
+async fn clean_drops_only_the_table_of_a_model_that_is_gone(kind: &'static str) {
+    let mut db = Db::start(kind, "kept", "", "SELECT * FROM t").await;
+    let kept = db.table.clone();
+    let gone = kept.replace("kept", "gone");
+    db.table = gone.clone();
+    db.drop_if_there().await;
+    db.table = kept.clone();
+    let alone = std::fs::read_to_string(db.p.path().join("pqflow.toml")).unwrap();
+    let of_m = alone.split_once("[models.m]").unwrap().1;
+    let of_old = of_m.replace(&kept, &gone);
+    let both = format!("{alone}[models.old]{of_old}");
+    let build_both = |db: &Db| {
+        db.p.write("pqflow.toml", &both);
+        db.p.write("models/old.sql", "SELECT id, n FROM t");
+        db.run(&[]);
+        db.p.write("pqflow.toml", &alone);
+        std::fs::remove_file(db.p.path().join("models/old.sql")).unwrap();
+    };
+    build_both(&db);
+
+    let listed = db.pqflow(&["clean"]);
+    assert!(
+        listed.contains(&gone) && !listed.contains(&kept),
+        "{listed}"
+    );
+    // Without `--tables` only the files go, and the table is still known, also after a run.
+    let listed = db.pqflow(&["clean", "--yes"]);
+    assert!(listed.contains("--tables"), "{listed}");
+    db.run(&["--full"]);
+    db.table = gone.clone();
+    assert_eq!(db.count().await, 2, "{kind}");
+
+    // Somebody has put a table of their own there.
+    db.drop_table().await;
+    db.create_foreign().await;
+    let o = cli(&db.p, &db.connection, &["clean", "--yes", "--tables"]);
+    let text = text(&o);
+    assert!(!o.status.success(), "{text}");
+    assert!(text.contains("not created by pqflow"), "{text}");
+    assert!(!text.contains(MARK), "{text}");
+    assert_eq!(db.count().await, 1, "{kind}");
+    db.drop_table().await;
+
+    // One that is gone already is no error, and is forgotten.
+    db.pqflow(&["clean", "--yes", "--tables"]);
+    assert!(db.pqflow(&["clean"]).contains("nothing"), "{kind}");
+    db.table = kept.clone();
+    build_both(&db);
+    let text = db.pqflow(&["clean", "--yes", "--tables"]);
+    assert!(text.contains(&gone) && !text.contains(&kept), "{text}");
+    assert_eq!(db.rows().await, ["1|10", "2|20"], "{kind}");
+    // Fails if the table is still there.
+    db.table = gone;
+    db.create_foreign().await;
+    db.drop_table().await;
 }
 
 async fn keys_differ_by_case(kind: &'static str) {
