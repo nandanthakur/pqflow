@@ -4,19 +4,23 @@
 //! - `fingerprint`: the definition, as a hash;
 //! - `inputs`: what the model read, measured once in a run;
 //! - `changes`: what is different from the last build, in words;
+//! - `lost`: outputs without a model, and renames;
 //! - `file`: loading and saving all of it.
 
 mod changes;
 mod file;
 mod fingerprint;
 mod inputs;
+mod lost;
 
-use crate::project::dag::{Dag, Model};
+use crate::project::dag::Model;
 use file::VERSION;
 pub use file::{read_saved, StateFile, STATE_FILE};
 use fingerprint::{canonical_vars, fingerprint, parts, sql_hash};
 pub(crate) use inputs::{is_never_measured, output_id};
 pub use inputs::{Inputs, Measured};
+pub(crate) use lost::Likeness;
+use lost::{Orphan, Renaming};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -75,6 +79,12 @@ pub struct State {
     /// use any. Apart from `models` for the same reason as `sql`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     vars: BTreeMap<String, BTreeMap<String, String>>,
+    /// The models that have gone from the project since they were built.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    orphans: BTreeMap<String, Orphan>,
+    /// Set from the first to the last step of a rename.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    renaming: Option<Renaming>,
 }
 
 impl Default for State {
@@ -86,6 +96,8 @@ impl Default for State {
             published: BTreeMap::new(),
             sql: BTreeMap::new(),
             vars: BTreeMap::new(),
+            orphans: BTreeMap::new(),
+            renaming: None,
         }
     }
 }
@@ -218,15 +230,6 @@ impl State {
     /// Remember that the output of `model` is built with its SQL.
     pub(crate) fn record_sql(&mut self, model: &Model) {
         self.sql.insert(model.name.clone(), sql_hash(model));
-    }
-
-    /// Drop the entries of models that no longer exist.
-    pub fn retain_models(&mut self, dag: &Dag) {
-        self.models.retain(|name, _| dag.get(name).is_some());
-        self.sql.retain(|name, _| dag.get(name).is_some());
-        self.vars.retain(|name, _| dag.get(name).is_some());
-        self.published
-            .retain(|name, _| dag.get(name).is_some_and(|m| m.publish.is_some()));
     }
 
     /// True if `now` is what the last successful publish of `name` wrote.

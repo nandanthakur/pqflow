@@ -159,6 +159,7 @@ impl<'a> Run<'a> {
         // A reset starts empty, but a remote state's version is still read, so the
         // first save replaces that object only if no other run changed it.
         let (state_file, state) = StateFile::open(&ctx, &root, !options.reset_state).await?;
+        state.check_no_rename()?;
         let due = due::decide(&ctx, work, options, &state, now).await;
         let up_to_date = due::report(&due, records, &options.events);
         let failures = open_sources(&ctx, work, options, &up_to_date).await?;

@@ -114,6 +114,8 @@ pub enum Event {
         snapshot: String,
         published: Option<String>,
     },
+    /// `rename` gave the output of `from` to the model `to`.
+    Renamed { from: String, to: String },
     /// A run of `watch` failed; it goes on watching.
     RunFailed { error: String },
     /// `watch` waits for the next change.

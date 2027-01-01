@@ -135,6 +135,9 @@ pub fn to_json(event: &Event, time: SystemTime) -> String {
             .put("model", model.as_str())
             .put("snapshot", snapshot.as_str())
             .put("published", published.as_deref()),
+        Event::Renamed { from, to } => line("renamed")
+            .put("from", from.as_str())
+            .put("to", to.as_str()),
         Event::RunFailed { error } => line("run_failed").put("error", error.as_str()),
         Event::Watching => line("watching"),
     };

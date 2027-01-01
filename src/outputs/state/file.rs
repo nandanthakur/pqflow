@@ -69,8 +69,11 @@ impl StateFile {
             let state = if read {
                 State::load(path)?
             } else {
+                let saved = State::load(path).unwrap_or_default();
                 State {
-                    sql: State::load(path).unwrap_or_default().sql,
+                    sql: saved.sql,
+                    orphans: saved.orphans,
+                    renaming: saved.renaming,
                     ..State::default()
                 }
             };

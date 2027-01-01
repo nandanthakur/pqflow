@@ -14,6 +14,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   has changed`. The reasons are also in `why` of the results file and in the event `decided`, and `Project::plan` returns them. A
   model that an older pqflow built says only `its definition has changed` until a run has skipped or built it once
   ([See what a run would do](docs/running.md#see-what-a-run-would-do))
+- A run warns when a model with `keep_history` or `full_refresh = false` starts empty while the output of a model that is gone is
+  still there, as happens when it gets another name. `pqflow rename <old> <new>`, and `Project::rename`, give that output to the
+  new name, with its snapshots and its rows in quarantine ([Renaming a model](docs/outputs.md#renaming-a-model))
 
 ### Changed
 - A run opens no source for a model that is up to date, so one with nothing to do no longer reads the start of each file of a CSV

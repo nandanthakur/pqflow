@@ -13,7 +13,7 @@ use crate::events::outcomes::{Compaction, ModelResult, TestResult};
 use crate::inputs::work::Work;
 use crate::interface::options::{RunOptions, TestOptions, WatchOptions};
 use crate::interface::report::{reported, Failed, RunPlan, RunReport, TestReport};
-use crate::outputs::{compact, snapshot};
+use crate::outputs::{compact, rename, snapshot};
 use crate::project::connector::{DestinationType, SourceType};
 use crate::project::dag::{render_dag, Dag};
 use crate::project::loaded::Loaded;
@@ -273,6 +273,13 @@ impl Project {
     /// Restore the newest snapshot of `model` as its output, and return that snapshot's run id.
     pub async fn rollback(&self, model: &str) -> Result<String> {
         snapshot::rollback(&self.loaded, model, self.events()).await
+    }
+
+    /// Give the output of `from`, a model that isn't in the project any more, to the model `to`,
+    /// with its snapshots and its rows in quarantine. With `replace` the output that `to` has
+    /// is deleted; without, having one is an error.
+    pub async fn rename(&self, from: &str, to: &str, replace: bool) -> Result<()> {
+        rename::rename(&self.loaded, (from, to), replace, self.events()).await
     }
 
     /// Plan every model without reading outputs; `substrait` also writes Substrait plans.

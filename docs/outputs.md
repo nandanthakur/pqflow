@@ -6,6 +6,7 @@ How outputs are written, kept, tuned and copied elsewhere.
   - [Locking a remote output_dir](#locking-a-remote-output_dir)
 - [Rows in quarantine](#rows-in-quarantine)
 - [Snapshots and rollback](#snapshots-and-rollback)
+- [Renaming a model](#renaming-a-model)
 - [Compaction](#compaction)
 - [Sorted outputs: `sort_by`](#sorted-outputs-sort_by)
 - [Parquet write options](#parquet-write-options)
@@ -94,7 +95,7 @@ path, overlaps a source (the same path, or one inside the other, local or remote
 and symlinks are resolved). It checks paths only, before anything is written or removed,
 so a mistyped `output_dir` can't delete your raw data.
 
-`run`, `compact` and `rollback` on a local `output_dir` first take an exclusive OS lock on
+`run`, `compact`, `rollback` and `rename` on a local `output_dir` first take an exclusive OS lock on
 `<output_dir>/.pqflow.lock` (`File::try_lock`). If another command holds it they fail,
 after retrying for about 250 ms, naming the directory, with nothing changed; they never
 wait for the other command to finish. The file stays on disk and is never read, and the lock goes away when the command ends or is killed, so there is
@@ -177,6 +178,33 @@ All of this holds for a remote `output_dir` (`s3://`, `gs://`, `az://`) too. The
   `rollback` and `query --as-of` fail and name it.
 - Only objects that belong to the output are copied, no other files in its folder.
 - Don't let a rule of the bucket delete old objects below `.snapshots/`; `keep_snapshots` does that.
+
+## Renaming a model
+The name of a model is the name of its file, and of its output. After you rename the file, the model is a new one to pqflow:
+it is built from nothing, and the output of the old name stays where it is. A table loses nothing by that. A model with
+[`keep_history`](models.md#keeping-the-history-of-a-row-keep_history) or `full_refresh = false` loses the rows that its source
+no longer has, so `pqflow run` and `pqflow run --dry-run` warn when one starts empty while such an output is still there:
+
+```text
+warning: model 'report' starts empty, but the output of 'customers' is still there, which had the same SQL and is no model any more. If 'report' is its new name, `pqflow rename customers report` brings back its rows
+```
+
+Rename the file in `models/` and what names the model elsewhere, then give it the output before the next run:
+
+```sh
+pqflow rename customers report
+```
+
+- The snapshots, the rows in [quarantine](testing.md#bad-rows-in-quarantine) and what the run state knows of the model move with
+  the output. If only the name has changed, the next run finds the model up to date.
+- **After a run with the new name**, the model has an output of its own, and the command fails. `--replace` **deletes that one,
+  with its snapshots and its rows in quarantine**, and puts the old one in its place. The next run adds what has changed since.
+- The warning names an output with the same SQL. If there is none, it names those that kept a history, or that may have: for a
+  model that only an older pqflow has built, the run state doesn't say.
+- A table in a database, or a file, that the model [published](#publishing-to-postgres) to has the name from its
+  `publish` setting, and isn't renamed.
+- In object storage each object is copied and then deleted, by the store itself.
+- **If the command is killed**, `run`, `compact` and `rollback` fail until the same command has run again, which goes on where it stopped.
 
 ## Compaction
 Each incremental run adds a file, so a directory output slowly fills with small files.

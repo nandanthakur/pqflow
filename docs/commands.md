@@ -29,6 +29,7 @@ Every command and flag. The [README](../README.md) has the short list.
 | `pqflow query [--vars key=value] "<sql>"` | Runs any SQL against sources and built models; `quarantine.<model>` has the rows a model [left out](testing.md#bad-rows-in-quarantine) |
 | `pqflow query --as-of <run-id> "<sql>"` | Same, with models read from their snapshot of that run ([snapshots](outputs.md#snapshots-and-rollback)) |
 | `pqflow rollback <model>` | Restores a model's newest snapshot as its output ([snapshots](outputs.md#snapshots-and-rollback)) |
+| `pqflow rename <old> <new> [--replace]` | Gives the output of a model that is no longer in the project to the one with its new name ([renaming a model](outputs.md#renaming-a-model)) |
 | `pqflow metric <name> [--by <dimension>]...` | Runs a named aggregate from `pqflow.toml`, optionally grouped ([metrics](metrics-and-catalog.md#metrics)) |
 | `pqflow dag` | Shows the run order and what each model reads |
 | `pqflow catalog` | Prints JSON describing every variable, source, model, metric and SQL test ([catalog](metrics-and-catalog.md#catalog)) |

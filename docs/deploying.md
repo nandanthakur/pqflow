@@ -113,7 +113,7 @@ exits non-zero. Examples, each overriding the image entrypoint to run both comma
 Plan for these:
 
 - **Never let two runs overlap.** A local `output_dir` is locked on one machine
-  (`.pqflow.lock`), so a second `run`, `compact` or `rollback` fails (after a retry of about 250 ms); a remote
+  (`.pqflow.lock`), so a second `run`, `compact`, `rollback` or `rename` fails (after a retry of about 250 ms); a remote
   `output_dir` is locked with [`remote_lock = true`](outputs.md#locking-a-remote-output_dir). Also keep `concurrencyPolicy: Forbid` on a CronJob, or a schedule
   longer than a run.
 - **A remote (`s3://`, `gs://`, `az://`) `output_dir` keeps its run state** in

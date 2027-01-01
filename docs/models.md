@@ -469,6 +469,8 @@ JOIN (
   `[vars]` value read the whole SELECT, write the versions that it has again, add those that are missing, and keep all
   others. To start a new history, delete the output, or move it away. **It is the only copy**, so have a backup or set
   [`keep_snapshots`](outputs.md#snapshots-and-rollback).
+- **A model with another name starts a new history.** The run warns about it and names the output that has the old one. To
+  keep that, run [`pqflow rename`](outputs.md#renaming-a-model) before the next run.
 - **`--full-refresh` can change the past.** If the source now has another value under the `updated_at` of an old version, it
   replaces what the version had. So does a changed `[vars]` value. A normal run reads only rows from the newest `updated_at`
   on, so it leaves older versions alone.

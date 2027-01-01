@@ -24,6 +24,7 @@ mod out_of_date;
 mod partitions;
 mod prepare;
 mod publishing;
+mod renamed;
 mod run_loop;
 mod schedule;
 mod testing;
