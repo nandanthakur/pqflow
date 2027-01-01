@@ -3,8 +3,12 @@
 What `pqflow run` builds, in what order, with how much memory, and what it reports.
 
 - [Run part of the graph](#run-part-of-the-graph)
+- [See what a run would do](#see-what-a-run-would-do)
+- [Try a change without building everything](#try-a-change-without-building-everything)
+- [Compare with another output](#compare-with-another-output)
 - [Try a project with a few days of data](#try-a-project-with-a-few-days-of-data)
 - [Skipping up-to-date models](#skipping-up-to-date-models)
+  - [When only a model's SQL has changed](#when-only-a-models-sql-has-changed)
 - [Models that ask for the time](#models-that-ask-for-the-time)
 - [Parallel runs](#parallel-runs)
 - [When something fails](#when-something-fails)
@@ -73,7 +77,7 @@ dry run: 1 to build, 2 maybe, 1 up to date; nothing was written
 The reasons name what is different from the last build: the SQL, a setting, a variable, a source, a model that it reads, or an output that is
 gone. Or they say why the model is built by every run, such as a database source, which can't be checked for changes.
 
-It works with `--select`, `--defer`, `--sample`, `--full`, `--full-refresh`, `--include-frozen`, `--test`, `--keep-going`, `--jobs`, `--vars` and `--events`. With `--select` it also warns about a
+It works with `--select`, `--defer`, `--no-publish`, `--sample`, `--full`, `--full-refresh`, `--include-frozen`, `--test`, `--keep-going`, `--jobs`, `--vars` and `--events`. With `--select` it also warns about a
 model outside the selection that is out of date and that a selected one reads, as the run would read its old output. A run
 itself doesn't look for that.
 
@@ -425,8 +429,8 @@ the same changes run again at the next poll.
 
 A failing run prints its error and keeps watching, so you can fix the SQL and save
 again. Remote sources, databases, Google Sheets, web APIs and `data_tests/` aren't watched; with `--test`, the test files are
-read again on each rebuild. `--watch` works with `--jobs`, `--vars` and `--test`, but not with
-`--select`, `--full`, `--full-refresh`, `--include-frozen`, `--explain`, `--analyze` or `--results`.
+read again on each rebuild. `--watch` works with `--jobs`, `--vars`, `--test` and `--events`, but with no other flag
+of `run`, such as `--select`, `--full`, `--keep-going`, `--defer` or `--results`.
 
 ## Run stats and query plans
 Each model line shows the rows this run wrote (`+146 of 1,146 rows` for an incremental

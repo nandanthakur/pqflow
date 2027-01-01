@@ -100,8 +100,8 @@ so a mistyped `output_dir` can't delete your raw data.
 `<output_dir>/.pqflow.lock` (`File::try_lock`). If another command holds it they fail,
 after retrying for about 250 ms, naming the directory, with nothing changed; they never
 wait for the other command to finish. The file stays on disk and is never read, and the lock goes away when the command ends or is killed, so there is
-nothing stale to clean up. `query`, `test`, `metric`, `dag`, `catalog` and `compile` take no
-lock. On a filesystem without lock support pqflow warns
+nothing stale to clean up. `query`, `test`, `metric`, `dag`, `catalog`, `compile`, `inspect`,
+`diff`, `run --dry-run` and `clean` without `--yes` take no lock. On a filesystem without lock support pqflow warns
 once and runs unlocked, and a network filesystem may not enforce the lock between machines.
 
 ### Locking a remote output_dir
@@ -113,7 +113,7 @@ output_dir  = "s3://warehouse/pqflow"
 remote_lock = true
 ```
 
-`run` and `compact` then take the object `<output_dir>/.pqflow.lock` before they change anything, and write it again
+`run`, `compact`, `rename` and `clean --yes` then take the object `<output_dir>/.pqflow.lock` before they change anything, and write it again
 every 20 seconds while they work. A second command fails at once, as with a local folder. The object stays in the
 bucket and says `free` after the command.
 
@@ -121,6 +121,7 @@ bucket and says `free` after the command.
   every other command fails. The next one after that watches it for 45 seconds, to be sure that nobody writes it
   anymore, and takes it over with a warning. So a scheduler that starts a killed run again needs to wait for more than two
   minutes, or to try more than once.
+- **`pqflow rollback` doesn't take this lock yet.** Run it when nothing else writes to the `output_dir`.
 - **Every command needs the setting.** One with an older pqflow, or without `remote_lock`, takes no notice of the lock.
 - **The store has to do conditional writes.** S3, Google Cloud Storage and Azure do, unless
   `AWS_CONDITIONAL_PUT=disabled` is set. Without them the command fails before it builds anything.

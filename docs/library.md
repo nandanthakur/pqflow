@@ -153,7 +153,7 @@ and writes, and the handler gets a `Traced` with the columns of each.
   `pqflow.toml` or `models/`. Data is read by each command.
 - **One command writes at a time.** Commands that write take the
   [lock](outputs.md#output-safety) of a local output directory, and of a remote one with
-  [`remote_lock`](outputs.md#locking-a-remote-output_dir), and a second one fails with `LockHeld`. Projects with
+  [`remote_lock`](outputs.md#locking-a-remote-output_dir), which `rollback` doesn't take yet, and a second one fails with `LockHeld`. Projects with
   different output directories can run at the same time.
 - **Structs and enums grow.** Options, reports and events get new fields and variants without
   notice, so start from `default()` and end a `match` with `_`.

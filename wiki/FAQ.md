@@ -8,7 +8,7 @@ One machine does the work, and sorts and aggregates [spill to disk](https://gith
 
 ### Why was my model skipped?
 
-Its SQL, settings and inputs are the same as in the last run, going by file times and sizes, and it doesn't ask for the time with `now()`. `pqflow run --full` runs it regardless. [[How a Run Works]] has the exact rule.
+Its SQL, settings and inputs are the same as in the last run, going by file times and sizes, and it doesn't ask for the time with `now()`. `pqflow run --full` runs it regardless. `pqflow run --dry-run` gives the reason for each model, and [[How a Run Works]] has the exact rule.
 
 ### Why is my model never skipped?
 
@@ -21,6 +21,14 @@ A plain incremental model appends. A changed row with a newer `updated_at` is ad
 ### I changed an incremental model's SQL. What now?
 
 Run `pqflow run --select <model> --full-refresh`. Existing rows aren't recomputed otherwise, and `--full` doesn't do it either. The run after the change warns when rows written by the old SQL stay. The rebuilt output has only what the source still has: if older rows are gone there, set `keep_snapshots` first, or don't rebuild. With `full_refresh = false` the model is safe from a `--full-refresh` by mistake.
+
+### How do I try a change without touching production?
+
+Give the run an `output_dir` of its own, and read the models that haven't changed from production: `pqflow run --defer s3://warehouse/prod --no-publish`. Then `pqflow diff <model> s3://warehouse/prod` shows which rows are different. With `pqflow run --sample "3 days"` a project is tried with the last days of its data. See [Try a change](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md#try-a-change-without-building-everything).
+
+### I renamed or deleted a model. What about its output?
+
+It stays. After a rename, `pqflow rename <old> <new>` gives it to the new name, which matters for a model that keeps a history: do it before the next run. After a delete, `pqflow clean` lists what is left, and `--yes` removes the files: see [What deleted models leave](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md#what-deleted-models-leave).
 
 ### Can I undo a run?
 
@@ -62,7 +70,7 @@ Yes: `ghcr.io/nandanthakur/pqflow`. Pin a version, such as `v0.5.0`, rather than
 
 ### Can I upgrade without surprises?
 
-A release whose middle number stays the same breaks nothing. When it is raised, the [changelog](https://github.com/nandanthakur/pqflow/blob/main/CHANGELOG.md) says under "Breaking" what to do. [What stays the same between releases](https://github.com/nandanthakur/pqflow/blob/main/docs/compatibility.md) lists what you can rely on.
+A release whose middle number stays the same breaks nothing, except 0.4.4. When it is raised, the [changelog](https://github.com/nandanthakur/pqflow/blob/main/CHANGELOG.md) says under "Breaking" what to do. [What stays the same between releases](https://github.com/nandanthakur/pqflow/blob/main/docs/compatibility.md) lists what you can rely on.
 
 ### Something else went wrong
 

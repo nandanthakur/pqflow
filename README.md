@@ -17,6 +17,9 @@ single binary: no database server, warehouse, JVM or Python needed.
 - **Bad rows stop early.** `pqflow run --test` [tests each model](docs/testing.md#test-during-the-run)
   before anything is published or built from it, and a check can put
   [only the bad rows aside](docs/testing.md#bad-rows-in-quarantine).
+- **Try a change before production has it.** See [what a run would do](docs/running.md#see-what-a-run-would-do) and why, build
+  [only what differs](docs/running.md#try-a-change-without-building-everything), and
+  [compare the rows](docs/running.md#compare-with-another-output).
 - **Large models have a place to go**: spill to disk within a [memory limit](docs/running.md#memory-limits), or
   run on a [Ballista cluster](docs/running.md#large-models-on-a-cluster).
 - **Use it from Rust** as a [library](docs/library.md), with
@@ -103,13 +106,14 @@ run order to maintain by hand.
 
 | Command | What it does |
 |---------|--------------|
-| `pqflow run` | Builds the models that changed, in dependency order; `--test` also tests them, `--watch` repeats when a file changes |
+| `pqflow run` | Builds the models that changed, in dependency order; `--test` also tests them, `--dry-run` only shows what would be built, `--watch` repeats when a file changes |
 | `pqflow test` | Runs unit tests, data tests and freshness checks |
 | `pqflow query "<sql>"` | Runs SQL against sources and built models |
 | `pqflow metric <name>` | Runs a named aggregate |
 | `pqflow dag`, `compile`, `catalog` | Show the run order, the plans, or JSON describing the project |
 | `pqflow inspect`, `compact`, `rollback`, `rename` | Look into, tidy, restore or rename a built output |
-| `pqflow clean` | List and remove what deleted models have left |
+| `pqflow diff <model> <output_dir>` | Shows how an output differs from the one in another `output_dir` |
+| `pqflow clean` | Lists and removes what deleted models have left |
 
 [All commands and flags](docs/commands.md)
 
@@ -125,9 +129,9 @@ below are the reference.
 | [Configuration](docs/configuration.md) | `pqflow.toml`, every model setting, environment variables |
 | [Sources and storage](docs/sources.md) | Parquet, CSV, JSON, Arrow, Excel, `https://`, Google Sheets, web API and database sources; S3, Google Cloud and Azure storage |
 | [Models](docs/models.md) | partitioned output, incremental models, `lookback`, tiered refresh, views, variables |
-| [Running models](docs/running.md) | selecting models, skipping unchanged ones, parallel runs, memory limits, Ballista clusters, watch mode, run results |
-| [Outputs](docs/outputs.md) | safe writes, snapshots and rollback, compaction, sorting, Parquet options, publishing to databases, files and Google Sheets, and over HTTP |
-| [Testing](docs/testing.md) | column checks, SQL tests, source freshness, unit tests, testing during the run |
+| [Running models](docs/running.md) | selecting models, trying a change, skipping unchanged ones, parallel runs, memory limits, Ballista clusters, watch mode, run results, telling a data catalogue |
+| [Outputs](docs/outputs.md) | safe writes, snapshots and rollback, renamed and deleted models, compaction, sorting, Parquet options, publishing to databases, files and Google Sheets, and over HTTP |
+| [Testing](docs/testing.md) | column checks, SQL tests, source freshness, bad rows in quarantine, unit tests, testing during the run |
 | [Using pqflow as a library](docs/library.md) | running projects from a Rust program, with results as values and progress as events |
 | [Your own sources and destinations](docs/connectors.md) | adding a type of source or of `publish` from a Rust program |
 | [Metrics, catalog and plans](docs/metrics-and-catalog.md) | named aggregates, the project as JSON with column lineage, query plans |

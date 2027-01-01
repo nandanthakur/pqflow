@@ -1,7 +1,12 @@
 # Roadmap
 
 The finished milestones, as they were planned and built. The pages in this folder describe
-what pqflow does today; open work is in the [issues](https://github.com/nandanthakur/pqflow/issues).
+what pqflow does today; open work is in the [issues](https://github.com/nandanthakur/pqflow/issues). What came after the last
+milestone is in the [changelog](../CHANGELOG.md), by release, and not here.
+
+Two milestones are on hold: M65, publishing to Cassandra, Flight SQL and ODBC
+([issue 210](https://github.com/nandanthakur/pqflow/issues/210)), and M67, Iceberg
+([issue 243](https://github.com/nandanthakur/pqflow/issues/243)).
 
 - [x] **M1** — Ordered model runs, Parquet in/out, `gen-data`, `query`
 - [x] **M2 — Automatic DAG.** Parse each model with `datafusion::sql::sqlparser`, collect the table references, topologically sort them, detect cycles and drop `[models].order` from the config. Add `pqflow dag` to print the graph.

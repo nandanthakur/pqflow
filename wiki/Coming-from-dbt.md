@@ -26,8 +26,13 @@ pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out 
 | `dbt run --select tag:hourly` | `pqflow run --select tag:hourly` |
 | `dbt run --select path:models/staging` | `pqflow run --select path:staging` |
 | `dbt build` | `pqflow run --test`, for column checks and SQL tests on sources and models |
+| `dbt run --defer --state <path>` | `pqflow run --defer <output_dir>`, which also finds out by itself which models have changed: see [Try a change](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md#try-a-change-without-building-everything) |
+| `dbt ls --select state:modified+` | `pqflow run --dry-run`, with the reason for each model. With `--defer` it compares with the other `output_dir` |
+| `dbt run --sample="3 days"` | [`pqflow run --sample "3 days"`](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md#try-a-project-with-a-few-days-of-data) |
+| the package `audit_helper` | [`pqflow diff <model> <output_dir>`](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md#compare-with-another-output) |
 | `dbt run --full-refresh` | `pqflow run --full-refresh` |
 | `full_refresh: false` in a model's config | [`full_refresh = false`](https://github.com/nandanthakur/pqflow/blob/main/docs/models.md#keeping-rows-that-the-source-forgets-full_refresh) |
+| a metric of the type `ratio` | [`numerator` and `denominator`](https://github.com/nandanthakur/pqflow/blob/main/docs/metrics-and-catalog.md#the-ratio-of-two-metrics) |
 | `dbt compile` | `pqflow compile`, which prints query plans |
 | `manifest.json`, `catalog.json` | `pqflow catalog`, which includes column lineage |
 | `run_results.json` | `--results <file>` |
@@ -46,6 +51,7 @@ pqflow borrows dbt's way of working: one `SELECT` per model, a graph worked out 
 - **A setting has one home.** Setting a key in both the model header and `pqflow.toml` is an error; neither overrides the other.
 - **There is no `build` command.** `pqflow run --test` tests each model as it is built, doesn't publish one that fails, and doesn't build what reads it. It tests a source before the models that read it. It leaves out unit tests and `freshness`, so schedule `pqflow run --test && pqflow test`.
 - **`--select` takes one selector**: a model, `tag:<tag>` or `path:<folder>`, with `+` on either side. A path starts below `models/`. There is no list of selectors, no `--exclude`, and a folder can't have settings or tags of its own.
+- **A new name for a model with a history needs a command.** [`pqflow rename <old> <new>`](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md#renaming-a-model) gives it the old output. What deleted models have left, [`pqflow clean`](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md#what-deleted-models-leave) lists and removes.
 - **The dialect is DataFusion's.** See its [SQL reference](https://datafusion.apache.org/user-guide/sql/index.html).
 - **A number with a point is a `DOUBLE`**, not an exact number as in most warehouses, so `amount * 1.19` can be a cent off. Set `exact_decimals = true`, or cast the number: see [Exact amounts](https://github.com/nandanthakur/pqflow/blob/main/docs/models.md#exact-amounts).
 
