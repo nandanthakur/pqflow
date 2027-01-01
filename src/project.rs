@@ -9,6 +9,7 @@ pub(crate) mod far_times;
 pub mod files;
 pub(crate) mod history;
 pub(crate) mod json_text;
+pub(crate) mod kept_values;
 pub mod loaded;
 pub(crate) mod output_paths;
 pub mod quarantine;

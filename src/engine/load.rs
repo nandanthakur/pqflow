@@ -72,6 +72,7 @@ impl Loading {
             .with_parquet_defaults(&defaults)
             .with_exact_decimals(cfg.exact_decimals)
             .with_quarantine(&cfg)?
+            .with_kept_values(&cfg.sources)?
             .with_vars(&vars);
         let loaded = Loaded::new(self.files.clone(), cfg, dag, vars);
         let (cfg, dag) = (loaded.config(), loaded.dag());

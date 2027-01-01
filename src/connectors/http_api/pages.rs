@@ -2,14 +2,14 @@
 
 use crate::connectors::http::{self, ANSWER_TIMEOUT};
 use crate::connectors::http_api::answer::{items, kind, text};
-use crate::connectors::http_api::each::Each;
+use crate::connectors::http_api::each::Values;
 use crate::connectors::http_api::incremental::Since;
 use crate::connectors::http_api::paging::{Next, Page, Parameter};
 use crate::connectors::http_api::rows::Rows;
 use crate::connectors::http_api::{Api, Body};
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::catalog::TableProvider;
-use datafusion::prelude::DataFrame;
+use datafusion::common::ScalarValue;
 use reqwest::header::{HeaderValue, CONTENT_TYPE};
 use reqwest::{Client, StatusCode, Url};
 use serde_json::value::RawValue;
@@ -20,26 +20,27 @@ use std::sync::Arc;
 /// All the rows, or those from `since` on, as a table.
 pub(super) async fn read(api: &Api, since: Option<Since>) -> Result<Arc<dyn TableProvider>> {
     let mut rows = Rows::new(api.columns.as_ref(), None)?;
-    read_pages(api, &http::client()?, &api.url, since, &mut rows).await?;
+    read_pages(
+        api,
+        &http::client()?,
+        Request::first(api, &api.url, since)?,
+        &mut rows,
+    )
+    .await?;
     rows.table().await
 }
 
-/// The rows of the address of each value that `parent`, the other source, has. An error says
-/// which one it was by its place in the order, as the value can be anybody's.
-pub(super) async fn read_each(
-    api: &Api,
-    each: &Each,
-    parent: &DataFrame,
-) -> Result<Arc<dyn TableProvider>> {
+/// The rows of the address of each of `values`, which the other source has. An error says which
+/// one it was by its place in the order, as the value can be anybody's.
+pub(super) async fn read_each(api: &Api, values: Values) -> Result<Arc<dyn TableProvider>> {
     let client = http::client()?;
-    let values = each.values(parent).await?;
     let mut rows = Rows::new(api.columns.as_ref(), Some(values.field))?;
     let count = values.all.len();
     for (index, value) in values.all.into_iter().enumerate() {
         let read = async {
-            let url = each.address(&api.url, &value)?;
+            let request = Request::of_value(api, &value)?;
             rows.start(value);
-            read_pages(api, &client, &url, None, &mut rows).await
+            read_pages(api, &client, request, &mut rows).await
         };
         read.await
             .with_context(|| format!("value {} of {count}", index + 1))?;
@@ -50,11 +51,9 @@ pub(super) async fn read_each(
 async fn read_pages(
     api: &Api,
     client: &Client,
-    url: &Url,
-    since: Option<Since>,
+    mut request: Request,
     rows: &mut Rows<'_>,
 ) -> Result<()> {
-    let mut request = Request::first(api, url, since)?;
     let mut last = Last::default();
     for number in 1.. {
         let next = read_page(api, client, &request, rows, &mut last, number);
@@ -169,9 +168,24 @@ impl Request {
         if let (Some(incremental), Some(since)) = (&api.incremental, since) {
             request.set(&incremental.sent, incremental.value(since)?);
         }
+        request.at_first_page(api)
+    }
+
+    /// The first one for `value` of `each`.
+    fn of_value(api: &Api, value: &ScalarValue) -> Result<Self> {
+        let each = api.each.as_ref().context("the source has no each")?;
+        let body = api.body.as_ref().map(|body| each.body(body, value));
+        let request = Self {
+            url: each.address(&api.url, value)?,
+            body: body.transpose()?,
+        };
+        request.at_first_page(api)
+    }
+
+    fn at_first_page(self, api: &Api) -> Result<Self> {
         match api.paging.as_ref().and_then(|paging| paging.first()) {
-            Some(first) => request.next(api, first),
-            None => Ok(request),
+            Some(first) => self.next(api, first),
+            None => Ok(self),
         }
     }
 

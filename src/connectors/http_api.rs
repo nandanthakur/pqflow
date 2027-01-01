@@ -1,7 +1,7 @@
 //! Web APIs that answer with JSON, as sources: `pages` asks for one page after another, `paging`
 //! says how the next one is asked for, `answer` finds the rows in what comes back, and `rows`
 //! keeps them on disk as the table that models read. `incremental` asks only for the rows since
-//! a time, `each` reads an address for every value of another source, and `connectors::oauth`
+//! a time, `each` reads an address for every value of another source, `keep` only for the values that are new, and `connectors::oauth`
 //! gets the token. `services` has the settings of well-known APIs.
 //!
 //! What matters most here is never to have fewer rows without an error, as nobody would notice.
@@ -19,6 +19,7 @@
 mod answer;
 mod each;
 mod incremental;
+mod keep;
 mod pages;
 mod paging;
 mod rows;
@@ -35,6 +36,7 @@ use datafusion::catalog::TableProvider;
 use datafusion::prelude::DataFrame;
 use each::Each;
 use incremental::{Incremental, SinceTable};
+use keep::KeepTable;
 use paging::Paging;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::Url;
@@ -150,7 +152,7 @@ impl SourceType for HttpApi {
         if each.is_some() && incremental.is_some() {
             bail!("each and incremental can't be used together");
         }
-        let each = each.map(|each| Each::parse(each, url, columns.as_ref()));
+        let each = each.map(|each| Each::parse(each, url, body.as_ref(), columns.as_ref()));
         let each = each.transpose()?;
         Ok(Arc::new(ApiSource(Arc::new(Api {
             url: url.clone(),
@@ -274,13 +276,27 @@ impl Source for ApiSource {
         rows: &'a DataFrame,
     ) -> BoxFuture<'a, Result<Arc<dyn TableProvider>>> {
         match &self.0.each {
-            Some(each) => Box::pin(pages::read_each(&self.0, each, rows)),
+            Some(each) => Box::pin(async move {
+                let values = each.values(rows).await?;
+                let columns = self.0.columns.as_ref().filter(|_| each.keep);
+                let Some(columns) = columns else {
+                    return pages::read_each(&self.0, values).await;
+                };
+                let schema = columns.schema_after(Some(values.field.clone()));
+                let table = KeepTable::new(opening.name, Arc::clone(&self.0), values, schema);
+                Ok(Arc::new(table) as Arc<dyn TableProvider>)
+            }),
             None => self.open(opening),
         }
     }
 
     fn reads_source(&self) -> Option<&str> {
         self.0.each.as_ref().map(|each| each.source.as_str())
+    }
+
+    fn keeps(&self) -> Option<&str> {
+        let each = self.0.each.as_ref().filter(|each| each.keep);
+        each.map(|each| each.column.as_str())
     }
 
     fn place(&self) -> Place {
@@ -363,7 +379,11 @@ mod tests {
             ),
             (
                 "columns = { a = \"text\" }\neach = { source = \"t\", column = \"id\" }",
-                "each needs {id} in the path or the query of the address",
+                "each needs {id} in the path or the query of the address, or in a text of body",
+            ),
+            (
+                "columns = { a = \"text\" }\neach = { source = \"t\", column = \"id\", keep = \"yes\" }",
+                "keep",
             ),
             (
                 "columns = { id = \"text\" }\neach = { source = \"t\", column = \"id\" }",

@@ -141,6 +141,12 @@ pub(crate) fn check_columns(model: &Model, df: &DataFrame) -> Result<()> {
     if let Some(c) = model.partition_by.iter().find(|c| missing(c)) {
         return Err(not_a_column("partitions by", c));
     }
+    if let Some(c) = model.keeps.iter().find(|c| missing(c)) {
+        return Err(not_a_column(
+            "reads a source whose each keeps the values of",
+            c,
+        ));
+    }
     if let Some(c) = model.unique_key.iter().find(|c| missing(c)) {
         let e = not_a_column("uses unique_key", c);
         if !c.contains(',') {

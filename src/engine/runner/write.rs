@@ -31,13 +31,14 @@ use crate::outputs::write_checks::{
 };
 use crate::project::dag::Model;
 use crate::project::history::with_versions;
+use crate::project::kept_values::{not_kept, texts};
 use crate::project::settings::{Materialization, Tier};
 use crate::project::vars;
 use crate::storage::location::Location;
 use crate::util::sql::newer_than;
 use anyhow::{Context, Result};
 use datafusion::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// What a model run wrote.
 pub(super) enum Written {
@@ -216,6 +217,9 @@ async fn write_rows(
     let strategy = strategy(model, has_rows, full_refresh);
     let mut df = df;
     if has_rows && strategy.keeps_rows() {
+        if let (Some(column), false) = (&model.keeps, full_refresh) {
+            df = without_kept(ctx, &write.output, df, column).await?;
+        }
         let (fitted, grown) = widen::fitted(ctx, &write.output, df).await?;
         df = fitted;
         if !grown.is_empty() {
@@ -325,6 +329,24 @@ async fn write_rows(
             }
         }
     }
+}
+
+/// The rows of `df` whose value in `column` isn't in the output yet.
+async fn without_kept(
+    ctx: &SessionContext,
+    output: &Output<'_>,
+    df: DataFrame,
+    column: &str,
+) -> Result<DataFrame> {
+    let name = &output.model.name;
+    let kept = output.read(ctx).await?.select(vec![ident(column)])?;
+    let kept = kept.distinct()?.collect().await;
+    let kept = kept.with_context(|| format!("reading the output of model '{name}'"))?;
+    let mut values = HashSet::new();
+    for batch in &kept {
+        values.extend(texts(batch.column(0))?);
+    }
+    Ok(df.filter(not_kept(ident(column), values))?)
 }
 
 /// What a step returned, such as the rows staged; one that failed leaves nothing behind.

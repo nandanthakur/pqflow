@@ -37,6 +37,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - `on_schema_change = "widen"` lets a column of an incremental model grow when no value changes by it, such as `BIGINT` to `DOUBLE` or
   `DECIMAL(5, 2)` to `DECIMAL(9, 2)`. It also adds new columns, as `append_new_columns` does
   ([Adding columns](docs/models.md#adding-columns-on_schema_change))
+- `keep = true` in the `each` of a web API asks only for the values that an incremental model doesn't have yet, for a service that wants
+  money for each request. The value can also be in the `body`, as `{id}`, where that text was sent as it is until now
+  ([Ask for each value only once](docs/sources.md#ask-for-each-value-only-once))
 
 ### Changed
 - `pqflow run --test` also runs the column checks of a source, and the SQL tests that read only sources, before the first model that

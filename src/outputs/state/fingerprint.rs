@@ -70,6 +70,8 @@ pub(super) fn fingerprint(model: &Model) -> String {
         // Copies of the output, apart from it. `State::published` tracks the second one.
         keep_snapshots: _,
         publish: _,
+        // How the rows are read, and not which ones a whole build has.
+        keeps: _,
         // Already merged into the settings above.
         header: _,
     } = model;
