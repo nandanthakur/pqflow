@@ -15,7 +15,7 @@ comment at its top (`dev/run exec cargo doc --no-deps --document-private-items`)
    old rows or the new ones and never a part.
 5. The state is saved after each result; a remote one when the next models start and when a stage
    is done, as each save is a request. A run that is killed loses at most what came after that.
-6. Tests (`run --test`) and publishing of a model come after its result, next to the builds of others.
+6. Tests (`run --test`) and publishing of a model come after its result, next to the builds of others. The tests of a source come before the models that read it.
 
 ## Where new code goes
 
@@ -46,7 +46,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 `lib.rs` has the public names, which `main.rs` uses alone, and `internals`, which only `tests/` may use.
 
 `util/` — knows nothing of configs, models or files:
-- `sql.rs` — quoting and placeholders; `filters.rs` — the filters of a query as conditions that a server can run; `connection_text.rs` — passwords written in a connection, and errors without a login; `expand.rs` — `${NAME}` in config values; `column_types.rs` — types as compared, as written and as a project names them; `declared_types.rs` — the types that `columns` can give a source that has none of its own; `units.rs` — counts, sizes and times as printed; `errors.rs` — the kind of an error (`ErrorKind`), which every layer can attach, and `ConnectionLost`, after which a model is built again; `time.rs` — times as text; `clock.rs` — whether SQL asks for the time; `file_copy.rs` — writing a DataFrame to files with DataFusion's `COPY`, in the order of its last `ORDER BY`; `files.rs` — times and sizes of local files, and the `.sql` files at any depth in a folder; `json_columns.rs` — the columns of JSON rows, from all of them and in one order; `requests.rs` — asking for several things at once and taking the answers in order
+- `sql.rs` — quoting and placeholders; `filters.rs` — the filters of a query as conditions that a server can run; `connection_text.rs` — passwords written in a connection, and errors without a login; `expand.rs` — `${NAME}` in config values; `column_types.rs` — types as compared, as written and as a project names them; `declared_types.rs` — the types that `columns` can give a source that has none of its own, and a CSV or JSON file; `units.rs` — counts, sizes and times as printed; `errors.rs` — the kind of an error (`ErrorKind`), which every layer can attach, and `ConnectionLost`, after which a model is built again; `time.rs` — times as text; `clock.rs` — whether SQL asks for the time; `file_copy.rs` — writing a DataFrame to files with DataFusion's `COPY`, in the order of its last `ORDER BY`; `files.rs` — times and sizes of local files, and the `.sql` files at any depth in a folder; `json_columns.rs` — the columns of JSON rows, from all of them and in one order, and which of them have numbers that a type would change; `requests.rs` — asking for several things at once and taking the answers in order
 
 `events/` — what a command reports while it works:
 - `event.rs` — `Event`, and `Events`, where it is sent; `outcomes.rs` — results of models and tests; `report.rs` — the line `pqflow` prints for each event; `json.rs` — the line `--events` writes

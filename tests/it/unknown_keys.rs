@@ -63,8 +63,8 @@ fn a_key_like_no_other_gets_the_list_and_its_value_is_not_shown() {
     let text = refused("password = \"hunter2\"\n[sources]\n", "dag");
     let expected = "    unknown key 'password'; the known ones are output_dir, models, \
                     tests, metrics, unit_tests, memory_limit, cluster, keep_snapshots, \
-                    remote_lock, exact_decimals, compression, max_row_group_size, \
-                    bloom_filter_columns, statistics, max_page_rows, writer_version, vars, \
+                    remote_lock, exact_decimals, test_sources, compression, \
+                    max_row_group_size, bloom_filter_columns, statistics, max_page_rows, writer_version, vars, \
                     sources or connections\n";
     assert!(text.ends_with(expected), "{text}");
     assert!(!text.contains("hunter2"), "{text}");

@@ -573,9 +573,7 @@ impl<'a> Run<'a> {
 
     /// Open and register what the test reads. An outcome means that it can't run.
     pub(super) async fn prepare_test(&mut self, planned: &Planned<'a>) -> Result<Option<Outcome>> {
-        let gate = self.gate.as_ref();
-        if let Some(model) = gate.and_then(|g| g.first_not_built(&planned.reads)) {
-            let why = format!("reads '{}', which was not built", model.name);
+        if let Some(why) = self.keeps_from_testing(planned) {
             return Ok(Some(Outcome::Blocked(why)));
         }
         for &model in &planned.reads {

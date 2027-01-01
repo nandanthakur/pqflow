@@ -5,6 +5,9 @@
 //! model that is held back is not published, nor built if it isn't yet. A publish therefore
 //! waits for the tests of the model and of all it is made from.
 //!
+//! A test that reads only sources runs before the first model that reads one of them, and holds
+//! back all that do. `test_sources = false` leaves these out.
+//!
 //! A test that also reads a model which the run left out can't say which side is wrong. One
 //! whose model was not built doesn't run, and one whose unselected model is out of date only
 //! warns (`out_of_date`). Neither holds anything back.
@@ -21,7 +24,7 @@ use crate::engine::runner::RunOptions;
 use crate::events::event::Event;
 use crate::events::outcomes::{ModelResult, ModelStatus, TestCounts, TestResult, TestStatus};
 use crate::project::config::Severity;
-use crate::project::dag::{models_read, Dag, Model};
+use crate::project::dag::{models_read, reads, Dag, Model};
 use crate::project::loaded::Loaded;
 use crate::util::errors::ErrorKind;
 use anyhow::{bail, Result};
@@ -111,9 +114,10 @@ struct Open<'a> {
     /// `None` while it runs.
     test: Option<Test>,
     reads: Vec<&'a Model>,
-    /// The models it can hold back: those, and all that is made from them.
+    /// The models it can hold back: those, or without any the readers of its sources, and all
+    /// that is made from them.
     holds: BTreeSet<&'a str>,
-    /// The latest stage of the models it reads.
+    /// The first stage that waits for it: the one after those of the models it reads.
     stage: usize,
     /// Why it holds nothing back, if it doesn't.
     only_warns: Option<String>,
@@ -150,7 +154,7 @@ struct Held {
     why: String,
     /// Its own tests failed.
     failed: bool,
-    /// The stage of the test that holds it back; of the earliest, if several do.
+    /// The first stage that waits for the test that holds it back; of the earliest, if several do.
     stage: usize,
 }
 
@@ -182,25 +186,37 @@ impl<'a> Gate<'a> {
                 bail!("{}: {reason}; nothing was built", test.path());
             }
         }
-        let columns = checks::cases(loaded.config())
-            .into_iter()
-            .filter(|c| loaded.dag().get(&c.table).is_some() && options.selects(&c.table))
-            .map(Test::Column);
-        let stage_of = stages(loaded.dag());
+        let dag = loaded.dag();
+        let columns = checks::cases(loaded.config()).into_iter();
+        // A check of a source against a model says nothing about that model.
+        let columns = columns.filter(|c| match dag.get(&c.table) {
+            Some(_) => options.selects(&c.table),
+            None => models_read(dag, &c.tables()).is_empty(),
+        });
+        let stage_of = stages(dag);
         let tests = columns
+            .map(Test::Column)
             .chain(sql_tests.into_iter().map(Test::Sql))
-            .map(|test| {
-                let reads = models_read(loaded.dag(), &test.tables());
-                let stages = reads.iter().map(|m| stage_of[m.name.as_str()]);
-                Open {
+            .filter_map(|test| {
+                let tables = test.tables();
+                let reads = models_read(dag, &tables);
+                let is_due = match reads.is_empty() {
+                    true => loaded.config().test_sources && reads_one(dag, options, &tables),
+                    false => reads.iter().any(|m| options.selects(&m.name)),
+                };
+                let stage = reads.iter().map(|m| stage_of[m.name.as_str()] + 1).max();
+                let holds = match reads.is_empty() {
+                    true => made_from(dag, &readers(dag, &tables)),
+                    false => made_from(dag, &reads),
+                };
+                is_due.then(|| Open {
                     test: Some(test),
-                    holds: made_from(loaded.dag(), &reads),
-                    stage: stages.max().unwrap_or(0),
+                    holds,
+                    stage: stage.unwrap_or(0),
                     reads,
                     only_warns: None,
-                }
+                })
             })
-            .filter(|t| t.reads.iter().any(|m| options.selects(&m.name)))
             .enumerate()
             .collect();
         Ok(Self {
@@ -293,7 +309,7 @@ impl<'a> Gate<'a> {
     /// It doesn't wait for one that also reads a model of its own stage or a later one:
     /// that would keep it until all of those are built.
     pub(super) fn may_start(&self, model: &str, stage: usize) -> bool {
-        let mut earlier = self.tests.values().filter(|t| t.stage < stage);
+        let mut earlier = self.tests.values().filter(|t| t.stage <= stage);
         !earlier.any(|t| t.holds.contains(model))
     }
 
@@ -305,7 +321,7 @@ impl<'a> Gate<'a> {
     /// Why `model`, which is in `stage`, is not built, if it isn't. Only the tests it waits
     /// for count. Whether another one has failed by now depends on how long each took.
     pub(super) fn keeps_from_building(&self, model: &str, stage: usize) -> Option<&str> {
-        let held = self.held.get(model).filter(|h| h.stage < stage);
+        let held = self.held.get(model).filter(|h| h.stage <= stage);
         held.map(|h| h.why.as_str())
     }
 
@@ -344,7 +360,7 @@ impl<'a> Gate<'a> {
             Some(_) => test.into_warning(),
             None => test,
         };
-        let (label, printed) = (test.label(), test.printed());
+        let (label, printed, tables) = (test.label(), test.printed(), test.tables());
         let (kind, name) = match &test {
             Test::Column(case) => ("column", case.name()),
             Test::Sql(test) => ("sql", test.name.clone()),
@@ -377,7 +393,7 @@ impl<'a> Gate<'a> {
                     if warns {
                         self.counts.warned += 1;
                     } else {
-                        self.fail(&reads, &why, stage, records);
+                        self.fail(&reads, &tables, &why, stage, records);
                     }
                 }
             }
@@ -392,7 +408,7 @@ impl<'a> Gate<'a> {
                 None => {
                     text = Some(format!("✗ {printed}  could not run\n    {error}"));
                     let why = format!("{label} could not run: {error}");
-                    self.fail(&reads, &why, stage, records);
+                    self.fail(&reads, &tables, &why, stage, records);
                     result.error = Some(error);
                 }
             },
@@ -421,8 +437,19 @@ impl<'a> Gate<'a> {
         result.error = Some(why);
     }
 
-    fn fail(&mut self, reads: &[&'a Model], why: &str, stage: usize, records: &mut [ModelResult]) {
+    /// `tables` are those that the test names, and `reads` the models behind them.
+    fn fail(
+        &mut self,
+        reads: &[&'a Model],
+        tables: &BTreeSet<String>,
+        why: &str,
+        stage: usize,
+        records: &mut [ModelResult],
+    ) {
         self.counts.failed += 1;
+        if reads.is_empty() {
+            self.hold_readers_of(tables, stage);
+        }
         for model in reads.iter().filter(|m| self.options.selects(&m.name)) {
             let earlier = self.held.get(model.name.as_str());
             let stage = earlier.map_or(stage, |h| h.stage.min(stage));
@@ -458,12 +485,26 @@ impl<'a> Gate<'a> {
         }
     }
 
-    /// Hold back what is made from the models held back. An unselected table is not: the
-    /// output it has was made by an earlier run.
+    /// Hold back what names one of `sources`.
+    fn hold_readers_of(&mut self, sources: &BTreeSet<String>, stage: usize) {
+        for model in readers(self.dag, sources) {
+            let source = model.sources.iter().find(|s| sources.contains(*s));
+            if let Some(source) = source.filter(|_| self.is_made_here(model)) {
+                let why = format!("reads '{source}', which failed its tests");
+                self.hold_one(model, why, stage);
+            }
+        }
+    }
+
+    /// An unselected table is not: the output it has was made by an earlier run.
+    fn is_made_here(&self, model: &Model) -> bool {
+        self.options.selects(&model.name) || !model.has_output()
+    }
+
+    /// Hold back what is made from the models held back.
     fn hold_readers(&mut self) {
         for model in self.dag.models() {
-            let made_here = self.options.selects(&model.name) || !model.has_output();
-            if !made_here {
+            if !self.is_made_here(model) {
                 continue;
             }
             let deps = model.deps.iter();
@@ -502,6 +543,19 @@ fn text(test: Test, failing: Failing) -> String {
         }]),
     };
     lines.concat()
+}
+
+/// The models that name one of `sources`.
+fn readers<'a>(dag: &'a Dag, sources: &BTreeSet<String>) -> Vec<&'a Model> {
+    let models = dag.models().iter();
+    let names_one = |m: &&Model| m.sources.iter().any(|s| sources.contains(s));
+    models.filter(names_one).collect()
+}
+
+/// Whether a selected model reads one of `sources`, through views too.
+fn reads_one(dag: &Dag, options: &RunOptions, sources: &BTreeSet<String>) -> bool {
+    let mut selected = dag.models().iter().filter(|m| options.selects(&m.name));
+    selected.any(|m| reads(dag, m).sources.iter().any(|s| sources.contains(*s)))
 }
 
 /// Every model that `model` is made from.

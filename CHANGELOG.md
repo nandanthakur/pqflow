@@ -25,6 +25,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   ([The types of JSON columns](docs/sources.md#the-types-of-json-columns))
 
 ### Changed
+- `pqflow run --test` also runs the column checks of a source, and the SQL tests that read only sources, before the first model that
+  reads it. When one fails, such as the check of its `columns` after a file came with a renamed one, no model that reads the source is
+  built. A project whose checks on sources fail can therefore end with an error where it didn't before: `test_sources = false` leaves
+  them to `pqflow test` as until now ([Test the sources first](docs/testing.md#test-the-sources-first))
 - A change builds less. A model of which only comments or spaces have changed is up to date. When the SQL or the settings of a table
   have changed and its sources haven't, its readers are built only if its rows are others in the columns that they use, so a new
   column builds only what reads it. `run --dry-run` says `maybe` for them. A model that was built by an older pqflow is built as before, once

@@ -82,6 +82,9 @@ pub struct Config {
     /// Whether a number with a point is a `DECIMAL` where it is calculated with one.
     #[serde(default)]
     pub exact_decimals: bool,
+    /// Whether `run --test` tests a source before the models that read it.
+    #[serde(default = "default_test_sources")]
+    pub test_sources: bool,
     /// Parquet write defaults for every model that doesn't set its own.
     #[serde(default)]
     pub compression: Option<String>,
@@ -105,6 +108,10 @@ pub struct Config {
 
 fn default_output_dir() -> String {
     "target/pqflow".into()
+}
+
+fn default_test_sources() -> bool {
+    true
 }
 
 impl Config {

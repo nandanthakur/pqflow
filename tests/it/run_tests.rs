@@ -307,15 +307,17 @@ fn a_test_of_a_view_blocks_the_view_and_the_table_behind_it() {
 #[test]
 fn only_the_tests_of_the_selected_models_run() {
     let p = project(
-        &format!("{NOT_NULL}[tests.other]\nn = [\"unique\"]\n[tests.t]\nid = [\"not_null\"]\n"),
+        &format!("{NOT_NULL}[tests.other]\nn = [\"unique\"]\n[tests.t]\nn = [\"not_null\"]\n"),
         &CHAIN,
     );
     p.write("data_tests/with_b.sql", "SELECT * FROM other, b");
     let r = run(&p, &["--test", "--select", "other"]);
     assert!(r.ok, "{}", r.text);
     let tests = r.doc["tests"].as_array().unwrap();
-    assert_eq!(tests.len(), 2, "{}", r.doc);
+    assert_eq!(tests.len(), 3, "{}", r.doc);
     assert_eq!(r.test("other.n unique"), "passed");
+    // The source that `other` reads.
+    assert_eq!(r.test("t.n not_null"), "passed");
     // `b` isn't selected and was never built: said, and nothing is blocked.
     assert_eq!(r.test("with_b"), "not_run");
     let why = "reads 'b', which is not selected and has not been built";
@@ -326,7 +328,7 @@ fn only_the_tests_of_the_selected_models_run() {
         "{}",
         r.text
     );
-    assert!(r.text.contains("tests: 1 passed, 1 not run"), "{}", r.text);
+    assert!(r.text.contains("tests: 2 passed, 1 not run"), "{}", r.text);
 }
 
 /// The unselected model is read from the output it has.

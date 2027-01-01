@@ -138,7 +138,7 @@ country code, a source that stopped arriving.
 `pqflow test` runs the unit tests, the freshness checks, the column checks and the SQL tests, and exits
 non-zero when any of them fails ([data tests](testing.md#data-tests)).
 
-`pqflow run --test` runs the column checks and SQL tests of the models while it builds them, and keeps a
+`pqflow run --test` runs the column checks and SQL tests of the models while it builds them, and those of the sources before, and keeps a
 model that fails out of Postgres and out of the models that read it
 ([test during the run](testing.md#test-during-the-run)). Use it when somebody reads a published table: a
 separate `pqflow test` finds the bad rows only after they are there.
@@ -216,8 +216,8 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
 - **Set [`replace = "after_tests"`](testing.md#test-before-replacing-replace) on the models whose Parquet files others read**,
   so that a new output is in place only once it has passed. It needs `run --test`.
 - **Schedule `pqflow run --test && pqflow test` when you publish to Postgres.** The first stops bad rows
-  before they are published. The second adds what `--test` leaves out: `freshness`, checks on sources and
-  unit tests. It runs the model tests a second time.
+  before they are published. The second adds what `--test` leaves out: `freshness` and
+  unit tests. It runs the other tests a second time.
 - **Go easy on a source database.** A model that reads one is rebuilt on every run, and every
   command that reads its source connects to it. Schedule runs outside busy hours,
   point the connection at a read replica if you have one, and land big tables in a `stg_` model

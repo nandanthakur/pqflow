@@ -46,7 +46,7 @@ flowchart LR
 
 **Variable.** A `$key` in SQL with a value from `[vars]` or `--vars`. Values are bound as query parameters, not pasted into the text.
 
-**Data test.** A check on real data: a column check, a SQL file in `data_tests/`, or a source's `freshness`. `pqflow test` runs them after a run. `pqflow run --test` runs the first two on the models it builds, and holds back a model that fails.
+**Data test.** A check on real data: a column check, a SQL file in `data_tests/`, or a source's `freshness`. `pqflow test` runs them after a run. `pqflow run --test` runs the first two on the models it builds and the sources they read, and holds back what fails and what reads it.
 
 **Unit test.** A check on a model's SQL, using rows written in `pqflow.toml`. It needs no data.
 

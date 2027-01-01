@@ -13,6 +13,16 @@ use crate::project::dag::Model;
 use anyhow::Result;
 
 impl<'a> Run<'a> {
+    /// What a test reads that this run could not open or build, if there is any.
+    pub(super) fn keeps_from_testing(&self, planned: &Planned<'a>) -> Option<String> {
+        let tables = planned.test.tables();
+        if let Some(source) = tables.iter().find(|t| self.failures.has_source(t)) {
+            return Some(format!("reads '{source}', which could not be opened"));
+        }
+        let model = self.gate.as_ref()?.first_not_built(&planned.reads)?;
+        Some(format!("reads '{}', which was not built", model.name))
+    }
+
     /// Record what came of a test. Whether what it reads is out of date is only asked if it
     /// failed.
     pub(super) async fn record_test(&mut self, planned: Planned<'a>, outcome: Outcome) {

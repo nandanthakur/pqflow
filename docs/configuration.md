@@ -15,6 +15,9 @@ memory_limit = "2GB"
 # Optional: calculate amounts with numbers such as 1.19 exactly (see "Exact amounts")
 # exact_decimals = true
 
+# Optional: leave the tests of sources out of `pqflow run --test` (see "Test the sources first")
+# test_sources = false
+
 # Optional: compute large models on a Ballista cluster (see "Large models on a cluster")
 # [cluster]
 # scheduler = "${PQFLOW_SCHEDULER}"
@@ -84,6 +87,9 @@ a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet`
 
 `exact_decimals` is `true` or `false`, the default: whether a number with a point is a `DECIMAL` where it is calculated with
 one ([exact amounts](models.md#for-the-whole-project-exact_decimals)). Changing it builds every table once.
+
+`test_sources` is `true`, the default, or `false`: whether `pqflow run --test` [tests the sources](testing.md#test-the-sources-first) before
+the models that read them. `pqflow test` always does.
 
 A key or a table that pqflow doesn't know is an error. At the top level it names the known one that is nearest:
 `[test.stg_orders]` instead of `[tests.stg_orders]` would otherwise pass for a project whose checks run. So don't keep settings

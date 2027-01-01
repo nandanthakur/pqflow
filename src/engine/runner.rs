@@ -94,8 +94,8 @@ pub struct RunOptions<'a> {
     pub now: Option<i64>,
     /// Report each built model's executed plan with its metrics after it writes.
     pub analyze: bool,
-    /// Run the tests of the selected models, and neither publish nor build on a model
-    /// that fails one.
+    /// Run the tests of the selected models and of the sources that they read, and neither
+    /// publish nor build on a model that fails one, nor on such a source.
     pub test: bool,
     /// After a failure, still build the models that don't read what failed.
     pub keep_going: bool,

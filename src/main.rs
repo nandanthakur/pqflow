@@ -64,8 +64,8 @@ enum Cmd {
         /// so unchanged ones keep their files)
         #[arg(long)]
         include_frozen: bool,
-        /// Run the tests of the selected models too: a model that fails one is not
-        /// published, and the models that read it are not built
+        /// Run the tests of the selected models and of the sources they read too: a model that
+        /// fails one is not published, and the models that read it or the source are not built
         #[arg(long)]
         test: bool,
         /// After a failure, still build the models that don't read the source or the model
