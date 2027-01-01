@@ -9,6 +9,17 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+## 0.4.4
+
+**This release can stop a project that ran with 0.4.3**, although only the last number is raised, which
+[otherwise](docs/compatibility.md#version-numbers) means that nothing breaks. What is under "Breaking" passed for a success before
+while checks didn't run, rows were refused or numbers were too high. Read it, and the two entries under "Changed", before you
+upgrade.
+
+No model is built again by the upgrade. To go back to 0.4.3, first remove `timeout`, `errors`, `max_deleted`, `all_files` and
+`full_refresh`, which it doesn't know. The outputs can stay. Without `full_refresh = false`, a `--full-refresh` rebuilds those
+models too, and drops the rows that their source no longer has.
+
 ### Breaking
 - **A key or a table at the top level of `pqflow.toml` that pqflow doesn't know is an error**, such as `[test.orders]` instead of
   `[tests.orders]`, whose checks never ran. Since 0.4.2 it gave a warning. Correct it, or remove it if it is yours. Checks that now
