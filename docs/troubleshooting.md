@@ -53,7 +53,8 @@ one file.
 
 **A directory source misses some files.** Files in a subfolder whose name starts with `.` or `_` are left out
 ([Subfolders](sources.md#subfolders)). Up to version 0.4.1, so were most files in other subfolders: run
-`pqflow run --full` once. An incremental model needs `--full-refresh`, which drops rows that the source no longer has.
+`pqflow run --full` once. An incremental model needs `--full-refresh`, which drops rows that the source no longer has and leaves models with
+[`full_refresh = false`](models.md#keeping-rows-that-the-source-forgets-full_refresh) alone.
 
 **`source 'x' column 'c' is Int64 in <folder>/a.csv but Utf8 in <folder>/b.csv`.** Files in one
 source folder give a column types that can't be combined
@@ -161,9 +162,14 @@ snapshot's folder, so that `rollback` takes the one before.
 **`warning: [models].order is ignored`.** Run order is now worked out from the SQL.
 Delete the old `[models] order = [...]` line.
 
-**`warning: pqflow.toml: the unknown key 'x' is ignored`.** Nothing reads that key or table at the top level, so what is
-under it has no effect: checks under `[test.orders]` never run. Correct the name, or remove it if it is yours. A later
-version will refuse it ([Configuration](configuration.md)).
+**`--full-refresh can't rebuild model 'x', which sets full_refresh = false`.** The model keeps rows that its source may not have
+any more. Run without `--full-refresh` to add the new ones. To rebuild it all the same, take the setting out for that run
+([Keeping rows that the source forgets](models.md#keeping-rows-that-the-source-forgets-full_refresh)).
+
+**`unknown key 'x'`.** Nothing reads that key or table at the top level of `pqflow.toml`, so what is under it would have no
+effect: checks under `[test.orders]` would never run. Correct the name, or remove it if it is yours. Until 0.4.3 this was a
+warning. If the key is one of the documentation, this pqflow is older than the key
+([Configuration](configuration.md)).
 
 **`Schema contains qualified field name x.y and unqualified field name y which would be ambiguous`.** Often from a `UNION`
 whose second part has a value without a name, such as `0`. Name the columns of every part

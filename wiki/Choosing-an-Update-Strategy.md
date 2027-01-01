@@ -117,6 +117,8 @@ SELECT id, ts, status, CAST(ts AS DATE) AS day FROM events
 
 If the source has only today's state and the date comes from the scheduler, set `on_vars_change = "append"`. A new value of a variable rebuilds an incremental model otherwise, and the days before are gone: see [A day per run](https://github.com/nandanthakur/pqflow/blob/main/docs/models.md#a-day-per-run-on_vars_change).
 
+If the source deletes old rows and the model should keep them, set `full_refresh = false`. One `--full-refresh` for the whole project would drop them otherwise: see [Keeping rows that the source forgets](https://github.com/nandanthakur/pqflow/blob/main/docs/models.md#keeping-rows-that-the-source-forgets-full_refresh).
+
 Writing less isn't reading less: for a folder of CSV or JSON files, each of these reads every file whenever it runs. If the names of the files sort by time, a model can read only the new ones, or those of the last days: see [Only the new files of a folder](https://github.com/nandanthakur/pqflow/blob/main/docs/models.md#only-the-new-files-of-a-folder).
 
 With `delete_missing`, `lookback` and `refresh`, a source that sends only half of its rows deletes the other half. Set `max_deleted = "20%"`, and such a run fails and keeps the output: see [A limit for what a run deletes](https://github.com/nandanthakur/pqflow/blob/main/docs/models.md#a-limit-for-what-a-run-deletes-max_deleted).

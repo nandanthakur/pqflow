@@ -10,6 +10,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Breaking
+- **A key or a table at the top level of `pqflow.toml` that pqflow doesn't know is an error**, such as `[test.orders]` instead of
+  `[tests.orders]`, whose checks never ran. Since 0.4.2 it gave a warning. Correct it, or remove it if it is yours. Checks that now
+  run for the first time can fail ([Configuration](docs/configuration.md))
 - **A source folder that is a Delta or Iceberg table is refused.** It was read with the rows that were changed or deleted, so the
   numbers were too high. Export the table to a folder of its own and read that, or set `all_files = true` if rows were only ever
   added to it. A model that is up to date isn't opened, so it can keep wrong numbers until its source changes: `pqflow run --full`
@@ -27,6 +30,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - `max_deleted = "20%"` on a model with `delete_missing`, `lookback` or `refresh` stops a run that would delete more, such as after a
   delivery that broke off. The output stays as it was. Without the setting there is no limit
   ([A limit for what a run deletes](docs/models.md#a-limit-for-what-a-run-deletes-max_deleted))
+- `full_refresh = false` on an incremental model keeps its rows when the project is run with `--full-refresh` or a variable has a new
+  value, for a source that deletes old rows. Such a run adds to the model and says so
+  ([Keeping rows that the source forgets](docs/models.md#keeping-rows-that-the-source-forgets-full_refresh))
 - `all_files = true` on a source reads a folder that is a Delta or Iceberg table as it is, with every file in it
   ([Delta and Iceberg tables](docs/sources.md#delta-and-iceberg-tables))
 

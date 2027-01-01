@@ -234,6 +234,12 @@ pub(crate) async fn check_append_schema(
             None if model.keep_history => {
                 format!("undo the change, or move {out} away to start a new history")
             }
+            None if !model.full_refresh => format!(
+                "undo the change, or {}run `pqflow run --select {} --full-refresh` to rebuild it \
+                 from what the source still has",
+                model.before_full_refresh(),
+                model.name
+            ),
             None => "run `pqflow run --full-refresh` to rebuild it".to_string(),
         };
         bail!(

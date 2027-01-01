@@ -41,7 +41,8 @@ enum Cmd {
         /// Models outside the selection are not rebuilt; their existing outputs are read.
         #[arg(short, long, value_name = "SELECTOR")]
         select: Option<Selector>,
-        /// Rebuild incremental models from scratch instead of appending new rows
+        /// Rebuild incremental models from scratch instead of appending new rows, except
+        /// those with `full_refresh = false`
         #[arg(long)]
         full_refresh: bool,
         /// Print each selected model's physical plan before running it

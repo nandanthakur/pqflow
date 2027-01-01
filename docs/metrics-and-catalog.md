@@ -83,6 +83,7 @@ pqflow catalog
         "unique_key": null,
         "delete_missing": null,
         "max_deleted": null,
+        "full_refresh": null,
         "delete_when": null,
         "erase_when": null,
         "keep_history": null,

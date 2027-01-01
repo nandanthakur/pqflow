@@ -334,6 +334,18 @@ pub fn on_vars_change(name: &str, settings: &ModelSettings) -> Result<OnVarsChan
     Ok(does)
 }
 
+/// Whether an incremental model may start again from what its source has.
+pub fn full_refresh(name: &str, settings: &ModelSettings) -> Result<bool> {
+    let is_incremental = settings.materialized == Some(Materialized::Incremental);
+    if settings.full_refresh.is_some() && !is_incremental {
+        bail!(
+            "model '{name}' sets full_refresh but is not materialized = incremental, so every \
+             build makes it again from its source"
+        );
+    }
+    Ok(settings.full_refresh.unwrap_or(true))
+}
+
 /// When `run --test` replaces the output. A model that adds to its output or changes only some
 /// partitions has no new output that could be tested on its own.
 pub fn replace(name: &str, settings: &ModelSettings) -> Result<Replace> {

@@ -166,7 +166,8 @@ impl Marks<'_> {
         if self.without(rows)?.limit(0, Some(1))?.count().await? == 0 {
             bail!(
                 "erase_when of model '{name}' would erase every row of its output, and the \
-                 snapshots; if that is right, run `pqflow run --select {name} --full-refresh`"
+                 snapshots; if that is right, {}run `pqflow run --select {name} --full-refresh`",
+                self.model.before_full_refresh()
             );
         }
         Ok(erased)

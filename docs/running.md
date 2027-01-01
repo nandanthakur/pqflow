@@ -58,7 +58,7 @@ skips a model (printing `- name  up to date`) when all of this still holds:
   `sort_by`, `unique_key`, `delete_when`, `delete_missing`, `erase_when`, `keep_history`, `late` and the [Parquet write options](outputs.md#parquet-write-options),
   and its checks with [`severity = "quarantine"`](testing.md#bad-rows-in-quarantine).
   [`exact_decimals`](models.md#for-the-whole-project-exact_decimals) is one for all models.
-  Changing `on_schema_change`, `on_vars_change`, `memory_limit`, `keep_snapshots`, `max_quarantined`, `max_deleted`, `cluster`, `tags`, `replace` or `publish` rebuilds nothing;
+  Changing `on_schema_change`, `on_vars_change`, `full_refresh`, `memory_limit`, `keep_snapshots`, `max_quarantined`, `max_deleted`, `cluster`, `tags`, `replace` or `publish` rebuilds nothing;
 - every source has the same path and [settings](sources.md#sources-and-formats) in `pqflow.toml`, and [the files that it reads](sources.md#subfolders)
   are the same, each with the same modification time and size (a remote source's objects are
   listed, and their ETags are compared too);
@@ -113,7 +113,7 @@ Good to know:
 - Only modification time and size are compared, not contents. A file whose timestamp is
   put back to an older value with the same size (`cp -p`, `rsync -t`) is not noticed; use
   `--full` after that.
-- `--full` is separate from `--full-refresh`, which only restarts incremental models.
+- `--full` is separate from `--full-refresh`, which only restarts incremental models, except those with [`full_refresh = false`](models.md#keeping-rows-that-the-source-forgets-full_refresh).
 
 ## Models that ask for the time
 A model such as `SELECT id, due < now() AS late FROM invoices` has another result later, although no file has changed. So

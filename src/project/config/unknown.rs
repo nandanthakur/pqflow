@@ -1,12 +1,12 @@
 //! Keys at the top level of `pqflow.toml` that pqflow doesn't know, such as `[test.orders]`.
-//! They were always ignored, so for now they only give a warning (docs/compatibility.md).
-//! The tables below the top level refuse theirs with `deny_unknown_fields`.
+//! They are refused here and not with `deny_unknown_fields`, as the tables below the top level
+//! do it: that would name only the first one, without the known one it is a misspelling of.
 //!
 //! The known keys are the fields of `Config`, asked of serde, so there is no list to keep.
 
 use super::header::one_of;
 use super::Config;
-use crate::events::event::Events;
+use anyhow::{bail, Result};
 use datafusion::common::utils::datafusion_strsim::levenshtein;
 use serde::de::value::Error;
 use serde::de::{Deserializer, Error as _, Visitor};
@@ -18,20 +18,26 @@ const READ_APART: [&str; 2] = ["sources", "connections"];
 /// Known only to be refused with a better message.
 const REFUSED: &str = "encodings";
 
-/// Only names a key: its value may be a secret.
-pub(super) fn warn(table: &toml::Table, events: &Events) {
+/// Only names the keys: a value may be a secret.
+pub(super) fn refuse(table: &toml::Table) -> Result<()> {
     let known = [fields_of_config(), &READ_APART].concat();
-    for key in table.keys().filter(|key| !known.contains(&key.as_str())) {
-        let known: Vec<&str> = known.iter().copied().filter(|k| *k != REFUSED).collect();
-        let hint = match nearest(key, &known) {
-            Some(name) => format!("did you mean '{name}'?"),
-            None => format!("the known ones are {}.", one_of(&known)),
-        };
-        events.warn(format!(
-            "pqflow.toml: the unknown key '{key}' is ignored; {hint} A later version will \
-             refuse it"
-        ));
+    let unknown = table.keys().filter(|key| !known.contains(&key.as_str()));
+    let unknown: Vec<&String> = unknown.collect();
+    if unknown.is_empty() {
+        return Ok(());
     }
+    let known: Vec<&str> = known.into_iter().filter(|k| *k != REFUSED).collect();
+    let mut all = String::new();
+    let named = unknown.iter().map(|key| match nearest(key, &known) {
+        Some(name) => format!("'{key}' (did you mean '{name}'?)"),
+        None => {
+            all = format!("; the known ones are {}", one_of(&known));
+            format!("'{key}'")
+        }
+    });
+    let named = named.collect::<Vec<_>>().join(", ");
+    let keys = if unknown.len() == 1 { "key" } else { "keys" };
+    bail!("unknown {keys} {named}{all}");
 }
 
 /// The name that `key` is a misspelling of: at most one letter in three differs.

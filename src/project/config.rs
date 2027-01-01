@@ -146,7 +146,7 @@ impl Config {
         events: &Events,
     ) -> Result<Self> {
         let mut table: toml::Table = parse_toml(text)?;
-        unknown::warn(&table, events);
+        unknown::refuse(&table)?;
         warn_written_passwords(&table, events);
         let named = connections::fill_in(&mut table, connectors)?;
         expand_table(&mut table, connectors, &named, &lookup)?;

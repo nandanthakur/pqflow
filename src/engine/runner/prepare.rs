@@ -6,6 +6,7 @@ use crate::engine::publish::Since;
 use crate::engine::query::explain_model;
 use crate::engine::runner::build::{build_view, Build};
 use crate::engine::runner::deciding::Deciding;
+use crate::engine::runner::full_refresh::left_alone;
 use crate::engine::runner::partitions::RefreshRun;
 use crate::engine::runner::publishing::{
     is_published, needs_all_rows, needs_deleted, published_watermark, ToPublish,
@@ -13,7 +14,7 @@ use crate::engine::runner::publishing::{
 use crate::engine::runner::run_loop::Run;
 use crate::engine::runner::testing::Gate;
 use crate::engine::runner::write::ReplaceRun;
-use crate::engine::runner::{record_built, record_failure, record_quarantined};
+use crate::engine::runner::{add_warning, record_built, record_failure, record_quarantined};
 use crate::events::event::Event;
 use crate::events::outcomes::ModelStatus;
 use crate::outputs::executed_plans::Plans;
@@ -49,8 +50,9 @@ pub(super) struct Starting<'a> {
     pub(super) inputs: Inputs,
     pub(super) publish: ToPublish<'a>,
     pub(super) deciding: Option<Deciding>,
-    /// The warning to give once it is built, if a new value of a variable drops its rows.
-    pub(super) restarted: Option<String>,
+    /// The warning to give once it is built, if a new value of a variable drops its rows, or
+    /// would without `full_refresh = false`.
+    pub(super) about_values: Option<String>,
 }
 
 impl<'a> Run<'a> {
@@ -204,7 +206,15 @@ impl<'a> Run<'a> {
         let output = self.output(model)?;
         let inputs = (self.measured).inputs(&self.ctx, self.work, model).await?;
         // An incremental model starts again when a variable it uses has a new value.
+        let keeps_rows = model.on_vars_change == OnVarsChange::Rebuild
+            && model.keeps_old_values()
+            && self.has_new_values(model);
         let restart = self.note_changed_values(model) && is_incremental(model);
+        if self.options.full_refresh && !model.full_refresh {
+            let warning = left_alone(model);
+            self.options.events.warn(&warning);
+            add_warning(self.records, &model.name, warning);
+        }
         if !restart && self.is_up_to_date(&inputs, &output).await? {
             self.skip(model);
             let quarantined = quarantine::saved(&self.ctx, &self.root, model).await?;
@@ -226,7 +236,7 @@ impl<'a> Run<'a> {
         self.register_read(model).await?;
         self.explain(model).await?;
         let job = self.cluster_job(model).await?;
-        let since = match self.options.full_refresh || restart || needs_all_rows(model) {
+        let since = match self.options.refreshes(model) || restart || needs_all_rows(model) {
             true => None,
             false => published_watermark(&self.ctx, &output, &self.commits).await?,
         };
@@ -235,9 +245,9 @@ impl<'a> Run<'a> {
             now: self.now,
             deleted: None,
         });
-        let loses_rows = restart && !self.options.full_refresh && drops_old_rows(model);
-        let restarted = match loses_rows && output.has_rows(&self.ctx).await? {
-            true => Some(self.why_restarted(model)),
+        let loses_rows = restart && !self.options.refreshes(model) && drops_old_rows(model);
+        let about_values = match (loses_rows || keeps_rows) && output.has_rows(&self.ctx).await? {
+            true => Some(self.about_values(model)),
             false => None,
         };
         let finds_deleted = since.is_some() && needs_deleted(model);
@@ -252,7 +262,7 @@ impl<'a> Run<'a> {
             inputs,
             publish,
             deciding: deciding.clone(),
-            restarted,
+            about_values,
         };
         batch.starting.insert(model.name.clone(), starting);
         batch.build.push(Build {
@@ -261,7 +271,7 @@ impl<'a> Run<'a> {
             refresh: RefreshRun {
                 now: self.now,
                 include_frozen: self.options.include_frozen,
-                full_refresh: self.options.full_refresh,
+                full_refresh: self.options.refreshes(model),
                 last: self.commits.state().refreshed(model),
                 plans: Plans::new(self.options.analyze),
                 restart,
@@ -298,19 +308,23 @@ impl<'a> Run<'a> {
     /// has another value than in the last build. A model that appends all the same has the
     /// rows of the old value too, so neither it nor its readers start again.
     fn note_changed_values(&mut self, model: &Model) -> bool {
-        if model.on_vars_change == OnVarsChange::Append {
+        if model.keeps_old_values() {
             return false;
         }
-        let changed =
-            self.commits.state().vars_changed(model) || self.reads_any(model, &self.values_changed);
+        let changed = self.has_new_values(model);
         if changed {
             self.values_changed.insert(model.name.clone());
         }
         changed
     }
 
-    /// The warning about a model that a new value rebuilds without its old rows.
-    fn why_restarted(&self, model: &Model) -> String {
+    fn has_new_values(&self, model: &Model) -> bool {
+        self.commits.state().vars_changed(model) || self.reads_any(model, &self.values_changed)
+    }
+
+    /// The warning about a model that a new value rebuilds without its old rows, or that keeps
+    /// them because of `full_refresh = false`.
+    fn about_values(&self, model: &Model) -> String {
         let name = &model.name;
         let why = match self.commits.state().changed_vars(model).as_slice() {
             [] => format!("model '{name}' reads a table that was rebuilt for a changed variable"),
@@ -320,6 +334,13 @@ impl<'a> Run<'a> {
                 many.join("', '")
             ),
         };
+        if !model.full_refresh {
+            return format!(
+                "{why}, but its rows stay as they are, because of full_refresh = false; only the \
+                 rows that this run added have the new value. To do so without a warning, set \
+                 on_vars_change = \"append\""
+            );
+        }
         format!(
             "{why}, so its output was rebuilt from what the source still has; to keep the rows \
              and add the new ones, set on_vars_change = \"append\""
@@ -334,7 +355,7 @@ impl<'a> Run<'a> {
     async fn is_up_to_date(&mut self, inputs: &Inputs, output: &Output<'_>) -> Result<bool> {
         let model = output.model;
         // `--full-refresh` asks for incremental models to restart.
-        let restart = self.options.full_refresh && is_incremental(model);
+        let restart = self.options.refreshes(model) && is_incremental(model);
         Ok(self.options.skip_up_to_date
             && !restart
             && !self.reads_any(model, &self.rebuilt)

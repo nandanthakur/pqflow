@@ -101,6 +101,9 @@ model_settings! {
         /// What a new value of a variable does to the output of an incremental model.
         #[serde(default)]
         pub on_vars_change: Option<OnVarsChange>,
+        /// Whether `--full-refresh` may rebuild an incremental model; validated in `settings`.
+        #[serde(default)]
+        pub full_refresh: Option<bool>,
         /// Memory limit for this model's own pool; validated in `settings`.
         #[serde(default)]
         pub memory_limit: Option<RawLimit>,

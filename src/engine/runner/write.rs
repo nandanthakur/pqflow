@@ -27,7 +27,6 @@ use crate::outputs::remote_output::{stop_at, Commits, Stop};
 use crate::outputs::write_checks::{
     check_append_schema, check_bloom_columns, check_columns, check_parquet_columns, date_setting,
 };
-use crate::project::config::OnVarsChange;
 use crate::project::dag::Model;
 use crate::project::history::with_versions;
 use crate::project::settings::{Materialization, Tier};
@@ -219,12 +218,10 @@ async fn write_rows(
             let df = aside.split(df, None).await?;
             let rows = staged(&write, write.stage_append(df, plans).await).await?;
             // With a day per run the SELECT doesn't read the rows of another day again.
-            let written = match model.on_vars_change {
-                OnVarsChange::Append if write.has_staged().await? => {
-                    Some(Some(write.staged().read(ctx).await?))
-                }
-                OnVarsChange::Append => Some(None),
-                OnVarsChange::Rebuild => None,
+            let written = match model.keeps_old_values() {
+                true if write.has_staged().await? => Some(Some(write.staged().read(ctx).await?)),
+                true => Some(None),
+                false => None,
             };
             let again = Again {
                 updated_at,
