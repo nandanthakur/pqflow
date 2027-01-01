@@ -9,6 +9,11 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Fixed
+- Who was erased by `erase_when` can no longer be read in the bytes of a published DuckDB file. The file is written anew after such
+  a run, with the tables of others in it, which needs room for a second copy
+  ([Erasing a person](docs/models.md#erasing-a-person-erase_when))
+
 ## 0.4.4
 
 **This release can stop a project that ran with 0.4.3**, although only the last number is raised, which

@@ -555,9 +555,8 @@ SELECT customer_id, name, is_erased, updated_at FROM customers
 - **From where the model is [published](outputs.md#publishing-to-postgres)**: a table or a file is written whole again. A web
   server needs a [`delete_url`](outputs.md#telling-the-server-what-was-deleted), and `method = "post"` without one is an error.
   If the publish fails, or a [test](testing.md#test-during-the-run) holds it back, the old rows stay there until a run gets
-  through. From a SQLite file the rows also go from its bytes, which anyone who has the file can read: pqflow writes the whole
-  file anew, with the tables of others in it. **In the bytes of a DuckDB file they can stay.** Delete such a file before the
-  run that erases, and pqflow creates it again, but only with the tables that it publishes there.
+  through. From a SQLite or DuckDB file the rows also go from its bytes, which anyone who has the file can read: pqflow writes
+  the whole file anew, with the tables of others in it. That needs [room for a second copy](outputs.md#publishing-to-other-databases).
 - **Not from anywhere else.** A model that reads this one is built again, but its own snapshots, and the rows of an incremental
   one, still have the person: it needs `erase_when` too, so pass the column on. Backups, the source files, the log of a
   database, copies made by others and the old versions that a bucket keeps of its objects aren't reached.

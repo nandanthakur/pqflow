@@ -1,6 +1,11 @@
 //! Publishing to a DuckDB file, which is created if it isn't there.
 //!
 //! Other processes can't open the file during a publish.
+//!
+//! DuckDB doesn't overwrite what is deleted, and has no `VACUUM` that writes a file anew. So after
+//! a publish that erased somebody, `wipe_deleted` copies what is left to a new file beside it and
+//! renames that to the old one's name. A run that is stopped before that leaves the old file, and
+//! the next run publishes and copies again.
 
 use crate::connectors::databases::destination::DatabaseTable;
 use crate::connectors::databases::duckdb::{locked, spill_directory};
@@ -12,13 +17,16 @@ use crate::util::sql::{quote_ident, quote_literal};
 use datafusion::arrow::datatypes::{DataType, TimeUnit};
 use datafusion::execution::SendableRecordBatchStream;
 use duckdb::{AccessMode, Config, Connection};
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 const MOST_VALUES: usize = 10_000;
 
 pub(crate) struct DuckDb {
     connection: Arc<Mutex<Connection>>,
+    /// Not a link to it, which would be replaced instead of the file.
+    file: PathBuf,
     catalog: String,
     schema: String,
     table: String,
@@ -95,12 +103,13 @@ impl Writer for DuckDb {
 
     async fn connect(to: &DatabaseTable<Self::Of>, project: &Path) -> Result<Self> {
         let path = to.at.path(project);
-        let connection = blocking(move || {
+        let (connection, file) = blocking(move || {
             let config = Config::default()
                 .access_mode(AccessMode::ReadWrite)?
                 .with("temp_directory", spill_directory())?
                 .with("autoinstall_known_extensions", "false")?;
-            Ok(Connection::open_with_flags(path, config)?)
+            let connection = Connection::open_with_flags(&path, config)?;
+            Ok((connection, std::fs::canonicalize(path)?))
         })
         .await?;
         let catalog = connection.query_row("SELECT current_database()", [], |row| {
@@ -108,6 +117,7 @@ impl Writer for DuckDb {
         })?;
         let mut writer = Self {
             connection: Arc::new(Mutex::new(connection)),
+            file,
             catalog,
             schema: String::new(),
             table: String::new(),
@@ -224,6 +234,65 @@ impl Writer for DuckDb {
     async fn delete(&mut self, keys: &[Column], rows: SendableRecordBatchStream) -> Result<u64> {
         let target = self.target.clone();
         self.send(keys, rows, |n| delete(&target, keys, n)).await
+    }
+
+    async fn wipe_deleted(&mut self) -> Result<()> {
+        let (file, catalog) = (self.file.clone(), self.catalog.clone());
+        self.with(move |db| write_anew(db, &catalog, &file)).await
+    }
+}
+
+/// Replaces the file by a copy that has only what can be read in its tables. The connection is
+/// still to the old file afterwards, whose lock keeps others from writing to it until then.
+fn write_anew(db: &Connection, catalog: &str, file: &Path) -> Result<()> {
+    let beside = |end: &str| {
+        let mut path = OsString::from(file);
+        path.push(end);
+        PathBuf::from(path)
+    };
+    let (new, new_wal) = (beside(".pqflow-new"), beside(".pqflow-new.wal"));
+    let remove = || remove_if_there(&new).and_then(|()| remove_if_there(&new_wal));
+    // Of a run that was stopped.
+    remove()?;
+    let copied = copy(db, catalog, &new).and_then(|()| {
+        std::fs::set_permissions(&new, std::fs::metadata(file)?.permissions())?;
+        Ok(std::fs::rename(&new, file)?)
+    });
+    copied.map_err(|e| {
+        let left = match remove() {
+            Ok(()) => String::new(),
+            Err(e) => format!("; the copy beside it could not be removed either: {e}"),
+        };
+        format!("the file could not be written anew, so it still has what was erased: {e}{left}")
+            .into()
+    })
+}
+
+fn copy(db: &Connection, catalog: &str, new: &Path) -> Result<()> {
+    // An older DuckDB that reads the file has to be able to read the new one.
+    let (version, block_size) = db.query_row(
+        "SELECT tags['storage_version'], block_size FROM duckdb_databases() \
+         JOIN pragma_database_size() USING (database_name) \
+         WHERE database_name = current_database()",
+        [],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+    )?;
+    let version = version.split(['+', ' ']).next().unwrap_or_default();
+    let path = new.to_str().ok_or("its path is not UTF-8")?;
+    let (from, to) = (quote_ident(catalog), quote_ident(&format!("{catalog}_new")));
+    Ok(db.execute_batch(&format!(
+        "CHECKPOINT {from}; \
+         ATTACH {} AS {to} (STORAGE_VERSION {}, BLOCK_SIZE {block_size}); \
+         COPY FROM DATABASE {from} TO {to}; CHECKPOINT {to}; DETACH {to}",
+        quote_literal(path),
+        quote_literal(version),
+    ))?)
+}
+
+fn remove_if_there(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 fn values(columns: &[Column], rows: usize) -> String {
