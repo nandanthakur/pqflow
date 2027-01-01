@@ -38,7 +38,7 @@ services:
   # run for a snapshot. docs/development.md, "Releasing", says when the version changes.
   last-release:
     profiles: [upgrade]
-    image: ghcr.io/nandanthakur/pqflow:v0.4.3
+    image: ghcr.io/nandanthakur/pqflow:v0.4.4
     # A new volume belongs to root. The tests run as user 1000 of the `dev` image.
     user: root
     volumes:
