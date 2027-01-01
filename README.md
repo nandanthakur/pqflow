@@ -109,6 +109,7 @@ run order to maintain by hand.
 | `pqflow metric <name>` | Runs a named aggregate |
 | `pqflow dag`, `compile`, `catalog` | Show the run order, the plans, or JSON describing the project |
 | `pqflow inspect`, `compact`, `rollback`, `rename` | Look into, tidy, restore or rename a built output |
+| `pqflow clean` | List and remove what deleted models have left |
 
 [All commands and flags](docs/commands.md)
 

@@ -3,6 +3,7 @@
 #[cfg(any(feature = "sqlite", feature = "duckdb"))]
 use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
 pub(crate) struct File {
     written: String,
 }

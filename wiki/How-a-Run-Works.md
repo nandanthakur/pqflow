@@ -26,7 +26,7 @@ Loading a project checks all of it: every setting, the rules between settings, t
 Then, in this order, `run`:
 
 1. refuses to start if an output would land on or inside a source, so a mistyped `output_dir` can't delete raw data;
-2. locks `output_dir` (a remote one only with `remote_lock = true`), so a second `run`, `compact`, `rollback` or `rename` fails instead of interfering;
+2. locks `output_dir` (a remote one only with `remote_lock = true`), so a second `run`, `compact`, `rollback`, `rename` or `clean --yes` fails instead of interfering;
 3. checks that every `$key` the selected models use has a value;
 4. refuses a `publish` to a type that this build has no feature for;
 5. with `--test`, reads the SQL tests, and stops if one can't be parsed;
@@ -52,7 +52,7 @@ Some models can't be judged from outside, so they are never skipped: those that 
 
 Inputs are measured **before** a model is built. A file that changes while the model runs therefore looks changed next time, and the model is built again. Each is measured before the first model that reads it, so a source that ten models read is listed once for all of them. One that has changed is listed twice: at the start, which shows that its models aren't up to date, and before they are built.
 
-The state also remembers models that have gone from the project. When a model that keeps a history is built for the first time and the output of such a one is still there, the run warns, as it may be the same model under [another name](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md#renaming-a-model).
+The state also remembers models that have gone from the project. When a model that keeps a history is built for the first time and the output of such a one is still there, the run warns, as it may be the same model under [another name](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md#renaming-a-model). No run deletes what they left: [`pqflow clean`](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md#what-deleted-models-leave) lists it, and removes it when asked to.
 
 ## Writing safely
 

@@ -126,10 +126,50 @@ impl State {
         self.sql.extend(sql.map(|sql| (to(), sql)));
         self.models.extend(entry.map(|entry| (to(), entry)));
         self.vars.extend(vars.map(|vars| (to(), vars)));
+        // Its table has the mark of the first name for good.
+        let published = published.map(|p| Published {
+            owner: p.owner.or_else(|| Some(from.to_string())),
+            ..p
+        });
         self.published.extend(published.map(|p| (to(), p)));
         let list = self.outputs.remove(from);
         self.outputs.extend(list.map(|list| (to(), list)));
         self.renaming = None;
+    }
+
+    /// The models that are gone, and where each was published.
+    pub(crate) fn orphans(&self) -> Vec<(String, Option<Published>)> {
+        let orphans = self.orphans.iter();
+        orphans
+            .map(|(name, orphan)| (name.clone(), orphan.published.clone()))
+            .collect()
+    }
+
+    /// Forget the files of the orphan `name`, but not its table.
+    pub(crate) fn forget_files(&mut self, name: &str) {
+        self.outputs.remove(name);
+        let published = self.orphans.remove(name).and_then(|o| o.published);
+        if published.is_some() {
+            let orphan = Orphan {
+                sql: None,
+                entry: None,
+                vars: None,
+                published,
+            };
+            self.orphans.insert(name.to_string(), orphan);
+        }
+    }
+
+    /// Forget the table of the orphan `name`, whose files are forgotten.
+    pub(crate) fn forget_table(&mut self, name: &str) {
+        self.orphans.remove(name);
+    }
+
+    /// A state from before `place` was kept learns it when the model is skipped.
+    pub(crate) fn learn_place(&mut self, name: &str, place: String) {
+        if let Some(published) = self.published.get_mut(name) {
+            published.place = Some(place);
+        }
     }
 
     /// Forget all about the output of `name`, which is going to be deleted.

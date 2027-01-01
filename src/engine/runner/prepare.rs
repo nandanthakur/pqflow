@@ -299,7 +299,13 @@ impl<'a> Run<'a> {
         // State from before the SQL and the parts of a definition were kept learns them here.
         self.commits.state().record_sql(model);
         self.commits.state().learn_parts(model);
-        if model.publish.is_some() && !is_published(&self.ctx, &output, &self.commits).await {
+        let Some(publish) = &model.publish else {
+            return Ok(());
+        };
+        if is_published(&self.ctx, &output, &self.commits).await {
+            let mut state = self.commits.state();
+            state.learn_place(&model.name, publish.place());
+        } else {
             // A publish takes an output that is not registered for an empty one.
             self.register(model).await?;
             self.register_read(model).await?;

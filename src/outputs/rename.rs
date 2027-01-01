@@ -130,12 +130,44 @@ pub(crate) async fn has_output(ctx: &SessionContext, root: &Location, name: &str
     Ok(false)
 }
 
-async fn delete(ctx: &SessionContext, root: &Location, name: &str) -> Result<()> {
+/// The files and folders in `root` that are there of `name`, as paths below it.
+pub(crate) async fn left_of(
+    ctx: &SessionContext,
+    root: &Location,
+    name: &str,
+) -> Result<Vec<String>> {
+    let [folder, file] = outputs(root, name);
+    let (snapshots, bad) = (model_snapshots(root, name), quarantine_file(root, name));
+    let base = format!("{}/", root.url().trim_end_matches('/'));
+    let mut found = Vec::new();
+    for (place, end) in [(folder, "/"), (file, ""), (snapshots, "/"), (bad, "")] {
+        if place.exists(ctx).await? {
+            let url = place.url();
+            let path = url.strip_prefix(&base).unwrap_or(&url);
+            found.push(format!("{path}{end}"));
+        }
+    }
+    Ok(found)
+}
+
+/// Delete all that is in `root` of `name`.
+pub(crate) async fn delete(ctx: &SessionContext, root: &Location, name: &str) -> Result<()> {
     for output in outputs(root, name) {
         output.remove(ctx).await?;
     }
     model_snapshots(root, name).remove(ctx).await?;
     quarantine_file(root, name).remove(ctx).await
+}
+
+/// Delete the keys of the rows that `name` has published.
+pub(crate) async fn delete_keys(ctx: &SessionContext, root: &Location, name: &str) -> Result<()> {
+    for file in published_dir(root).files(ctx).await? {
+        let url = file.url();
+        if target_of(url.rsplit('/').next().unwrap_or_default(), name).is_some() {
+            file.remove(ctx).await?;
+        }
+    }
+    Ok(())
 }
 
 async fn move_all(ctx: &SessionContext, root: &Location, from: &str, to: &str) -> Result<()> {

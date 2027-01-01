@@ -4,7 +4,7 @@
 //! command's DataFusion session gets them from there (`Events::of`), so the functions that
 //! move files don't each need another argument.
 
-use crate::events::outcomes::{Compaction, Decision, ModelStats, TestCounts, TestResult};
+use crate::events::outcomes::{Compaction, Decision, LeftWhat, ModelStats, TestCounts, TestResult};
 use crate::util::errors::ErrorKind;
 use datafusion::prelude::SessionContext;
 use std::collections::BTreeMap;
@@ -116,6 +116,13 @@ pub enum Event {
     },
     /// `rename` gave the output of `from` to the model `to`.
     Renamed { from: String, to: String },
+    /// `clean` removed something that a model which is gone had left: a path below
+    /// `output_dir`, or a table.
+    Removed {
+        model: String,
+        what: LeftWhat,
+        at: String,
+    },
     /// A run of `watch` failed; it goes on watching.
     RunFailed { error: String },
     /// `watch` waits for the next change.

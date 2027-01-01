@@ -218,6 +218,9 @@ impl Lines {
                 }
             }
             Event::Renamed { from, to } => format!("renamed {from} to {to}"),
+            Event::Removed { model, what, at } => {
+                format!("removed {} {at} of {model}", what.as_str())
+            }
             Event::Watching => "watching for changes (Ctrl-C to stop)".to_string(),
         };
         Some(Line::Out(text))

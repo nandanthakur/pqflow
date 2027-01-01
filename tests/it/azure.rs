@@ -91,6 +91,12 @@ async fn renames_on_azure() {
 
 #[tokio::test]
 #[ignore = "needs Azurite: dev/run azure"]
+async fn cleans_on_azure() {
+    remote::cleans(&azure()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Azurite: dev/run azure"]
 async fn reads_arrow_sources_on_azure() {
     remote::reads_arrow_sources(&azure()).await;
 }

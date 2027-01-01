@@ -136,6 +136,7 @@ couldn't be published sends both.
 | `query(sql)`, `query_as_of(run_id, sql)`, `metric(name, by)` | `query`, `metric`; they return a DataFusion `DataFrame` |
 | `compact(model)`, `rollback(model)` | `compact`, `rollback` |
 | `rename(from, to, replace)` | `rename` |
+| `leftovers()`, `clean(tables)` | `clean`, `clean --yes`; they return the `Leftovers`, which print as the command does |
 | `compile(substrait)` | `compile` |
 | `catalog()`, `inspect(model)` | `catalog`, `inspect` |
 | `models()`, `render_dag()` | `dag` |

@@ -217,6 +217,10 @@ impl Writer for Mssql {
         self.run(&sql).await
     }
 
+    fn quoted(&self) -> &str {
+        &self.target
+    }
+
     async fn clear(&mut self) -> Result<()> {
         let sql = format!("DELETE FROM {}", self.target);
         self.run(&sql).await

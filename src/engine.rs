@@ -2,6 +2,7 @@
 
 pub mod as_of;
 pub mod checks;
+pub(crate) mod clean;
 pub mod cluster;
 pub mod compile;
 pub mod data_tests;

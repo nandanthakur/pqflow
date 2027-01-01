@@ -37,7 +37,7 @@ impl Database for Clickhouse {
         target: |at, table| database_target(Self::NAME, at, table),
         alone: false,
         #[cfg(feature = "clickhouse")]
-        write: Some(|to, rows| Box::pin(swap::write_rows::<write::ClickHouse>(to, rows))),
+        write: Some(swap::writes::<write::ClickHouse>()),
         #[cfg(not(feature = "clickhouse"))]
         write: None,
         together: None,

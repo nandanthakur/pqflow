@@ -196,6 +196,24 @@ pub trait Destination: Send + Sync {
     /// pqflow adds the model and the table to the error, which must not hold a secret.
     fn write<'a>(&'a self, rows: Rows<'a>) -> BoxFuture<'a, Result<Written>>;
 
+    /// The `target` that `table` has, another table of the same database. `None` if the type can't
+    /// drop tables; `pqflow clean` then only says what a model that is gone has left.
+    fn target_of(&self, _table: &str) -> Option<String> {
+        None
+    }
+
+    /// Drop `table`, another table of the same database, which `model` was published to before it
+    /// was removed from the project. Returns whether it was there. Fails, and leaves it, if it
+    /// isn't the table of `model`. `project` is as in `Rows`. The error must not hold a secret.
+    fn drop_table<'a>(
+        &'a self,
+        _project: &'a Path,
+        _table: &'a str,
+        _model: &'a str,
+    ) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async { bail!("this type of destination can't drop a table") })
+    }
+
     /// A text that is the same for all tables that one `write_together` can write, such as those
     /// of one database and login, for models with the same `together`. It must not hold a
     /// secret. `None` if the type can't write several tables in one step.
@@ -219,6 +237,7 @@ pub trait Destination: Send + Sync {
 pub struct Rows<'a> {
     /// The project's directory, which relative paths start from.
     pub project: &'a Path,
+    /// The model whose table it is: after `pqflow rename` the name that the model had first.
     pub model: &'a str,
     /// The columns that identify a row; empty when the model sets none.
     pub unique_key: &'a [String],

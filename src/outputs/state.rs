@@ -52,6 +52,19 @@ pub(crate) struct Published {
     pub target: String,
     /// `output_id` of the output that was published.
     pub output: String,
+    /// A hash of the table and its server alone, which finds the table once the model is gone.
+    /// `None` in a state from before pqflow kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    /// The model that the table is marked for, if it had another name then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+}
+
+impl Published {
+    fn is_same_table(&self, other: &Self) -> bool {
+        self.table == other.table && self.target == other.target
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,11 +247,20 @@ impl State {
 
     /// True if `now` is what the last successful publish of `name` wrote.
     pub(crate) fn is_published(&self, name: &str, now: &Published) -> bool {
-        self.published.get(name) == Some(now)
+        let same = |was: &Published| was.is_same_table(now) && was.output == now.output;
+        self.published.get(name).is_some_and(same)
     }
 
     pub(crate) fn record_published(&mut self, name: &str, published: Published) {
-        self.published.insert(name.to_string(), published);
+        let owner = self.owner(name, &published);
+        self.published
+            .insert(name.to_string(), Published { owner, ..published });
+    }
+
+    /// The model that the table of `now` is marked for, if `name` had another name then.
+    pub(crate) fn owner(&self, name: &str, now: &Published) -> Option<String> {
+        let was = self.published.get(name)?;
+        was.owner.clone().filter(|_| was.is_same_table(now))
     }
 
     /// The recorded objects of `name`'s directory output, if it has a list.

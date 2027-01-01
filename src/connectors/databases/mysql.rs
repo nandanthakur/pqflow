@@ -37,7 +37,7 @@ impl Database for Mysql {
         target: |at, table| database_target(Self::NAME, at, table),
         alone: false,
         #[cfg(feature = "mysql")]
-        write: Some(|to, rows| Box::pin(replace::write_rows::<write::Mysql>(to, rows))),
+        write: Some(replace::writes::<write::Mysql>()),
         #[cfg(not(feature = "mysql"))]
         write: None,
         together: Some(Together {

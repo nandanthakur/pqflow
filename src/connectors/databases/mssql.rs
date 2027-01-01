@@ -36,7 +36,7 @@ impl Database for Mssql {
         target: |at, table| server_target(Self::NAME, at, table, "dbo", str::to_ascii_lowercase),
         alone: false,
         #[cfg(feature = "mssql")]
-        write: Some(|to, rows| Box::pin(replace::write_rows::<write::Mssql>(to, rows))),
+        write: Some(replace::writes::<write::Mssql>()),
         #[cfg(not(feature = "mssql"))]
         write: None,
         together: Some(Together {

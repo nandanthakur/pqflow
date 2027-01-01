@@ -2,7 +2,7 @@
 //! the root of a remote one. A save replaces it whole or not at all, and a remote one that
 //! another run has changed stays as it is.
 
-use super::State;
+use super::{Published, State};
 use crate::events::event::Events;
 use crate::storage::location::{Location, Scheme};
 use crate::util::errors::{ErrorKind, ResultExt};
@@ -30,6 +30,19 @@ const OLDEST_VERSION: i64 = 1;
 /// Where a save is written before it replaces the state file.
 const TEMP_FILE: &str = ".pqflow-state.toml.tmp";
 
+/// Where a model was published to, without the output that the table has: `--full` publishes it
+/// again.
+fn unpublished((name, published): (String, Published)) -> (String, Published) {
+    let output = String::new();
+    (
+        name,
+        Published {
+            output,
+            ..published
+        },
+    )
+}
+
 /// The state file of one `output_dir` during a run: where it is and, for a
 /// remote one, the version this run last read or wrote, so that a save fails
 /// when another run changed the object in between instead of overwriting it.
@@ -49,7 +62,7 @@ pub struct StateFile {
 impl StateFile {
     /// Open the state file in `root`. With `read` its contents are loaded;
     /// without it (`--full`) only what doesn't make a model up to date is: the
-    /// SQL hashes, and a remote state's object lists and publishes. A state that
+    /// SQL hashes, where models were published, and a remote state's object lists. A state that
     /// can't be parsed is then taken as empty, so the first save replaces it.
     pub async fn open(ctx: &SessionContext, root: &Location, read: bool) -> Result<(Self, State)> {
         let opened = Self::read(ctx, root, read).await;
@@ -74,6 +87,7 @@ impl StateFile {
                     sql: saved.sql,
                     orphans: saved.orphans,
                     renaming: saved.renaming,
+                    published: saved.published.into_iter().map(unpublished).collect(),
                     ..State::default()
                 }
             };

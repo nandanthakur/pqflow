@@ -111,6 +111,16 @@ enum Cmd {
         #[arg(long)]
         replace: bool,
     },
+    /// List what models that are no longer in the project have left: outputs, snapshots, rows in
+    /// quarantine and published tables. Removes nothing without --yes
+    Clean {
+        /// Delete the files in the output directory
+        #[arg(long)]
+        yes: bool,
+        /// With --yes, also drop the tables that the models were published to
+        #[arg(long, requires = "yes")]
+        tables: bool,
+    },
     /// Run the metric NAME from [metrics.<name>], optionally grouped; `--by` repeats
     Metric {
         name: String,
@@ -371,6 +381,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Rename { old, new, replace } => load()?.rename(&old, &new, replace).await,
+        Cmd::Clean { yes, tables } => clean(&load()?, yes, tables).await,
         Cmd::Metric { name, by } => {
             let rows = load()?.metric(&name, &by).await?;
             println!("{}", rows.to_string().await?);
@@ -433,4 +444,22 @@ async fn main() -> Result<()> {
             ended(&log, result.await)
         }
     }
+}
+
+async fn clean(project: &Project, yes: bool, tables: bool) -> Result<()> {
+    let left = match yes {
+        true => project.clean(tables).await?,
+        false => project.leftovers().await?,
+    };
+    print!("{left}");
+    match (yes, left.any_removable()) {
+        (false, true) => println!(
+            "nothing was removed; `pqflow clean --yes` deletes the files, and with --tables also \
+             drops the tables"
+        ),
+        (true, true) => println!("`pqflow clean --yes --tables` also drops the tables"),
+        (_, false) if left.found.is_empty() => println!("nothing is left of models that are gone"),
+        (_, false) => {}
+    }
+    Ok(())
 }

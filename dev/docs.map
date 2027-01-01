@@ -66,6 +66,7 @@ src/engine/results.rs                  docs/running.md
 src/engine/checks.rs                   docs/testing.md
 src/engine/freshness.rs                docs/testing.md
 src/engine/*test*                      docs/testing.md
+src/engine/clean.rs                    docs/outputs.md
 src/engine/as_of.rs                    docs/outputs.md
 src/engine/metrics.rs                  docs/metrics-and-catalog.md
 src/engine/compile.rs                  docs/metrics-and-catalog.md
