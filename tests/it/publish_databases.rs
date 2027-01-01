@@ -1031,14 +1031,13 @@ async fn an_erased_key_leaves_the_table() {
     }
 }
 
-/// Whoever gets the file can read its bytes, not only its tables.
-#[cfg(feature = "sqlite")]
-#[tokio::test(flavor = "multi_thread")]
-async fn an_erased_name_is_in_no_byte_of_a_sqlite_file() {
-    const NAME: &str = "Benedikt Aigner";
+/// Whoever gets the file can read its bytes, not only its tables. `left` is SQL of another program
+/// that leaves the name in the file, in tables that are gone.
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
+async fn erased_name_is_in_no_byte(kind: &'static str, left: &str) -> Db {
     let settings = format!("{MERGE}erase_when = \"is_erased\"\n");
     let sql = "SELECT id, n, name, is_erased FROM t";
-    let db = Db::start("sqlite", "forgotten", &settings, sql).await;
+    let db = Db::start(kind, "forgotten", &settings, sql).await;
     let csv = |name: &str, n: u32, erased: bool| {
         let rows = (1..=300).map(|id| format!("{id},{n},{name},{erased}\n"));
         let rows = rows.collect::<String>();
@@ -1052,30 +1051,127 @@ async fn an_erased_name_is_in_no_byte_of_a_sqlite_file() {
         let has_name = |file: &std::path::PathBuf| {
             let bytes = std::fs::read(file).unwrap();
             bytes
-                .windows(NAME.len())
-                .any(|part| part == NAME.as_bytes())
+                .windows(ERASED.len())
+                .any(|part| part == ERASED.as_bytes())
         };
         files.filter(has_name).collect::<Vec<_>>()
     };
-    // As a run of an older pqflow left it, in the mode that has a second file.
-    let o = Command::new("sqlite3")
-        .arg(folder.join("bi.db"))
-        .arg(format!(
-            "PRAGMA journal_mode = WAL; PRAGMA secure_delete = OFF; CREATE TABLE old AS \
-             WITH RECURSIVE r(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM r WHERE id < 999) \
-             SELECT id, '{NAME}' AS name FROM r; DROP TABLE old;"
-        ))
-        .output()
-        .expect("sqlite3 must be installed");
-    assert!(o.status.success(), "{o:?}");
+    db.exec(left).await;
     assert!(!files_with_name().is_empty());
-    db.p.write("data/t.csv", &csv(NAME, 1, false));
+    db.p.write("data/t.csv", &csv(ERASED, 1, false));
     db.run(&[]);
     assert!(!files_with_name().is_empty());
     db.p.write("data/t.csv", &csv("", 2, true));
     db.run(&[]);
     assert_eq!(db.read("SELECT id FROM t").await, ["0"]);
     assert!(files_with_name().is_empty());
+    db
+}
+
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
+const ERASED: &str = "Benedikt Aigner";
+
+/// The file is as a run of an older pqflow left it, in the mode that has a second file.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_erased_name_is_in_no_byte_of_a_sqlite_file() {
+    let left = format!(
+        "PRAGMA journal_mode = WAL; PRAGMA secure_delete = OFF; CREATE TABLE old AS \
+         WITH RECURSIVE r(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM r WHERE id < 999) \
+         SELECT id, '{ERASED}' AS name FROM r; DROP TABLE old;"
+    );
+    erased_name_is_in_no_byte("sqlite", &left).await;
+}
+
+/// The file is written anew for it, so what others have in it has to come along.
+#[cfg(feature = "duckdb")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_erased_name_is_in_no_byte_of_a_duckdb_file() {
+    let left = format!(
+        "CREATE TABLE old AS SELECT range AS id, '{ERASED}' AS name FROM range(999); CHECKPOINT; \
+         DROP TABLE old; CREATE SCHEMA theirs; CREATE SEQUENCE theirs.ids; \
+         CREATE TYPE theirs.mood AS ENUM ('good', 'bad'); \
+         CREATE TABLE theirs.a (id BIGINT PRIMARY KEY DEFAULT nextval('theirs.ids'), \
+         mood theirs.mood NOT NULL, twice BIGINT GENERATED ALWAYS AS (id * 2), CHECK (id > 0)); \
+         CREATE TABLE theirs.b (a BIGINT REFERENCES theirs.a (id), note VARCHAR); \
+         INSERT INTO theirs.a (mood) VALUES ('good'), ('bad'); \
+         INSERT INTO theirs.b VALUES (2, 'x'); CREATE INDEX notes ON theirs.b (note); \
+         COMMENT ON TABLE theirs.a IS 'of others'; COMMENT ON COLUMN theirs.b.note IS 'a note'; \
+         CREATE VIEW theirs.moods AS SELECT mood FROM bi.theirs.a; \
+         CREATE MACRO theirs.plus(x) AS x + 1; CHECKPOINT;"
+    );
+    let db = erased_name_is_in_no_byte("duckdb", &left).await;
+    let works = "INSERT INTO theirs.a (mood) VALUES ('good'); \
+                 INSERT INTO theirs.b VALUES (3, 'y');";
+    db.exec(works).await;
+    for (sql, expected) in [
+        ("SELECT max(twice) FROM theirs.a", 6),
+        ("SELECT count(*) FROM theirs.moods", 3),
+        ("SELECT theirs.plus(count(*)) FROM theirs.b", 3),
+        (
+            "SELECT count(*) FROM duckdb_indexes() WHERE index_name = 'notes'",
+            1,
+        ),
+        (
+            "SELECT count(*) FROM duckdb_tables() WHERE comment = 'of others'",
+            1,
+        ),
+        (
+            "SELECT count(*) FROM duckdb_columns() WHERE comment = 'a note'",
+            1,
+        ),
+        (
+            "SELECT count(*) FROM duckdb_constraints() WHERE schema_name = 'theirs'",
+            5,
+        ),
+    ] {
+        assert_eq!(db.statement(sql, true).await, expected, "{sql}");
+    }
+}
+
+/// Programs that read the file with an older DuckDB, or through a link, still can.
+#[cfg(all(feature = "duckdb", unix))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duckdb_file_that_is_written_anew_stays_the_same_kind_of_file() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let settings = format!("{MERGE}erase_when = \"n > 90\"\n");
+    let db = Db::start("duckdb", "kept", &settings, "SELECT id, n FROM t").await;
+    let folder = db.p.path().join(MARK);
+    let (link, file) = (folder.join("bi.db"), folder.join("real.db"));
+    let create = format!(
+        "ATTACH '{}' AS r (STORAGE_VERSION 'v1.2.0', BLOCK_SIZE 16384)",
+        file.display()
+    );
+    let memory = ::duckdb::Connection::open_in_memory().unwrap();
+    memory.execute_batch(&create).unwrap();
+    drop(memory);
+    symlink("real.db", &link).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+    std::fs::write(folder.join("real.db.pqflow-new"), "of a stopped run").unwrap();
+    let kind = || {
+        let read = ::duckdb::Connection::open(&link).unwrap();
+        let sql = "SELECT tags['storage_version'] || ' ' || block_size FROM duckdb_databases() \
+                   JOIN pragma_database_size() USING (database_name)";
+        let kind = read.query_row(sql, [], |row| row.get::<_, String>(0));
+        (
+            kind.unwrap(),
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        )
+    };
+    let before = kind();
+    assert!(before.0.starts_with("v1.2.0"), "{before:?}");
+    db.run(&[]);
+    db.p.write("data/t.csv", "id,n\n2,99\n");
+    db.run(&[]);
+    assert_eq!(db.read("SELECT id FROM t").await, ["1"]);
+    assert_eq!(kind(), before);
+    assert!(link.is_symlink());
+    let mut files: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["bi.db", "real.db"]);
 }
 
 /// Without `erase_when` a deleted row leaves no text behind either.

@@ -44,8 +44,9 @@ pqflow doesn't start anything by itself, so a tag is no schedule. Two schedules 
 
 Models outside the selection aren't rebuilt; their last outputs are read instead. If one
 of them hasn't been built yet, pqflow stops before running anything and suggests a selector that
-builds it, such as `+model` or `+tag:hourly`. Only the [sources the selected models read](sources.md#which-sources-a-command-opens) are
-opened, so a missing source stops a run only when one of those models reads it.
+builds it, such as `+model` or `+tag:hourly`. Only the [sources that the selected models read](sources.md#which-sources-a-command-opens)
+are opened, and none for a model that is [up to date](#skipping-up-to-date-models). So a missing source stops a run only
+when one of those models reads it, and then before anything is built.
 `pqflow test` takes the same selectors ([testing part of the graph](testing.md#test-part-of-the-graph)), and `pqflow run --test` runs the
 tests of the selected models as it builds them ([test during the run](testing.md#test-during-the-run)).
 

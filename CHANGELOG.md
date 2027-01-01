@@ -9,6 +9,16 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Changed
+- A run opens no source for a model that is up to date, so one with nothing to do no longer reads the start of each file of a CSV
+  or JSON folder. A selected view is still planned every time, which opens what it reads
+  ([Skipping up-to-date models](docs/running.md#skipping-up-to-date-models))
+
+### Fixed
+- Who was erased by `erase_when` can no longer be read in the bytes of a published DuckDB file. The file is written anew after such
+  a run, with the tables of others in it, which needs room for a second copy
+  ([Erasing a person](docs/models.md#erasing-a-person-erase_when))
+
 ## 0.4.4
 
 **This release can stop a project that ran with 0.4.3**, although only the last number is raised, which

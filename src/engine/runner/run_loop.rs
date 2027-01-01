@@ -34,13 +34,14 @@ use crate::engine::runner::publishing::{
 };
 use crate::engine::runner::schedule::Schedule;
 use crate::engine::runner::testing::{Gate, Outcome, Planned};
+use crate::engine::runner::up_to_date::open_sources;
 use crate::engine::runner::{
     add_warning, check_upstream_built, record_built, record_failure, record_left_out,
     record_quarantined, RunOptions,
 };
 use crate::events::event::Event;
 use crate::events::outcomes::{ModelResult, ModelStats};
-use crate::inputs::sources::{self, output_context, reads_of};
+use crate::inputs::sources::{self, output_context};
 use crate::inputs::work::Work;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::remote_output::{stop_at, Commits, Stop};
@@ -77,6 +78,8 @@ pub(super) struct Run<'a> {
     pub(super) commits: Commits,
     /// The sources that models have been built from so far, as they were before that.
     pub(super) measured: Measured,
+    /// The models that are skipped whatever the run does; not all of their sources are open.
+    pub(super) up_to_date: BTreeSet<&'a str>,
     pub(super) stats: Vec<ModelStats>,
     pub(super) skipped: usize,
     /// The models with an output that were built, not skipped, in this run.
@@ -127,8 +130,8 @@ enum Done<'a> {
 }
 
 impl<'a> Run<'a> {
-    /// Open the sources the selected models read, and the run state. Nothing is
-    /// written but the output directory.
+    /// Open the run state, and the sources of the selected models that it doesn't say are up to
+    /// date. Nothing is written but the output directory.
     pub(super) async fn open(
         work: &'a Work<'a>,
         options: &'a RunOptions<'a>,
@@ -151,22 +154,11 @@ impl<'a> Run<'a> {
         let ctx = output_context(work, work.config().memory_limit.as_ref())?;
         options.events.attach(&ctx);
         known_columns::attach(&ctx, output_root(work)?);
-        // A view that is neither selected nor read by a selected model may not plan
-        // without its sources; it is then one of `broken_views`.
-        let mut failures = Failures::default();
-        let tables = reads_of(selected());
-        if options.keep_going {
-            for (name, e) in sources::open_each(&ctx, work, &tables).await {
-                failures.add_source(&name, &e);
-            }
-        } else {
-            sources::open(&ctx, work, &tables).await?;
-        }
-
         let root = output_root(work)?;
         // A reset starts empty, but a remote state's version is still read, so the
         // first save replaces that object only if no other run changed it.
         let (state_file, state) = StateFile::open(&ctx, &root, !options.reset_state).await?;
+        let (up_to_date, failures) = open_sources(&ctx, work, options, &state, now).await?;
         check_upstream_built(&ctx, work, &state, options).await?;
         if let Some(dir) = root.local_path() {
             std::fs::create_dir_all(dir)
@@ -190,6 +182,7 @@ impl<'a> Run<'a> {
             now,
             commits,
             measured: Measured::default(),
+            up_to_date,
             stats: Vec::new(),
             skipped: 0,
             rebuilt: BTreeSet::new(),

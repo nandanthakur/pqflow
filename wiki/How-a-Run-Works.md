@@ -5,7 +5,7 @@ flowchart TD
   load[Load the project<br/>config, DAG, settings] --> guard[Check that no output overlaps a source]
   guard --> lock[Lock output_dir]
   lock --> check[Check variables,<br/>destinations and SQL tests]
-  check --> open[Open the sources the selected models read<br/>and the run state]
+  check --> open[Read the run state, and open the sources<br/>of the models that aren't up to date]
   open --> ready
   subgraph loop [For each model, up to --jobs at a time]
     direction TB
@@ -30,9 +30,11 @@ Then, in this order, `run`:
 3. checks that every `$key` the selected models use has a value;
 4. refuses a `publish` to a type that this build has no feature for;
 5. with `--test`, reads the SQL tests, and stops if one can't be parsed;
-6. opens the sources those models read, and only those, up to eight at the same time. Of a folder in remote storage it
-   downloads only the files that no run has seen, to find their columns;
-7. checks that the unselected models they read have been built.
+6. reads the run state, and decides which models are up to date;
+7. opens the sources that the others read, and only those, up to eight at the same time. Nothing is opened for a model that is
+   skipped, so a run with nothing to do is quick however many files a source has. A view is planned by every run, so what a
+   selected one reads is always opened. Of a folder in remote storage pqflow downloads only the files that no run has seen, to find their columns;
+8. checks that the unselected models they read have been built.
 
 ## Which model runs when
 
@@ -46,7 +48,7 @@ Of a source that is a folder, only the files that it reads count, so a `.DS_Stor
 
 Some models can't be judged from outside, so they are never skipped: those that read a database, a Google Sheet, a web API or an `https://` file, and `refresh` models, whose partitions come due with time. A model that uses `now()` is built on every run and one that uses `current_date` once a day: see [Models that ask for the time](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md#models-that-ask-for-the-time).
 
-Inputs are measured **before** a model is built. A file that changes while the model runs therefore looks changed next time, and the model is built again. Each is measured once in a run, before the first model that reads it, so a source that ten models read is listed once.
+Inputs are measured **before** a model is built. A file that changes while the model runs therefore looks changed next time, and the model is built again. Each is measured before the first model that reads it, so a source that ten models read is listed once for all of them. One that has changed is listed twice: at the start, which shows that its models aren't up to date, and before they are built.
 
 ## Writing safely
 

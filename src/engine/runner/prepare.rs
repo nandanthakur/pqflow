@@ -13,6 +13,7 @@ use crate::engine::runner::publishing::{
 };
 use crate::engine::runner::run_loop::Run;
 use crate::engine::runner::testing::Gate;
+use crate::engine::runner::up_to_date::{is_incremental, is_of_now};
 use crate::engine::runner::write::ReplaceRun;
 use crate::engine::runner::{add_warning, record_built, record_failure, record_quarantined};
 use crate::events::event::Event;
@@ -23,11 +24,8 @@ use crate::outputs::quarantine;
 use crate::outputs::snapshot;
 use crate::outputs::state::Inputs;
 use crate::project::config::OnVarsChange;
-use crate::project::dag::{clock, reads, Model};
-use crate::project::settings::Materialization;
-use crate::util::clock::Clock;
+use crate::project::dag::{reads, Model};
 use crate::util::errors::{kind_of, ErrorKind};
-use crate::util::time::date;
 use anyhow::{anyhow, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -88,12 +86,14 @@ impl<'a> Run<'a> {
         Ok(batch)
     }
 
-    /// Whether `model` is one that is built, or skipped, for what it reads.
+    /// Whether `model` is one that is built, or skipped, for what it reads, and that isn't known
+    /// to be skipped.
     fn may_build(&self, model: &Model) -> bool {
         let stage = self.schedule.stage(model);
         let is_held = |gate: &Gate| gate.keeps_from_building(&model.name, stage).is_some();
         self.options.selects(&model.name)
             && model.has_output()
+            && !self.up_to_date.contains(model.name.as_str())
             && !self.gate.as_ref().is_some_and(is_held)
     }
 
@@ -202,36 +202,25 @@ impl<'a> Run<'a> {
 
     /// Skip a table or incremental model that is up to date, or add it to `batch`.
     async fn prepare_output(&mut self, model: &'a Model, batch: &mut Batch<'a>) -> Result<()> {
-        self.check_read(model)?;
+        if self.options.full_refresh && !model.full_refresh {
+            let warning = left_alone(model);
+            self.options.events.warn(&warning);
+            add_warning(self.records, &model.name, warning);
+        }
         let output = self.output(model)?;
+        // Before a look at what it reads, as its sources aren't open.
+        if self.up_to_date.contains(model.name.as_str()) {
+            return self.leave_as_it_is(model, output, batch).await;
+        }
+        self.check_read(model)?;
         let inputs = (self.measured).inputs(&self.ctx, self.work, model).await?;
         // An incremental model starts again when a variable it uses has a new value.
         let keeps_rows = model.on_vars_change == OnVarsChange::Rebuild
             && model.keeps_old_values()
             && self.has_new_values(model);
         let restart = self.note_changed_values(model) && is_incremental(model);
-        if self.options.full_refresh && !model.full_refresh {
-            let warning = left_alone(model);
-            self.options.events.warn(&warning);
-            add_warning(self.records, &model.name, warning);
-        }
         if !restart && self.is_up_to_date(&inputs, &output).await? {
-            self.skip(model);
-            let quarantined = quarantine::saved(&self.ctx, &self.root, model).await?;
-            record_quarantined(self.records, &self.options.events, &model.name, quarantined);
-            // State from before the SQL was kept learns it here.
-            self.commits.state().record_sql(model);
-            if model.publish.is_some() && !is_published(&self.ctx, &output, &self.commits).await {
-                // A publish takes an output that is not registered for an empty one.
-                self.register(model).await?;
-                self.register_read(model).await?;
-                batch.publish.push(ToPublish {
-                    model,
-                    out: Some(output.location),
-                    since: None,
-                });
-            }
-            return Ok(());
+            return self.leave_as_it_is(model, output, batch).await;
         }
         self.register_read(model).await?;
         self.explain(model).await?;
@@ -287,6 +276,31 @@ impl<'a> Run<'a> {
             deciding,
             job,
         });
+        Ok(())
+    }
+
+    /// Skip a model, and have it published if its table is behind.
+    async fn leave_as_it_is(
+        &mut self,
+        model: &'a Model,
+        output: Output<'a>,
+        batch: &mut Batch<'a>,
+    ) -> Result<()> {
+        self.skip(model);
+        let quarantined = quarantine::saved(&self.ctx, &self.root, model).await?;
+        record_quarantined(self.records, &self.options.events, &model.name, quarantined);
+        // State from before the SQL was kept learns it here.
+        self.commits.state().record_sql(model);
+        if model.publish.is_some() && !is_published(&self.ctx, &output, &self.commits).await {
+            // A publish takes an output that is not registered for an empty one.
+            self.register(model).await?;
+            self.register_read(model).await?;
+            batch.publish.push(ToPublish {
+                model,
+                out: Some(output.location),
+                since: None,
+            });
+        }
         Ok(())
     }
 
@@ -366,13 +380,7 @@ impl<'a> Run<'a> {
 
     /// Whether the time since the last build can't have changed the output.
     pub(super) fn is_of_now(&self, model: &Model) -> bool {
-        match clock(self.work.dag(), model) {
-            None => true,
-            Some(Clock::Day) => {
-                self.commits.state().built_on(&model.name) == Some(date(self.now).as_str())
-            }
-            Some(Clock::Moment) => false,
-        }
+        is_of_now(self.work.dag(), &self.commits.state(), self.now, model)
     }
 
     fn skip(&mut self, model: &'a Model) {
@@ -421,8 +429,4 @@ impl<'a> Run<'a> {
 /// Whether a build that starts again drops the rows that the source no longer has.
 fn drops_old_rows(model: &Model) -> bool {
     model.refresh.is_none() && !model.keep_history
-}
-
-fn is_incremental(model: &Model) -> bool {
-    matches!(model.materialization, Materialization::Incremental { .. })
 }
