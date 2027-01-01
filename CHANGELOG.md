@@ -23,6 +23,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - A JSON source can declare the types of its `columns`, as a CSV source can, so that long ids and amounts keep all their digits.
   Without it, a run warns of whole numbers of more than 64 bits, which it reads as `DOUBLE`
   ([The types of JSON columns](docs/sources.md#the-types-of-json-columns))
+- `pqflow run --defer <output_dir>` tries a change without building everything: the models that are as they were when production built
+  them are read from its `output_dir`, and only the others are built. `--no-publish` leaves the published tables alone. They are
+  `defer` and `no_publish` in `RunOptions` ([Try a change](docs/running.md#try-a-change-without-building-everything))
 
 ### Changed
 - `pqflow run --test` also runs the column checks of a source, and the SQL tests that read only sources, before the first model that

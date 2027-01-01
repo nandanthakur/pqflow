@@ -5,8 +5,9 @@ use crate::project::config::Config;
 use crate::project::dag::{names_read, Dag};
 use crate::project::files::ProjectFiles;
 use crate::project::vars;
+use crate::storage::location::Location;
 use anyhow::Result;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 #[derive(Debug, Clone)]
@@ -15,6 +16,15 @@ pub struct Loaded {
     config: Config,
     dag: Dag,
     vars: vars::Values,
+    elsewhere: BTreeMap<String, Elsewhere>,
+}
+
+/// An output that is read from another `output_dir` than the project's (`run --defer`).
+#[derive(Debug, Clone)]
+pub(crate) struct Elsewhere {
+    pub(crate) location: Location,
+    /// The objects of a folder in remote storage, as the run state over there has them.
+    pub(crate) listed: Option<Vec<String>>,
 }
 
 impl Loaded {
@@ -24,17 +34,28 @@ impl Loaded {
             config,
             dag,
             vars,
+            elsewhere: BTreeMap::new(),
         }
     }
 
     /// The same project with another config, such as one with fewer tests.
     pub(crate) fn with_config(&self, config: Config) -> Self {
         Self {
-            files: self.files.clone(),
             config,
-            dag: self.dag.clone(),
-            vars: self.vars.clone(),
+            ..self.clone()
         }
+    }
+
+    /// The same project, whose models `elsewhere` are only read, from there.
+    pub(crate) fn with_outputs_of(&self, elsewhere: BTreeMap<String, Elsewhere>) -> Self {
+        Self {
+            elsewhere,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn elsewhere(&self) -> &BTreeMap<String, Elsewhere> {
+        &self.elsewhere
     }
 
     /// The folder of the project, which relative paths start from.

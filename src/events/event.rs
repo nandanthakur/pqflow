@@ -23,6 +23,8 @@ pub enum Event {
     Waiting(String),
     /// A run checked its project and starts on these models, in run order.
     RunStarted { run_id: String, models: Vec<String> },
+    /// A run reads these models from another `output_dir` instead of building them (`defer`).
+    Deferred { models: Vec<String>, from: String },
     /// What a run is going to do with a model, sent for each before the first one starts.
     Decided(Decision),
     /// A model's physical plan (`explain`).

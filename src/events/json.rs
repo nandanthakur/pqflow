@@ -23,6 +23,9 @@ pub fn to_json(event: &Event, time: SystemTime) -> String {
         Event::RunStarted { run_id, models } => line("run_started")
             .put("run_id", run_id.as_str())
             .put("models", models.clone()),
+        Event::Deferred { models, from } => line("deferred")
+            .put("models", models.clone())
+            .put("from", from.as_str()),
         Event::Decided(decision) => line("decided")
             .put("model", decision.model.as_str())
             .put("action", decision.action.as_str())

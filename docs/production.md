@@ -165,7 +165,9 @@ before anything is written.
 
 - **Dev** uses the defaults: `output_dir = "${PQFLOW_OUTPUT_DIR:-target/pqflow}"`, and a local
   copy under `data/` from `pqflow gen-data` or a sample of real data. Every feature works
-  locally, including snapshots and skipping.
+  locally, including snapshots and skipping. With `pqflow run --defer s3://prod-bucket/pqflow --no-publish` a change is
+  tried [without building the other models](running.md#try-a-change-without-building-everything): reading that
+  bucket is all it needs.
 - **Staging and prod** set the variables in the job definition, for example
   `PQFLOW_OUTPUT_DIR=s3://staging-bucket/pqflow` and a source path variable such as
   `PQFLOW_SOURCE_ROOT`, used as `orders = "${PQFLOW_SOURCE_ROOT}/orders/"`. The same image,

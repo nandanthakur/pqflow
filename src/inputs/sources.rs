@@ -51,7 +51,8 @@ pub(crate) fn output_context(
     limit: Option<&MemoryLimit>,
 ) -> Result<SessionContext> {
     let ctx = project_session(loaded.config(), limit)?;
-    register_object_stores(&ctx, [&output_root(loaded)?])?;
+    let elsewhere = loaded.elsewhere().values().map(|other| &other.location);
+    register_object_stores(&ctx, [&output_root(loaded)?].into_iter().chain(elsewhere))?;
     Ok(ctx)
 }
 

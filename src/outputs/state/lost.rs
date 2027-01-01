@@ -56,6 +56,7 @@ impl State {
 
     /// Everything about `name` but the list of its objects.
     fn take(&mut self, name: &str) -> Orphan {
+        self.definitions.remove(name);
         Orphan {
             sql: self.sql.remove(name),
             entry: self.models.remove(name),

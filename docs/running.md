@@ -71,7 +71,7 @@ dry run: 1 to build, 2 maybe, 1 up to date; nothing was written
 The reasons name what is different from the last build: the SQL, a setting, a variable, a source, a model that it reads, or an output that is
 gone. Or they say why the model is built by every run, such as a database source, which can't be checked for changes.
 
-It works with `--select`, `--full`, `--full-refresh`, `--include-frozen`, `--test`, `--keep-going`, `--jobs`, `--vars` and `--events`. With `--select` it also warns about a
+It works with `--select`, `--defer`, `--full`, `--full-refresh`, `--include-frozen`, `--test`, `--keep-going`, `--jobs`, `--vars` and `--events`. With `--select` it also warns about a
 model outside the selection that is out of date and that a selected one reads, as the run would read its old output. A run
 itself doesn't look for that.
 
@@ -80,6 +80,40 @@ It makes the checks that come before the first model, but opens no source and pl
 database or a wrong column is only found by the run, or by [`pqflow compile`](commands.md).
 
 The run gives the same reasons in `why` of its [results file](#results-file) and in the event [`decided`](#follow-a-run-from-a-program).
+
+## Try a change without building everything
+`pqflow run --defer <output_dir>` builds what you changed in an `output_dir` of your own, and reads all other models from
+the `output_dir` of another run, such as that of production:
+
+```text
+$ pqflow run --defer s3://warehouse/prod --no-publish
+reading 11 models from s3://warehouse/prod: stg_orders, stg_customers, ...
+run id: 20260105T060002Z-3f2a
+✓ daily_revenue                97 rows     2.1 KB     12ms  -> out/daily_revenue.parquet
+done: 1 model, 97 rows written, 2.1 KB, 0.41s
+```
+
+`output_dir` in `pqflow.toml` is where this run writes, and has to be another folder: `output_dir = "${PQFLOW_OUTPUT_DIR}"` lets each
+[environment](configuration.md#environment-variables) have its own. Nothing is ever written to the folder that `--defer` names.
+
+- **A model is read from there** if its SQL, its settings, its variables and the views that it reads are as they were when it was built
+  there, and so are all the models that it reads. Comments and spaces don't count.
+- **All others are built here**: those you changed, and what reads them. Once a model is built here, it stays so: the next
+  run with `--defer` reads and updates the one that is here. Delete your `output_dir` to start again.
+- **The data isn't compared.** If a source has new files since production ran, a model that is read from there doesn't have them.
+- **With `--select` the selected models are built**, changed or not, and the models outside the selection that aren't built
+  here are read from there. One that has other SQL or settings there is read with a warning.
+- `--full` builds every selected model here, and `--full-refresh` every incremental one.
+- `--dry-run` shows what would be built.
+- A model that reads a view and that production built with pqflow 0.4 is built here, as its run state doesn't have the SQL of the
+  views. That ends when production builds it again.
+
+Only the run reads from there. A `pqflow query` afterwards, or `pqflow test`, sees the models that are in your own `output_dir`;
+`pqflow run --defer ... --test` tests what it builds.
+
+**`--no-publish` publishes nothing.** Without it, a model with a [`publish`](outputs.md#publishing-to-postgres) setting that is built here is
+also copied to its table, which may be the one of production. What is built with `--no-publish` is published by the next run
+without it. It works without `--defer` too.
 
 ## Skipping up-to-date models
 After a run, pqflow writes `.pqflow-state.toml` into `output_dir`. The next `pqflow run`
@@ -419,6 +453,7 @@ These come from some:
 
 | `event` | Its other fields |
 |---|---|
+| `deferred` | `models`, `from`: the models that the run reads [from another `output_dir`](#try-a-change-without-building-everything), before `run_started` |
 | `left_out` | `model`, `rows`: how many rows an incremental run [left out](models.md#rows-that-a-run-leaves-out). The `warning` before it says why |
 | `warning`, `waiting` | `text`; `waiting` names a step that takes long |
 | `retrying` | `model`, `why`: its build is tried once more. A lost [database](sources.md#databases) can send it three times for a model, a lost cluster query once |

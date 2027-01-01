@@ -66,7 +66,8 @@ async fn warn_about_others(
     if options.reset_state {
         return;
     }
-    let others = others_read(work.dag(), options);
+    let mut others = others_read(work.dag(), options);
+    others.retain(|name, _| !work.elsewhere().contains_key(*name));
     let names = others.keys().map(ToString::to_string).collect();
     let as_if_selected = RunOptions {
         selected: Some(&names),

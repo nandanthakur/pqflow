@@ -458,8 +458,7 @@ impl<'a> Run<'a> {
         }
         let has_old_rows = built.keeps_rows && state.sql_changed(model);
         // Recorded here, so a change is warned about once.
-        state.record_sql(model);
-        state.record_vars(model);
+        state.record_definition(self.work.dag(), model);
         drop(state);
         self.note_untouched(starting);
         self.has_unsaved_build = true;

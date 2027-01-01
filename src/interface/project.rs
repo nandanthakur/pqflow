@@ -7,7 +7,7 @@ use crate::engine::compile;
 use crate::engine::data_tests::{self, SqlTest};
 use crate::engine::load::Loading;
 use crate::engine::runner;
-use crate::engine::{as_of, clean, metrics, query, test_run, watch};
+use crate::engine::{as_of, clean, defer, metrics, query, test_run, watch};
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::{Compaction, ModelResult, TestResult};
 use crate::inputs::work::Work;
@@ -21,6 +21,7 @@ use crate::project::vars;
 use crate::util::errors::{ErrorKind, ResultExt};
 use anyhow::{anyhow, Result};
 use datafusion::prelude::DataFrame;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::fmt;
@@ -178,9 +179,9 @@ impl Project {
         let sql_tests = tests_of_run(&self.loaded, options.test)?;
         self.loader
             .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
-        let selected = self.selected(options)?;
+        let (loaded, selected) = self.deferred(options).await?;
         let options = self.runner_options(options, selected.as_ref());
-        let models = runner::plan(&self.work(), &options).await?;
+        let models = runner::plan(&Work::on(&loaded), &options).await?;
         Ok(RunPlan { models })
     }
 
@@ -193,15 +194,34 @@ impl Project {
         let sql_tests = tests_of_run(&self.loaded, options.test)?;
         self.loader
             .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
-        let selected = self.selected(options)?;
+        let (loaded, selected) = self.deferred(options).await?;
         let options = self.runner_options(options, selected.as_ref());
-        runner::run_recorded(&self.work(), &options, models, tests).await?;
+        runner::run_recorded(&Work::on(&loaded), &options, models, tests).await?;
         Ok(())
     }
 
     fn selected(&self, options: &RunOptions) -> Result<Option<BTreeSet<String>>> {
         let selector = options.select.as_ref();
         selector.map(|s| self.loaded.dag().select(s)).transpose()
+    }
+
+    /// The project with the outputs that `options.defer` has it read elsewhere, and the models
+    /// that are left to run.
+    async fn deferred(
+        &self,
+        options: &RunOptions,
+    ) -> Result<(Cow<'_, Loaded>, Option<BTreeSet<String>>)> {
+        let selected = self.selected(options)?;
+        let Some(from) = &options.defer else {
+            return Ok((Cow::Borrowed(&self.loaded), selected));
+        };
+        let asked = defer::Asked {
+            selected: selected.as_ref(),
+            full: options.full,
+            full_refresh: options.full_refresh,
+        };
+        let (loaded, to_run) = defer::defer(&self.loaded, from, &asked, self.events()).await?;
+        Ok((Cow::Owned(loaded), Some(to_run)))
     }
 
     fn runner_options<'a>(
@@ -222,6 +242,7 @@ impl Project {
             analyze: options.analyze,
             test: options.test,
             keep_going: options.keep_going,
+            no_publish: options.no_publish,
             events: self.events().clone(),
             stop: None,
         }

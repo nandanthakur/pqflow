@@ -118,6 +118,10 @@ impl Lines {
                 self.name_width.store(longest, Ordering::Relaxed);
                 format!("run id: {run_id}")
             }
+            Event::Deferred { models, from } => {
+                let count = counted(models.len(), "model");
+                format!("reading {count} from {from}: {}", models.join(", "))
+            }
             Event::Planned { model, plan } => format!("── plan: {model} ──\n{plan}"),
             Event::Placed {
                 model,

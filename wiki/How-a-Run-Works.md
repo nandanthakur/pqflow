@@ -36,6 +36,8 @@ Then, in this order, `run`:
    selected one reads is always opened. Of a folder in remote storage pqflow downloads only the files that no run has seen, to find their columns;
 8. checks that the unselected models they read have been built.
 
+`run --defer <output_dir>` comes before all of them. It reads the run state of that other folder, compares the definition of each model with the one it was built with there, and leaves out the models that are the same, with all they read, and aren't built here. The run then reads their files over there, as it reads those of models outside a selection, and measures them like any input: when production builds one again, what was built here from it is out of date. Nothing is written there, and no lock is taken: a run over there that replaces a local output at that moment can make this one fail, and the next one repairs it.
+
 `run --dry-run` does these steps without the lock and without opening a source, and prints what it decided in step 6 with the reasons.
 
 ## Which model runs when
