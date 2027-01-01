@@ -10,6 +10,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Breaking
+- **A key or a table at the top level of `pqflow.toml` that pqflow doesn't know is an error**, such as `[test.orders]` instead of
+  `[tests.orders]`, whose checks never ran. Since 0.4.2 it gave a warning. Correct it, or remove it if it is yours. Checks that now
+  run for the first time can fail ([Configuration](docs/configuration.md))
 - **A source folder that is a Delta or Iceberg table is refused.** It was read with the rows that were changed or deleted, so the
   numbers were too high. Export the table to a folder of its own and read that, or set `all_files = true` if rows were only ever
   added to it. A model that is up to date isn't opened, so it can keep wrong numbers until its source changes: `pqflow run --full`

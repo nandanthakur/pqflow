@@ -161,9 +161,10 @@ snapshot's folder, so that `rollback` takes the one before.
 **`warning: [models].order is ignored`.** Run order is now worked out from the SQL.
 Delete the old `[models] order = [...]` line.
 
-**`warning: pqflow.toml: the unknown key 'x' is ignored`.** Nothing reads that key or table at the top level, so what is
-under it has no effect: checks under `[test.orders]` never run. Correct the name, or remove it if it is yours. A later
-version will refuse it ([Configuration](configuration.md)).
+**`unknown key 'x'`.** Nothing reads that key or table at the top level of `pqflow.toml`, so what is under it would have no
+effect: checks under `[test.orders]` would never run. Correct the name, or remove it if it is yours. Until 0.4.3 this was a
+warning. If the key is one of the documentation, this pqflow is older than the key
+([Configuration](configuration.md)).
 
 **`Schema contains qualified field name x.y and unqualified field name y which would be ambiguous`.** Often from a `UNION`
 whose second part has a value without a name, such as `0`. Name the columns of every part
