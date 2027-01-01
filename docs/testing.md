@@ -231,7 +231,8 @@ max_quarantined = "5%"
 | with [`unique_key`](models.md#merging-changed-rows-unique_key) | the newest version of a key, while that is bad. The output keeps the last good one. A newer version takes it out of quarantine, good or bad, and so does deleting or erasing the key |
 | with [`keep_history`](models.md#keeping-the-history-of-a-row-keep_history) | every bad version, until the same version is read again and is good. A newer one, a deletion and `--full-refresh` leave it there, as the source may have overwritten it. In the history, the version before it stays valid until the next good one |
 
-- With [a day per run](models.md#a-day-per-run-on_vars_change), the bad rows of other days stay.
+- With [a day per run](models.md#a-day-per-run-on_vars_change), the bad rows of other days stay. With
+  [`full_refresh = false`](models.md#keeping-rows-that-the-source-forgets-full_refresh) so do those that the source no longer has.
 - **`max_quarantined` counts** every bad row of the run for a table, `lookback` and `refresh`. The others count those that are new
   in quarantine: a bad row with the `updated_at`, and the `unique_key` if there is one, of a row that is there already isn't.
 - **A run whose rows are all bad** fails only if it would replace something: a table, a first build, `--full-refresh`, or partitions

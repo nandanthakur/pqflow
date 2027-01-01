@@ -169,6 +169,30 @@ async fn a_new_value_of_a_variable_adds_rows_too() {
     assert_eq!(warnings(&p, &["--vars", "factor=10"]), NONE);
 }
 
+/// The source may have forgotten a bad row as well, so it stays in quarantine.
+#[tokio::test]
+async fn bad_rows_that_the_source_has_forgotten_stay_too() {
+    for (header, held) in [(KEEP, 1), ("", 0)] {
+        let sql = format!("{INCREMENTAL}{header}{SELECT}");
+        let p = project(&[("m", &sql)], &[1, 2]);
+        config(
+            &p,
+            "[tests.m]\nid = [{ check = { range = { max = 5 } }, severity = \"quarantine\" }]\n",
+        );
+        warnings(&p, &[]);
+        orders(&p, &[2, 7]);
+        warnings(&p, &[]);
+        orders(&p, &[2, 3]);
+        warnings(&p, &[]);
+        let results = std::fs::read_to_string(p.path().join("results.json")).unwrap();
+        let results: serde_json::Value = serde_json::from_str(&results).unwrap();
+        assert_eq!(
+            results["models"][0]["quarantined"], held,
+            "{header}{results}"
+        );
+    }
+}
+
 /// What advises `--full-refresh` says that the setting is in its way.
 #[tokio::test]
 async fn messages_say_to_take_the_setting_out_first() {
