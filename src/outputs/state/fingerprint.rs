@@ -28,6 +28,8 @@ pub(super) fn fingerprint(model: &Model) -> String {
         sort_by,
         unique_key,
         deletes,
+        // As with `max` below.
+        max_deleted: _,
         erase_when,
         keep_history,
         late_days,

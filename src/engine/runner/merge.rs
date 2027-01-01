@@ -9,6 +9,7 @@ use crate::engine::runner::bad_rows::{self, Seen};
 use crate::engine::runner::erase::{take_marks, Marks};
 use crate::engine::runner::late;
 use crate::engine::runner::left_out::LeftOut;
+use crate::engine::runner::max_deleted;
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::Output;
 use crate::outputs::parquet_write::one_writer;
@@ -126,6 +127,7 @@ impl<'a> Merge<'a> {
             None => None,
         };
         if let Some(found) = &found {
+            check_deleted(model, &old, &kept, found).await?;
             kept = still_there(model, kept, found.clone())?;
         }
         seen.old = Some(old.clone());
@@ -296,6 +298,25 @@ fn still_there(model: &Model, kept: DataFrame, found: DataFrame) -> Result<DataF
     let keys: Vec<&str> = model.unique_key.iter().map(String::as_str).collect();
     // The keys go into the join's hash table: they are smaller than the rows.
     Ok(found.join(kept, JoinType::RightSemi, &keys, &keys, None)?)
+}
+
+/// Check `max_deleted` for the rows of `kept`, those of `old` without a new one, whose key isn't
+/// in `found`.
+async fn check_deleted(
+    model: &Model,
+    old: &DataFrame,
+    kept: &DataFrame,
+    found: &DataFrame,
+) -> Result<()> {
+    if model.max_deleted.is_none() {
+        return Ok(());
+    }
+    let keys: Vec<&str> = model.unique_key.iter().map(String::as_str).collect();
+    let gone = found
+        .clone()
+        .join(kept.clone(), JoinType::RightAnti, &keys, &keys, None)?;
+    let (gone, all) = (gone.count().await?, old.clone().count().await?);
+    max_deleted::check(model, gone, all, &max_deleted::full_refresh(model))
 }
 
 async fn select_keys(model: &Model, select: DataFrame, plans: &Plans) -> Result<DataFrame> {

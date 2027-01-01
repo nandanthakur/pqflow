@@ -1,6 +1,7 @@
 //! `lookback` and `refresh` models: rewriting only the date partitions that changed.
 
 use crate::engine::runner::bad_rows;
+use crate::engine::runner::max_deleted;
 use crate::engine::runner::write::Written;
 use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::Output;
@@ -117,6 +118,7 @@ pub(super) async fn rewrite_window(
         .map_or(Day::MIN, |newest| newest.saturating_sub(days as Day));
     let in_window = ident(column).gt_eq(lit(ScalarValue::Date32(Some(start))));
     let is_read = in_window.or(ident(column).is_null());
+    let select = df.clone();
     let df = aside.split(df.filter(is_read.clone())?, None).await?;
     let (rows, bytes) = cache_rows_sized(df, plans)
         .await
@@ -133,7 +135,13 @@ pub(super) async fn rewrite_window(
         .collect();
     let replaces = !existing.is_disjoint(&window_days);
     bad_rows::of_window(aside, is_read, replaces).await?;
+    if replaces && produced.is_empty() && model.max_deleted.is_none() {
+        check_has_rows(model, select).await?;
+    }
     let output = write.output.read(ctx).await?;
+    let replaced = existing.intersection(&window_days).copied().collect();
+    check_deleted(model, &output, &replaced, &produced).await?;
+    aside.put().await?;
     let mut window = Window {
         write,
         rows,
@@ -215,6 +223,10 @@ pub(super) async fn refresh_partitions(
         .collect();
     bad_rows::of_window(aside, is_read, !due_existing.is_empty()).await?;
     let output = write.output.read(ctx).await?;
+    if !refresh.full_refresh {
+        check_deleted(model, &output, &due_existing, &produced).await?;
+    }
+    aside.put().await?;
     let mut window = Window {
         write,
         rows,
@@ -244,6 +256,46 @@ pub(super) async fn refresh_partitions(
         had_output: true,
         frozen,
     })
+}
+
+/// A `lookback` model's `select` without any rows is more often a fault than the truth.
+async fn check_has_rows(model: &Model, select: DataFrame) -> Result<()> {
+    let name = &model.name;
+    let rows = select.limit(0, Some(1))?.count().await;
+    if rows.with_context(|| format!("running model '{name}'"))? == 0 {
+        bail!(
+            "the SELECT of model '{name}' has no rows, so lookback would remove every partition of \
+             its window; its output is as it was before. If that is right, set max_deleted = \
+             \"100%\""
+        );
+    }
+    Ok(())
+}
+
+/// Check `max_deleted` for the partitions `replaced` of `output`, which will have the rows
+/// `produced`. What a day loses isn't made up for by what another one gets.
+async fn check_deleted(
+    model: &Model,
+    output: &DataFrame,
+    replaced: &BTreeSet<Day>,
+    produced: &BTreeMap<Day, usize>,
+) -> Result<()> {
+    if model.max_deleted.is_none() {
+        return Ok(());
+    }
+    let column = &model.partition_by[0];
+    // An output from before `partition_types` has its dates as text.
+    let days = cast(ident(column), DataType::Date32).alias(column);
+    let had = rows_per_day(&output.clone().select(vec![days])?, column)
+        .await
+        .with_context(|| format!("reading the partitions of model '{}'", model.name))?;
+    let (mut lost, mut all) = (0, 0);
+    for (day, rows) in had.iter().filter(|(day, _)| replaced.contains(day)) {
+        all += rows;
+        lost += rows.saturating_sub(produced.get(day).copied().unwrap_or(0));
+    }
+    let way_out = "raise max_deleted for this run";
+    max_deleted::check(model, lost, all, way_out)
 }
 
 /// The distinct dates of a date-partitioned output's partitions.

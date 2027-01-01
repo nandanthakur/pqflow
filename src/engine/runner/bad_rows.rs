@@ -30,7 +30,7 @@ const OWN: &str = "__pqflow_aside_";
 /// Whether the bad row is one of this run.
 const IS_NEW: &str = "__pqflow_aside_is_new";
 
-/// Put the bad rows of a window in place, before its partitions are. The run has read every row
+/// Get the bad rows of a window ready to `put`, before its partitions are. The run has read every row
 /// that `is_read`; `replaces` says whether the output has partitions among them.
 pub(super) async fn of_window(aside: &mut Aside<'_>, is_read: Expr, replaces: bool) -> Result<()> {
     let Some(found) = aside.found().await? else {
@@ -44,8 +44,7 @@ pub(super) async fn of_window(aside: &mut Aside<'_>, is_read: Expr, replaces: bo
         known_by: vec![],
         replaces,
     };
-    aside.keep(found, keep).await?;
-    aside.put().await
+    aside.keep(found, keep).await
 }
 
 /// The good rows of `df`, the SELECT of a model with a `unique_key`. A row that says that its key

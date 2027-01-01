@@ -389,7 +389,7 @@ async fn a_lookback_run_can_remove_every_partition() {
     remote.run().await;
     remote.project.write(
         "models/m.sql",
-        &format!("{LOOKBACK} WHERE country = 'none'"),
+        &format!("-- pqflow: max_deleted=100%\n{LOOKBACK} WHERE country = 'none'"),
     );
     remote.project.write("models/total.sql", "SELECT 1 AS s");
     remote.run().await;

@@ -130,6 +130,10 @@ model_settings! {
         /// Whether a merge drops the rows whose key the SELECT doesn't have any more.
         #[serde(default)]
         pub delete_missing: Option<bool>,
+        /// Most rows, or the largest share, that a run may delete because the SELECT doesn't have
+        /// them any more; validated in `quarantine`.
+        #[serde(default)]
+        pub max_deleted: Option<RawQuota>,
         /// The condition of a row that a merge drops; validated in `settings`.
         #[serde(default)]
         pub delete_when: Option<String>,

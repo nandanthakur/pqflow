@@ -9,7 +9,7 @@ use crate::project::config::{
 };
 use crate::project::connector::Connectors;
 use crate::project::files::ProjectFiles;
-use crate::project::quarantine::{self, Quarantine};
+use crate::project::quarantine::{self, Quarantine, Quota};
 use crate::project::settings::{
     cluster, deletes, erase_when, keep_history, keep_snapshots, late_days, lookback_days,
     materialization, memory_limit, merge, on_vars_change, parse_header, partition_by,
@@ -65,6 +65,8 @@ pub struct Model {
     pub unique_key: Vec<String>,
     /// Only with a `unique_key`.
     pub deletes: Deletes,
+    /// More rows than this that the SELECT doesn't have any more fail the run.
+    pub(crate) max_deleted: Option<Quota>,
     /// The condition of a row whose key is erased, from the snapshots too. Only with a `unique_key`.
     pub erase_when: Option<String>,
     /// The output has every version of a row; see `project/history`. Only with a `unique_key`.
@@ -134,11 +136,12 @@ impl Model {
         let sort_by = sort_by(&self.name, &settings)?;
         let unique_key = unique_key(&self.name, &settings)?;
         let deletes = deletes(&self.name, &settings)?;
+        let max_deleted = quarantine::max_deleted(&self.name, &settings)?;
         let erase_when = erase_when(&self.name, &settings)?;
         let keep_history = keep_history(&self.name, &settings)?;
         let late_days = late_days(&self.name, &settings)?;
         let replace = replace(&self.name, &settings)?;
-        let max = quarantine::quota(&self.name, &settings)?;
+        let max = quarantine::max_quarantined(&self.name, &settings)?;
         let tags = tags(&self.name, &settings)?;
         Ok(Self {
             partition_by,
@@ -155,6 +158,7 @@ impl Model {
             sort_by,
             unique_key,
             deletes,
+            max_deleted,
             erase_when,
             keep_history,
             late_days,
@@ -238,6 +242,7 @@ impl Dag {
                 sort_by: Vec::new(),
                 unique_key: Vec::new(),
                 deletes: Deletes::default(),
+                max_deleted: None,
                 erase_when: None,
                 keep_history: false,
                 late_days: None,
@@ -282,6 +287,18 @@ impl Dag {
             bail!(
                 "model '{}' sets target_rows_per_file but writes a single file (or, for a \
                  view, nothing); it needs partition_by or materialized = incremental",
+                m.name
+            );
+        }
+        let deletes_missing =
+            |m: &Model| m.deletes.missing || m.lookback_days.is_some() || m.refresh.is_some();
+        if let Some(m) = models
+            .iter()
+            .find(|m| m.max_deleted.is_some() && !deletes_missing(m))
+        {
+            bail!(
+                "model '{}' sets max_deleted, but none of delete_missing, lookback and refresh, \
+                 so no run deletes what its SELECT doesn't have any more",
                 m.name
             );
         }

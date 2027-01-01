@@ -42,11 +42,11 @@ impl Rule {
     }
 }
 
-/// How many bad rows a run accepts.
+/// How many rows a run may put into quarantine, or delete with `max_deleted`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Quota {
     Rows(u64),
-    /// Of the rows that the run read.
+    /// Of the rows that the run read, or of those that it could delete.
     Percent(f64),
 }
 
@@ -64,10 +64,10 @@ impl Quota {
         }
     }
 
-    pub(crate) fn allows(self, bad: u64, read: u64) -> bool {
+    pub(crate) fn allows(self, rows: u64, of: u64) -> bool {
         match self {
-            Self::Rows(most) => bad <= most,
-            Self::Percent(percent) => bad as f64 * 100.0 <= percent * read as f64,
+            Self::Rows(most) => rows <= most,
+            Self::Percent(percent) => rows as f64 * 100.0 <= percent * of as f64,
         }
     }
 
@@ -80,17 +80,24 @@ impl Quota {
 }
 
 /// The model's `max_quarantined`, if it sets one.
-pub(crate) fn quota(name: &str, settings: &ModelSettings) -> Result<Option<Quota>> {
-    let Some(raw) = &settings.max_quarantined else {
-        return Ok(None);
+pub(crate) fn max_quarantined(name: &str, settings: &ModelSettings) -> Result<Option<Quota>> {
+    quota(name, "max_quarantined", settings.max_quarantined.as_ref())
+}
+
+/// The model's `max_deleted`, if it sets one.
+pub(crate) fn max_deleted(name: &str, settings: &ModelSettings) -> Result<Option<Quota>> {
+    quota(name, "max_deleted", settings.max_deleted.as_ref())
+}
+
+fn quota(name: &str, key: &str, raw: Option<&RawQuota>) -> Result<Option<Quota>> {
+    let read = |raw| {
+        Quota::parse(raw).ok_or_else(|| {
+            anyhow!(
+                "model '{name}': {key} must be a number of rows or a share such as \"5%\", got {raw}"
+            )
+        })
     };
-    let quota = Quota::parse(raw).ok_or_else(|| {
-        anyhow!(
-            "model '{name}': max_quarantined must be a number of rows or a share such as \"5%\", \
-             got {raw}"
-        )
-    })?;
-    Ok(Some(quota))
+    raw.map(read).transpose()
 }
 
 /// The checks of each table that put rows into quarantine. Fails for a check that can't, and

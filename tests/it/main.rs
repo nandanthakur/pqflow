@@ -82,6 +82,7 @@ mod lock;
 mod lookback;
 mod lost_answers;
 mod many_partitions;
+mod max_deleted;
 mod memory_limit;
 mod merge;
 mod merge_deletes;

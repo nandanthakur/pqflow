@@ -15,6 +15,7 @@ mod failures;
 mod history;
 mod late;
 mod left_out;
+mod max_deleted;
 mod merge;
 mod out_of_date;
 mod partitions;

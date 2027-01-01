@@ -14,6 +14,7 @@ Every `.sql` file in `models/` is a model, also in subfolders at any depth ([Fol
   - [A day per run: `on_vars_change`](#a-day-per-run-on_vars_change)
   - [Merging changed rows: `unique_key`](#merging-changed-rows-unique_key)
   - [Removing deleted rows](#removing-deleted-rows)
+  - [A limit for what a run deletes: `max_deleted`](#a-limit-for-what-a-run-deletes-max_deleted)
   - [Keeping the history of a row: `keep_history`](#keeping-the-history-of-a-row-keep_history)
   - [Rows that arrive late: `late`](#rows-that-arrive-late-late)
   - [Erasing a person: `erase_when`](#erasing-a-person-erase_when)
@@ -359,6 +360,8 @@ SELECT order_id, status, updated_at FROM orders
   everything older.
 - A SELECT without any rows fails the model and keeps its output, as an empty source is more often a fault than the truth.
   `--full-refresh` empties it.
+- A SELECT with **some** of its rows deletes all the others: a file that broke off after 3 of 1,000 rows leaves 3.
+  [`max_deleted`](#a-limit-for-what-a-run-deletes-max_deleted) stops that.
 - All keys are held in memory while they are compared.
 - A row that is deleted during a run may stay until the next one.
 
@@ -366,6 +369,26 @@ Both can be set, and both need `unique_key`. `lookback` and `refresh` need neith
 have any more in the partitions that they check. A model with one of the two settings
 [publishes](outputs.md#publishing-to-postgres) which rows went away, so they leave a table in a database too. Any other
 destination gets all the rows that are left.
+
+### A limit for what a run deletes: `max_deleted`
+A delivery that broke off looks like one in which most rows were deleted. `max_deleted` says how much a run may delete because
+the SELECT doesn't have it any more, as a share or a number of rows:
+
+```sql
+-- pqflow: delete_missing=true
+-- pqflow: max_deleted=20%
+```
+
+A run that would delete more fails, keeps the output, its quarantine and its published copy, and says how many rows were missing.
+
+- It is for models with `delete_missing`, `lookback` or `refresh`. **There is no limit unless you set one.**
+- The share is of the rows that the run compares: the whole output with `delete_missing`, the versions that are valid with
+  `keep_history`, and with `lookback` and `refresh` the partitions that it checks. There it also counts what a day loses that
+  still has rows.
+- Rows that say they were deleted, with `delete_when` or `erase_when`, don't count.
+- If so many are right: `pqflow run --select <model> --full-refresh` has no limit with `delete_missing` and `refresh`. With
+  `lookback` it would also drop older days that the source no longer has, so raise `max_deleted` for one run instead.
+- A changed limit builds nothing again.
 
 ### Keeping the history of a row: `keep_history`
 A model with `unique_key` replaces a row that changed. With `keep_history` it keeps the old version too, and says from when
@@ -555,8 +578,11 @@ Limitations of `lookback`:
   files with a [`memory_limit`](running.md#memory-limits), so keep the window small;
 - if moving a partition's new files in fails halfway, that partition briefly holds old and
   new rows; the next run sees the difference and rewrites it.
-- if the SELECT returns nothing for a window that covers the whole output, every partition
-  is removed (`rewrote 7 of 0 partitions`) and the next run with rows rebuilds the output.
+- a SELECT without any rows fails the model and keeps its output, as an empty source is more often a fault than the truth.
+  With `max_deleted = "100%"` it is accepted: the partitions of the window are removed (`rewrote 7 of 0 partitions`), and if
+  those were all, the next run with rows rebuilds the output;
+- a source that has only some of its rows removes the others from the window, unless
+  [`max_deleted`](#a-limit-for-what-a-run-deletes-max_deleted) stops it.
 
 ## Tiered refresh: `refresh`
 `lookback` rebuilds one fixed window every run. `refresh` gives a date-partitioned

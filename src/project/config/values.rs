@@ -88,7 +88,7 @@ impl<'de> Deserialize<'de> for RawRows {
     }
 }
 
-/// A `max_quarantined` as written, kept raw so the error for a bad one can name the model.
+/// A `max_quarantined` or `max_deleted` as written, kept raw so the error for a bad one can name the model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RawQuota {
     Whole(i64),

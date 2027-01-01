@@ -3,7 +3,7 @@
 
 use pqflow::internals::settings::{header_keys, parse_header};
 
-const KEYS: [&str; 28] = [
+const KEYS: [&str; 29] = [
     "partition_by",
     "materialized",
     "updated_at",
@@ -21,6 +21,7 @@ const KEYS: [&str; 28] = [
     "sort_by",
     "unique_key",
     "delete_missing",
+    "max_deleted",
     "delete_when",
     "erase_when",
     "keep_history",
@@ -34,7 +35,7 @@ const KEYS: [&str; 28] = [
     "tags",
 ];
 
-const SAMPLES: [(&str, &str); 28] = [
+const SAMPLES: [(&str, &str); 29] = [
     ("partition_by", "partition_by=country"),
     ("materialized", "materialized=table"),
     ("updated_at", "updated_at=ts"),
@@ -58,6 +59,7 @@ const SAMPLES: [(&str, &str); 28] = [
     ("sort_by", "sort_by=[\"order_date\", \"customer_id DESC\"]"),
     ("unique_key", "unique_key=[\"id\"]"),
     ("delete_missing", "delete_missing=true"),
+    ("max_deleted", "max_deleted=20%"),
     ("delete_when", "delete_when=\"status = 'gone'\""),
     ("erase_when", "erase_when=\"is_erased\""),
     ("keep_history", "keep_history=true"),
@@ -74,7 +76,7 @@ const SAMPLES: [(&str, &str); 28] = [
 const EXPECTED_LIST: &str = "partition_by, materialized, updated_at, lookback, refresh, \
     target_rows_per_file, on_schema_change, on_vars_change, memory_limit, keep_snapshots, compression, \
     max_row_group_size, bloom_filter_columns, statistics, sort_by, unique_key, delete_missing, \
-    delete_when, erase_when, keep_history, late, replace, max_quarantined, max_page_rows, \
+    max_deleted, delete_when, erase_when, keep_history, late, replace, max_quarantined, max_page_rows, \
     writer_version, encodings, cluster or tags";
 
 #[test]
