@@ -30,6 +30,7 @@ fn listened(p: &TempProject) -> (Project, Arc<Mutex<Vec<Event>>>) {
 fn names(events: &Mutex<Vec<Event>>) -> Vec<String> {
     let name = |event: &Event| match event {
         Event::RunStarted { models, .. } => format!("started {}", models.join(",")),
+        Event::Decided(decision) => format!("{:?} {}", decision.action, decision.model),
         Event::Building { model } => format!("building {model}"),
         Event::Built(stats) => format!("built {}", stats.name),
         Event::UpToDate { model } => format!("up to date {model}"),
@@ -57,6 +58,8 @@ async fn a_run_returns_its_results_and_sends_its_events_in_order() {
         names(&events),
         [
             "started ids,total",
+            "Build ids",
+            "Build total",
             "building ids",
             "built ids",
             "building total",
@@ -124,7 +127,7 @@ async fn two_projects_run_at_the_same_time_with_their_own_events() {
     assert_eq!(run_b.await.unwrap().unwrap().models.len(), 3);
     assert_eq!(names(&events_a).last().unwrap(), "finished 2+0");
     assert_eq!(names(&events_b).last().unwrap(), "finished 3+0");
-    assert_eq!((names(&events_a).len(), names(&events_b).len()), (6, 8));
+    assert_eq!((names(&events_a).len(), names(&events_b).len()), (8, 11));
 }
 
 #[tokio::test]

@@ -58,6 +58,8 @@ fn a_run_writes_what_it_does_and_prints_what_it_always_did() {
         names(&events),
         [
             "run_started",
+            "decided",
+            "decided",
             "building",
             "built",
             "building",
@@ -68,7 +70,7 @@ fn a_run_writes_what_it_does_and_prints_what_it_always_did() {
     );
     assert_eq!(events[0]["models"], serde_json::json!(["a", "b"]));
     assert_eq!(
-        (&events[1]["model"], &events[3]["model"]),
+        (&events[3]["model"], &events[5]["model"]),
         (&"a".into(), &"b".into())
     );
     assert!(events.iter().all(|e| e["v"] == 1));
@@ -86,6 +88,8 @@ fn a_run_writes_what_it_does_and_prints_what_it_always_did() {
         names(&events),
         [
             "run_started",
+            "decided",
+            "decided",
             "skipped",
             "skipped",
             "run_finished",
@@ -103,6 +107,8 @@ fn a_model_that_fails_is_an_event_with_its_kind() {
         names(&events),
         [
             "run_started",
+            "decided",
+            "decided",
             "building",
             "built",
             "building",
@@ -110,7 +116,7 @@ fn a_model_that_fails_is_an_event_with_its_kind() {
             "finished"
         ]
     );
-    let (failed, finished) = (&events[4], &events[5]);
+    let (failed, finished) = (&events[6], &events[7]);
     assert_eq!(
         (&failed["model"], &failed["error_kind"]),
         (&"b".into(), &"sql".into())
@@ -131,6 +137,7 @@ fn a_failed_publish_is_an_event_after_the_model_was_built() {
         names(&events),
         [
             "run_started",
+            "decided",
             "building",
             "built",
             "model_failed",
@@ -138,7 +145,7 @@ fn a_failed_publish_is_an_event_after_the_model_was_built() {
             "finished"
         ]
     );
-    assert_eq!(events[3]["error_kind"], "publish");
+    assert_eq!(events[4]["error_kind"], "publish");
 }
 
 #[test]
