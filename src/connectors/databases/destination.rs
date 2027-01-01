@@ -60,7 +60,16 @@ pub(crate) struct DatabaseTable<D: Database> {
     /// As written, with or without a schema.
     pub(super) table: String,
     pub(super) at: D::At,
-    #[cfg_attr(not(feature = "database-scan"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(
+            feature = "postgres",
+            feature = "mysql",
+            feature = "clickhouse",
+            feature = "mssql",
+            feature = "oracle"
+        )),
+        allow(dead_code)
+    )]
     pub(super) waits: Waits,
 }
 
