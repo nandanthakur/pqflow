@@ -19,6 +19,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   the refused rows ([Rows that the server refused](docs/outputs.md#rows-that-the-server-refused))
 
 ### Added
+- `timeout = "5m"` on a connection, source or `publish` of Postgres, MySQL, ClickHouse, SQL Server or Oracle sets how long pqflow
+  waits for the database: to connect, and then each time for the next rows. A model whose rows stop coming is built again
+  ([Databases](docs/sources.md#databases))
 - `errors = "/errors"` in `publish` over HTTP fails the publish when the answer lists refused rows in that place, also with a `200`
   ([Rows that the server refused](docs/outputs.md#rows-that-the-server-refused))
 - `max_deleted = "20%"` on a model with `delete_missing`, `lookback` or `refresh` stops a run that would delete more, such as after a
@@ -28,6 +31,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   ([Delta and Iceberg tables](docs/sources.md#delta-and-iceberg-tables))
 
 ### Changed
+- **A database that takes the connection and then never answers fails the run after 30 seconds** with `timed out`. Before, the run
+  waited without end and kept the next one out. If yours needs longer to wake up, set `timeout`. Rows still have no limit unless you
+  set one ([Databases](docs/sources.md#databases))
 - **A `lookback` model whose SELECT has no rows at all fails** and keeps its output, as one with `delete_missing` does. Before, it
   lost every day of its window, and the run was green. If that is what you want, set `max_deleted = "100%"`
   ([Late-arriving data](docs/models.md#late-arriving-data-lookback))

@@ -23,6 +23,7 @@ use std::sync::Arc;
 use super::scan;
 pub(crate) use super::scan::LibraryError;
 pub(crate) use super::scan::{failure, label};
+use super::waits::Waits;
 use crate::util::filters::Filters;
 
 /// The rows of a query.
@@ -37,6 +38,9 @@ pub(crate) type Rows<'a> = Pin<
 /// Connections to one server.
 pub(crate) trait Pool: Send + Sync {
     fn query<'a>(&'a self, sql: &'a str) -> Rows<'a>;
+
+    /// A connection stopped answering. One that is kept for the next query must not be used.
+    fn forget(&self) {}
 }
 
 /// Runs what a client library can only do while its thread waits.
@@ -63,11 +67,12 @@ pub(crate) struct Column {
     pub(crate) filter: Option<Comparable>,
 }
 
-/// What a database does beyond the comparisons of its columns.
+/// What a database does beyond the comparisons of its columns, and how long it may take.
 pub(crate) struct Abilities {
     pub(crate) limit: Limit,
     /// It gets the keys of a join, so that it returns only the rows that can match.
     pub(crate) join_keys: bool,
+    pub(crate) waits: Waits,
 }
 
 /// Who stops after the rows of a `LIMIT`.
@@ -358,12 +363,22 @@ impl PartitionStream for Scan {
         builder.spawn(async move {
             let fail = |e: String| failure(&table.label, &(table.clean)(&e));
             let unread = |e: String| scan::reading_failure(&table.label, &e, &table.clean);
-            let mut rows = table
-                .pool
-                .query(&sql)
+            let waits = table.abilities.waits;
+            let silent = |e: LibraryError| {
+                table.pool.forget();
+                unread(e.to_string())
+            };
+            let mut rows = waits
+                .for_rows(table.pool.query(&sql))
                 .await
+                .map_err(silent)?
                 .map_err(|e| unread(e.to_string()))?;
-            while let Some(batch) = poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
+            // Only the wait for the database counts, and not that for who takes the rows.
+            while let Some(batch) = waits
+                .for_rows(poll_fn(|cx| rows.as_mut().poll_next(cx)))
+                .await
+                .map_err(silent)?
+            {
                 let batch = batch.map_err(|e| unread(e.to_string()))?;
                 let batch = typed(&batch, &schema).map_err(|e| fail(e.to_string()))?;
                 if tx.send(Ok(batch)).await.is_err() {
@@ -450,6 +465,7 @@ mod tests {
             abilities: Abilities {
                 limit,
                 join_keys: false,
+                waits: Waits::default(),
             },
             label: "t".into(),
             from: "t".into(),

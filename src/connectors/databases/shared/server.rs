@@ -3,6 +3,7 @@
 //! `datafusion-table-providers`, which connects and streams rows for most.
 
 use super::select::{failure, label, provider, Abilities, Column, LibraryError, Limit, Pool};
+use super::waits::Waits;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::catalog::TableProvider;
@@ -14,8 +15,10 @@ use std::sync::Arc;
 /// What each server does its own way. It holds its connection. The names it is given
 /// were checked to be identifiers.
 pub(crate) trait Server: Send + Sync + Sized + 'static {
+    /// The `waits` are for the connections that the queries open later.
     fn connect(
         &mut self,
+        waits: Waits,
     ) -> impl Future<Output = std::result::Result<Box<dyn Pool>, LibraryError>> + Send;
 
     /// An error's text with nothing of the connection in it.
@@ -57,21 +60,64 @@ pub(crate) use library::pool;
     feature = "mssql"
 ))]
 mod library {
-    use crate::connectors::databases::shared::select::{Pool, Rows};
+    use crate::connectors::databases::shared::select::{LibraryError, Pool, Rows};
+    use crate::connectors::databases::shared::waits::Waits;
     use datafusion_table_providers::sql::db_connection_pool::DbConnectionPool;
+    use futures::future::BoxFuture;
+    use std::future::Future;
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-    struct LibraryPool<T, P>(Box<dyn DbConnectionPool<T, P> + Send + Sync>);
+    type Opened<T, P> = Arc<dyn DbConnectionPool<T, P> + Send + Sync>;
+    type Opening<T, P> = BoxFuture<'static, Result<Opened<T, P>, LibraryError>>;
 
-    pub(crate) fn pool<T: 'static, P: 'static>(
-        pool: impl DbConnectionPool<T, P> + Send + Sync + 'static,
-    ) -> Box<dyn Pool> {
-        Box::new(LibraryPool(Box::new(pool)))
+    struct LibraryPool<T, P> {
+        /// `None` after a connection stopped answering: the library would give it out again.
+        opened: Mutex<Option<Opened<T, P>>>,
+        open: Box<dyn Fn() -> Opening<T, P> + Send + Sync>,
+        waits: Waits,
+    }
+
+    /// The pool that `open` gives, now and after a connection of it stopped answering.
+    pub(crate) async fn pool<T: 'static, P: 'static, D, F>(
+        open: impl Fn() -> F + Send + Sync + 'static,
+        waits: Waits,
+    ) -> Result<Box<dyn Pool>, LibraryError>
+    where
+        D: DbConnectionPool<T, P> + Send + Sync + 'static,
+        F: Future<Output = Result<D, LibraryError>> + Send + 'static,
+    {
+        let first: Opened<T, P> = Arc::new(open().await?);
+        Ok(Box::new(LibraryPool {
+            opened: Mutex::new(Some(first)),
+            open: Box::new(move || {
+                let opening = open();
+                Box::pin(async move { Ok(Arc::new(opening.await?) as Opened<T, P>) })
+            }),
+            waits,
+        }))
+    }
+
+    impl<T: 'static, P: 'static> LibraryPool<T, P> {
+        fn kept(&self) -> MutexGuard<'_, Option<Opened<T, P>>> {
+            self.opened.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        async fn opened(&self) -> Result<Opened<T, P>, LibraryError> {
+            let kept = self.kept().clone();
+            if let Some(pool) = kept {
+                return Ok(pool);
+            }
+            let pool = (self.open)().await?;
+            *self.kept() = Some(Arc::clone(&pool));
+            Ok(pool)
+        }
     }
 
     impl<T: 'static, P: 'static> Pool for LibraryPool<T, P> {
         fn query<'a>(&'a self, sql: &'a str) -> Rows<'a> {
             Box::pin(async move {
-                let connection = self.0.connect().await?;
+                let connecting = async { self.opened().await?.connect().await };
+                let connection = self.waits.connecting(connecting).await?;
                 if let Some(connection) = connection.as_async() {
                     return connection.query_arrow(sql, &[], None).await;
                 }
@@ -80,6 +126,10 @@ mod library {
                     .ok_or("the connection can't run queries")?
                     .query_arrow(sql, &[], None)
             })
+        }
+
+        fn forget(&self) {
+            *self.kept() = None;
         }
     }
 }
@@ -90,18 +140,23 @@ pub(crate) async fn open(
     kind: &str,
     name: &str,
     table: &str,
+    waits: Waits,
 ) -> Result<Arc<dyn TableProvider>> {
     let label = label(name, kind, table);
     let (schema, table) = match table.split_once('.') {
         Some((schema, table)) => (Some(schema), table),
         None => (None, table),
     };
-    let connected = server.connect().await;
+    let sql = server.columns_sql(schema, table);
+    let opened = waits.connecting(async {
+        let pool = server.connect(waits).await?;
+        let listed = names_and_types(pool.as_ref(), &sql).await?;
+        Ok((pool, listed))
+    });
+    let opened = opened.await;
     let fail = |e: LibraryError| failure(&label, &server.clean(&e.to_string()));
-    let pool = connected.map_err(fail)?;
-    let listed = names_and_types(pool.as_ref(), &server.columns_sql(schema, table)).await;
+    let (pool, listed) = opened.map_err(fail)?;
     let columns = listed
-        .map_err(fail)?
         .into_iter()
         .map(|(column, declared)| {
             server.column(&column, &declared).ok_or_else(|| {
@@ -126,6 +181,7 @@ pub(crate) async fn open(
         Abilities {
             limit: Limit::There,
             join_keys,
+            waits,
         },
         label,
         from,

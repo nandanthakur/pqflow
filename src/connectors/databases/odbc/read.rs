@@ -11,6 +11,7 @@ use crate::connectors::databases::shared::connection::RawConnection;
 use crate::connectors::databases::shared::select::{
     self, blocking, Abilities, Column, LibraryError, Limit, Pool, Rows,
 };
+use crate::connectors::databases::shared::waits::Waits;
 use crate::util::connection_text::{attributes, is_secret};
 use arrow_odbc::odbc_api::{environment, Connection, ConnectionOptions, Cursor, ResultSetMetadata};
 use arrow_odbc::{arrow_schema_from, OdbcReader, OdbcReaderBuilder, TextEncoding};
@@ -55,6 +56,7 @@ pub(super) async fn open(
         Abilities {
             limit: Limit::Here,
             join_keys: false,
+            waits: Waits::default(),
         },
         label,
         from,

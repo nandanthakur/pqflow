@@ -12,7 +12,7 @@ use super::destination::{database_target, server_login, Together, Writable};
 use super::shared::replace;
 #[cfg(feature = "mysql")]
 use super::source::Open;
-use super::{Connection, Database, ServerUrl};
+use super::{Connection, Database, ServerUrl, SERVER_KEYS};
 
 pub struct Mysql;
 
@@ -28,6 +28,7 @@ impl Database for Mysql {
             Self::NAME,
             opening.name,
             &from.table,
+            from.waits,
         ))
     });
     const WRITE: Option<&'static Writable<Self>> = Some(&Writable {
@@ -48,6 +49,7 @@ impl Database for Mysql {
         }),
     });
 
+    const KEYS: &'static [&'static str] = SERVER_KEYS;
     type At = Connection;
 
     fn locate(connection: &str) -> Result<Connection, String> {

@@ -393,7 +393,8 @@ Parquet file stays the model's real output; the copy is made from it once it is 
 - **When.** A model that is up to date isn't published again. A view is published on every run.
 - **If it fails**, the table keeps its old rows, `run` exits non-zero naming the model and table,
   and models that read this one still build. The next run publishes again without rebuilding.
-  `--results` records the model as `failed`, with its rows and size.
+  `--results` records the model as `failed`, with its rows and size. A server that doesn't answer for 30 seconds while pqflow
+  connects fails it too; [`timeout`](sources.md#databases) changes that.
 - `pqflow rollback` doesn't change the table and says so. The next run publishes the model again.
 - **Types.** Whole numbers, floats, booleans, dates, times, binary, text and decimals arrive
   unchanged. Timestamps are cut to microseconds, all Postgres keeps, and one with a time zone is a

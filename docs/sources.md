@@ -324,6 +324,20 @@ What they all share:
   and 10 seconds. Nothing is written twice, and the previous output stays until a build succeeds. This holds for
   Postgres, MySQL, ClickHouse, SQL Server, Oracle and MongoDB. A server that can't be reached when the command starts, a
   query it refuses and a value it can't read fail at once, and so does a lost connection in `query`, `test` and publishing.
+- **How long pqflow waits.** Postgres, MySQL, ClickHouse, SQL Server and Oracle have 30 seconds to take the connection and
+  name the table's columns. After that the command fails with `timed out`, as it does when it connects to publish. Rows have no
+  limit, because a query may work for long before its first one. `timeout` sets another limit, and then it holds for rows too:
+
+  ```toml
+  [connections]
+  shop = { type = "postgres", connection = "${SHOP_DB_URL}", timeout = "5m" }
+  ```
+
+  It is a whole number of seconds, minutes or hours, such as `"10s"`, `"5m"` or `"1h"`, and at most 24 hours. It counts the time
+  until the first rows, and then each time until the next ones, and not the whole query: set it higher than your slowest query
+  needs for its first row. A model whose rows stop coming is built again, as when the server hangs up. Writing to a published
+  table has no limit. It can also stand next to `type` and `connection` in a source
+  or `publish`. The other types don't take it.
 - The connection never appears in output, errors, plans, the catalog or the state file. The
   catalog shows the `type` and `table`.
 

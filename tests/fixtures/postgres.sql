@@ -45,6 +45,9 @@ INSERT INTO shop.items VALUES (1), (2);
 CREATE VIEW guarded AS
     SELECT id, country, day, placed, 10 / (id - 1) AS q FROM orders;
 
+-- Its row comes after three seconds.
+CREATE VIEW slow AS SELECT 1 AS id, pg_sleep(3)::text AS waited;
+
 GRANT USAGE ON SCHEMA shop TO pqflow_reader;
 GRANT SELECT ON ALL TABLES IN SCHEMA public, shop TO pqflow_reader;
 

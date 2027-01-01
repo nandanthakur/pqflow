@@ -2,6 +2,7 @@
 //! in: the table DataFusion sees, and which filters are safe to push down.
 
 use super::join_keys::JoinKeyScan;
+use super::waits::TIMED_OUT;
 use crate::util::errors::ConnectionLost;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::catalog::{Session, TableProvider};
@@ -36,6 +37,8 @@ pub(crate) fn failure(label: &str, cleaned: &str) -> DataFusionError {
 /// The tests cut a connection to each of these servers (`tests/common/cut.rs`), and so find a
 /// text that an upgrade of a library changed.
 const LOST: &[&str] = &[
+    // pqflow's own, when a wait ran out.
+    TIMED_OUT,
     // Postgres, and MySQL while it connects.
     "connection closed",
     "error communicating with the server",

@@ -142,8 +142,9 @@ publish = { connection = "bi", table = "bi.daily_revenue" }
 
 - **Without a `type`, `connection` is a name.** With a `type` it is the address, as in a project that has no
   `[connections]`. Both can be used in one project.
-- A connection takes the `type` and `connection` of any [database](sources.md#databases), and for
-  [ADBC](sources.md#adbc) also `driver` and `options`. `table`, and `columns` for MongoDB, stay with the source or
+- A connection takes the `type` and `connection` of any [database](sources.md#databases), for
+  [ADBC](sources.md#adbc) also `driver` and `options`, and for Postgres, MySQL, ClickHouse, SQL Server and Oracle `timeout`:
+  [how long pqflow waits](sources.md#databases) for an answer. `table`, and `columns` for MongoDB, stay with the source or
   `publish`. A key that the connection sets can't be set again next to its name.
 - One connection can serve sources and `publish`, if its type can do both. Two are safer: one with a login that may
   only read, and one for publishing.

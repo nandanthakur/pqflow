@@ -4,6 +4,7 @@
 
 use crate::connectors::databases::shared::select::{Column, Comparable, LibraryError, Pool};
 use crate::connectors::databases::shared::server::{self, decimal, Server};
+use crate::connectors::databases::shared::waits::Waits;
 use crate::connectors::databases::Database;
 use datafusion::arrow::datatypes::{DataType, TimeUnit};
 use datafusion::catalog::TableProvider;
@@ -43,7 +44,7 @@ pub(super) async fn open(
         written: written.to_string(),
         catalog: String::new(),
     };
-    server::open(file, super::Duckdb::NAME, name, table).await
+    server::open(file, super::Duckdb::NAME, name, table, Waits::default()).await
 }
 
 /// Where DuckDB may put rows that don't fit in memory; by default that is next to the
@@ -63,15 +64,19 @@ pub(crate) fn locked(error: &str) -> Option<&'static str> {
 }
 
 impl Server for DuckDb {
-    async fn connect(&mut self) -> Result<Box<dyn Pool>, LibraryError> {
+    async fn connect(&mut self, waits: Waits) -> Result<Box<dyn Pool>, LibraryError> {
         let spill = spill_directory().replace('\'', "''");
-        let pool = DuckDbConnectionPoolBuilder::file(&self.path)
-            .with_access_mode(AccessMode::ReadOnly)
-            .with_min_idle(Some(0))
-            .with_instance_setup_query(format!("SET temp_directory = '{spill}'"))
-            .with_instance_setup_query("SET autoinstall_known_extensions = false")
-            .build()?;
-        let pool = server::pool(pool);
+        let path = self.path.clone();
+        let open = move || {
+            let pool = DuckDbConnectionPoolBuilder::file(&path)
+                .with_access_mode(AccessMode::ReadOnly)
+                .with_min_idle(Some(0))
+                .with_instance_setup_query(format!("SET temp_directory = '{spill}'"))
+                .with_instance_setup_query("SET autoinstall_known_extensions = false")
+                .build();
+            async move { pool }
+        };
+        let pool = server::pool(open, waits).await?;
         self.catalog = server::text(pool.as_ref(), "SELECT current_database()").await?;
         Ok(pool)
     }

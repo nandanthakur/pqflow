@@ -4,6 +4,7 @@
 
 use crate::connectors::databases::shared::select::{Column, Comparable, LibraryError, Pool, Rows};
 use crate::connectors::databases::shared::server::{decimal, Server};
+use crate::connectors::databases::shared::waits::Waits;
 use crate::connectors::databases::Connection;
 use clickhouse::query::BytesCursor;
 use clickhouse::Client;
@@ -19,7 +20,7 @@ use std::error::Error;
 pub(super) struct ClickHouse(pub(super) Connection);
 
 impl Server for ClickHouse {
-    async fn connect(&mut self) -> Result<Box<dyn Pool>, LibraryError> {
+    async fn connect(&mut self, _: Waits) -> Result<Box<dyn Pool>, LibraryError> {
         Ok(Box::new(Http(client(&self.0))))
     }
 

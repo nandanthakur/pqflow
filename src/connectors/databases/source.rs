@@ -1,5 +1,6 @@
 //! A type of database as a type of source: what `[sources]` sets for a table of one.
 
+use crate::connectors::databases::shared::waits::Waits;
 use crate::connectors::databases::Database;
 use crate::project::connector::{
     BoxFuture, Opening, Place, Settings, Source, SourceType, FRESHNESS_NEEDS_COLUMN,
@@ -36,6 +37,8 @@ pub(crate) struct DatabaseSource<D: Database> {
     #[cfg_attr(not(feature = "mongodb"), allow(dead_code))]
     pub(super) columns: Vec<(String, DataType)>,
     pub(super) at: D::At,
+    #[cfg_attr(not(feature = "database-server"), allow(dead_code))]
+    pub(super) waits: Waits,
 }
 
 impl<D: Database> SourceType for ReadsFrom<D> {
@@ -86,6 +89,7 @@ impl<D: Database> SourceType for ReadsFrom<D> {
             table: table.to_string(),
             columns,
             at,
+            waits: Waits::read(settings, D::KEYS)?,
         }))
     }
 }

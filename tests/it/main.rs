@@ -36,6 +36,7 @@ mod csv_columns;
 mod cut_connections;
 mod dag;
 mod data_tests;
+mod database_timeouts;
 mod db_source_load;
 mod decimal;
 mod doc_links;

@@ -1,5 +1,5 @@
 //! A server whose connection breaks: a proxy in front of it, which hangs up in the middle of an
-//! answer and is then gone for a while.
+//! answer and is then gone for a while, or stops in the middle of it and says nothing more.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -21,6 +21,16 @@ impl Proxy {
     /// long, and refuses connections for `gone` after each. Without a `gone` it never stops
     /// listening.
     pub fn new(connection: &str, cuts: u32, gone: Duration) -> Self {
+        Self::start(connection, cuts, gone, false)
+    }
+
+    /// In front of the server of the URL `connection`. The first `stalls` answers that are long
+    /// stop in the middle, and their connections stay open.
+    pub fn stalling(connection: &str, stalls: u32) -> Self {
+        Self::start(connection, stalls, Duration::ZERO, true)
+    }
+
+    fn start(connection: &str, cuts: u32, gone: Duration, stays: bool) -> Self {
         let server = place(connection).to_string();
         let port = reserve();
         let address = port.local_addr().unwrap();
@@ -38,7 +48,7 @@ impl Proxy {
                     listener = listen(address);
                 }
                 match listener.accept() {
-                    Ok((client, _)) => connect(client, &server, &cuts, &is_cut),
+                    Ok((client, _)) => connect(client, &server, &cuts, &is_cut, stays),
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(2));
                     }
@@ -92,7 +102,13 @@ fn listen(address: SocketAddr) -> TcpListener {
     listener
 }
 
-fn connect(client: TcpStream, server: &str, left: &Arc<AtomicU32>, is_cut: &Arc<AtomicBool>) {
+fn connect(
+    client: TcpStream,
+    server: &str,
+    left: &Arc<AtomicU32>,
+    is_cut: &Arc<AtomicBool>,
+    stays: bool,
+) {
     client.set_nonblocking(false).unwrap();
     let server = TcpStream::connect(server).unwrap();
     let (from, to) = (client.try_clone().unwrap(), server.try_clone().unwrap());
@@ -105,6 +121,12 @@ fn connect(client: TcpStream, server: &str, left: &Arc<AtomicU32>, is_cut: &Arc<
                 && left
                     .try_update(Ordering::SeqCst, Ordering::SeqCst, one_less)
                     .is_ok();
+            if cut && stays {
+                // Until the process ends.
+                loop {
+                    std::thread::park();
+                }
+            }
             if cut {
                 is_cut.store(true, Ordering::SeqCst);
             }

@@ -11,6 +11,7 @@ use super::Driver as Place;
 use crate::connectors::databases::shared::select::{
     self, blocking, Abilities, Column, LibraryError, Limit, Pool, Rows,
 };
+use crate::connectors::databases::shared::waits::Waits;
 use adbc_core::error::Error;
 use adbc_core::options::{AdbcVersion, OptionDatabase};
 use adbc_core::{
@@ -60,6 +61,7 @@ pub(super) async fn open(
         Abilities {
             limit: Limit::Here,
             join_keys: false,
+            waits: Waits::default(),
         },
         label,
         from,

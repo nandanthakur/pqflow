@@ -93,8 +93,8 @@ impl Writer for Oracle {
     const DDL_COMMITS: bool = true;
 
     async fn connect(to: &DatabaseTable<Self::Of>, _: &Path) -> Result<Self> {
-        let login = to.at.clone();
-        let connection = blocking(move || server::connect(&login)).await?;
+        let (login, waits) = (to.at.clone(), to.waits);
+        let connection = server::unwaited(move || server::connect(&login, waits)).await?;
         let mut writer = Self {
             connection: Arc::new(connection),
             target: String::new(),
