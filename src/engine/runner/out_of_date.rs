@@ -8,9 +8,8 @@
 
 use crate::engine::runner::run_loop::Run;
 use crate::engine::runner::testing::{made_of, Outcome, Planned};
-use crate::inputs::sources::source_locations;
-use crate::project::dag::{reads, Model};
-use crate::storage::location::register_object_stores;
+use crate::engine::runner::up_to_date::register_stores;
+use crate::project::dag::Model;
 use anyhow::Result;
 
 impl<'a> Run<'a> {
@@ -73,12 +72,7 @@ impl<'a> Run<'a> {
     /// Whether the run would skip `model` if it were selected.
     async fn is_unchanged(&mut self, model: &Model) -> Result<bool> {
         // The run opened only the sources of the selected models.
-        let read = reads(self.work.dag(), model).sources;
-        let locations = source_locations(self.work)?;
-        let locations = locations
-            .iter()
-            .filter(|(name, _)| read.contains(name.as_str()));
-        register_object_stores(&self.ctx, locations.map(|(_, location)| location))?;
+        register_stores(&self.ctx, self.work, &[model])?;
         let inputs = (self.measured).inputs(&self.ctx, self.work, model).await?;
         Ok(self.is_of_now(model)
             && self.commits.state().is_up_to_date(model, &inputs)

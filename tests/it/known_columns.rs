@@ -44,10 +44,19 @@ impl Remote {
 
     /// How many models were built, and how many reads it took.
     async fn run(&self) -> (usize, u32) {
+        self.run_with(true).await
+    }
+
+    /// As `run`, when nothing changed but the models are built all the same.
+    async fn run_full(&self) -> (usize, u32) {
+        self.run_with(false).await
+    }
+
+    async fn run_with(&self, skip_up_to_date: bool) -> (usize, u32) {
         self.store.take();
         let loaded = load_project(self.project.path()).unwrap();
         let options = RunOptions {
-            skip_up_to_date: true,
+            skip_up_to_date,
             ..RunOptions::default()
         };
         let stats = runner::run_with(&Work::on(&loaded), &options).await;
@@ -158,11 +167,14 @@ async fn a_broken_or_missing_one_costs_only_the_reads() {
     let kept = remote.kept();
     for text in ["", "not a Parquet file"] {
         std::fs::write(&kept[0], text).unwrap();
-        assert_eq!(remote.run().await, (0, 2));
+        // One that is up to date opens no source, so it doesn't look.
         assert_eq!(remote.run().await, (0, 0));
+        // Two reads for the columns and two for the rows, and then only those.
+        assert_eq!(remote.run_full().await, (1, 4));
+        assert_eq!(remote.run_full().await, (1, 2));
     }
     std::fs::remove_dir_all(kept[0].parent().unwrap()).unwrap();
-    assert_eq!(remote.run().await, (0, 2));
+    assert_eq!(remote.run_full().await, (1, 4));
     assert_eq!(remote.kept(), kept);
 }
 
@@ -201,7 +213,8 @@ async fn one_that_cannot_be_written_does_not_stop_the_run() {
     std::fs::create_dir_all(remote.project.path().join("out")).unwrap();
     remote.project.write("out/.columns", "a file, not a folder");
     assert_eq!(remote.run().await, (1, 2));
-    assert_eq!(remote.run().await, (0, 1));
+    assert_eq!(remote.run().await, (0, 0));
+    assert_eq!(remote.run_full().await, (1, 2));
 }
 
 /// The folder `in/` with a file for each of `days`, whose only row has the day as its `id`.

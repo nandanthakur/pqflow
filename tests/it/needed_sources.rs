@@ -1,7 +1,7 @@
 //! A command opens only the sources it reads, so one that is missing stops only
 //! the commands that read it.
 
-use crate::common::{write_events, TempProject};
+use crate::common::{ids, write_events, TempProject};
 use pqflow::internals::query::Reader;
 use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::{load_project, Work};
@@ -169,6 +169,103 @@ async fn a_reader_opens_each_source_once() {
     let broken = BTreeSet::from(["broken".to_string()]);
     let ctx = reader.context(&broken).await.unwrap();
     assert!(ctx.table_exist("broken").unwrap());
+}
+
+/// Makes a file unreadable without a change that a run can see, so it fails if it is opened.
+fn spoil(p: &TempProject, file: &str) {
+    let path = p.path().join(file);
+    let old = std::fs::metadata(&path).unwrap();
+    std::fs::write(&path, vec![b'x'; old.len() as usize]).unwrap();
+    let written = std::fs::File::options().write(true).open(&path).unwrap();
+    written.set_modified(old.modified().unwrap()).unwrap();
+}
+
+/// `m` reads `a`; `deep` reads `b` through a view, and `both` reads `m` and `c`.
+async fn three_sources() -> TempProject {
+    let p = TempProject::new();
+    write_events(&p, &[(1, 1, "SE"), (2, 2, "DK")]).await;
+    for name in ["a", "b", "c"] {
+        let copy = p.path().join(format!("data/{name}.parquet"));
+        std::fs::copy(p.path().join("data/events.parquet"), copy).unwrap();
+    }
+    p.write(
+        "pqflow.toml",
+        "output_dir = \"out\"\n[sources]\na = \"data/a.parquet\"\nb = \"data/b.parquet\"\n\
+         c = \"data/c.parquet\"\n[tests.v]\nid = [\"not_null\"]\n\
+         [models.m]\ntags = [\"table\"]\n[models.deep]\ntags = [\"table\"]\n\
+         [models.both]\ntags = [\"table\"]\n",
+    );
+    p.write("models/m.sql", "SELECT id FROM a");
+    p.write(
+        "models/v.sql",
+        "-- pqflow: materialized=view\nSELECT id FROM b",
+    );
+    p.write("models/deep.sql", "SELECT id FROM v");
+    p.write("models/both.sql", "SELECT m.id FROM m JOIN c USING (id)");
+    p
+}
+
+const TABLES: [&str; 3] = ["run", "--select", "tag:table"];
+
+#[tokio::test]
+async fn a_source_that_only_up_to_date_models_read_is_not_opened() {
+    let p = three_sources().await;
+    let (ok, text) = cli(&p, &TABLES);
+    assert!(ok, "{text}");
+    for file in ["data/a.parquet", "data/b.parquet", "data/c.parquet"] {
+        spoil(&p, file);
+    }
+    for more in [&[][..], &["--keep-going"]] {
+        let (ok, text) = cli(&p, &[&TABLES[..], more].concat());
+        assert!(ok, "{text}");
+        assert_eq!(text.matches("up to date").count(), 3, "{text}");
+    }
+    // One that is built again opens its own, and not those of the model it reads.
+    write_events(&p, &[(1, 1, "SE")]).await;
+    std::fs::copy(
+        p.path().join("data/events.parquet"),
+        p.path().join("data/c.parquet"),
+    )
+    .unwrap();
+    let (ok, text) = cli(&p, &TABLES);
+    assert!(ok, "{text}");
+    assert_eq!(text.matches("up to date").count(), 2, "{text}");
+    assert_eq!(ids(&p.path().join("out/both.parquet")).await, [1]);
+    let (ok, text) = cli(&p, &["run", "--full"]);
+    assert!(!ok && text.contains("registering source 'a'"), "{text}");
+}
+
+/// The view isn't registered by a run that builds nothing from it.
+#[tokio::test]
+async fn a_test_opens_the_source_of_an_up_to_date_model() {
+    let p = three_sources().await;
+    std::fs::create_dir(p.path().join("data_tests")).unwrap();
+    p.write(
+        "data_tests/ids.sql",
+        "SELECT d.id FROM deep d JOIN v ON d.id = v.id + 9",
+    );
+    let run = [&TABLES[..], &["--test"]].concat();
+    for _ in 0..2 {
+        let (ok, text) = cli(&p, &run);
+        assert!(ok && text.contains("tests: 1 passed"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_source_that_went_missing_stops_the_run_before_anything_is_built() {
+    let p = three_sources().await;
+    let (ok, text) = cli(&p, &["run"]);
+    assert!(ok, "{text}");
+    write_events(&p, &[(1, 1, "SE")]).await;
+    std::fs::copy(
+        p.path().join("data/events.parquet"),
+        p.path().join("data/a.parquet"),
+    )
+    .unwrap();
+    std::fs::remove_file(p.path().join("data/c.parquet")).unwrap();
+    let (ok, text) = cli(&p, &["run"]);
+    assert!(!ok && text.contains("source 'c' not found"), "{text}");
+    assert_eq!(ids(&p.path().join("out/m.parquet")).await, [1, 2]);
 }
 
 /// `WITH events AS (SELECT … FROM events)` reads the source inside its own CTE.

@@ -26,8 +26,8 @@ they need in the same way.
 
 | Command | Opens the sources read by |
 |---------|---------------------------|
-| `run` | the selected models |
-| `run --test` | the selected models, then each of their tests when it runs |
+| `run` | the selected models that aren't [up to date](running.md#skipping-up-to-date-models), and the selected views |
+| `run --test` | the same, then each of their tests when it runs |
 | `query`, `metric` | the SQL, or the metric's table |
 | `test` | the column checks (`relationships` targets too), then the tests written in SQL; each source once |
 | `test --select` | the same, for the tests of the selected models |
