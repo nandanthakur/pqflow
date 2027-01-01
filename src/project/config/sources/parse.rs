@@ -1,6 +1,6 @@
 //! Reads a `[sources]` entry: a file here, and a connector with the type that it names.
 
-use super::file_format::{FileFormat, FileOf};
+use super::file_format::{flag, FileFormat, FileOf};
 use super::{ColumnFreshness, Connector, Encoding, FileSource, Freshness, Source, Sources};
 use crate::project::connector::{quoted_list, Connectors, Settings, SourceType};
 use crate::util::declared_types::{csv_column_type, declared, table_of};
@@ -81,12 +81,13 @@ fn parse_file(table: &toml::Table, types: &Connectors) -> Result<FileSource, Str
         columns: columns(table)?,
         file_name,
         encoding: encoding(table)?,
+        all_files: flag(table, "all_files", false)?,
     })
 }
 
 /// The `path` of a file source, once the table is known to describe one.
 fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> {
-    const KEYS: [&str; 13] = [
+    const KEYS: [&str; 14] = [
         "path",
         "freshness",
         "format",
@@ -97,6 +98,7 @@ fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> 
         "file_name",
         "encoding",
         "sheet",
+        "all_files",
         "type",
         "connection",
         "table",
@@ -104,7 +106,8 @@ fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> 
     if let Some(key) = table.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(format!(
             "unknown key \"{key}\"; expected path, freshness, format, compression, has_header, \
-             delimiter, columns, file_name, encoding, sheet, type, connection or table"
+             delimiter, columns, file_name, encoding, sheet, all_files, type, connection \
+             or table"
         ));
     }
     if table.contains_key("connection") || table.contains_key("table") {

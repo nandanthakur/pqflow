@@ -125,6 +125,8 @@ country code, a source that stopped arriving.
 - When a few bad rows shouldn't hold back the good ones, `severity = "quarantine"` puts them into a file of their own. Set
   `max_quarantined` too, so a source that changes its format fails the model
   ([Bad rows in quarantine](testing.md#bad-rows-in-quarantine)).
+- A delivery that broke off deletes rows in a model with `delete_missing`, `lookback` or `refresh`. Set `max_deleted` there, such
+  as `"20%"` ([A limit for what a run deletes](models.md#a-limit-for-what-a-run-deletes-max_deleted)).
 
 - A rule that spans columns or tables goes in `data_tests/<name>.sql`, a SELECT that returns the
   rows that break it. Reconcile totals this way: two marts built from one fact table must add

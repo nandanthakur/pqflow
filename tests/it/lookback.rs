@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const INCREMENTAL: &str = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=ts\n";
 const LOOKBACK: &str = "-- pqflow: partition_by=day\n-- pqflow: lookback=\"3 days\"\n";
+/// The window can cover the whole output, and may lose all of it.
+const EMPTIES: &str = "-- pqflow: partition_by=day\n-- pqflow: lookback=\"10 days\"\n\
+                       -- pqflow: max_deleted=100%\n";
 const MODEL: &str = "SELECT id, day, amount, ts FROM events";
 
 #[test]
@@ -474,8 +477,7 @@ async fn keeps_the_old_partition_when_replacing_it_fails() {
 
 #[tokio::test]
 async fn an_emptied_output_is_rebuilt_by_the_next_run() {
-    let header =
-        format!("{INCREMENTAL}-- pqflow: partition_by=day\n-- pqflow: lookback=\"10 days\"\n");
+    let header = format!("{INCREMENTAL}{EMPTIES}");
     let project = project(&header, MODEL).await;
     run(&project, false).await.unwrap();
 
@@ -499,8 +501,7 @@ async fn an_emptied_output_is_rebuilt_by_the_next_run() {
 
 #[tokio::test]
 async fn an_emptied_output_is_not_up_to_date() {
-    let header =
-        format!("{INCREMENTAL}-- pqflow: partition_by=day\n-- pqflow: lookback=\"10 days\"\n");
+    let header = format!("{INCREMENTAL}{EMPTIES}");
     let project = project(&header, MODEL).await;
     run(&project, false).await.unwrap();
     project.write(
@@ -528,8 +529,7 @@ async fn an_emptied_output_is_not_up_to_date() {
 
 #[tokio::test]
 async fn a_downstream_run_after_an_emptied_output_asks_for_the_upstream() {
-    let header =
-        format!("{INCREMENTAL}-- pqflow: partition_by=day\n-- pqflow: lookback=\"10 days\"\n");
+    let header = format!("{INCREMENTAL}{EMPTIES}");
     let project = project(&header, MODEL).await;
     project.write("models/downstream.sql", "SELECT id FROM events_clean");
     project.write(

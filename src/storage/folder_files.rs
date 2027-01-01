@@ -9,22 +9,40 @@
 //! table gets the address of each folder that has files (`folders`).
 
 use crate::storage::location::{below, list_meta};
+use crate::storage::table_formats::table_with;
+use datafusion::common::plan_err;
 use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::prelude::SessionContext;
 use object_store::ObjectMeta;
 use std::collections::BTreeSet;
 
-/// The files under `folder` that may be read, in path order.
+/// The files under `folder` that a source reads, in path order: of those that may be read, the
+/// ones for which `is_read` holds, given the path from `folder` down. Fails when they are of a
+/// Delta or Iceberg table, unless `all_files`.
 pub(crate) async fn list(
     ctx: &SessionContext,
     folder: &ListingTableUrl,
+    all_files: bool,
+    is_read: impl Fn(&str) -> bool,
 ) -> Result<Vec<ObjectMeta>> {
     let store = ctx.runtime_env().object_store(folder)?;
     let mut files = list_meta(&store, folder.prefix())
         .await
         .map_err(|e| DataFusionError::External(e.into()))?;
-    files.retain(|file| may_be_read(&below(&file.location, folder.prefix())));
+    let is_read = |below: &str| may_be_read(below) && is_read(below);
+    let path = |file: &ObjectMeta| below(&file.location, folder.prefix());
+    if !all_files {
+        let listed: Vec<String> = files.iter().map(path).collect();
+        if let Some((table, problem)) = table_with(&listed, is_read) {
+            // For a person to read, so without the `file://` and as the names are.
+            let store = folder.object_store();
+            let store = store.as_str().trim_start_matches("file://");
+            let path = format!("{store}{}/{table}", folder.prefix());
+            return plan_err!("{} {problem}", path.trim_end_matches('/'));
+        }
+    }
+    files.retain(|file| is_read(&path(file)));
     files.sort_by(|a, b| a.location.as_ref().cmp(b.location.as_ref()));
     Ok(files)
 }
@@ -33,10 +51,11 @@ pub(crate) async fn list(
 pub(crate) async fn read_files(
     ctx: &SessionContext,
     folder: &ListingTableUrl,
+    all_files: bool,
     suffix: &str,
 ) -> Result<Vec<ObjectMeta>> {
-    let mut files = list(ctx, folder).await?;
-    files.retain(|file| file.size > 0 && file.location.as_ref().ends_with(suffix));
+    let mut files = list(ctx, folder, all_files, |file| file.ends_with(suffix)).await?;
+    files.retain(|file| file.size > 0);
     Ok(files)
 }
 

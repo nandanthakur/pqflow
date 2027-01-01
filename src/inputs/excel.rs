@@ -21,7 +21,6 @@ use crate::inputs::file_names::{add_to_batches, Files};
 use crate::inputs::source_columns::combine;
 use crate::project::config::FileSource;
 use crate::storage::folder_files;
-use crate::storage::location::below;
 use calamine::{
     open_workbook_auto_from_rs, Data as ExcelData, DataType as CalamineDataType, Range, Reader,
     SheetType,
@@ -54,14 +53,11 @@ pub(crate) async fn register(
 ) -> Result<()> {
     let table_url = ListingTableUrl::parse(url)?;
     let store = ctx.runtime_env().object_store(&table_url)?;
-    let mut metas = if single_file {
+    let metas = if single_file {
         vec![store.head(table_url.prefix()).await?]
     } else {
-        folder_files::list(ctx, &table_url).await?
+        folder_files::list(ctx, &table_url, source.all_files, |file| source.reads(file)).await?
     };
-    if !single_file {
-        metas.retain(|meta| source.reads(&below(&meta.location, table_url.prefix())));
-    }
     if metas.is_empty() {
         return plan_err!(
             "{url} holds no workbook ({})",

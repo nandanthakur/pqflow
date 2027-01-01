@@ -71,7 +71,7 @@ model = "stg_orders"
 ```
 
 A source is a path string or a table with `path` and the optional keys `freshness`, `format`, [`file_name`](sources.md#the-file-of-each-row),
-`compression` and [`encoding`](sources.md#files-that-arent-utf-8) (CSV and JSON), `has_header` (CSV and Excel), `delimiter` and [`columns`](sources.md#the-types-of-csv-columns) (CSV) and `sheet` (Excel);
+`compression` and [`encoding`](sources.md#files-that-arent-utf-8) (CSV and JSON), `has_header` (CSV and Excel), `delimiter` and [`columns`](sources.md#the-types-of-csv-columns) (CSV), `sheet` (Excel) and [`all_files`](sources.md#delta-and-iceberg-tables);
 no other key is allowed ([formats](sources.md#sources-and-formats)). A table with `type = "google_sheet"` is
 a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet` and `freshness`; one with `type = "http_api"` is a [web API](sources.md#web-apis); one with `type =
 "postgres"`, `"mysql"`, `"sqlite"`, `"duckdb"`, `"clickhouse"`, `"mssql"`, `"oracle"`, `"flight_sql"`, `"odbc"`, `"adbc"`, `"mongodb"` or `"cassandra"` is a [database table](sources.md#databases) and takes only `type`,
@@ -112,6 +112,7 @@ version will refuse it, so don't keep settings of your own there. Further down, 
 | `unique_key` | non-empty list of output columns that identify a row ([merging changed rows](models.md#merging-changed-rows-unique_key)) | none: plain append; incremental only, not with `lookback` or `refresh` |
 | `delete_when` | an SQL condition on the output's columns, such as `"deleted_at IS NOT NULL"`: a key whose newest row meets it leaves the output ([removing deleted rows](models.md#removing-deleted-rows)) | none: deleted rows stay; only with `unique_key` |
 | `delete_missing` | `true`: a key that the SELECT doesn't have any more leaves the output ([removing deleted rows](models.md#removing-deleted-rows)) | `false`; only with `unique_key` |
+| `max_deleted` | how many rows a run may delete because the SELECT doesn't have them any more, a number or a share such as `"20%"` ([a limit for what a run deletes](models.md#a-limit-for-what-a-run-deletes-max_deleted)) | none; only with `delete_missing`, `lookback` or `refresh` |
 | `erase_when` | an SQL condition like `delete_when`: a key with a row that meets it is removed from the output and the [quarantine](testing.md#bad-rows-in-quarantine) with all versions, and the snapshots that have it are deleted ([erasing a person](models.md#erasing-a-person-erase_when)) | none; only with `unique_key` |
 | `keep_history` | `true`: the versions of a row that newer ones replace stay, with `valid_from` and `valid_to` ([keeping the history of a row](models.md#keeping-the-history-of-a-row-keep_history)) | `false`; only with `unique_key` |
 | `late` | `"N days"`: how far before its newest row a merge reads again, for rows that arrive after newer ones ([rows that arrive late](models.md#rows-that-arrive-late-late)) | none: from the newest row on; only with `unique_key` |

@@ -95,6 +95,9 @@ pub struct FileSource {
     pub file_name: Option<String>,
     /// CSV and JSON only: `None` for UTF-8.
     pub encoding: Option<Encoding>,
+    /// Whether to read a folder that is a Delta or Iceberg table as it is, with the files that
+    /// no longer count. Not in the run state, as it changes no row of what can be read.
+    pub all_files: bool,
 }
 
 impl FileSource {
@@ -414,6 +417,7 @@ mod tests {
             columns: BTreeMap::new(),
             file_name: None,
             encoding: None,
+            all_files: false,
         };
         source.reads(below)
     }

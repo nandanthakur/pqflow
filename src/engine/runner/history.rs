@@ -16,6 +16,7 @@ use crate::engine::runner::bad_rows;
 use crate::engine::runner::erase::{take_marks, Marks};
 use crate::engine::runner::late;
 use crate::engine::runner::left_out::LeftOut;
+use crate::engine::runner::max_deleted;
 use crate::engine::runner::merge::{
     check_keys, check_no_null, deleted_condition, existing_rows, whole_output, SelectKeys,
 };
@@ -302,10 +303,16 @@ async fn end_missing(
         found
             .select(columns)?
             .join(versions, JoinType::Right, &names(&own), &keys, None)?;
+    let is_valid = ident(VALID_TO).is_null();
+    let is_gone = ident(IS_FOUND).is_null().and(is_valid.clone());
+    if model.max_deleted.is_some() && !refresh.full_refresh {
+        let ended = joined.clone().filter(is_gone.clone())?.count().await?;
+        let valid = joined.clone().filter(is_valid)?.count().await?;
+        max_deleted::check(model, ended, valid, &max_deleted::full_refresh(model))?;
+    }
     let now = ScalarValue::TimestampSecond(Some(refresh.now), Some("+00:00".into()));
     // A source's clock may be ahead of this one.
     let now = greatest(vec![cast(lit(now), data_type), ident(VALID_FROM)]);
-    let is_gone = ident(IS_FOUND).is_null().and(ident(VALID_TO).is_null());
     let end = when(is_gone, now).otherwise(ident(VALID_TO))?;
     in_columns_of(&select, joined.with_column(VALID_TO, end)?)
 }

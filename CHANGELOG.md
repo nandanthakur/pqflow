@@ -9,6 +9,24 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Breaking
+- **A source folder that is a Delta or Iceberg table is refused.** It was read with the rows that were changed or deleted, so the
+  numbers were too high. Export the table to a folder of its own and read that, or set `all_files = true` if rows were only ever
+  added to it. A model that is up to date isn't opened, so it can keep wrong numbers until its source changes: `pqflow run --full`
+  finds it at once ([Delta and Iceberg tables](docs/sources.md#delta-and-iceberg-tables))
+
+### Added
+- `max_deleted = "20%"` on a model with `delete_missing`, `lookback` or `refresh` stops a run that would delete more, such as after a
+  delivery that broke off. The output stays as it was. Without the setting there is no limit
+  ([A limit for what a run deletes](docs/models.md#a-limit-for-what-a-run-deletes-max_deleted))
+- `all_files = true` on a source reads a folder that is a Delta or Iceberg table as it is, with every file in it
+  ([Delta and Iceberg tables](docs/sources.md#delta-and-iceberg-tables))
+
+### Changed
+- **A `lookback` model whose SELECT has no rows at all fails** and keeps its output, as one with `delete_missing` does. Before, it
+  lost every day of its window, and the run was green. If that is what you want, set `max_deleted = "100%"`
+  ([Late-arriving data](docs/models.md#late-arriving-data-lookback))
+
 ## 0.4.3
 
 No model is built again by the upgrade itself, so an output that lost rows or columns of a JSON source stays wrong until you

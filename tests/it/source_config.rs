@@ -30,7 +30,7 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ path = "a.parquet", colour = "red" }"#,
-            r#"source 's': unknown key "colour"; expected path, freshness, format, compression, has_header, delimiter, columns, file_name, encoding, sheet, type, connection or table"#,
+            r#"source 's': unknown key "colour"; expected path, freshness, format, compression, has_header, delimiter, columns, file_name, encoding, sheet, all_files, type, connection or table"#,
         ),
         (
             r#"{ path = "a.parquet", table = "t" }"#,
@@ -135,6 +135,10 @@ fn every_mistake_in_a_source_has_its_own_message() {
         (
             r#"{ path = "a.csv", has_header = "no" }"#,
             r#"source 's': has_header must be true or false, got string"#,
+        ),
+        (
+            r#"{ path = "data", all_files = "yes" }"#,
+            r#"source 's': all_files must be true or false, got string"#,
         ),
         (
             r#"{ path = "a.csv", delimiter = "ab" }"#,

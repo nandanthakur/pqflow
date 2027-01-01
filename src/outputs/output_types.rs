@@ -57,7 +57,8 @@ pub(crate) async fn mixed_text_schema(ctx: &SessionContext, url: &str) -> Option
     if !table_url.is_collection() {
         return None;
     }
-    let files = parquet_file_schemas(ctx, url).await.ok()?;
+    // pqflow wrote this folder, so it is no other program's table.
+    let files = parquet_file_schemas(ctx, url, true).await.ok()?;
     let mut schemas = Vec::with_capacity(files.len());
     for file in &files {
         let fields: Vec<Field> = file

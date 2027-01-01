@@ -48,7 +48,7 @@ impl FileFormat {
         Ok(Self {
             format,
             compression,
-            has_header: has_header(table)?,
+            has_header: flag(table, "has_header", true)?,
             delimiter: delimiter(table)?,
         })
     }
@@ -144,12 +144,13 @@ fn check_keys_apply(table: &toml::Table, format: SourceFormat, of: FileOf) -> Re
     Ok(())
 }
 
-fn has_header(table: &toml::Table) -> Result<bool, String> {
-    match table.get("has_header") {
-        None => Ok(true),
+/// The key `key`, which is `true` or `false`, or `default` without it.
+pub(super) fn flag(table: &toml::Table, key: &str, default: bool) -> Result<bool, String> {
+    match table.get(key) {
+        None => Ok(default),
         Some(toml::Value::Boolean(b)) => Ok(*b),
         Some(other) => Err(format!(
-            "has_header must be true or false, got {}",
+            "{key} must be true or false, got {}",
             other.type_str()
         )),
     }
