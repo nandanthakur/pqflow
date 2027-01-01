@@ -40,6 +40,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - `keep = true` in the `each` of a web API asks only for the values that an incremental model doesn't have yet, for a service that wants
   money for each request. The value can also be in the `body`, as `{id}`, where that text was sent as it is until now
   ([Ask for each value only once](docs/sources.md#ask-for-each-value-only-once))
+- A metric can be the ratio of two others, each of its own table, with `numerator` and `denominator`
+  ([The ratio of two metrics](docs/metrics-and-catalog.md#the-ratio-of-two-metrics))
 
 ### Changed
 - `pqflow run --test` also runs the column checks of a source, and the SQL tests that read only sources, before the first model that

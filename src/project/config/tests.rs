@@ -18,6 +18,9 @@ pub struct Metric {
     /// Columns `--by` may group by.
     #[serde(default)]
     pub dimensions: Vec<String>,
+    /// In place of the others, the names of two metrics: this one is their ratio.
+    pub numerator: Option<String>,
+    pub denominator: Option<String>,
 }
 
 /// One `[unit_tests.<name>]`. `model` and `expect` are `Option` so a missing key

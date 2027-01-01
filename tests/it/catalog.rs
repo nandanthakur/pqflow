@@ -342,7 +342,7 @@ async fn metrics_are_sorted_with_their_ungrouped_sql() {
         assert_eq!(m["table"], metric.table.as_deref().unwrap());
         assert_eq!(m["expression"], metric.expression.as_deref().unwrap());
         assert_eq!(m["dimensions"], json!(metric.dimensions));
-        let expected = metrics::sql(name, metric, &[]).unwrap();
+        let expected = metrics::sql(loaded.config(), name, &[]).unwrap();
         assert_eq!(m["sql"], expected.as_str());
     }
     assert_eq!(

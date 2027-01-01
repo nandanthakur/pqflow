@@ -41,7 +41,7 @@ fn stderr(out: &Output) -> String {
 async fn metric_rows(project: &TempProject, name: &str, by: &[&str]) -> Vec<Vec<String>> {
     let loaded = load_project(project.path()).unwrap();
     let by: Vec<String> = by.iter().map(|s| s.to_string()).collect();
-    let sql = metrics::sql(name, metrics::lookup(loaded.config(), name).unwrap(), &by).unwrap();
+    let sql = metrics::sql(loaded.config(), name, &by).unwrap();
     let ctx = runner::context_with_models(&Work::on(&loaded))
         .await
         .unwrap();
@@ -100,12 +100,7 @@ async fn by_groups_and_names_columns() {
     let ctx = runner::context_with_models(&Work::on(&loaded))
         .await
         .unwrap();
-    let sql = metrics::sql(
-        "events_total",
-        metrics::lookup(loaded.config(), "events_total").unwrap(),
-        &["country".to_string()],
-    )
-    .unwrap();
+    let sql = metrics::sql(loaded.config(), "events_total", &["country".to_string()]).unwrap();
     let schema = ctx.sql(&sql).await.unwrap().schema().clone();
     let names: Vec<_> = schema.fields().iter().map(|f| f.name().clone()).collect();
     assert_eq!(names, ["country", "events_total"]);
@@ -300,7 +295,7 @@ async fn quoted_dimension_is_escaped_and_runs() {
 
     let loaded = load_project(project.path()).unwrap();
     let by = ["sales \"region\"".to_string()];
-    let sql = metrics::sql("n", metrics::lookup(loaded.config(), "n").unwrap(), &by).unwrap();
+    let sql = metrics::sql(loaded.config(), "n", &by).unwrap();
     assert!(sql.contains("\"sales \"\"region\"\"\""), "{sql}");
     assert_eq!(
         metric_rows(&project, "n", &["sales \"region\""]).await,
@@ -371,4 +366,103 @@ async fn a_metric_does_not_read_another_table_of_the_same_registered_name() {
         err.to_string(),
         "'Events' and 'events' are the same table name in SQL; rename one"
     );
+}
+
+/// Two orders of AT in the year before, visits of CH without an order, and the other way for FR.
+const RATIO: &str = "output_dir = \"out\"\n\
+    [sources]\norders = \"orders.csv\"\nvisits = \"visits.csv\"\n\
+    [metrics.orders]\ntable = \"orders\"\nexpression = \"COUNT(*)\"\n\
+    dimensions = [\"country\", \"year\", \"product\"]\n\
+    [metrics.visits]\ntable = \"visits\"\nexpression = \"SUM(visits)\"\n\
+    dimensions = [\"year\", \"country\", \"page\"]\n\
+    [metrics.orders_per_visit]\nnumerator = \"orders\"\ndenominator = \"visits\"\n";
+
+fn ratio_project(extra: &str) -> TempProject {
+    let p = TempProject::new();
+    p.write("pqflow.toml", &format!("{RATIO}{extra}"));
+    p.write(
+        "orders.csv",
+        "country,year,product\nAT,2026,a\nDE,2026,a\nDE,2026,b\nFR,2026,a\n,2026,a\n",
+    );
+    p.write(
+        "visits.csv",
+        "country,year,page,visits\nAT,2026,x,1\nAT,2026,y,3\nDE,2026,x,8\nCH,2026,x,5\n,2026,x,2\n",
+    );
+    p
+}
+
+#[tokio::test]
+async fn a_ratio_groups_each_table_by_itself() {
+    let p = ratio_project("");
+    let all = metric_rows(&p, "orders_per_visit", &[]).await;
+    assert_eq!(all, [[(5.0 / 19.0).to_string()]]);
+    let groups = [
+        ["AT", "0.25"],
+        ["CH", ""],
+        ["DE", "0.25"],
+        ["FR", ""],
+        ["", "0.5"],
+    ];
+    let by_country = metric_rows(&p, "orders_per_visit", &["country"]).await;
+    assert_eq!(by_country, groups);
+    let by_both = metric_rows(&p, "orders_per_visit", &["country", "year"]).await;
+    let groups = groups.map(|[country, ratio]| [country, "2026", ratio]);
+    assert_eq!(by_both, groups);
+}
+
+#[tokio::test]
+async fn a_ratio_of_nothing_is_null() {
+    let p = ratio_project("");
+    p.write("visits.csv", "country,year,page,visits\nAT,2026,x,0\n");
+    let rows = metric_rows(&p, "orders_per_visit", &[]).await;
+    assert_eq!(rows, [[""]]);
+}
+
+#[test]
+fn the_command_line_and_the_catalog_know_a_ratio() {
+    let p = ratio_project("");
+    let out = cli(&p, &["metric", "orders_per_visit", "--by", "country"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("| DE      | 0.25"), "{text}");
+
+    let out = cli(&p, &["metric", "orders_per_visit", "--by", "product"]);
+    let e = stderr(&out);
+    let why = "cannot be grouped by 'product', as metric 'visits' has no such dimension; \
+               allowed dimensions: country, year";
+    assert!(e.contains(why), "{e}");
+
+    let out = cli(&p, &["catalog"]);
+    let catalog: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let ratio = &catalog["metrics"][1];
+    assert_eq!(ratio["numerator"], "orders", "{ratio}");
+    assert_eq!(ratio["dimensions"], serde_json::json!(["country", "year"]));
+    assert!(ratio.get("table").is_none(), "{ratio}");
+}
+
+#[test]
+fn a_ratio_that_cannot_work_fails_at_load() {
+    for (metric, problem) in [
+        ("numerator = \"orders\"", "needs both"),
+        (
+            "numerator = \"orders\"\ndenominator = \"x\"",
+            "uses metric 'x', which is not in [metrics]",
+        ),
+        (
+            "numerator = \"orders\"\ndenominator = \"orders_per_visit\"",
+            "which is a ratio itself",
+        ),
+        (
+            "numerator = \"orders\"\ndenominator = \"visits\"\ntable = \"orders\"",
+            "can't set table",
+        ),
+        (
+            "numerator = \"orders\"\ndenominator = \"visits\"\ndimensions = [\"year\"]",
+            "can't set table, expression or dimensions",
+        ),
+    ] {
+        let p = ratio_project(&format!("[metrics.m]\n{metric}\n"));
+        let e = load_error(&p);
+        assert!(e.contains("metric 'm'") && e.contains(problem), "{e}");
+    }
 }

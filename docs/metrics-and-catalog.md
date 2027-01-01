@@ -34,6 +34,32 @@ project.
 | `table` | a source or model name, as the project writes it; the query has `Top` as `"top"`, so a metric over it fails if there is also a `top` | required |
 | `expression` | an aggregate such as `SUM(amount)` | required |
 | `dimensions` | columns `--by` may group by, no repeats | none: only the ungrouped metric |
+| `numerator`, `denominator` | the names of two other metrics, in place of the three keys above: see [the ratio of two metrics](#the-ratio-of-two-metrics) | |
+
+### The ratio of two metrics
+A ratio such as orders per visit can be of two tables. Name a metric of each, and a third one that divides them:
+
+```toml
+[metrics.orders]
+table = "orders"
+expression = "COUNT(*)"
+dimensions = ["country", "product"]
+
+[metrics.visits]
+table = "visits"
+expression = "SUM(visits)"
+dimensions = ["country"]
+
+[metrics.orders_per_visit]
+numerator = "orders"
+denominator = "visits"
+```
+
+- Each metric is computed by itself, and the two results are joined by the dimensions. So no row counts twice, as it would if the
+  tables were joined first.
+- `--by` takes the dimensions that both metrics have, here `country`. They need the same name in both tables.
+- A group that only one of the two has is there with NULL, and so is one whose denominator is 0. The result is a `DOUBLE`.
+- The two are metrics of one table, and not ratios themselves.
 
 ## Catalog
 `pqflow catalog` prints one JSON document describing the project, for editors, docs
@@ -138,7 +164,8 @@ pqflow catalog
 - `data_tests` lists each `.sql` file of `data_tests/` sorted by name, with its `path`, `sql`, `severity`,
   `reads` and `variables`; `reason` says why a file can't run, else null.
 - `metrics` lists each `[metrics.<name>]` sorted by name. `sql` is the ungrouped SQL that
-  `pqflow metric <name>` runs without `--by`.
+  `pqflow metric <name>` runs without `--by`. A [ratio](#the-ratio-of-two-metrics) has `numerator` and `denominator` in place of
+  `table` and `expression`.
 - `columns` come from the built output (partition columns last). A model that
   isn't built is planned instead, in run order, so models reading other unbuilt models
   still get columns. A view is always planned.

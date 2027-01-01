@@ -3,3 +3,4 @@
 pub mod catalog;
 pub mod inspect;
 pub mod lineage;
+mod model_lineage;
