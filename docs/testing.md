@@ -26,8 +26,8 @@ Run them with `pqflow test` after `pqflow run`. Each check becomes a SQL query t
 returns the bad rows, and it passes when that query returns nothing. A failure prints its
 query so you can run it yourself, and `pqflow test` exits non-zero so CI notices.
 
-A project without a test gets `no tests defined`, and exit code 0. If yours has some, look for a warning about an unknown
-key such as `[test.stg_orders]`: the table is called `tests`.
+A project without a test gets `no tests defined`, and exit code 0. The table is called `tests`: `[test.stg_orders]` is an
+error, as is any key that pqflow doesn't know.
 
 Write the table's name as the project does. The printed query has it in lower case, as a query reads `Top`
 as `top`. So a check of `Top` can't run in a project that also has a `top`: rename one.

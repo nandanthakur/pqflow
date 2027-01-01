@@ -122,6 +122,16 @@ which is a `DOUBLE`. Cast the number: `amount * CAST(1.19 AS DECIMAL(4, 2))`, or
 would land on (or inside) a source, so pqflow refused to start and wrote nothing. Point
 `output_dir` somewhere else, or move the source.
 
+**`output_dir '...' has a sample of 3 days`**, or `has outputs that are no sample`. A [sample](running.md#try-a-project-with-a-few-days-of-data)
+and whole outputs aren't mixed. Set `output_dir` to another folder for one of them, or delete the one with the sample.
+
+**`--defer ...: there is no run state in ...`.** No run has built anything in that folder, or its name is wrong. It has to be the
+`output_dir` of the other run, with its `.pqflow-state.toml`
+([Try a change](running.md#try-a-change-without-building-everything)).
+
+**`model 'x' starts empty, but the output of 'y' is still there`.** A warning for a model that keeps rows its source may no longer
+have. If `x` is the new name of `y`, run `pqflow rename y x` [before the next run](outputs.md#renaming-a-model).
+
 **`the rename of '…' to '…' was not finished`.** `pqflow rename` was killed, and the rows are still in two places. Run the
 command that the message names; it [goes on where it stopped](outputs.md#renaming-a-model).
 
@@ -143,7 +153,8 @@ expires two minutes later, and the next command takes it over. There is nothing 
 **`remote_lock needs a store with conditional writes`.** Something set `AWS_CONDITIONAL_PUT=disabled`,
 or the server can't do them. It then can't have the lock: remove `remote_lock` and keep runs apart with the scheduler.
 
-**A model says `up to date` but you expected a rebuild.** Only file times and sizes are
+**A model says `up to date` but you expected a rebuild**, or the other way round. [`pqflow run --dry-run`](running.md#see-what-a-run-would-do)
+gives the reason for each model. Only file times and sizes are
 compared, and whether the SQL [asks for the time](running.md#models-that-ask-for-the-time). Run `pqflow run --full`, or
 `--select` the model with `--full`.
 

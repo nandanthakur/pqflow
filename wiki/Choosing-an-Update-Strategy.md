@@ -121,6 +121,10 @@ If the source deletes old rows and the model should keep them, set `full_refresh
 
 Writing less isn't reading less: for a folder of CSV or JSON files, each of these reads every file whenever it runs. If the names of the files sort by time, a model can read only the new ones, or those of the last days: see [Only the new files of a folder](https://github.com/nandanthakur/pqflow/blob/main/docs/models.md#only-the-new-files-of-a-folder).
 
+If each request to a web API costs money, `keep = true` in its `each` asks only for the values that an incremental model doesn't have yet: see [Ask for each value only once](https://github.com/nandanthakur/pqflow/blob/main/docs/sources.md#ask-for-each-value-only-once).
+
+If a later file can bring `5.5` into a column of whole numbers, set `on_schema_change = "widen"`. An incremental model fails otherwise: see [Adding columns](https://github.com/nandanthakur/pqflow/blob/main/docs/models.md#adding-columns-on_schema_change).
+
 With `delete_missing`, `lookback` and `refresh`, a source that sends only half of its rows deletes the other half. Set `max_deleted = "20%"`, and such a run fails and keeps the output: see [A limit for what a run deletes](https://github.com/nandanthakur/pqflow/blob/main/docs/models.md#a-limit-for-what-a-run-deletes-max_deleted).
 
 `unique_key`, `lookback` and `refresh` exclude each other. The last two need exactly one `DATE` partition column, and count age from the newest partition in the output, not from today.

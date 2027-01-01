@@ -128,7 +128,6 @@ country code, a source that stopped arriving.
   as `"20%"` ([A limit for what a run deletes](models.md#a-limit-for-what-a-run-deletes-max_deleted)).
 - A `--full-refresh` of the whole project drops what a source has deleted since. Set `full_refresh = false` on the models that are
   the only place with those rows ([Keeping rows that the source forgets](models.md#keeping-rows-that-the-source-forgets-full_refresh)).
-
 - A rule that spans columns or tables goes in `data_tests/<name>.sql`, a SELECT that returns the
   rows that break it. Reconcile totals this way: two marts built from one fact table must add
   up to the same revenue ([SQL tests](testing.md#tests-written-in-sql)). Copy the folder into
@@ -155,6 +154,13 @@ mismatches that unit tests don't cover. It needs to read the sources' schemas, s
 without data files. Run it in CI only if CI can read a small copy of the sources: a fixture
 committed to the repository, or a read-only role on staging storage.
 
+With a role that may read the output of production, CI can also show what a change does. Give the job an `output_dir` of its own:
+
+- `pqflow run --defer s3://prod-bucket/pqflow --dry-run` names the models that the change builds, and why. It opens no source.
+- The same without `--dry-run`, and with `--no-publish` and `--test`, builds and tests only those. It reads their sources.
+- `pqflow diff <model> s3://prod-bucket/pqflow` then shows [which rows are different](running.md#compare-with-another-output);
+  with `--exit-code` a difference is an error, for a change that should make none.
+
 ## 5. Separate dev, staging and prod
 
 Keep one `pqflow.toml` and supply what differs per environment as environment variables:
@@ -163,7 +169,7 @@ Keep one `pqflow.toml` and supply what differs per environment as environment va
 before anything is written.
 
 - **Dev** uses the defaults: `output_dir = "${PQFLOW_OUTPUT_DIR:-target/pqflow}"`, and a local
-  copy under `data/` from `pqflow gen-data` or a sample of real data. Every feature works
+  copy under `data/` from `pqflow gen-data`. [`pqflow run --sample "3 days"`](running.md#try-a-project-with-a-few-days-of-data) reads only the last days of the real sources. Every feature works
   locally, including snapshots and skipping. With `pqflow run --defer s3://prod-bucket/pqflow --no-publish` a change is
   tried [without building the other models](running.md#try-a-change-without-building-everything): reading that
   bucket is all it needs.
@@ -205,7 +211,8 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
   load; the path must be local ([results file](running.md#results-file)). Its `error_kind` tells a
   source that didn't answer, which is worth another try, from SQL that somebody has to repair.
   To follow a long run while it goes on, add
-  [`--events`](running.md#follow-a-run-from-a-program).
+  [`--events`](running.md#follow-a-run-from-a-program). For a data catalogue such as Marquez or DataHub, add
+  [`--openlineage`](running.md#tell-a-data-catalogue).
 - **Never let two runs overlap.** A local `output_dir` is locked on one machine
   (`<output_dir>/.pqflow.lock`): a second `pqflow run`, `compact`, `rollback`, `rename` or `clean --yes` fails
   after retrying for about 250 ms instead of waiting for the first to finish. For a remote `output_dir`, set
@@ -304,6 +311,9 @@ that share a table overwrite each other's rows.
 | restart incremental models after changing their SQL | `pqflow run --full-refresh` | each incremental model is rebuilt whole, [without the rows that the source no longer has](models.md#incremental-models) (a `refresh` model refreshes every partition that isn't frozen, a `keep_history` model keeps its history, and one with [`full_refresh = false`](models.md#keeping-rows-that-the-source-forgets-full_refresh) keeps its rows) |
 | reprocess a different date range | `pqflow run --vars start_date=2026-06-01` | an incremental model whose values changed is rebuilt whole, as with `--full-refresh`, and the run warns; one with [`on_vars_change = "append"`](models.md#a-day-per-run-on_vars_change) adds to its output |
 | … on a `refresh` model | add `--include-frozen` | without it, only partitions due under the tiers see the new value; frozen ones keep the old rows |
+| see first what a run would do | `pqflow run --dry-run`, with the same flags | prints each model with [the reason](running.md#see-what-a-run-would-do), and writes nothing |
+| give a model another name | rename its file, then `pqflow rename <old> <new>` before the next run | the new name [gets the output](outputs.md#renaming-a-model), its snapshots and its quarantine; a model that keeps a history would start a new one otherwise |
+| remove a model | delete its file, then `pqflow clean`, and `pqflow clean --yes` when the list is right | the [files it left](outputs.md#what-deleted-models-leave) are deleted, and with `--tables` its published table too |
 | forget a person | mark the row in the source, then `pqflow run` | with [`erase_when`](models.md#erasing-a-person-erase_when), the person leaves the output, its snapshots, its quarantine and its published copy; set it on each model that keeps rows or snapshots |
 | pick up corrections to old partitions of a `refresh` model | `pqflow run --include-frozen` | frozen partitions are compared and rewritten if they changed |
 

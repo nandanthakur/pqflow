@@ -21,12 +21,12 @@ flowchart TD
 
 ## Before anything is written
 
-Loading a project checks all of it: every setting, the rules between settings, the graph, the tests and metrics. A typo in one model fails before another is built. Only a key at the top level of `pqflow.toml` that pqflow doesn't know gets by, with a warning.
+Loading a project checks all of it: every setting, the rules between settings, the graph, the tests and metrics. A typo in one model fails before another is built, and so does a key of `pqflow.toml` that pqflow doesn't know. When several models have mistakes, the error names the first of each.
 
 Then, in this order, `run`:
 
 1. refuses to start if an output would land on or inside a source, so a mistyped `output_dir` can't delete raw data;
-2. locks `output_dir` (a remote one only with `remote_lock = true`), so a second `run`, `compact`, `rollback`, `rename` or `clean --yes` fails instead of interfering;
+2. locks `output_dir` (a remote one only with `remote_lock = true`), so a second `run`, `compact`, `rollback`, `rename` or `clean --yes` fails instead of interfering. Of a remote one, `rollback` doesn't take the lock yet;
 3. checks that every `$key` the selected models use has a value;
 4. refuses a `publish` to a type that this build has no feature for;
 5. with `--test`, reads the SQL tests, and stops if one can't be parsed;
@@ -132,6 +132,7 @@ The failing model's own Parquet output has already been replaced by then, so who
 | Publishing fails | the Parquet output is in place, and a Postgres table keeps its old rows; the next run only repeats the copy. [Publishing](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md#publishing-to-postgres) says what each other destination keeps |
 | Publishing over HTTP fails between two requests | what the server took. The next run sends all rows again, and with `delete_url` the keys of all rows that are gone: pqflow keeps those that the server may have |
 | Azure gives up on a copy it had accepted | a directory output keeps its rows; a single file stays empty until the next run builds it again |
+| The data catalogue of `--openlineage` can't be reached | nothing: the run warns once and goes on without it |
 | Two runs overlap on a remote `output_dir` | the one that saves second fails with `two runs overlapped`. With `remote_lock = true` the second one fails at its start instead |
 
 A local state is saved after each model, and before its tests and its publish, so a test or a publish that is cut short never costs a build. With a remote `output_dir` each save is a request, so results are saved together: when the next models start, when a stage of the graph is done, and at the end. A run that is killed in between builds those models again.

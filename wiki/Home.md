@@ -27,9 +27,9 @@ This wiki explains: a tutorial, the ideas, and how the inside works. The referen
 | [Configuration](https://github.com/nandanthakur/pqflow/blob/main/docs/configuration.md) | `pqflow.toml`, model settings, environment variables |
 | [Sources and storage](https://github.com/nandanthakur/pqflow/blob/main/docs/sources.md) | file formats, Google Sheets, web APIs, databases, S3, Google Cloud and Azure |
 | [Models](https://github.com/nandanthakur/pqflow/blob/main/docs/models.md) | partitions, incremental models, views, variables |
-| [Running models](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md) | selection, skipping, memory limits, clusters, watch mode |
-| [Outputs](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md) | safe writes, snapshots, compaction, Parquet options, publishing to databases, files and Google Sheets, and over HTTP |
-| [Testing](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md) | column checks, SQL tests, freshness, unit tests, testing during the run |
+| [Running models](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md) | selection, trying a change, skipping, memory limits, clusters, watch mode |
+| [Outputs](https://github.com/nandanthakur/pqflow/blob/main/docs/outputs.md) | safe writes, snapshots, renamed and deleted models, compaction, Parquet options, publishing to databases, files and Google Sheets, and over HTTP |
+| [Testing](https://github.com/nandanthakur/pqflow/blob/main/docs/testing.md) | column checks, SQL tests, freshness, bad rows in quarantine, unit tests, testing during the run |
 | [Using pqflow as a library](https://github.com/nandanthakur/pqflow/blob/main/docs/library.md) | running projects from a Rust program |
 | [Your own sources and destinations](https://github.com/nandanthakur/pqflow/blob/main/docs/connectors.md) | adding a type from a Rust program |
 | [Metrics, catalog and plans](https://github.com/nandanthakur/pqflow/blob/main/docs/metrics-and-catalog.md) | named aggregates, project JSON, query plans |

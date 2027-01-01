@@ -103,6 +103,15 @@ run id: 20261224T233028756961
 done: 1 model, 0 rows written, 0 B, 6ms, 1 skipped
 ```
 
+To see what a run would do, and why, without doing it:
+
+```console
+$ pqflow run --dry-run
+view   stg_orders     planned by every run
+skip   daily_revenue  up to date
+dry run: 1 up to date, 1 planned as a view; nothing was written
+```
+
 The result is an ordinary Parquet file. Query it with pqflow, or open it with any tool that reads Parquet.
 
 ## 6. Test the data

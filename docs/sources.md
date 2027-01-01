@@ -7,6 +7,8 @@ What a model can read, and where files can live.
   - [The types of CSV columns](#the-types-of-csv-columns)
   - [The types of JSON columns](#the-types-of-json-columns)
   - [Files that aren't UTF-8](#files-that-arent-utf-8)
+  - [Subfolders](#subfolders)
+  - [Delta and Iceberg tables](#delta-and-iceberg-tables)
   - [The file of each row](#the-file-of-each-row)
   - [Files whose columns differ](#files-whose-columns-differ)
   - [Excel workbooks](#excel-workbooks)
@@ -16,6 +18,7 @@ What a model can read, and where files can live.
 - [Web APIs](#web-apis)
   - [Logging in with OAuth](#logging-in-with-oauth)
   - [Only the new rows of a web API](#only-the-new-rows-of-a-web-api)
+  - [A request for each row of another source](#a-request-for-each-row-of-another-source)
   - [Known services](#known-services)
 - [Object storage](#object-storage)
 
@@ -29,6 +32,8 @@ they need in the same way.
 |---------|---------------------------|
 | `run` | the selected models that aren't [up to date](running.md#skipping-up-to-date-models), and the selected views |
 | `run --test` | the same, then each of their tests when it runs, and the [tests of the sources](testing.md#test-the-sources-first) that the selected models read |
+| `run --dry-run` | nothing: it goes by the run state and the files |
+| `diff`, `inspect`, `compact`, `rollback`, `rename`, `clean` | nothing: they work on outputs |
 | `query`, `metric` | the SQL, or the metric's table |
 | `test` | the column checks (`relationships` targets too), then the tests written in SQL; each source once |
 | `test --select` | the same, for the tests of the selected models |
@@ -909,7 +914,7 @@ text nor a number, the server sends the same page again, or there are more than 
 
 **What it does and doesn't do.**
 - It is fetched at most once per command, and only by a command that [reads it](#which-sources-a-command-opens). Every
-  run reads all of it, unless `incremental` says how to ask for [less](#only-the-new-rows-of-a-web-api). A model that reads it is **never skipped** as up to date.
+  run reads all of it, unless `incremental` says how to ask for [less](#only-the-new-rows-of-a-web-api), or `keep` [asks only once](#ask-for-each-value-only-once). A model that reads it is **never skipped** as up to date.
 - The pages go to a private temporary folder as they arrive, which is removed at the end, so all the rows needn't fit
   in memory.
 - An answer of 429 or 5xx is tried three more times, after the time that `Retry-After` asks for, up to 60 seconds. Any

@@ -40,9 +40,15 @@ flowchart LR
 
 **Run state.** `.pqflow-state.toml` in `output_dir`: for each model, a fingerprint of its definition and a hash of its inputs' files. It is how pqflow knows a model is **up to date** and can be skipped.
 
-**Fingerprint.** A hash of a model's SQL, the settings that decide its output and the variable values it uses. A new fingerprint means a rebuild, unless only comments or spaces in the SQL have changed.
+**Fingerprint.** A hash of a model's SQL, the settings that decide its output and the variable values it uses. A new fingerprint means a rebuild, unless only comments or spaces in the SQL have changed. The models that read a changed table are rebuilt only if its rows are others [in the columns that they use](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md#when-only-a-models-sql-has-changed).
 
 **Snapshot.** A replaced output that was kept, with `keep_snapshots`. `pqflow rollback` restores one, and `pqflow query --as-of <run-id>` reads one.
+
+**Quarantine.** The rows that a check with `severity = "quarantine"` has left out of a model's output. They are in a file of their own, which `pqflow query` reads as `quarantine.<model>`.
+
+**Deferred model.** With `pqflow run --defer <output_dir>`, a model that hasn't changed and is read from the output of another run, such as that of production, instead of being built.
+
+**Sample.** The outputs of `pqflow run --sample "3 days"`, which reads only the last days of each source. It has an `output_dir` of its own.
 
 **Variable.** A `$key` in SQL with a value from `[vars]` or `--vars`. Values are bound as query parameters, not pasted into the text.
 
@@ -50,4 +56,4 @@ flowchart LR
 
 **Unit test.** A check on a model's SQL, using rows written in `pqflow.toml`. It needs no data.
 
-**Metric.** A named aggregate over one table, with the columns it may be grouped by.
+**Metric.** A named aggregate over one table, with the columns it may be grouped by, or the ratio of two such metrics.
