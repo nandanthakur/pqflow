@@ -375,10 +375,10 @@ mod tests {
         let id = converter().run_uuid("a", time);
         let parts: Vec<&str> = id.split('-').collect();
         let lengths: Vec<usize> = parts.iter().map(|p| p.len()).collect();
-        assert_eq!(lengths, [8, 4, 4, 4, 12], "{id}");
+        assert_eq!(lengths, [8, 4, 4, 4, 12]);
         assert_eq!(parts[..2], ["01234567", "89ab"]);
-        assert!(parts[2].starts_with('7'), "{id}");
-        assert!(parts[3].starts_with(['8', '9', 'a', 'b']), "{id}");
+        assert!(parts[2].starts_with('7'));
+        assert!(parts[3].starts_with(['8', '9', 'a', 'b']));
         assert_ne!(id, converter().run_uuid("b", time));
     }
 }
