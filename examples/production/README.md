@@ -34,8 +34,8 @@ cargo run -- -p examples/production metric revenue --by country
 Or with the released image, from this folder:
 
 ```bash
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/project" -w /project ghcr.io/nandanthakur/pqflow:v0.4.4 gen-data
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/project" -w /project ghcr.io/nandanthakur/pqflow:v0.4.4 run
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/project" -w /project ghcr.io/nandanthakur/pqflow:v0.5.0 gen-data
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/project" -w /project ghcr.io/nandanthakur/pqflow:v0.5.0 run
 ```
 
 `tests/it/examples.rs` in the pqflow repository runs this project on every change, so it

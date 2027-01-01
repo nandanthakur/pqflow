@@ -9,6 +9,19 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+## 0.5.0
+
+Try a change before production has it: see what a run would do and why, build only what differs, compare two outputs, or run on a few
+days of data. Deleted and renamed models no longer leave anything behind without a word, and a change of a model builds less.
+
+**Before you upgrade:** only a Rust program that reads events has to change something. Two other things can behave differently.
+`run --test` now tests the sources first, so a check on a source that fails stops the models that read it. And a web API with `each`
+puts the value wherever its `body` has the name of the column in braces.
+
+No model is built again by the upgrade. To go back to 0.4.4, first remove what it doesn't know: `test_sources`, `sample_by`, `keep` in
+`each`, `"widen"`, `numerator` and `denominator`, and the `columns` of a JSON source. The outputs and the state can stay, but
+delete an `output_dir` of `--sample`: 0.4.4 can't tell that it is one.
+
 ### Breaking
 - Rust: `Event::Building` has a new field, `reads`. A `match` that names its fields without `..` no longer compiles: write
   `Event::Building { model, .. }` ([Events](docs/library.md#events))
