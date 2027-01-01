@@ -37,7 +37,16 @@ pub(crate) struct DatabaseSource<D: Database> {
     #[cfg_attr(not(feature = "mongodb"), allow(dead_code))]
     pub(super) columns: Vec<(String, DataType)>,
     pub(super) at: D::At,
-    #[cfg_attr(not(feature = "database-server"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(
+            feature = "postgres",
+            feature = "mysql",
+            feature = "clickhouse",
+            feature = "mssql",
+            feature = "oracle"
+        )),
+        allow(dead_code)
+    )]
     pub(super) waits: Waits,
 }
 

@@ -36,7 +36,16 @@ pub(crate) struct Waits {
     pub(crate) rows: Option<Duration>,
 }
 
-#[cfg_attr(not(feature = "database-scan"), allow(dead_code))]
+#[cfg_attr(
+    not(any(
+        feature = "postgres",
+        feature = "mysql",
+        feature = "clickhouse",
+        feature = "mssql",
+        feature = "oracle"
+    )),
+    allow(dead_code)
+)]
 impl Waits {
     /// What `settings` of a type with these keys say.
     pub(crate) fn read(settings: &Settings, keys: &[&str]) -> Result<Self> {
