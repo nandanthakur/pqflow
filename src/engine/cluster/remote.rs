@@ -7,6 +7,7 @@ use crate::outputs::remote_output::objects;
 use crate::outputs::state::State;
 use crate::project::dag::{reads, Model};
 use crate::project::exact_decimals;
+use crate::project::far_times;
 use crate::project::loaded::Loaded;
 use crate::project::vars;
 use crate::storage::folder_files::url_of;
@@ -140,7 +141,7 @@ impl Job {
         for view in &self.views {
             register_view(&cluster, view).await?;
         }
-        let planned = cluster.sql(&self.model.sql).await;
+        let planned = far_times::plan(&cluster, &self.model.sql).await;
         let df = vars::bind(
             planned
                 .with_context(|| format!("planning model '{name}'"))

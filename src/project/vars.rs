@@ -13,6 +13,7 @@ pub use crate::project::config::vars::{from_config, resolve, Value, Values};
 pub use crate::util::sql::placeholders;
 
 use crate::project::dag::{Dag, Model};
+use crate::project::far_times;
 use crate::project::history::with_versions;
 use crate::util::errors::{ErrorKind, ResultExt};
 use anyhow::{anyhow, Context, Result};
@@ -89,8 +90,7 @@ pub(crate) async fn plan_model(ctx: &SessionContext, model: &Model) -> Result<Da
 
 /// Plan a model's SELECT alone, with its variables bound.
 pub(crate) async fn plan_select(ctx: &SessionContext, model: &Model) -> Result<DataFrame> {
-    let df = ctx
-        .sql(&model.sql)
+    let df = far_times::plan(ctx, &model.sql)
         .await
         .with_context(|| format!("planning model '{}'", model.name))
         .of_kind(ErrorKind::Sql)?;
@@ -100,7 +100,7 @@ pub(crate) async fn plan_select(ctx: &SessionContext, model: &Model) -> Result<D
 /// Run an ad-hoc query's variables through `query_params` and bind them.
 pub async fn plan_query(ctx: &SessionContext, sql: &str, values: &Values) -> Result<DataFrame> {
     let params = query_params(sql, values)?;
-    ctx.sql(sql)
+    far_times::plan(ctx, sql)
         .await
         .of_kind(ErrorKind::Sql)?
         .with_param_values(params)

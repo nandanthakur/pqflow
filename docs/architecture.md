@@ -61,7 +61,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `settings.rs` — what a model's settings mean and the rules between them; `dag.rs` — models, their order, stages and what each reads; `selector.rs` — which models `--select` picks; `vars.rs` — `$key` variables in SQL; `history.rs` — the columns that `keep_history` adds to an output; `quarantine.rs` — which checks can put rows into quarantine, and how many
 - `files.rs` — `ProjectFiles`: where the text of the config, the models and the SQL tests comes from, a folder with its subfolders or the program that uses the library
 - `loaded.rs` — `Loaded`: the folder, the config, the models and the variables of one load, which never change after it, and the outputs that are read elsewhere
-- `output_paths.rs` — where outputs are; `session.rs` — DataFusion sessions and memory limits; `json_text.rs` — the operators and functions for JSON in a text; `exact_decimals.rs` — reads the numbers in SQL as `exact_decimals` says
+- `output_paths.rs` — where outputs are; `session.rs` — DataFusion sessions and memory limits; `json_text.rs` — the operators and functions for JSON in a text; `far_times.rs` — times in the SQL after the year 2262, and where all SQL of a project is planned; `exact_decimals.rs` — reads the numbers in SQL as `exact_decimals` says
 
 `inputs/` — opening what a project reads:
 - `work.rs` — `Work`: a loaded project and the sources that one command has opened, so that it asks for none twice

@@ -125,6 +125,14 @@ would land on (or inside) a source, so pqflow refused to start and wrote nothing
 **`the rename of '…' to '…' was not finished`.** `pqflow rename` was killed, and the rows are still in two places. Run the
 command that the message names; it [goes on where it stopped](outputs.md#renaming-a-model).
 
+**Several errors at once.** A project with mistakes in several models names the first of each, a line for each model, so fix
+them all before the next run. A table or column that isn't there is only found when the SQL is planned: a run stops at the first
+one, and [`pqflow compile`](metrics-and-catalog.md#compile) names them all.
+
+**`model 'x' has a time outside the years 1678 to 2261 beside one with nanoseconds`.** Such as `9999-12-31` in a `coalesce` or a
+`CASE` with a column of nanoseconds, which `CAST(... AS TIMESTAMP)` gives. Write `CAST(... AS TIMESTAMP(6))` around the
+column ([more](models.md#keeping-the-history-of-a-row-keep_history)).
+
 **`.pqflow-state.toml cannot be used`.** The run state is damaged or from another pqflow
 version. Run `pqflow run --full` once.
 

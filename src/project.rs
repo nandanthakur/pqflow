@@ -5,6 +5,7 @@ pub mod config;
 pub mod connector;
 pub mod dag;
 pub(crate) mod exact_decimals;
+pub(crate) mod far_times;
 pub mod files;
 pub(crate) mod history;
 pub(crate) mod json_text;

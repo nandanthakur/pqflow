@@ -465,6 +465,10 @@ JOIN (
   AND (o.ordered_at >= c.valid_from OR c.is_first) AND (o.ordered_at < c.valid_to OR c.valid_to IS NULL)
 ```
 
+A history that says "until 9999-12-31" instead can be joined as it is, and `coalesce(valid_to, TIMESTAMP '9999-12-31')` makes
+one of this. A time in the SQL that is too late for nanoseconds, which end in 2262, is read with microseconds. Beside a
+column with nanoseconds it fails: write `CAST(valid_to AS TIMESTAMP(6))` around that.
+
 - **The output is never rebuilt**, as the source doesn't have the old versions any more. `--full-refresh` and a changed
   `[vars]` value read the whole SELECT, write the versions that it has again, add those that are missing, and keep all
   others. To start a new history, delete the output, or move it away. **It is the only copy**, so have a backup or set

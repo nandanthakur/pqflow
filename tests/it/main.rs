@@ -54,6 +54,7 @@ mod exact_decimals;
 mod examples;
 mod excel;
 mod expand;
+mod far_times;
 mod fewer_builds;
 mod file_names;
 mod flight_sources;

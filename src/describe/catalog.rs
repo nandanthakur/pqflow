@@ -18,6 +18,7 @@ use crate::project::config::{
 };
 use crate::project::connector::Place;
 use crate::project::dag::Model;
+use crate::project::far_times;
 use crate::project::history::with_versions;
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
@@ -514,7 +515,10 @@ async fn plan_lineage(
     let mut out = BTreeMap::new();
     for model in work.dag().models() {
         let planned = async {
-            let df = with_versions(model, vars::bind(ctx.sql(&model.sql).await?, model)?)?;
+            let df = with_versions(
+                model,
+                vars::bind(far_times::plan(&ctx, &model.sql).await?, model)?,
+            )?;
             let plan = df.logical_plan().clone();
             ctx.register_table(model.name.as_str(), df.into_view())?;
             Ok::<_, anyhow::Error>(plan)

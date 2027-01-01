@@ -52,6 +52,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - Who was erased by `erase_when` can no longer be read in the bytes of a published DuckDB file. The file is written anew after such
   a run, with the tables of others in it, which needs room for a second copy
   ([Erasing a person](docs/models.md#erasing-a-person-erase_when))
+- `TIMESTAMP '9999-12-31'`, the usual end of a row that is still valid, no longer fails. A time in the SQL that is too late for
+  nanoseconds is read with microseconds; others keep their type
+  ([Keeping the history of a row](docs/models.md#keeping-the-history-of-a-row-keep_history))
 
 ## 0.4.4
 
