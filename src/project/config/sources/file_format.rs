@@ -33,7 +33,7 @@ impl FileOf {
 
     fn text_formats(self) -> &'static str {
         match self {
-            Self::Source => "csv, json and fixed",
+            Self::Source => "csv, json, fixed and xml",
             Self::Destination => "csv and json",
         }
     }
@@ -111,6 +111,7 @@ fn format(
         let what = match format {
             SourceFormat::Excel => Some("an Excel workbook"),
             SourceFormat::Fixed => Some("a file with fixed columns"),
+            SourceFormat::Xml => Some("an XML file"),
             _ => None,
         };
         if let Some(what) = what {
@@ -144,6 +145,7 @@ fn check_keys_apply(table: &toml::Table, format: SourceFormat, of: FileOf) -> Re
         ("skip_lines", csv || fixed, "csv and fixed"),
         ("leave_out_lines", csv || fixed, "csv and fixed"),
         ("uneven_lines", csv, "csv"),
+        ("rows", format == SourceFormat::Xml, "xml"),
         ("sheet", excel, "excel"),
     ] {
         if table.contains_key(key) && !applies {

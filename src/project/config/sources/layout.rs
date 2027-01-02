@@ -1,8 +1,9 @@
-//! What is between the text of a CSV or `fixed` file and its table: lines that are no rows, lines
-//! that end early, and columns that are told apart by where they are.
+//! What is between the text of a CSV, `fixed` or XML file and its table: lines that are no rows,
+//! lines that end early, and columns that are told apart by where they are.
 //!
 //! The run state keeps it as it is here, so what is at its default is left out.
 
+use super::XmlRows;
 use datafusion::arrow::array::{BooleanArray, StringArray};
 use datafusion::arrow::compute::regexp_is_match_scalar;
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,9 @@ pub struct Layout {
     /// The columns of a `fixed` file, in the order that they have there.
     #[serde(skip_serializing_if = "is_default")]
     pub places: Vec<Place>,
+    /// Of an XML file, and only there.
+    #[serde(skip_serializing_if = "is_default")]
+    pub xml: Option<XmlRows>,
 }
 
 /// Where a column of a `fixed` file is, counted in characters.
@@ -43,7 +47,11 @@ impl Layout {
         is_default(self)
     }
 
-    pub(super) fn read(table: &toml::Table, places: Vec<Place>) -> Result<Self, String> {
+    pub(super) fn read(
+        table: &toml::Table,
+        places: Vec<Place>,
+        xml: Option<XmlRows>,
+    ) -> Result<Self, String> {
         let skip_lines = match table.get("skip_lines") {
             None => 0,
             Some(value) => value
@@ -71,6 +79,7 @@ impl Layout {
             leave_out_lines,
             uneven_lines: super::file_format::flag(table, "uneven_lines", false)?,
             places,
+            xml,
         })
     }
 }

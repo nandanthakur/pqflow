@@ -9,6 +9,7 @@ mod file_format;
 mod layout;
 mod parse;
 mod written;
+mod xml_rows;
 
 pub use encoding::Encoding;
 pub use file_format::FileFormat;
@@ -17,6 +18,7 @@ pub(crate) use layout::found;
 pub use layout::{Layout, Place};
 pub(super) use parse::sources;
 pub use written::Written;
+pub use xml_rows::{XmlPath, XmlRows, XmlValue};
 
 use crate::project::connector;
 use crate::storage::folder_files::{subfolders_are_read, Wanted};
@@ -115,7 +117,7 @@ pub struct FileSource {
     /// A folder only: the pattern that the names of its files fit (`util::wildcard`). Without
     /// one, they end as the format's files do.
     pub files: Option<String>,
-    /// CSV and `fixed` only.
+    /// CSV, `fixed` and XML only.
     pub layout: Layout,
 }
 
@@ -356,10 +358,12 @@ pub enum SourceFormat {
     Excel,
     /// Text with a line for each row, and columns that are always at the same place in it.
     Fixed,
+    /// A row is an element, and its values are in it and around it.
+    Xml,
 }
 
 impl SourceFormat {
-    const NAMES: &'static str = "parquet, csv, json, arrow, excel or fixed";
+    const NAMES: &'static str = "parquet, csv, json, arrow, excel, fixed or xml";
 
     pub fn parse(text: &str) -> Option<Self> {
         Some(match text {
@@ -369,6 +373,7 @@ impl SourceFormat {
             "arrow" => Self::Arrow,
             "excel" => Self::Excel,
             "fixed" => Self::Fixed,
+            "xml" => Self::Xml,
             _ => return None,
         })
     }
@@ -381,6 +386,7 @@ impl SourceFormat {
             Self::Arrow => "arrow",
             Self::Excel => "excel",
             Self::Fixed => "fixed",
+            Self::Xml => "xml",
         }
     }
 
@@ -394,12 +400,13 @@ impl SourceFormat {
             Self::Arrow => &[".arrow"],
             Self::Excel => &[".xlsx", ".xls", ".xlsb", ".ods"],
             Self::Fixed => &[".txt"],
+            Self::Xml => &[".xml"],
         }
     }
 
     /// Whether its files are text, which can have an encoding and be compressed as a whole.
     pub(crate) fn has_text(self) -> bool {
-        matches!(self, Self::Csv | Self::Json | Self::Fixed)
+        matches!(self, Self::Csv | Self::Json | Self::Fixed | Self::Xml)
     }
 
     /// The format a path's last component names, Parquet when it names none.
@@ -417,6 +424,7 @@ impl SourceFormat {
         let (_, ext) = last.rsplit_once('.')?;
         Some(match ext.to_ascii_lowercase().as_str() {
             "csv" => Self::Csv,
+            "xml" => Self::Xml,
             "json" | "ndjson" | "jsonl" => Self::Json,
             "arrow" | "ipc" => Self::Arrow,
             "xlsx" | "xls" | "xlsb" | "ods" => Self::Excel,

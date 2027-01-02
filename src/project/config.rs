@@ -30,7 +30,7 @@ pub use publish::{Publish, RawPublish};
 pub(crate) use sources::{found, FileOf};
 pub use sources::{
     ColumnFreshness, Compression, Connector, Encoding, FileFormat, FileSource, Freshness, Layout,
-    Place, SampleBy, Source, SourceFormat, Sources, Written,
+    Place, SampleBy, Source, SourceFormat, Sources, Written, XmlPath, XmlRows, XmlValue,
 };
 pub use tests::{Bound, Check, Metric, Severity, TestCheck, Tests, UnitTest};
 pub use values::{bad_memory_limit, MemoryLimit, RawLimit, RawQuota, RawRows, RawText};

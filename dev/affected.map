@@ -107,9 +107,10 @@ src/inputs/json_array.rs                     json_arrays:: cluster
 src/inputs/source*.rs                        tests storage cluster
 src/inputs/sampled.rs                        sample:: structure:: layers:: databases
 src/util/time_window.rs                      sample:: column_freshness:: structure:: layers:: databases
+src/inputs/xml.rs                            xml:: structure:: layers::
 src/inputs/written.rs                        written_values:: structure:: layers::
 src/inputs/lines.rs                          file_lines:: source_config:: structure:: layers::
-src/inputs/decoded.rs                        encodings:: file_lines:: file_names:: source_config:: storage
+src/inputs/decoded.rs                        encodings:: file_lines:: xml:: file_names:: source_config:: storage
 src/inputs/file_names.rs                     file_names:: known_columns:: excel:: source_config:: cluster
 
 # Connectors: one database, then what several share.

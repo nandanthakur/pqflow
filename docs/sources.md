@@ -7,6 +7,7 @@ What a model can read, and where files can live.
   - [The types of CSV columns](#the-types-of-csv-columns)
   - [Lines that are no rows](#lines-that-are-no-rows)
   - [Fixed columns](#fixed-columns)
+  - [XML](#xml)
   - [The types of JSON columns](#the-types-of-json-columns)
   - [Files that aren't UTF-8](#files-that-arent-utf-8)
   - [Subfolders](#subfolders)
@@ -51,10 +52,10 @@ opening it, but opens a source [with a `type`](testing.md#freshness-of-databases
 
 ## Sources and formats
 A source can be Parquet, CSV, JSON (one object per line, or one array of objects), Arrow (the IPC file format), an
-[Excel workbook](#excel-workbooks) or a text with [fixed columns](#fixed-columns). When
+[Excel workbook](#excel-workbooks), [XML](#xml) or a text with [fixed columns](#fixed-columns). When
 `format` is absent it comes from the last part of the path, ignoring case and a trailing `/`:
 `.csv` is CSV; `.json`, `.ndjson` and `.jsonl` are JSON; `.arrow` and `.ipc` are Arrow;
-`.xlsx`, `.xls`, `.xlsb` and `.ods` are Excel;
+`.xlsx`, `.xls`, `.xlsb` and `.ods` are Excel; `.xml` is XML;
 anything else, including no extension, is Parquet. An explicit `format` always wins:
 
 ```toml
@@ -183,6 +184,57 @@ cents = { start = 16, width = 10, type = "bigint" }
 - From a folder it reads the files that end in `.txt`, or [those that `files` names](#files-with-other-names).
 - `skip_lines`, `encoding` and `compression` work as for CSV, and so does the limit of 500 MB.
 
+### XML
+An XML file has elements in elements, and a table has rows. `rows` says which elements are the rows, as the path from the root of
+the file, and each column says where its value is, seen `from` the row:
+
+```xml
+<Bill number="B-7">
+  <Shipment tracking="1Z9">
+    <Charge kind="base">12.50</Charge>
+    <Charge kind="fuel">1.20</Charge>
+    <Address><City>Bonn</City></Address>
+  </Shipment>
+</Bill>
+```
+
+```toml
+[sources.charges]
+path = "data/bills"     # a folder, or one file
+format = "xml"
+rows = "/Bill/Shipment/Charge"
+
+[sources.charges.columns]
+kind = "text"
+amount = { type = "decimal(10, 2)", from = "." }
+tracking = { from = "../@tracking" }
+city = { from = "../Address/City" }
+bill = { from = "../../@number" }
+```
+
+| kind | amount | tracking | city | bill |
+|---|---|---|---|---|
+| base | 12.50 | 1Z9 | Bonn | B-7 |
+| fuel | 1.20 | 1Z9 | Bonn | B-7 |
+
+| `from` | The value |
+|---|---|
+| not set | the attribute of the row with the name of the column, or else the element in the row with that name |
+| `"Address/City"` | the text of an element in the row |
+| `"@kind"`, `"Price/@currency"` | an attribute |
+| `"."` | the text of the row itself |
+| `"../…"` | the same, from the element around the row. `../../` is one further up |
+
+- **All columns are declared.** One without a [`type`](#the-types-of-csv-columns) is `text`, and a [`format`](#dates-and-numbers-written-in-another-way) can be added.
+- **What isn't there is `NULL`**, as is an empty text. So a mistake in a name is a column of `NULL`: add a
+  [`not_null` check](testing.md#data-tests) to a column that always has a value.
+- **A value that is there several times is an error**, as a row has only one. Make a second source, whose `rows` are those elements.
+- Prefixes of names don't count: `cbc:ID` is `ID`, in the file and in the settings. Capital letters do.
+- A file with another root element is an error. One without rows is fine.
+- The [encoding](#files-that-arent-utf-8) is the one that the file names, unless `encoding` is set. Only the entities of XML itself are read (`&amp;`, `&#252;`),
+  and none that a file defines.
+- The files are read in memory, with a limit of 500 MB for a source, and it takes several times the size of a file to read it. A cluster doesn't read them, and pqflow can't write XML.
+
 ### The types of JSON columns
 A number with a point in a JSON file is a `DOUBLE`, so **amounts are `DOUBLE` unless you declare them**, and their sum can be a cent
 off. A whole number of more than 64 bits, such as `12345678901234567891`, makes its column `DOUBLE` too, which keeps only 15 to 17
@@ -294,7 +346,7 @@ something calculated from the name alone. In remote storage the others aren't do
 
 - The folder is still listed, and new files are read once [to find their columns](#files-whose-columns-differ).
 - A filter that needs another column too, such as `file = 'a.csv' OR id = 1`, reads every file.
-- Excel files and those with an `encoding` are all read before the filter.
+- Excel and XML files and those with an `encoding` are all read before the filter.
 - If the filter fails for a name, such as a cast to a date for `notes/a.csv`, the model fails: use `TRY_CAST` there.
 
 ### Files whose columns differ
@@ -1042,7 +1094,7 @@ text nor a number, the server sends the same page again, or there are more than 
 - The login is sent to the server in `url` only, and that of `oauth` to its `token_url`. Redirects aren't followed, and the address of a next page must be on
   the same server. Messages and the catalog have the server's name, never the rest of the address or a login.
 - `run --watch` doesn't watch it, [`freshness`](testing.md#freshness-of-databases-web-apis-and-sheets) names a column, and `test --unit` sends nothing.
-- It can't send GraphQL queries that page inside `variables`, or read XML. To
+- It can't send GraphQL queries that page inside `variables`, or read an answer in XML. To
   send rows to an API, [publish](outputs.md#publishing-over-http) a model.
 
 ### Logging in with OAuth

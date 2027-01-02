@@ -48,7 +48,7 @@ orders    = "data/orders.parquet"
 customers = "data/customers.parquet"
 # or a table with a freshness limit for `pqflow test`
 events    = { path = "data/events.parquet", freshness = "24h" }
-# CSV, JSON, Arrow and Excel files work too (see "Sources and formats")
+# CSV, JSON, Arrow, Excel and XML files work too (see "Sources and formats")
 refunds   = { path = "data/refunds.csv", delimiter = ";", has_header = true }
 # one tab of a Google Sheet (see "Google Sheets"; needs the google-sheets feature)
 budget    = { type = "google_sheet", url = "https://docs.google.com/spreadsheets/d/<id>/edit#gid=0" }
@@ -78,7 +78,7 @@ model = "stg_orders"
 ```
 
 A source is a path string or a table with `path` and the optional keys `freshness`, [`sample_by`](running.md#try-a-project-with-a-few-days-of-data), `format`, [`file_name`](sources.md#the-file-of-each-row),
-`compression` and [`encoding`](sources.md#files-that-arent-utf-8) (CSV and JSON), `has_header` (CSV and Excel), `delimiter` (CSV), `columns` ([CSV](sources.md#the-types-of-csv-columns), [fixed columns](sources.md#fixed-columns) and [JSON](sources.md#the-types-of-json-columns)), `sheet` (Excel), [`skip_lines`, `leave_out_lines`](sources.md#lines-that-are-no-rows) (CSV and [fixed columns](sources.md#fixed-columns)), [`uneven_lines`](sources.md#lines-that-are-no-rows) (CSV), [`files`](sources.md#files-with-other-names) (folders) and [`all_files`](sources.md#delta-and-iceberg-tables);
+`compression` and [`encoding`](sources.md#files-that-arent-utf-8) (CSV and JSON), `has_header` (CSV and Excel), `delimiter` (CSV), `columns` ([CSV](sources.md#the-types-of-csv-columns), [fixed columns](sources.md#fixed-columns), [XML](sources.md#xml) and [JSON](sources.md#the-types-of-json-columns)), `sheet` (Excel), [`rows`](sources.md#xml) (XML), [`skip_lines`, `leave_out_lines`](sources.md#lines-that-are-no-rows) (CSV and [fixed columns](sources.md#fixed-columns)), [`uneven_lines`](sources.md#lines-that-are-no-rows) (CSV), [`files`](sources.md#files-with-other-names) (folders) and [`all_files`](sources.md#delta-and-iceberg-tables);
 no other key is allowed ([formats](sources.md#sources-and-formats)). A table with `type = "google_sheet"` is
 a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet`, `freshness` and `sample_by`; one with `type = "http_api"` is a [web API](sources.md#web-apis); one with `type =
 "postgres"`, `"mysql"`, `"sqlite"`, `"duckdb"`, `"clickhouse"`, `"mssql"`, `"oracle"`, `"flight_sql"`, `"odbc"`, `"adbc"`, `"mongodb"` or `"cassandra"` is a [database table](sources.md#databases) and takes only `type`,

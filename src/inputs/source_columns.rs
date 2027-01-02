@@ -6,6 +6,7 @@
 //! readers take columns by position, so `register_by_name` reads each file on its own
 //! and registers a view over them all.
 
+use crate::inputs::decoded::is_decoded;
 use crate::inputs::file_names::{self, Files};
 use crate::inputs::{arrow_source, json_source};
 use crate::project::config::{Compression, FileSource, SourceFormat};
@@ -177,6 +178,7 @@ async fn read_file(
         .delimiter(source.delimiter)
         .file_compression_type(compression.to_file_compression())
         .file_extension("")
+        .newlines_in_values(is_decoded(&file.url))
         .schema(&file.schema);
     ctx.read_csv(&file.url, options).await
 }
@@ -299,7 +301,7 @@ async fn source_files(
         SourceFormat::Parquet => parquet_file_schemas(ctx, url, wanted).await,
         // `excel::register` reads the files itself and calls `combine`.
         SourceFormat::Excel => Ok(Vec::new()),
-        SourceFormat::Fixed => unreachable!("read as CSV"),
+        SourceFormat::Fixed | SourceFormat::Xml => unreachable!("read as CSV"),
     }
 }
 

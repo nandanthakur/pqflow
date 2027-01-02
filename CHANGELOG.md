@@ -10,6 +10,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Added
+- XML files as sources: `rows` is the path of the elements that are rows, and each column has its value `from` the row or
+  what is around it ([XML](docs/sources.md#xml))
 - `format` in the `columns` of a source, for dates and numbers such as `31.12.2026` and `1.234,56`
   ([Dates and numbers written in another way](docs/sources.md#dates-and-numbers-written-in-another-way))
 - `skip_lines`, `leave_out_lines` and `uneven_lines` for CSV files with other lines around the table, totals in it, or lines that end early

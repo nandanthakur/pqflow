@@ -5,7 +5,7 @@
 //! them all, and registers them itself.
 
 use crate::inputs::arrow_source;
-use crate::inputs::decoded::{decode, Decoded};
+use crate::inputs::decoded::{decode, is_decoded, Decoded};
 use crate::inputs::excel;
 use crate::inputs::file_names::{Files, Named};
 use crate::inputs::json_source;
@@ -416,7 +416,9 @@ async fn register_files(
                 .has_header(source.has_header)
                 .delimiter(source.delimiter)
                 .file_compression_type(compression.to_file_compression())
-                .file_extension(extension);
+                .file_extension(extension)
+                // Else a large file is read in parts that can start inside a value.
+                .newlines_in_values(is_decoded(url));
             // Without declared columns the types of a single file are left to DataFusion.
             let is_declared = !source.columns.is_empty();
             let guessed = if !single_file {
@@ -475,7 +477,9 @@ async fn register_files(
             };
             register_table(ctx, name, url, wanted, options, schema.as_ref()).await?
         }
-        SourceFormat::Excel | SourceFormat::Fixed => unreachable!("not read here"),
+        SourceFormat::Excel | SourceFormat::Fixed | SourceFormat::Xml => {
+            unreachable!("not read here")
+        }
     }
     Ok(true)
 }

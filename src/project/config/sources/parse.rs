@@ -3,7 +3,8 @@
 use super::file_columns::columns;
 use super::file_format::{flag, FileFormat, FileOf};
 use super::{
-    ColumnFreshness, Connector, Encoding, FileSource, Freshness, Layout, SampleBy, Source, Sources,
+    ColumnFreshness, Connector, Encoding, FileSource, Freshness, Layout, SampleBy, Source,
+    SourceFormat, Sources, XmlRows,
 };
 use crate::project::connector::{quoted_list, Connectors, Settings, SourceType};
 use std::collections::BTreeMap;
@@ -93,6 +94,10 @@ fn parse_file(table: &toml::Table, types: &Connectors) -> Result<FileSource, Str
         Some(_) => return Err("files must be a pattern for names, such as \"*.txt\"".into()),
     };
     let columns = columns(table, file.format)?;
+    let xml = match file.format {
+        SourceFormat::Xml => Some(XmlRows::read(table, columns.values)?),
+        _ => None,
+    };
     Ok(FileSource {
         path,
         freshness,
@@ -108,13 +113,13 @@ fn parse_file(table: &toml::Table, types: &Connectors) -> Result<FileSource, Str
         all_files: flag(table, "all_files", false)?,
         sample_by: sample_by(table)?,
         files,
-        layout: Layout::read(table, columns.places)?,
+        layout: Layout::read(table, columns.places, xml)?,
     })
 }
 
 /// The `path` of a file source, once the table is known to describe one.
 fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> {
-    const KEYS: [&str; 19] = [
+    const KEYS: [&str; 20] = [
         "path",
         "freshness",
         "format",
@@ -131,6 +136,7 @@ fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> 
         "skip_lines",
         "leave_out_lines",
         "uneven_lines",
+        "rows",
         "type",
         "connection",
         "table",
@@ -139,7 +145,7 @@ fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> 
         return Err(format!(
             "unknown key \"{key}\"; expected path, freshness, format, compression, has_header, \
              delimiter, columns, file_name, encoding, sheet, all_files, sample_by, files, \
-             skip_lines, leave_out_lines, uneven_lines, type, connection or table"
+             skip_lines, leave_out_lines, uneven_lines, rows, type, connection or table"
         ));
     }
     if table.contains_key("connection") || table.contains_key("table") {

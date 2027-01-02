@@ -1,7 +1,7 @@
 //! `columns` of a file source: the types of its columns, how their values are written, and in a
-//! `fixed` file where they are.
+//! `fixed` or XML file where they are.
 
-use super::{Place, SourceFormat, Written};
+use super::{Place, SourceFormat, Written, XmlPath, XmlValue};
 use crate::util::declared_types::{declared, file_column_type, table_of};
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::arrow::datatypes::DataType;
@@ -15,6 +15,8 @@ pub(super) struct FileColumns {
     pub(super) formats: BTreeMap<String, (DataType, Written)>,
     /// In the order that they have in a line.
     pub(super) places: Vec<Place>,
+    /// Of an XML file.
+    pub(super) values: Vec<XmlValue>,
 }
 
 pub(super) fn columns(table: &toml::Table, format: SourceFormat) -> Result<FileColumns, String> {
@@ -39,7 +41,7 @@ pub(super) fn columns(table: &toml::Table, format: SourceFormat) -> Result<FileC
 
 impl FileColumns {
     fn add(&mut self, name: &str, column: &toml::Value, format: SourceFormat) -> Result<()> {
-        let is_fixed = format == SourceFormat::Fixed;
+        let (is_fixed, is_xml) = (format == SourceFormat::Fixed, format == SourceFormat::Xml);
         let Some(settings) = column.as_table() else {
             if is_fixed {
                 bail!(
@@ -49,11 +51,15 @@ impl FileColumns {
             }
             let data_type = declared(name, column, file_column_type)?;
             self.types.insert(name.to_string(), data_type);
+            if is_xml {
+                self.values.push(value(name, None)?);
+            }
             return Ok(());
         };
-        let keys: &[&str] = match is_fixed {
-            true => &["type", "format", "start", "width"],
-            false => &["type", "format"],
+        let keys: &[&str] = match format {
+            SourceFormat::Fixed => &["type", "format", "start", "width"],
+            SourceFormat::Xml => &["type", "format", "from"],
+            _ => &["type", "format"],
         };
         if let Some(key) = settings.keys().find(|k| !keys.contains(&k.as_str())) {
             let keys = keys.join(", ");
@@ -61,7 +67,7 @@ impl FileColumns {
         }
         let data_type = match settings.get("type") {
             Some(data_type) => declared(name, data_type, file_column_type)?,
-            None if is_fixed => DataType::Utf8,
+            None if is_fixed || is_xml => DataType::Utf8,
             None => bail!("column \"{name}\" has no type"),
         };
         let read_as = match settings.get("format") {
@@ -77,6 +83,9 @@ impl FileColumns {
             }
         };
         self.types.insert(name.to_string(), read_as);
+        if is_xml {
+            self.values.push(value(name, settings.get("from"))?);
+        }
         if is_fixed {
             self.places.push(Place {
                 column: name.to_string(),
@@ -86,6 +95,24 @@ impl FileColumns {
         }
         Ok(())
     }
+}
+
+/// Where a column of an XML file has its value.
+fn value(name: &str, from: Option<&toml::Value>) -> Result<XmlValue> {
+    let from = from.map(|from| {
+        let path = from.as_str().and_then(XmlPath::read);
+        path.with_context(|| {
+            format!(
+                "from of column \"{name}\" must be a path from the row to an element or an \
+                 attribute, such as \"address/city\", \"@id\", \"../number\" or \".\" for the \
+                 text of the row"
+            )
+        })
+    });
+    Ok(XmlValue {
+        column: name.to_string(),
+        from: from.transpose()?,
+    })
 }
 
 fn count(name: &str, settings: &toml::Table, key: &str) -> Result<usize> {

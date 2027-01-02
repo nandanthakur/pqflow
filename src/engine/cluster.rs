@@ -164,6 +164,7 @@ async fn inputs(ctx: &SessionContext, loaded: &Loaded, model: &Model) -> Result<
         let size = match &loaded.config().sources[name] {
             Source::Connector(_) => Err("is not a file source"),
             Source::File(file) if file.format == SourceFormat::Excel => Err("is an Excel workbook"),
+            Source::File(file) if file.format == SourceFormat::Xml => Err("is an XML file"),
             Source::File(file) if file.encoding.is_some() => Err("has an encoding"),
             Source::File(file) if !file.formats.is_empty() => Err("has columns with a format"),
             Source::File(file) if !file.layout.is_plain() => {
