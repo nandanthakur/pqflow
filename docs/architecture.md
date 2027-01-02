@@ -111,4 +111,4 @@ Above the layers: `main.rs` — the clap CLI; `lib.rs` — the layers and the pu
 - Only `engine/load.rs` imports `connectors/`.
 - No file of `src/` has more than 750 lines before its tests. Split a longer one by what it does.
 
-What is left of this work is in [issue 231](https://github.com/nandanthakur/pqflow/issues/231).
+Why it was done, and in which order, is in [issue 231](https://github.com/nandanthakur/pqflow/issues/231), which is closed.
