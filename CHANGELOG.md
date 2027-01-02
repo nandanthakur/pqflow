@@ -24,6 +24,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   GraphQL API can be read page by page ([Web APIs](docs/sources.md#web-apis))
 
 ### Changed
+- An incremental model without a `unique_key` adds rows that came later with the same `updated_at` as its newest row. So far it left
+  them out with a warning, which it still does when it can't tell which ones are new ([Rows that a run leaves out](docs/models.md#rows-that-a-run-leaves-out))
 - A command that fails because another one has the `output_dir` ends with exit code 75 instead of 1, so that a scheduler can tell
   "try again later" from a failure that somebody has to look at ([Wait for another run](docs/running.md#wait-for-another-run))
 

@@ -1040,6 +1040,26 @@ async fn a_late_row_reaches_the_table() {
 
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
+async fn a_row_with_the_newest_time_reaches_the_table() {
+    let settings = "materialized = \"incremental\"\nupdated_at = \"n\"\n";
+    let db = Db::start("sqlite", "same_time", settings, "SELECT id, n FROM t").await;
+    db.run(&[]);
+    for (rows, expected) in [
+        ("3,20\n", &["1|10", "2|20", "3|20"][..]),
+        (
+            "3,20\n4,20\n5,30\n",
+            &["1|10", "2|20", "3|20", "4|20", "5|30"],
+        ),
+    ] {
+        db.p.write("data/t.csv", &format!("id,n\n1,10\n2,20\n{rows}"));
+        let o = db.run(&[]);
+        assert!(!o.contains("left out"), "{o}");
+        assert_eq!(db.read("SELECT id, n FROM t ORDER BY id").await, expected);
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_list_reaches_the_table_as_json() {
     let list = "SELECT 1 AS id, make_array('Ben', 'Cem, \"C\"', NULL) AS names";
     let db = Db::start("sqlite", "lists", "", list).await;

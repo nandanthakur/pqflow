@@ -90,6 +90,8 @@ pub(super) struct Built {
     pub(super) erased: bool,
     /// With `finds_deleted`, the keys of the rows that the output had and no longer has.
     pub(super) deleted: Option<DataFrame>,
+    /// The rows that an append added with the time of its newest row before.
+    pub(super) added: Option<DataFrame>,
     /// `None` for a model without a check that puts rows there.
     pub(super) quarantined: Option<Quarantined>,
     pub(super) left_out: Option<Found>,
@@ -257,6 +259,7 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
     let mut keeps_rows = false;
     let mut erased = false;
     let mut deleted = None;
+    let mut added = None;
     let (rows_written, total_rows) = match written {
         Written::Rebuilt(rows) => (rows, None),
         Written::Merged {
@@ -270,7 +273,11 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
             keeps_rows = !refresh.full_refresh;
             (rows, None)
         }
-        Written::Appended(rows) => {
+        Written::Appended {
+            rows,
+            added: at_newest,
+        } => {
+            added = at_newest;
             keeps_rows = true;
             unchanged = rows == 0;
             (rows, Some(output.count(ctx).await?))
@@ -326,6 +333,7 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
         keeps_rows,
         erased,
         deleted,
+        added,
         quarantined,
         left_out,
     })

@@ -253,6 +253,7 @@ impl<'a> Run<'a> {
             watermark,
             now: self.now,
             deleted: None,
+            added: None,
         });
         let loses_rows = restart && !self.options.refreshes(model) && drops_old_rows(model);
         let about_values = match (loses_rows || keeps_rows) && output.has_rows(&self.ctx).await? {

@@ -142,6 +142,14 @@ impl<'a> Aside<'a> {
         Ok(good_rows(df, split))
     }
 
+    /// The good rows of `df`, which adds to those that were `split` and has the same columns.
+    pub(crate) fn split_more(&self, df: DataFrame) -> Result<DataFrame> {
+        Ok(match &self.split {
+            Some(split) => good_rows(portable_types(df)?, split.clone()),
+            None => df,
+        })
+    }
+
     /// The conditions of the checks, for the rows of `df`.
     fn planned(&self, df: &DataFrame, unchecked: Option<&Expr>) -> Result<Rules> {
         let name = &self.model.name;

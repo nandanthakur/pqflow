@@ -24,7 +24,6 @@
 //! then to the models that are ready by then, all at once. With `-j 1` that is one stage
 //! after the other.
 
-use crate::engine::publish::Since;
 use crate::engine::runner::build::{report_built, Build, Builds, Built, Ended};
 use crate::engine::runner::deciding::is_rejected;
 use crate::engine::runner::due;
@@ -410,10 +409,11 @@ impl<'a> Run<'a> {
             Ok((build, mut built)) => {
                 // Without the keys that it asked for, a publish would keep their rows.
                 let deleted = built.deleted.take();
+                let added = built.added.take();
                 let is_known = (deleted.is_some() || !build.finds_deleted)
                     && !(built.erased && needs_all_after_erasing(model));
                 let since = starting.publish.since.take().filter(|_| is_known);
-                starting.publish.since = since.map(|since| Since { deleted, ..since });
+                starting.publish.since = since.map(|since| since.with(deleted, added));
                 let events = &self.options.events;
                 report_built(events, &build, &built);
                 record_built(self.records, &built.stats);

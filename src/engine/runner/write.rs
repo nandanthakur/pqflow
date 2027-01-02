@@ -20,10 +20,12 @@ use crate::engine::runner::partitions::{
     check_no_null_days, day_text, existing_days, refresh_partitions, rewrite_window,
 };
 use crate::events::event::{Event, Events};
+use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::Output;
 use crate::outputs::output_write::OutputWrite;
 use crate::outputs::quarantine::{Again, Aside, Quarantined};
 use crate::outputs::remote_output::{stop_at, Commits, Stop};
+use crate::outputs::row_cache::cache_rows;
 use crate::outputs::snapshot::new_run_id;
 use crate::outputs::widen;
 use crate::outputs::write_checks::{
@@ -51,7 +53,11 @@ pub(super) enum Written {
         /// With `Build::finds_deleted`, the keys of the rows that it removed.
         deleted: Option<DataFrame>,
     },
-    Appended(u64),
+    Appended {
+        rows: u64,
+        /// Those of them that have the time of the newest row before the run.
+        added: Option<DataFrame>,
+    },
     /// A lookback run: rows written, partitions changed, partitions in the output.
     Rewrote {
         rows: u64,
@@ -245,9 +251,18 @@ async fn write_rows(
             let watermark = output.max_value(ctx, updated_at).await?;
             check_append_schema(ctx, output, &df).await?;
             let is_new = newer_than(updated_at, watermark.clone(), false);
+            let select = df.clone();
             let df = left_out.newer(df, updated_at, watermark, false)?;
             let df = aside.split(df, None).await?;
-            let rows = staged(&write, write.stage_append(df, plans).await).await?;
+            let mut rows = staged(&write, write.stage_append(df, plans).await).await?;
+            let missing = left_out.missing(ctx, output, aside, select).await;
+            let mut added = None;
+            if let Some(missing) = staged(&write, missing).await? {
+                let good = cache_rows(aside.split_more(missing)?, &Plans::default()).await;
+                let good = staged(&write, good).await?;
+                rows += staged(&write, write.stage_append(good.clone(), plans).await).await?;
+                added = Some(good);
+            }
             // With a day per run the SELECT doesn't read the rows of another day again.
             let written = match model.keeps_old_values() {
                 true if write.has_staged().await? => Some(Some(write.staged().read(ctx).await?)),
@@ -262,7 +277,7 @@ async fn write_rows(
             or_discard(&write, aside.keep_appended(again).await).await?;
             or_discard(&write, aside.put().await).await?;
             write.append().await?;
-            Ok(Written::Appended(rows))
+            Ok(Written::Appended { rows, added })
         }
         Strategy::Merge {
             updated_at,

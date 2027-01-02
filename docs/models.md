@@ -161,7 +161,7 @@ warn, and neither does a change to a view or table the model reads.
 A model can't be both a view and incremental.
 
 ### Rows that a run leaves out
-A run can't tell whether these rows are new. It leaves them out, and says so:
+A run can't always tell whether a row is new. It then leaves the row out, and says so:
 
 ```
 warning: model 'fct' left out 2 rows without a value in ts, as it only reads newer rows; give each row one in the model's SQL, such as coalesce(ts, <another column>)
@@ -183,9 +183,14 @@ in the [results file](running.md#results-file), as `rows_left_out`, and in the
 - `keep_history`, `lookback` and `refresh` need a value: a build of the whole SELECT, and any run with `lookback` or `refresh`, fails.
 
 **A row with the time of the newest one**, in a model that only appends. This happens when the source writes whole seconds or
-days, and a run comes between two rows. Set a [`unique_key`](#merging-changed-rows-unique_key): then a run reads the newest time
-again, and replaces the rows it has. Without a key pqflow only compares how many rows have that time, so it doesn't notice one that took the
-place of another. With [a file's name](#only-the-new-files-of-a-folder) as `updated_at` it doesn't look at all, as it would read the newest file again.
+days, and a run comes between two rows. The next run adds those that aren't there yet: if the SELECT has more rows of that time than the
+output and the quarantine, it compares them by all their columns. Two equal rows in the source are two in the output. It leaves
+them out, with the warning above, when it can't tell which ones are new:
+
+- a column has another value in each run, such as `now() AS loaded_at`, `random()` or a variable: every row looks new;
+- a row was changed and kept its time. If the number of rows is the same, as when one took the place of another, the run doesn't notice.
+
+A [`unique_key`](#merging-changed-rows-unique_key) solves both: a run then reads the newest time again, and replaces the rows it has. With [a file's name](#only-the-new-files-of-a-folder) as `updated_at` it doesn't look at all, as it would read the newest file again.
 
 ### Only the new files of a folder
 CSV and JSON files don't say which rows are in them, so a filter on `ts` reads every file of a folder to find the new rows.

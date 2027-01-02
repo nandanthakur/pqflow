@@ -280,6 +280,18 @@ pub(crate) struct Since {
     pub(crate) now: i64,
     /// The keys of the rows that the run removed; `None` when it can't have removed any.
     pub(crate) deleted: Option<DataFrame>,
+    /// The rows that an append added at the watermark, where it has others that the table holds.
+    pub(crate) added: Option<DataFrame>,
+}
+
+impl Since {
+    pub(crate) fn with(self, deleted: Option<DataFrame>, added: Option<DataFrame>) -> Self {
+        Self {
+            deleted,
+            added,
+            ..self
+        }
+    }
 }
 
 /// Copies the model's output, as registered in `ctx`, into its table and
@@ -350,7 +362,12 @@ async fn read(
         // Those at the watermark are read again by a merge, but not by an append.
         false => newer_than(updated_at, since.watermark, is_merged(model)),
     };
-    let newer = all.clone().filter(is_newer)?;
+    let mut newer = all.clone().filter(is_newer)?;
+    if let Some(added) = since.added {
+        let fields = all.schema().fields().iter();
+        let columns = fields.map(|f| cast(ident(f.name()), f.data_type().clone()).alias(f.name()));
+        newer = newer.union(added.select(columns.collect::<Vec<_>>())?)?;
+    }
     Ok((all, Some(newer), since.deleted))
 }
 
