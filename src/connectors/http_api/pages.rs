@@ -4,7 +4,7 @@ use crate::connectors::http::{self, ANSWER_TIMEOUT};
 use crate::connectors::http_api::answer::{items, kind, text};
 use crate::connectors::http_api::each::Values;
 use crate::connectors::http_api::incremental::Since;
-use crate::connectors::http_api::paging::{Next, Page, Parameter};
+use crate::connectors::http_api::paging::{put, Next, Page, Parameter};
 use crate::connectors::http_api::rows::Rows;
 use crate::connectors::http_api::{Api, Body};
 use anyhow::{anyhow, bail, Context, Result};
@@ -166,7 +166,7 @@ impl Request {
             body: api.body.clone(),
         };
         if let (Some(incremental), Some(since)) = (&api.incremental, since) {
-            request.set(&incremental.sent, incremental.value(since)?);
+            request.set(&incremental.sent, incremental.value(since)?)?;
         }
         request.at_first_page(api)
     }
@@ -205,18 +205,17 @@ impl Request {
         let Some(sent) = api.paging.as_ref().and_then(|paging| paging.parameter()) else {
             return Ok(self);
         };
-        self.set(sent, RawValue::from_string(value)?);
+        self.set(sent, RawValue::from_string(value)?)?;
         Ok(self)
     }
 
-    fn set(&mut self, sent: &Parameter, value: Box<RawValue>) {
-        match &mut self.body {
-            Some(body) if sent.in_body => {
-                body.insert(sent.name.clone(), value);
-            }
+    fn set(&mut self, sent: &Parameter, value: Box<RawValue>) -> Result<()> {
+        match (&mut self.body, &sent.in_body) {
+            (Some(body), Some(place)) => put(body, place.names(), value),
             _ => {
                 let plain = text(&value).unwrap_or_else(|| value.get().to_string());
                 self.url = with_parameter(&self.url, &sent.name, &plain);
+                Ok(())
             }
         }
     }

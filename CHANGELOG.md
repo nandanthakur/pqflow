@@ -9,6 +9,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Added
+- `parameter` of `paging` and `incremental` can be a place inside the body of a `POST`, such as `/variables/after`, so that a
+  GraphQL API can be read page by page ([Web APIs](docs/sources.md#web-apis))
+
 ## 0.5.0
 
 Try a change before production has it: see what a run would do and why, build only what differs, compare two outputs, or run on a few

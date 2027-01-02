@@ -6,7 +6,7 @@ use serde_json::value::RawValue;
 use std::collections::HashMap;
 
 /// A JSON pointer (RFC 6901), such as `/meta/next`: the names on the way to a value.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct Pointer {
     text: String,
     names: Vec<String>,
@@ -38,6 +38,10 @@ impl Pointer {
     /// As it is in the settings, for errors.
     pub(super) fn text(&self) -> &str {
         &self.text
+    }
+
+    pub(super) fn names(&self) -> &[String] {
+        &self.names
     }
 
     /// The first name, and the ones after it.

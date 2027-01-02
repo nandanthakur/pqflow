@@ -132,6 +132,24 @@ async fn a_post_sends_it_in_its_body() {
     assert_eq!(bodies[1], since);
 }
 
+#[tokio::test]
+async fn a_post_sends_it_at_a_place_inside_its_body() {
+    let server = Server::start();
+    let settings = "method = \"post\"\nbody = { variables = { state = \"all\" } }\n\
+                    columns = { id = \"bigint\", at = \"timestamp\" }\n\
+                    paging = { type = \"page\", parameter = \"/variables/page\" }\n\
+                    incremental = { column = \"at\", parameter = \"/variables/since\", format = \"unix\" }";
+    let p = incremental_project(&server, settings, APPENDS);
+    server.send(200, "", FIRST);
+    server.send(200, "", "[]");
+    succeeds(&p);
+    server.send(200, "", "[]");
+    succeeds(&p);
+    let last = server.take().pop().unwrap().rows();
+    let variables = serde_json::json!({"state": "all", "page": 1, "since": 1_767_607_199});
+    assert_eq!(last, serde_json::json!({ "variables": variables }));
+}
+
 /// What one model read serves another that needs no earlier rows. One that needs all of them
 /// must not get the few that the first one asked for.
 #[tokio::test]

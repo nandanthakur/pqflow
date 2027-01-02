@@ -238,6 +238,52 @@ paging = { type = "cursor", from = "/next", parameter = "after" }"#;
     );
 }
 
+/// As GraphQL takes it: inside `variables`, next to the others.
+#[tokio::test]
+async fn the_parameter_can_be_a_place_inside_the_body() {
+    for (paging, values) in [
+        (r#"type = "cursor", from = "/next""#, ["null", "7"]),
+        (
+            r#"type = "last_row", from = "/id", more = "/more""#,
+            ["null", "1"],
+        ),
+        (r#"type = "offset", more = "/more""#, ["0", "1"]),
+        (r#"type = "page", more = "/more""#, ["1", "2"]),
+    ] {
+        let server = Server::start();
+        server.send(200, "", r#"{"r": [{"id": 1}], "next": 7, "more": true}"#);
+        server.send(200, "", r#"{"r": [{"id": 2}], "more": false}"#);
+        let settings = format!(
+            "method = \"post\"\nrows = \"/r\"\n\
+             body = {{ query = \"q\", variables = {{ first = 1 }} }}\n\
+             paging = {{ {paging}, parameter = \"/variables/page/after\" }}\n{ID}"
+        );
+        let p = project(&server, &settings);
+        succeeds(&p);
+        assert_eq!(ids(&p).await, ["1", "2"], "{paging}");
+        for (request, value) in server.take().iter().zip(values) {
+            let body = request.rows();
+            assert_eq!(body["query"], "q", "{paging}");
+            assert_eq!(body["variables"]["first"], 1, "{paging}");
+            let sent = &body["variables"]["page"]["after"];
+            assert_eq!(sent.to_string(), value, "{paging}");
+            assert_eq!(request.line, "POST /items?limit=2", "{paging}");
+        }
+    }
+}
+
+/// A name with a slash in the query is a name.
+#[tokio::test]
+async fn a_parameter_of_the_query_is_never_a_place() {
+    let server = Server::start();
+    server.send(200, "", r#"[{"id": 1}]"#);
+    server.send(200, "", "[]");
+    let paging = r#"paging = { type = "page", parameter = "/p" }"#;
+    succeeds(&project(&server, &format!("{paging}\n{ID}")));
+    let last = lines(&server).pop().unwrap();
+    assert_eq!(last, "GET /items?limit=2&%2Fp=2");
+}
+
 #[tokio::test]
 async fn a_busy_server_is_asked_again() {
     let server = Server::start();

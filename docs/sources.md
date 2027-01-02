@@ -892,7 +892,29 @@ paging = { type = "last_row", from = "/id", parameter = "starting_after", more =
 ```
 
 `parameter` goes into the query of a `GET` and into the body of a `POST`; `in = "query"` puts it into the query of a
-`POST` too. `more` is where the answer says whether there are more rows. Without it pqflow asks until a page is empty,
+`POST` too. In the body, a `parameter` that starts with `/` is a JSON pointer to where the value goes, as GraphQL
+needs it. Tables on the way that `body` hasn't are made:
+
+```toml
+[sources.products]
+type = "http_api"
+url = "https://api.example.com/graphql"
+method = "post"
+rows = "/data/products/nodes"
+paging = { type = "cursor", from = "/data/products/pageInfo/endCursor", parameter = "/variables/after" }
+columns = { id = "text", name = "text" }
+
+[sources.products.body]
+query = """
+query ($after: String) {
+  products(first: 100, after: $after) { nodes { id name } pageInfo { endCursor } }
+}"""
+```
+
+GraphQL can answer with status 200 and `errors`. Where `rows` is missing or null then, the source fails; rows that came
+with an error are read.
+
+`more` is where the answer says whether there are more rows. Without it pqflow asks until a page is empty,
 as a page with fewer rows than usual may not be the last. Set the size of a page in `url` or `body`, as large as the
 service allows.
 
@@ -989,7 +1011,7 @@ nothing else to keep or to reset.
 | Key | What it is |
 |-----|------------|
 | `column` | one of `columns`, a `timestamp`, a `date` or a `bigint` |
-| `parameter` | the name of the parameter |
+| `parameter` | the name of the parameter, or its place in the body, such as `/variables/since`, as for `paging` |
 | `format` | how a time is written: `"rfc3339"` (`2026-01-05T10:00:00Z`, for a `timestamp`), `"date"` (`2026-01-05`, for a `date`), `"unix"`, the seconds since 1970, or `"unix_ms"`. A `bigint` has none and is sent as a number |
 | `in` | `"query"` or `"body"` of a `POST`, as for `paging` |
 
