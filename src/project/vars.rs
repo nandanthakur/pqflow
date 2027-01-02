@@ -10,6 +10,7 @@
 //! run calls `check` before it writes anything.
 
 pub use crate::project::config::vars::{from_config, resolve, Value, Values};
+pub(crate) use crate::project::config::vars::{in_words, key_of_entry};
 pub use crate::util::sql::placeholders;
 
 use crate::project::dag::{Dag, Model};
@@ -28,13 +29,17 @@ fn missing(model: &str, key: &str) -> anyhow::Error {
     ))
 }
 
-/// Fail if `model`, or a view it reads (transitively), uses a variable with no value.
+/// Fail if `model`, or a view it reads (transitively), uses a variable or a key with no value.
 pub fn check(dag: &Dag, model: &Model) -> Result<()> {
     let mut seen = BTreeSet::new();
     let mut todo = vec![model];
     while let Some(next) = todo.pop() {
         if let Some(key) = next.variables.iter().find(|k| !next.vars.contains_key(*k)) {
             return Err(missing(&next.name, key));
+        }
+        if let Some(why) = &next.missing_key {
+            let error = anyhow!("model '{}': {why}", next.name);
+            return Err(ErrorKind::InvalidProject.error(error));
         }
         for dep in next.deps.iter().filter_map(|d| dag.get(d)) {
             if !dep.has_output() && seen.insert(dep.name.as_str()) {

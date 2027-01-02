@@ -8,6 +8,7 @@ mod cluster;
 mod connections;
 mod expansion;
 mod header;
+mod keys;
 mod models;
 mod publish;
 mod sources;
@@ -19,6 +20,7 @@ pub(crate) mod vars;
 pub use cluster::{Cluster, ClusterRule};
 pub use header::{header_keys, parse_header};
 pub(crate) use header::{header_lines, without_tags};
+pub use keys::Keys;
 pub use models::{
     Materialized, ModelSettings, Models, OnSchemaChange, OnVarsChange, RefreshTier, Replace,
 };
@@ -104,6 +106,9 @@ pub struct Config {
     /// `[vars]` defaults for `$key` in model SQL, as written.
     #[serde(default)]
     pub vars: BTreeMap<String, toml::Value>,
+    /// `[keys]` for `hmac` in SQL. Read by `parse`, which never puts a value into a message.
+    #[serde(skip)]
+    pub(crate) keys: Keys,
 }
 
 fn default_output_dir() -> String {
@@ -155,6 +160,7 @@ impl Config {
         let mut table: toml::Table = parse_toml(text)?;
         unknown::refuse(&table)?;
         warn_written_passwords(&table, events);
+        let keys = Keys::take(&mut table, &lookup)?;
         let named = connections::fill_in(&mut table, connectors)?;
         expand_table(&mut table, connectors, &named, &lookup)?;
         // Through text, not `Value::try_into`, which would turn a TOML date in
@@ -164,6 +170,7 @@ impl Config {
         let mut cfg: Self =
             toml::from_str(&expanded).map_err(|e| anyhow::anyhow!("{}", e.message()))?;
         cfg.sources = read_sources(&table, connectors)?;
+        cfg.keys = keys;
         crate::storage::web::refuse_output_dir(&cfg.output_dir).map_err(anyhow::Error::msg)?;
         Ok(cfg)
     }
@@ -189,15 +196,19 @@ fn read_sources(table: &toml::Table, connectors: &Connectors) -> Result<Sources>
 }
 
 /// Parses pqflow.toml. The error leaves out the line it is about when that line
-/// may hold a database password or a token.
+/// may hold a database password, a token or a key.
 fn parse_toml(text: &str) -> Result<toml::Table> {
     toml::from_str(text).map_err(|e: toml::de::Error| {
         let at = e.span().map_or(0, |span| span.start.min(text.len()));
         let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
         let line = text[start..].lines().next().unwrap_or_default();
         let line = line.to_ascii_lowercase();
-        let secrets = ["://", "token", "headers", "options", "secret", "password"];
-        if secrets.iter().any(|secret| line.contains(secret)) {
+        let mut above = text[..start].lines().rev().map(str::trim_start);
+        let table = above.find(|line| line.starts_with('[')).unwrap_or_default();
+        let secrets = [
+            "://", "token", "headers", "options", "secret", "password", "keys",
+        ];
+        if table.contains("keys") || secrets.iter().any(|secret| line.contains(secret)) {
             let number = text[..start].lines().count() + 1;
             return anyhow::anyhow!("line {number} is not valid TOML");
         }

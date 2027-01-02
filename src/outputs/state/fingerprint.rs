@@ -41,6 +41,9 @@ pub(super) fn fingerprint(model: &Model) -> String {
                 max: _,
             },
         needed_vars,
+        // Part of `needed_vars` too.
+        key_marks: _,
+        missing_key: _,
         exact_decimals,
         // The key the fingerprint is saved under.
         name: _,

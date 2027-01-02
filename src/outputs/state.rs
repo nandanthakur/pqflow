@@ -18,6 +18,7 @@ mod lost;
 mod uses;
 
 use crate::project::dag::Model;
+use crate::project::vars::key_of_entry;
 use file::VERSION;
 pub use file::{read_saved, StateFile, STATE_FILE};
 use fingerprint::{canonical_vars, fingerprint, parts, sql_hash, SQL};
@@ -191,6 +192,14 @@ impl State {
             .filter(|name| now.get(*name) != then.get(*name))
             .cloned()
             .collect()
+    }
+
+    /// The key that `model` was built with too, when it had another value.
+    pub(crate) fn changed_key(&self, model: &Model) -> Option<String> {
+        let then = self.vars.get(&model.name)?;
+        let now = canonical_vars(model).into_iter();
+        let mut changed = now.filter(|(name, mark)| then.get(name).is_some_and(|t| t != mark));
+        changed.find_map(|(name, _)| key_of_entry(&name).map(str::to_string))
     }
 
     /// Remember that the output of `model` is built with the values it has now.

@@ -3,7 +3,8 @@
 //! Only a session of pqflow has them. The workers of a cluster don't, so a model that uses one
 //! runs here (`used`).
 
-use crate::project::{json_text, similar_text};
+use crate::project::config::Keys;
+use crate::project::{json_text, keyed_hash, similar_text};
 use datafusion::error::Result;
 use datafusion::execution::FunctionRegistry;
 use datafusion::prelude::SessionContext;
@@ -13,11 +14,11 @@ use datafusion::sql::sqlparser::parser::Parser;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-pub(crate) fn turn_on(ctx: &mut SessionContext) -> Result<()> {
-    for function in json_text::functions()
-        .into_iter()
-        .chain(similar_text::functions())
-    {
+pub(crate) fn turn_on(ctx: &mut SessionContext, keys: &Keys) -> Result<()> {
+    let mut functions = json_text::functions();
+    functions.extend(similar_text::functions());
+    functions.push(keyed_hash::function(keys));
+    for function in functions {
         FunctionRegistry::register_udf(ctx, Arc::new(function))?;
     }
     ctx.register_expr_planner(Arc::new(json_text::Arrows))
@@ -37,6 +38,7 @@ pub(crate) fn used(sql: &str) -> Option<String> {
                     match name.as_str() {
                         name if json_text::NAMES.contains(&name) => JSON.to_string(),
                         name if similar_text::NAMES.contains(&name) => name.to_string(),
+                        keyed_hash::NAME => name,
                         _ => return ControlFlow::Continue(()),
                     }
                 }
@@ -66,6 +68,7 @@ mod tests {
             ),
             ("SELECT is_json(a) FROM t", Some(JSON)),
             ("SELECT lower(Unaccent(a)) FROM t", Some("unaccent")),
+            ("SELECT hmac(a, 'k') FROM t", Some("hmac")),
             ("SELECT '->', a - 1 > 2 FROM t -- a->b", None),
             ("SELECT FROM WHERE", None),
         ] {

@@ -34,8 +34,29 @@ pub struct Value {
 /// Variable name -> value.
 pub type Values = BTreeMap<String, Value>;
 
+/// What comes before the name of a key among variables: no variable has such a name.
+const KEY: &str = "[keys] ";
+
+/// The name that the mark of a key has among variables.
+pub(crate) fn key_entry(key: &str) -> String {
+    format!("{KEY}{key}")
+}
+
+/// The name of the key that `entry` is the mark of; `None` for a variable.
+pub(crate) fn key_of_entry(entry: &str) -> Option<&str> {
+    entry.strip_prefix(KEY)
+}
+
+/// A variable, or a key among them, as a message names it.
+pub(crate) fn in_words(entry: &str) -> String {
+    match key_of_entry(entry) {
+        Some(key) => format!("key '{key}'"),
+        None => format!("variable '{entry}'"),
+    }
+}
+
 impl Value {
-    fn string(text: &str) -> Self {
+    pub(crate) fn string(text: &str) -> Self {
         Self {
             kind: Kind::Str,
             text: text.to_string(),

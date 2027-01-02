@@ -30,6 +30,10 @@ keep_snapshots = 3
 # [vars]
 # country = "US"
 
+# Optional: keys for `hmac` in SQL, each from the environment (see "Pseudonyms")
+# [keys]
+# pseudonyms = "${PSEUDONYM_KEY}"
+
 # Optional: Parquet write defaults for every model (see "Parquet write options")
 compression = "zstd(3)"
 max_row_group_size = 100000
@@ -176,6 +180,7 @@ orders = "${PQFLOW_SOURCE_ROOT}/orders/"
 - `${NAME}` is the variable's value. If it is unset, loading fails naming the key and the variable.
 - `${NAME:-default}` uses `default` when the variable is unset or empty. The default is literal
   text up to the first `}`.
+- In [`[keys]`](models.md#pseudonyms) a value is `${NAME}` and nothing else, and the variable may be unset until a model uses it.
 - `$$` is a literal `$`; a `$` followed by anything else stays as written.
 - A value is inserted as text and never expanded again, and it can't change other keys.
 - An `output_dir`, source `path`, `url` or `connection`, or `scheduler` that ends up empty fails loading.

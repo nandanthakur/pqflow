@@ -23,6 +23,7 @@ Every `.sql` file in `models/` is a model, also in subfolders at any depth ([Fol
 - [Tiered refresh: `refresh`](#tiered-refresh-refresh)
 - [Views](#views)
 - [Variables](#variables)
+- [Pseudonyms](#pseudonyms)
 - [Exact amounts](#exact-amounts)
   - [For the whole project: `exact_decimals`](#for-the-whole-project-exact_decimals)
 - [JSON in a column of text](#json-in-a-column-of-text)
@@ -771,6 +772,39 @@ other commands use the `[vars]` defaults only.
   `pqflow.toml`.
 - **Compile.** `compile` prints each plan with the values bound; `--substrait` writes
   the bound plan.
+
+## Pseudonyms
+A report that counts people needs one value per person, but not their email address. `sha256(email)` isn't safe for that: whoever has
+a list of addresses can make the same hashes. `hmac` makes a hash that needs a key too:
+
+```toml
+[keys]
+pseudonyms = "${PSEUDONYM_KEY}"
+```
+
+```sql
+SELECT encode(hmac(email, 'pseudonyms'), 'hex') AS person, country
+FROM customers
+```
+
+It is HMAC with SHA-256, as bytes, so `openssl dgst -sha256 -hmac` gives the same.
+
+- **The SQL has only the name of the key**, as a fixed text: not a column or a `$key`. The value is in a variable of the
+  environment, and `pqflow.toml` can't have it. Make it long and random, such as with `openssl rand -hex 32`, because somebody who
+  knows one address can try short keys.
+- The key is in no output, error, log or plan. `.pqflow-state.toml` has a mark of it, which takes 10,000 hashes to compare with a
+  guess.
+- **Another key makes other pseudonyms**, so the models that use it, also through a view, are built again. An incremental model starts
+  again with what the source still has. One that would keep old rows, because of `on_vars_change = "append"`,
+  `full_refresh = false`, `refresh` or `keep_history`, fails instead and says how to make all its rows again: the same person would
+  be two in it. A model that only reads the pseudonyms from another model, and keeps old rows, needs `--full-refresh` too.
+- Only a model that uses a key needs its variable. Without it, the run fails before it writes anything.
+- `NULL` stays `NULL`. `Ann@example.com` and `ann@example.com` are two people, so use `lower` first.
+- The same key gives the same pseudonym in every model, which makes joins possible. For data that must not be joined, use two
+  keys.
+- A pseudonym is still personal data: with the key, it can be found again.
+
+A model that uses it runs on this machine and [not on a cluster](running.md#large-models-on-a-cluster).
 
 ## Exact amounts
 A number with a point in SQL, such as `1.19`, is a `DOUBLE`, and a `DECIMAL` calculated with a `DOUBLE` is one too. A

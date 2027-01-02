@@ -28,7 +28,7 @@ pub(crate) fn project_session(
     limit: Option<&MemoryLimit>,
 ) -> Result<SessionContext> {
     let mut ctx = session_with(limit)?;
-    functions::turn_on(&mut ctx)?;
+    functions::turn_on(&mut ctx, &config.keys)?;
     if config.exact_decimals {
         exact_decimals::turn_on(&mut ctx)?;
     }

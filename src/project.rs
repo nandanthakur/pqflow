@@ -12,6 +12,7 @@ pub(crate) mod functions;
 pub(crate) mod history;
 mod json_text;
 pub(crate) mod kept_values;
+mod keyed_hash;
 pub mod lineage;
 pub mod loaded;
 pub(crate) mod output_paths;

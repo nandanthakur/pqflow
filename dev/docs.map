@@ -30,6 +30,7 @@ src/project/json_text.rs               docs/models.md
 src/project/functions.rs               docs/models.md
 src/project/accents.rs                 docs/models.md
 src/project/similar_text.rs            docs/models.md
+src/project/keyed_hash.rs              docs/models.md docs/production.md
 src/project/history.rs                 docs/models.md
 src/project/lineage.rs                 docs/metrics-and-catalog.md docs/running.md
 src/project/loaded.rs                  docs/architecture.md

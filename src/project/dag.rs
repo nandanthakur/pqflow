@@ -5,10 +5,12 @@ pub use crate::project::settings::SortKey;
 
 use crate::project::config::vars::Values;
 use crate::project::config::{
-    ClusterRule, Config, MemoryLimit, ModelSettings, OnSchemaChange, OnVarsChange, Publish, Replace,
+    ClusterRule, Config, Keys, MemoryLimit, ModelSettings, OnSchemaChange, OnVarsChange, Publish,
+    Replace,
 };
 use crate::project::connector::Connectors;
 use crate::project::files::ProjectFiles;
+use crate::project::keyed_hash::KeysUsed;
 use crate::project::quarantine::{self, Quarantine, Quota};
 use crate::project::settings::{
     cluster, deletes, erase_when, full_refresh, keep_history, keep_snapshots, late, lookback_days,
@@ -93,6 +95,10 @@ pub struct Model {
     /// `vars` of this model and of every view it reads, transitively: what
     /// decides its output besides its SQL.
     pub needed_vars: Values,
+    /// A mark of each key that its own SQL uses, in `needed_vars` too; set by `with_keys`.
+    pub(crate) key_marks: Values,
+    /// Why a key that its own SQL uses has no value, if one doesn't.
+    pub(crate) missing_key: Option<String>,
     /// Whether numbers with a point are read as `exact_decimals` says.
     pub exact_decimals: bool,
     /// What its own SQL asks of the clock; `clock` adds that of the views it reads.
@@ -314,6 +320,8 @@ impl Dag {
                 variables: variables.clone(),
                 vars: Values::new(),
                 needed_vars: Values::new(),
+                key_marks: Values::new(),
+                missing_key: None,
                 exact_decimals: false,
                 clocks: clocks(text)?,
                 header: header.clone(),
@@ -395,6 +403,21 @@ impl Dag {
         self
     }
 
+    /// Give each model the marks of its keys, before `with_vars`. Fails for one that names a key
+    /// that isn't there.
+    pub(crate) fn with_keys(self, keys: &Keys) -> Result<Self> {
+        self.map_models(|model| {
+            let uses = KeysUsed::of(&model.sql, keys);
+            let KeysUsed { marks, missing } =
+                uses.with_context(|| format!("model '{}'", model.name))?;
+            Ok(Model {
+                key_marks: marks,
+                missing_key: missing,
+                ..model
+            })
+        })
+    }
+
     /// Give each model the values of its variables, and the values it
     /// needs through the views it reads (models are in run order).
     pub fn with_vars(self, values: &Values) -> Self {
@@ -407,6 +430,7 @@ impl Dag {
                 .filter_map(|k| values.get(k).map(|v| (k.clone(), v.clone())))
                 .collect();
             let mut all = model.vars.clone();
+            all.extend(model.key_marks.clone());
             for dep in model.deps.iter().filter_map(|d| needed.get(d)) {
                 all.extend(dep.clone());
             }

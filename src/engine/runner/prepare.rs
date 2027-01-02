@@ -28,8 +28,9 @@ use crate::outputs::state::{Inputs, Uses};
 use crate::project::config::OnVarsChange;
 use crate::project::dag::{reads, Model};
 use crate::project::lineage::trace_model;
+use crate::project::vars::in_words;
 use crate::util::errors::{kind_of, ErrorKind};
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What is left to do for models that became ready together, once they are registered or
@@ -222,6 +223,7 @@ impl<'a> Run<'a> {
         self.check_read(model)?;
         let inputs = (self.measured).inputs(&self.ctx, self.work, model).await?;
         // An incremental model starts again when a variable it uses has a new value.
+        self.check_keys(model)?;
         let keeps_rows = model.on_vars_change == OnVarsChange::Rebuild
             && model.keeps_old_values()
             && self.has_new_values(model);
@@ -361,6 +363,33 @@ impl<'a> Run<'a> {
         changed
     }
 
+    /// Fails for a model that would have rows of two values of a key: the same person would be
+    /// two in it.
+    fn check_keys(&self, model: &Model) -> Result<()> {
+        let builds_all_again = match model.refresh {
+            Some(_) => self.options.refreshes(model) && self.options.include_frozen,
+            None => self.options.refreshes(model),
+        };
+        let keeps_rows = model.keeps_old_values() || !drops_old_rows(model);
+        if builds_all_again || !is_incremental(model) || !keeps_rows {
+            return Ok(());
+        }
+        let Some(key) = self.commits.state().changed_key(model) else {
+            return Ok(());
+        };
+        let name = &model.name;
+        let frozen = match model.refresh {
+            Some(_) => " --include-frozen",
+            None => "",
+        };
+        bail!(
+            "model '{name}' has rows that were made with another value of key '{key}', and would \
+             keep them, so one text would have two hashes in it; to make all rows again from what \
+             the source still has, {}run `pqflow run --full-refresh{frozen} --select {name}`",
+            model.before_full_refresh()
+        );
+    }
+
     pub(super) fn has_new_values(&self, model: &Model) -> bool {
         self.commits.state().vars_changed(model) || self.reads_any(model, &self.values_changed)
     }
@@ -371,12 +400,18 @@ impl<'a> Run<'a> {
         let name = &model.name;
         let why = match self.commits.state().changed_vars(model).as_slice() {
             [] => format!("model '{name}' reads a table that was rebuilt for a changed variable"),
-            [one] => format!("variable '{one}' of model '{name}' has changed"),
+            [one] => format!("{} of model '{name}' has changed", in_words(one)),
             many => format!(
-                "variables '{}' of model '{name}' have changed",
-                many.join("', '")
+                "{} of model '{name}' have changed",
+                many.iter()
+                    .map(|one| in_words(one))
+                    .collect::<Vec<_>>()
+                    .join(" and ")
             ),
         };
+        if self.commits.state().changed_key(model).is_some() {
+            return format!("{why}, so its output was rebuilt from what the source still has");
+        }
         if !model.full_refresh {
             return format!(
                 "{why}, but its rows stay as they are, because of full_refresh = false; only the \

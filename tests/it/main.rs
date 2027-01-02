@@ -80,6 +80,7 @@ mod json_columns;
 mod json_declared_columns;
 mod json_text;
 mod keep_going;
+mod keyed_hash;
 mod known_columns;
 mod large_copies;
 mod late;
