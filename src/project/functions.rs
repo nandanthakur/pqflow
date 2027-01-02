@@ -4,7 +4,7 @@
 //! runs here (`used`).
 
 use crate::project::config::{Functions, Keys};
-use crate::project::{json_text, keyed_hash, similar_text};
+use crate::project::{json_text, keyed_hash, pivot, similar_text};
 use anyhow::bail;
 use datafusion::error::Result;
 use datafusion::execution::FunctionRegistry;
@@ -22,6 +22,7 @@ pub(crate) fn turn_on(ctx: &mut SessionContext, keys: &Keys) -> Result<()> {
     for function in functions {
         FunctionRegistry::register_udf(ctx, Arc::new(function))?;
     }
+    pivot::turn_on(ctx)?;
     ctx.register_expr_planner(Arc::new(json_text::Arrows))
 }
 

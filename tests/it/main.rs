@@ -120,6 +120,7 @@ mod partition;
 mod partition_case;
 mod partition_names;
 mod partition_types;
+mod pivot;
 mod portable_types;
 mod publish;
 mod publish_adbc;

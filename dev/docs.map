@@ -27,6 +27,7 @@ src/project/vars.rs                    docs/models.md
 src/project/exact_decimals.rs          docs/models.md
 src/project/far_times.rs               docs/models.md
 src/project/kept_values.rs             docs/sources.md
+src/project/pivot.rs                   docs/models.md
 src/project/run_order.rs               docs/models.md
 src/project/json_text.rs               docs/models.md
 src/project/functions.rs               docs/models.md

@@ -9,6 +9,7 @@ use crate::project::dag::{reads, Model};
 use crate::project::exact_decimals;
 use crate::project::far_times;
 use crate::project::loaded::Loaded;
+use crate::project::pivot;
 use crate::project::vars;
 use crate::storage::folder_files::url_of;
 use crate::util::column_types::portable_type;
@@ -135,6 +136,7 @@ impl Job {
         if self.model.exact_decimals {
             exact_decimals::turn_on(&mut cluster)?;
         }
+        pivot::turn_on(&cluster)?;
         for (table, provider) in &self.tables {
             cluster.register_table(table.as_str(), Arc::clone(provider))?;
         }

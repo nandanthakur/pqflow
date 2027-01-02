@@ -29,6 +29,7 @@ Every `.sql` file in `models/` is a model, also in subfolders at any depth ([Fol
   - [For the whole project: `exact_decimals`](#for-the-whole-project-exact_decimals)
 - [JSON in a column of text](#json-in-a-column-of-text)
 - [The same name in two spellings](#the-same-name-in-two-spellings)
+- [Rows to columns: `PIVOT`](#rows-to-columns-pivot)
 - [Names in a UNION](#names-in-a-union)
 
 ## Names
@@ -983,6 +984,28 @@ WHERE jaro_winkler_similarity(lower(unaccent(a.name)), lower(unaccent(b.name))) 
 - `NULL` gives `NULL`.
 
 A model that uses them runs on this machine and [not on a cluster](running.md#large-models-on-a-cluster).
+
+## Rows to columns: `PIVOT`
+`PIVOT` makes a column of each value that it lists, and `UNPIVOT` is the way back:
+
+```sql
+SELECT * FROM (SELECT account, month, amount FROM budget)
+PIVOT (SUM(amount) FOR month IN ('jan', 'feb' AS february))
+```
+
+| account | jan | february |
+|---|---|---|
+| rent | 10 | 20 |
+
+```sql
+SELECT * FROM budget_wide UNPIVOT (amount FOR month IN (jan, feb))
+```
+
+- **Every other column is a group**, so read only those that you need, as the subquery does here.
+- The values are in the SQL. `IN (ANY)` and `IN (SELECT …)` are errors, as the columns of a table can't depend on its rows.
+- With several aggregates, as in `SUM(amount) AS total, COUNT(*) AS n`, the columns are `jan_total`, `jan_n` and so on.
+- Without rows for a value there is a `NULL`, or what `DEFAULT ON NULL (0)` after the list says.
+- `UNPIVOT` leaves out rows without a value. `UNPIVOT INCLUDE NULLS` keeps them.
 
 ## Names in a UNION
 In a `UNION`, name the columns of every part, not only of the first:

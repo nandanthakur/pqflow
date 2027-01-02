@@ -16,6 +16,7 @@ mod keyed_hash;
 pub mod lineage;
 pub mod loaded;
 pub(crate) mod output_paths;
+pub(crate) mod pivot;
 pub mod quarantine;
 mod run_order;
 pub(crate) mod selector;
