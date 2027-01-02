@@ -14,8 +14,7 @@ Ballista, and then DataFusion with every connector. Later runs compile only what
 
 ## The cycle of a change
 
-1. **Issue.** It says what is wrong or missing, the limits, and when it is done. The architecture work and
-   its order are in [issue 231](https://github.com/nandanthakur/pqflow/issues/231).
+1. **Issue.** It says what is wrong or missing, the limits, and when it is done.
 2. **Branch** from `main`, one per issue.
 3. **Change**, with a test. [Architecture](architecture.md) says where new code goes. While you work,
    `dev/run test --test it lookback::` runs one module.

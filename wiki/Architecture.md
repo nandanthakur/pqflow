@@ -63,7 +63,7 @@ The full list, one line per module, and where new code goes are in [Architecture
 
 **Imports go one way.** The code is in layers: `util`, `events`, `storage`, `project`, `inputs`, `connectors`, `outputs`, `engine`, `describe` and `interface`. A module imports its own layer and earlier ones, never a later one, and a test checks it. `inputs`, which opens the sources of a project, and `connectors`, the types of source and destination, know each other only by the traits in `project/connector.rs`.
 
-**What was put in order stays so.** [`structure.rs`](https://github.com/nandanthakur/pqflow/blob/main/tests/it/structure.rs) fails when a function takes a project in pieces, when a module other than `engine/load.rs` imports the connectors, or when a file grows too long. [Issue 231](https://github.com/nandanthakur/pqflow/issues/231) has what is left of it.
+**What was put in order stays so.** [`structure.rs`](https://github.com/nandanthakur/pqflow/blob/main/tests/it/structure.rs) fails when a function takes a project in pieces, when a module other than `engine/load.rs` imports the connectors, or when a file grows too long. [Issue 231](https://github.com/nandanthakur/pqflow/issues/231) has the plan behind it.
 
 **DataFusion first.** SQL and the DataFrame API are preferred over hand-written Arrow code.
 
