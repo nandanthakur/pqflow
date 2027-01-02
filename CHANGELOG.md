@@ -10,6 +10,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Added
+- `to_json(value)` in SQL writes a list, a struct or any other value as text, so that it can go to a database, a sheet or a CSV file
+  ([JSON in a column of text](docs/models.md#json-in-a-column-of-text))
 - `unaccent(text)` and `jaro_winkler_similarity(a, b)` in SQL, to find the same name in two spellings
   ([The same name in two spellings](docs/models.md#the-same-name-in-two-spellings))
 - `pqflow run --wait "10 minutes"` waits for another command that writes to the same `output_dir`, instead of failing at once. It then

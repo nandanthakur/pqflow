@@ -453,7 +453,8 @@ Parquet file stays the model's real output; the copy is made from it once it is 
 - `pqflow rollback` doesn't change the table and says so. The next run publishes the model again.
 - **Types.** Whole numbers, floats, booleans, dates, times, binary, text and decimals arrive
   unchanged. Timestamps are cut to microseconds, all Postgres keeps, and one with a time zone is a
-  `timestamptz`. Lists, structs and intervals fail, naming the column: cast them in the SQL.
+  `timestamptz`. Lists and structs fail, naming the column: write them with
+  [`to_json`](models.md#json-in-a-column-of-text). So do intervals: cast them in the SQL.
 - Two models can't publish to one table, nor a model to a table that is also a source. Hosts are
   compared as written, so `localhost` and `127.0.0.1` count as different.
 
@@ -768,7 +769,7 @@ as for Postgres.
   2^53, and decimals of more than 15 digits, are written as text, because a cell would round them; so
   are `NaN` and infinities. Dates and times are text, as `2026-01-02`; in a sheet, `DATEVALUE` makes a
   date of one. An empty text is an empty cell, as is `NULL`. Lists and structs fail the publish, naming
-  the column, and so does a text of more than 50,000 characters.
+  the column ([`to_json`](models.md#json-in-a-column-of-text) makes a text of them), and so does a text of more than 50,000 characters.
 - **Size.** Google allows 10 million cells in a spreadsheet, and for a moment the new rows are there twice.
   pqflow counts first and changes nothing when they don't fit. A view is therefore read twice, and fails
   if it gives another number of rows the second time.

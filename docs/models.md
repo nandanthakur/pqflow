@@ -816,6 +816,7 @@ FROM products
 | `text->>'key'`, `text->>0` | the same as plain text: `S`. A `null` in the JSON is `NULL` |
 | `json_items(text)` | the items of a list, each as JSON; `UNNEST` makes a row of each |
 | `is_json(text)` | whether the text is JSON |
+| `to_json(value)` | any value as JSON: a list, a struct, a number, a date |
 
 What isn't there is `NULL`, and so is a key of a list. Everything comes as text, so convert it:
 
@@ -823,6 +824,19 @@ What isn't there is `NULL`, and so is a key of a list. Everything comes as text,
 SELECT id, item->>'sku' AS sku, CAST(item->>'stock' AS BIGINT) AS stock
 FROM (SELECT id, UNNEST(json_items(variants)) AS item FROM products)
 ```
+
+`to_json` goes the other way. A database table, a sheet or a CSV file can't hold a list or a struct, so
+[publish](outputs.md#publishing-to-postgres) it as a text:
+
+```sql
+SELECT country, to_json(array_agg(name ORDER BY name)) AS names
+FROM customers
+GROUP BY country
+```
+
+Numbers keep every digit, also an amount such as `12345678901234567890.10`; a program that reads them as floats may not. Dates and
+timestamps become texts as `"2026-01-02"` and `"2026-01-02T10:00:00"`, and bytes a text of their hex digits. `to_json(NULL)` is
+`NULL`, and a `NULL` inside is `null`, as are `NaN` and infinities.
 
 A text that isn't JSON fails the model. To leave such rows empty, write `CASE WHEN is_json(j) THEN j->>'a' END`. An object in a
 [JSON file](sources.md#sources-and-formats) needs none of this: its columns have fields, as in `address['city']`. A model that

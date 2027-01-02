@@ -233,6 +233,7 @@ fn a_nested_column_cannot_be_csv() {
         out.contains("column 'list'") && out.contains("CSV"),
         "{out}"
     );
+    assert!(out.contains("write to_json(list) in"), "{out}");
     assert!(!p.path().join("m.csv").exists());
 
     config(

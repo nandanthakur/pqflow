@@ -7,6 +7,7 @@
 use crate::connectors::databases::destination::{DatabaseTable, Writes};
 use crate::connectors::databases::Database;
 use crate::project::connector::{Rows, Written};
+use crate::util::column_types::as_text_advice;
 use anyhow::Context;
 use datafusion::arrow::array::{Array, ArrayRef, RecordBatch};
 use datafusion::arrow::compute::{cast_with_options, CastOptions};
@@ -437,9 +438,9 @@ pub(crate) fn columns<D: Database>(
             let key = keys.contains(&name);
             let (declared, arrow) = column_type(field.data_type(), key).ok_or_else(|| {
                 format!(
-                    "column '{name}' has the type {}, which has no {title} counterpart; cast it \
-                     in the model's SQL",
-                    field.data_type()
+                    "column '{name}' has the type {}, which has no {title} counterpart; {}",
+                    field.data_type(),
+                    as_text_advice(&name, field.data_type())
                 )
             })?;
             Ok(Column {

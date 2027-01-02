@@ -3,7 +3,7 @@
 
 use crate::project::config::{Compression, FileFormat, FileOf, SourceFormat};
 use crate::project::connector::Settings;
-use crate::util::column_types::portable_types;
+use crate::util::column_types::{as_text_advice, portable_types};
 use crate::util::file_copy::copy_to;
 use anyhow::{bail, Error, Result};
 use datafusion::common::config::{CsvOptions, JsonOptions};
@@ -89,9 +89,10 @@ impl Encoding {
         let fields = df.schema().fields();
         if let Some(field) = fields.iter().find(|f| f.data_type().is_nested()) {
             bail!(
-                "column '{}' has the type {}, which CSV can't hold; cast it in the model's SQL",
+                "column '{}' has the type {}, which CSV can't hold; {}",
                 field.name(),
-                field.data_type()
+                field.data_type(),
+                as_text_advice(field.name(), field.data_type())
             );
         }
         Ok(())

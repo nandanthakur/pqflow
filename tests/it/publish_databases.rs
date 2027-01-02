@@ -1040,6 +1040,23 @@ async fn a_late_row_reaches_the_table() {
 
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
+async fn a_list_reaches_the_table_as_json() {
+    let list = "SELECT 1 AS id, make_array('Ben', 'Cem, \"C\"', NULL) AS names";
+    let db = Db::start("sqlite", "lists", "", list).await;
+    let out = db.fails();
+    assert!(
+        out.contains("write to_json(names) in the model's SQL"),
+        "{out}"
+    );
+    let json = format!("SELECT id, to_json(names) AS names FROM ({list})");
+    db.p.write("models/m.sql", &json);
+    db.run(&[]);
+    let rows = db.read("SELECT names FROM t").await;
+    assert_eq!(rows, [r#"["Ben","Cem, \"C\"",null]"#]);
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_late_row_of_a_counter_reaches_the_table() {
     let settings = format!("{MERGE}late = 10\n");
     let db = Db::start("sqlite", "late_numbers", &settings, "SELECT id, n FROM t").await;
