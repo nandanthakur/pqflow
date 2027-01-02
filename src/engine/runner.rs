@@ -25,7 +25,7 @@ mod out_of_date;
 mod partitions;
 mod prepare;
 mod publishing;
-mod renamed;
+pub(crate) mod renamed;
 mod run_loop;
 mod schedule;
 mod testing;

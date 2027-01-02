@@ -252,6 +252,31 @@ fn tests_read_what_production_has() {
 }
 
 /// The table stays behind until a run without the option.
+/// The rename belongs to the project that writes to the folder, and nothing is written there here.
+#[test]
+fn a_renamed_history_names_the_one_that_production_has() {
+    let history = "-- pqflow: materialized=incremental\n-- pqflow: updated_at=euros\n\
+                   -- pqflow: unique_key=id\n-- pqflow: keep_history=true\n\
+                   SELECT id, country, euros FROM orders";
+    let p = project(&[("customers", history), ("other", "SELECT id FROM orders")]);
+    let models = p.path().join("models");
+    std::fs::rename(models.join("customers.sql"), models.join("clients.sql")).unwrap();
+    let wanted = "model 'clients' starts empty, but the output of 'customers' is still in prod, \
+                  which had the same SQL and is no model any more. If 'clients' is its new name, \
+                  run `pqflow rename customers clients` first, with prod as the output_dir";
+    for args in [&["--dry-run"][..], &[]] {
+        let text = defer(&p, args);
+        assert_eq!(text.matches(wanted).count(), 1, "{text}");
+    }
+    // It has rows of its own here by now.
+    assert!(!defer(&p, &[]).contains("starts empty"));
+
+    write_to(&p, "prod", "");
+    succeeds(&p, &["rename", "customers", "clients"]);
+    write_to(&p, "new", "");
+    assert!(!defer(&p, &[]).contains("starts empty"));
+}
+
 #[test]
 fn no_publish_leaves_the_table_for_the_next_run() {
     let p = project(&[("lines", LINES), ("report", REPORT)]);

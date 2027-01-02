@@ -11,6 +11,7 @@
 //!
 //! The data isn't compared: a source that has changed since is for the run over there to read.
 
+use crate::engine::runner::renamed::{earlier_names, warning, During};
 use crate::events::event::{Event, Events};
 use crate::inputs::sources::output_context;
 use crate::outputs::output::Output;
@@ -62,7 +63,7 @@ pub(crate) async fn defer(
     register_object_stores(&ctx, [&there])?;
     let here = read_saved(&ctx, &root).await?;
     let over_there = read_saved(&ctx, &there).await;
-    let over_there = over_there.with_context(|| format!("--defer {from}"))?;
+    let mut over_there = over_there.with_context(|| format!("--defer {from}"))?;
     if over_there == State::default() {
         bail!(
             "--defer {from}: there is no run state in {from}, so no run has built anything there"
@@ -71,6 +72,8 @@ pub(crate) async fn defer(
     if let Some(length) = &over_there.sample {
         bail!("--defer {from}: {from} has a sample of {length}, made by `run --sample`");
     }
+    // As a run over there would: a model may have gone from the project since the last one.
+    over_there.retain_models(loaded.dag());
     let tables = loaded.dag().models().iter().filter(|m| m.has_output());
     let only_there = tables.map(|model| {
         let listed = over_there.output_list(&model.name).map(<[_]>::to_vec);
@@ -79,6 +82,7 @@ pub(crate) async fn defer(
     });
     let found: Vec<_> = in_order(only_there.collect()).try_collect().await?;
 
+    let built_there: BTreeSet<String> = found.iter().flatten().map(|(n, _)| n.clone()).collect();
     let (mut elsewhere, mut to_run) = (BTreeMap::new(), BTreeSet::new());
     let mut found: BTreeMap<String, Elsewhere> = found.into_iter().flatten().collect();
     for model in loaded.dag().models() {
@@ -109,6 +113,16 @@ pub(crate) async fn defer(
         &to_run,
         events,
     );
+    let starting = to_run.iter().filter(|name| !built_there.contains(*name));
+    let starting = starting.filter_map(|name| loaded.dag().get(name));
+    for model in starting.filter(|model| model.has_output()) {
+        let output = Output::saved(loaded, &here, model)?;
+        let earlier = earlier_names(&over_there, &output);
+        let warning = warning(&ctx, &there, earlier, &output, During::Defer(from)).await?;
+        if let Some(warning) = warning {
+            events.warn(warning);
+        }
+    }
     Ok((loaded.with_outputs_of(elsewhere), to_run))
 }
 

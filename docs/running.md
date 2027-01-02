@@ -112,6 +112,8 @@ done: 1 model, 97 rows written, 2.1 KB, 0.41s
   here are read from there. One that has other SQL or settings there is read with a warning.
 - `--full` builds every selected model here, and `--full-refresh` every incremental one.
 - `--dry-run` shows what would be built.
+- **A renamed model that keeps a history starts empty here**, with a warning that names the old output over there.
+  [Rename it](outputs.md#renaming-a-model) in production first, then try the change.
 - A model that reads a view and that production built with pqflow 0.4 is built here, as its run state doesn't have the SQL of the
   views. That ends when production builds it again.
 

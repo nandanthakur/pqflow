@@ -3,6 +3,7 @@
 //! source that can't be opened, or SQL that doesn't plan, is only found by the run.
 
 use crate::engine::publish::retain;
+use crate::engine::runner::renamed::During;
 use crate::engine::runner::run_loop::unix_now;
 use crate::engine::runner::testing::Gate;
 use crate::engine::runner::{
@@ -45,7 +46,9 @@ pub async fn plan(work: &Work<'_>, options: &RunOptions<'_>) -> Result<Vec<Decis
     for due in due.iter().filter(|due| due.action == Action::Build) {
         let output = Output::saved(work, &state, due.model)?;
         let earlier = renamed::earlier_names(&state, &output);
-        if let Some(warning) = renamed::warning(&ctx, &root, earlier, &output, true).await? {
+        if let Some(warning) =
+            renamed::warning(&ctx, &root, earlier, &output, During::DryRun).await?
+        {
             options.events.warn(warning);
         }
     }

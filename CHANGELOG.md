@@ -33,6 +33,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 - A command that fails because another one has the `output_dir` ends with exit code 75 instead of 1, so that a scheduler can tell
   "try again later" from a failure that somebody has to look at ([Wait for another run](docs/running.md#wait-for-another-run))
 
+### Fixed
+- A run with `--defer` warns too when a renamed model that keeps a history starts empty, and names the old output in the other folder
+  ([Try a change without building everything](docs/running.md#try-a-change-without-building-everything))
+
 ## 0.5.0
 
 Try a change before production has it: see what a run would do and why, build only what differs, compare two outputs, or run on a few

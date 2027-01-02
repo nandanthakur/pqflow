@@ -8,7 +8,7 @@ use crate::engine::runner::deciding::Deciding;
 use crate::engine::runner::full_refresh::left_alone;
 use crate::engine::runner::partitions::RefreshRun;
 use crate::engine::runner::publishing::{are_published, changes, needs_deleted, ToPublish};
-use crate::engine::runner::renamed;
+use crate::engine::runner::renamed::{self, During};
 use crate::engine::runner::run_loop::Run;
 use crate::engine::runner::testing::Gate;
 use crate::engine::runner::untouched::Comparing;
@@ -229,7 +229,8 @@ impl<'a> Run<'a> {
         }
         let comparing = self.comparing(model, &inputs, &output).await;
         let earlier = renamed::earlier_names(&self.commits.state(), &output);
-        let warning = renamed::warning(&self.ctx, &self.root, earlier, &output, false).await?;
+        let warning =
+            renamed::warning(&self.ctx, &self.root, earlier, &output, During::Run).await?;
         if let Some(warning) = warning {
             self.options.events.warn(&warning);
             add_warning(self.records, &model.name, warning);
