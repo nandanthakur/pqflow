@@ -15,6 +15,7 @@ mod analyze;
 mod azure;
 mod azure_copies;
 mod benchmarks;
+mod bucket_names;
 mod by_value;
 mod capital_names;
 mod cassandra_sources;

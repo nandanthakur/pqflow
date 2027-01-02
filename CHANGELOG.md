@@ -61,6 +61,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   "try again later" from a failure that somebody has to look at ([Wait for another run](docs/running.md#wait-for-another-run))
 
 ### Fixed
+- In a bucket, a name with a letter such as `ö` works for an `output_dir`, which failed with `nothing was written to ...`, and for a
+  published file: the run said that it was published, but it was not in the bucket, only a `.<name>.staging` next to its place. Delete
+  that one, and publish again with `pqflow run --full` ([Publishing to a file](docs/outputs.md#publishing-to-a-file))
 - A run with `--defer` warns too when a renamed model that keeps a history starts empty, and names the old output in the other folder
   ([Try a change without building everything](docs/running.md#try-a-change-without-building-everything))
 
