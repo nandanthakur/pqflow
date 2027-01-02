@@ -126,6 +126,8 @@ mod publish_http;
 mod publish_http_deletes;
 mod publish_http_oauth;
 mod publish_http_refused;
+#[cfg(feature = "sqlite")]
+mod publish_list;
 mod publish_sheet;
 mod publish_together;
 mod quarantine;

@@ -118,7 +118,8 @@ pqflow catalog
         "max_quarantined": null,
         "cluster": null,
         "tags": ["finance"],
-        "publish": null
+        "publish": null,
+        "destinations": null
       },
       "output": "./target/pqflow/top_customers.parquet",
       "built": true,
@@ -183,7 +184,8 @@ pqflow catalog
 - `settings.lookback` and `settings.late` are numbers of days. `settings.late_number` has a `late` without a unit. `settings.refresh` is `null`, or the tiers in
   order as `{ "within_days": 3, "every_days": null }` (`null` means every run). `settings.sort_by` is
   `null` or `{ "column": ..., "direction": "ASC" | "DESC" }` entries. `settings.unique_key` is `null` or the key columns. `settings.publish` is `null` or
-  `{ "type": "postgres", "table": ... }`, never the connection. The Parquet write options include the
+  `{ "type": "postgres", "table": ... }`, never the connection, and `settings.destinations` is `null` or a list of these:
+  all the [places](outputs.md#publishing-to-several-places) that the model is published to, of which `settings.publish` is the first. The Parquet write options include the
   top-level defaults. `tests` lists the checks from `pqflow.toml`
   (`not_null`, `unique`, `accepted_values` with its `values`, `relationships` with its `table` and
   `column`, `range` with its `min` and `max`, `pattern` with its `pattern`, and `columns` with its `types`, whose entry has `null` as its `column`), each with its `severity` if it is `warn` or `quarantine`; they are not run.

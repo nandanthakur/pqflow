@@ -74,6 +74,12 @@ impl Published {
     fn is_same_table(&self, other: &Self) -> bool {
         self.table == other.table && self.target == other.target
     }
+
+    /// As `is_same_table`, whatever the key is.
+    fn is_same_place(&self, other: &Self) -> bool {
+        let same_place = self.place.is_some() && self.place == other.place;
+        same_place || self.is_same_table(other)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +98,13 @@ pub struct State {
     /// says what a database holds: rebuilding a model does not change that.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     published: BTreeMap<String, Published>,
+    /// The others of a model with several destinations. Apart from `published`, which older
+    /// versions read.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    also_published: BTreeMap<String, Vec<Published>>,
+    /// Where models that are still there were published before, and aren't any more.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    no_longer_published: BTreeMap<String, Vec<Published>>,
     /// A hash of the SQL each model was last built with. Apart from `models`
     /// because it says what wrote an output's rows: an incremental model keeps
     /// them through `forget`, `--full` and a source that can't be measured.
@@ -123,6 +136,8 @@ impl Default for State {
             models: BTreeMap::new(),
             outputs: BTreeMap::new(),
             published: BTreeMap::new(),
+            also_published: BTreeMap::new(),
+            no_longer_published: BTreeMap::new(),
             sql: BTreeMap::new(),
             vars: BTreeMap::new(),
             definitions: BTreeMap::new(),
@@ -292,20 +307,44 @@ impl State {
 
     /// True if `now` is what the last successful publish of `name` wrote.
     pub(crate) fn is_published(&self, name: &str, now: &Published) -> bool {
-        let same = |was: &Published| was.is_same_table(now) && was.output == now.output;
-        self.published.get(name).is_some_and(same)
+        self.published_to(name)
+            .any(|was| was.is_same_table(now) && was.output == now.output)
+    }
+
+    /// The last publish of `name` to each of its destinations.
+    fn published_to(&self, name: &str) -> impl Iterator<Item = &Published> {
+        let others = self.also_published.get(name).into_iter().flatten();
+        self.published.get(name).into_iter().chain(others)
+    }
+
+    fn set_published(&mut self, name: &str, list: Vec<Published>) {
+        let mut list = list.into_iter();
+        self.published.remove(name);
+        self.also_published.remove(name);
+        self.published
+            .extend(list.next().map(|first| (name.to_string(), first)));
+        let others: Vec<Published> = list.collect();
+        if !others.is_empty() {
+            self.also_published.insert(name.to_string(), others);
+        }
     }
 
     pub(crate) fn record_published(&mut self, name: &str, published: Published) {
         let owner = self.owner(name, &published);
-        self.published
-            .insert(name.to_string(), Published { owner, ..published });
+        let published = Published { owner, ..published };
+        let mut list: Vec<Published> = self.published_to(name).cloned().collect();
+        match list.iter_mut().find(|was| was.is_same_place(&published)) {
+            Some(was) => *was = published,
+            None => list.push(published),
+        }
+        self.set_published(name, list);
     }
 
     /// The model that the table of `now` is marked for, if `name` had another name then.
     pub(crate) fn owner(&self, name: &str, now: &Published) -> Option<String> {
-        let was = self.published.get(name)?;
-        was.owner.clone().filter(|_| was.is_same_table(now))
+        let before = self.no_longer_published.get(name).into_iter().flatten();
+        let mut known = self.published_to(name).chain(before);
+        known.find(|was| was.is_same_table(now))?.owner.clone()
     }
 
     /// The recorded objects of `name`'s directory output, if it has a list.

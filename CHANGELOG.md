@@ -10,6 +10,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Added
+- `publish` can be a list, to copy one model to several places. Each succeeds or fails by itself, and the next run sends the rows only
+  to the one that failed ([Publishing to several places](docs/outputs.md#publishing-to-several-places))
 - `hmac(text, 'name')` in SQL makes a pseudonym with a key that only the environment has. `[keys]` in `pqflow.toml` gives the key its
   name ([Pseudonyms](docs/models.md#pseudonyms))
 - `to_json(value)` in SQL writes a list, a struct or any other value as text, so that it can go to a database, a sheet or a CSV file
@@ -24,6 +26,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   GraphQL API can be read page by page ([Web APIs](docs/sources.md#web-apis))
 
 ### Changed
+- `pqflow clean` also lists the tables that a model still in the project isn't published to any more, and drops them with
+  `--yes --tables` ([What deleted models leave](docs/outputs.md#what-deleted-models-leave))
 - An incremental model without a `unique_key` adds rows that came later with the same `updated_at` as its newest row. So far it left
   them out with a warning, which it still does when it can't tell which ones are new ([Rows that a run leaves out](docs/models.md#rows-that-a-run-leaves-out))
 - A command that fails because another one has the `output_dir` ends with exit code 75 instead of 1, so that a scheduler can tell

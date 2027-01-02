@@ -8,6 +8,7 @@
 //! A `connection` without a `type` is a name. No error quotes one that isn't known: it may
 //! be an address with a password.
 
+use super::publish::{entries_mut, entry_name};
 use crate::project::connector::{quoted_list, Connectors, DestinationType, Settings, SourceType};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
@@ -19,7 +20,8 @@ const SHAPE: &str = "{ type = \"postgres\", connection = \"${NAME}\" }";
 #[derive(Default)]
 pub(super) struct Named {
     sources: BTreeMap<String, String>,
-    publish: BTreeMap<String, String>,
+    /// By model and place in the list.
+    publish: BTreeMap<(String, Option<usize>), String>,
 }
 
 impl Named {
@@ -27,8 +29,9 @@ impl Named {
         with_connection(format!("source '{name}'"), self.sources.get(name))
     }
 
-    pub(super) fn publish(&self, model: &str) -> String {
-        with_connection(format!("model '{model}' publish"), self.publish.get(model))
+    pub(super) fn publish(&self, model: &str, place: Option<usize>) -> String {
+        let used = self.publish.get(&(model.to_string(), place));
+        with_connection(format!("model '{model}' {}", entry_name(place)), used)
     }
 }
 
@@ -60,16 +63,19 @@ pub(super) fn fill_in(config: &mut toml::Table, types: &Connectors) -> Result<Na
         named.sources.extend(used.map(|used| (name.clone(), used)));
     }
     for (name, model) in tables(config.get_mut("models")) {
-        let Some(toml::Value::Table(publish)) = model.get_mut("publish") else {
+        let Some(publish) = model.get_mut("publish") else {
             continue;
         };
-        let used = fill(publish, &connections)
-            .and_then(|used| {
-                used.map(|used| can_be_published_to(used, publish, types))
-                    .transpose()
-            })
-            .with_context(|| format!("model '{name}': publish"))?;
-        named.publish.extend(used.map(|used| (name.clone(), used)));
+        for (place, publish) in entries_mut(publish) {
+            let used = fill(publish, &connections)
+                .and_then(|used| {
+                    used.map(|used| can_be_published_to(used, publish, types))
+                        .transpose()
+                })
+                .with_context(|| format!("model '{name}': {}", entry_name(place)))?;
+            let used = used.map(|used| ((name.clone(), place), used));
+            named.publish.extend(used);
+        }
     }
     Ok(named)
 }

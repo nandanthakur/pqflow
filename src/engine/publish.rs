@@ -9,10 +9,10 @@
 use crate::events::event::Event;
 use crate::inputs::sources::source_locations;
 use crate::outputs::published_keys::PublishedKeys;
-use crate::outputs::state::Published;
+use crate::outputs::state::{Published, State};
 use crate::project::config::Publish;
 use crate::project::connector::{Destination, Rows};
-use crate::project::dag::Model;
+use crate::project::dag::{Dag, Model};
 use crate::project::far_times;
 use crate::project::files::DATA_TESTS;
 use crate::project::history::{output_key, with_versions};
@@ -70,6 +70,17 @@ pub(crate) fn place_id(target: &str) -> String {
     format!("{:016x}", hasher.finish())
 }
 
+/// Leave in `state` what is of the models in `dag` and of the places that they are published to, and
+/// put the rest apart for `pqflow clean`.
+pub(crate) fn retain(state: &mut State, dag: &Dag) {
+    state.retain_models(dag);
+    for model in dag.models() {
+        let places = model.publish.iter();
+        let places = places.map(|p| (p.destination.table(), p.place()));
+        state.retain_places(&model.name, &places.collect::<Vec<_>>());
+    }
+}
+
 /// Two models must not replace each other's rows, and no model may write to
 /// a table the project reads, or to a file it needs.
 pub(crate) fn validate(loaded: &Loaded) -> Result<()> {
@@ -77,7 +88,7 @@ pub(crate) fn validate(loaded: &Loaded) -> Result<()> {
         .dag()
         .models()
         .iter()
-        .filter_map(|m| Some((m, m.publish.as_ref()?)))
+        .flat_map(|m| m.publish.iter().map(move |p| (m, p)))
         .collect();
     models.sort_by_key(|(m, _)| &m.name);
     for (i, (model, publish)) in models.iter().enumerate() {
@@ -85,6 +96,10 @@ pub(crate) fn validate(loaded: &Loaded) -> Result<()> {
         let own = targets(publish);
         let is_shared = |p: &Publish| targets(p).iter().any(|target| own.contains(target));
         if let Some((other, _)) = models[..i].iter().find(|(_, p)| is_shared(p)) {
+            if other.name == model.name {
+                let to = named(&*publish.destination);
+                bail!("{}: the list has {to} twice", at(model));
+            }
             bail!(
                 "models '{}' and '{}' both publish to {}",
                 other.name,
@@ -118,6 +133,14 @@ fn check_together(models: &[(&Model, &Publish)]) -> Result<()> {
         }
     }
     for (name, group) in groups {
+        let is_twice = |pair: &&[&(&Model, &Publish)]| pair[0].0.name == pair[1].0.name;
+        if let Some(pair) = group.windows(2).find(is_twice) {
+            bail!(
+                "{}: two entries of the list have together = \"{name}\", which can be in only one \
+                 of them",
+                at(pair[0].0)
+            );
+        }
         let mut first: Option<(&Model, String)> = None;
         for (model, publish) in &group {
             let destination = &publish.destination;
@@ -246,6 +269,9 @@ fn check_files(loaded: &Loaded, models: &[(&Model, &Publish)]) -> Result<()> {
             bail!("model '{model}' publishes to {table}, which overlaps {what} ({place})");
         }
         if let Some((other, ..)) = files[..i].iter().find(|(.., place)| file.overlaps(place)) {
+            if other == model {
+                bail!("model '{model}': publish: the list has {table} twice");
+            }
             bail!("models '{other}' and '{model}' both publish to {table}");
         }
     }
@@ -258,10 +284,8 @@ fn at(model: &Model) -> String {
 
 /// Fails before anything is built when a model can't be published.
 pub(crate) fn check<'a>(models: impl Iterator<Item = &'a Model>) -> Result<()> {
-    for model in models {
-        let Some(Publish { destination, .. }) = &model.publish else {
-            continue;
-        };
+    for (model, publish) in models.flat_map(|m| m.publish.iter().map(move |p| (m, p))) {
+        let destination = &publish.destination;
         destination.check().with_context(|| {
             let table = destination.table();
             format!("model '{}' can't be published to {table}", model.name)
@@ -271,6 +295,7 @@ pub(crate) fn check<'a>(models: impl Iterator<Item = &'a Model>) -> Result<()> {
 }
 
 /// What a run did to the output that the table holds.
+#[derive(Clone)]
 pub(crate) struct Since {
     /// The watermark of that output, or with `late` some days before it: the new and changed rows
     /// start here.

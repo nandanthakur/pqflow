@@ -36,7 +36,7 @@ Every command and flag. The [README](../README.md) has the short list.
 | `pqflow diff <model> <output_dir> [--exit-code]` | Shows how a built output differs from the one in another `output_dir`; with `--exit-code` a difference is an error ([compare](running.md#compare-with-another-output)) |
 | `pqflow rollback <model>` | Restores a model's newest snapshot as its output ([snapshots](outputs.md#snapshots-and-rollback)) |
 | `pqflow rename <old> <new> [--replace]` | Gives the output of a model that is no longer in the project to the one with its new name ([renaming a model](outputs.md#renaming-a-model)) |
-| `pqflow clean [--yes] [--tables]` | Lists what deleted models have left. `--yes` deletes their files, and with `--tables` it also drops their published tables ([deleted models](outputs.md#what-deleted-models-leave)) |
+| `pqflow clean [--yes] [--tables]` | Lists what deleted models have left, and the tables that a model isn't published to any more. `--yes` deletes their files, and with `--tables` it also drops the tables ([deleted models](outputs.md#what-deleted-models-leave)) |
 | `pqflow metric <name> [--by <dimension>]...` | Runs a named aggregate from `pqflow.toml`, optionally grouped ([metrics](metrics-and-catalog.md#metrics)) |
 | `pqflow dag` | Shows the run order and what each model reads |
 | `pqflow catalog` | Prints JSON describing every variable, source, model, metric and SQL test ([catalog](metrics-and-catalog.md#catalog)) |

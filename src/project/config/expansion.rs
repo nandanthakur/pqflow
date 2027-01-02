@@ -1,6 +1,7 @@
 //! Expands `${NAME}` in the keys of `pqflow.toml` that allow it.
 
 use super::connections::Named;
+use super::publish::entries_mut;
 use crate::project::connector::Connectors;
 use crate::util::expand::expand;
 use anyhow::{bail, Result};
@@ -129,11 +130,11 @@ pub(super) fn expand_table(
                 expand_value(limit, &label, false, lookup)?;
             }
             let publish = value.as_table_mut().and_then(|m| m.get_mut("publish"));
-            if let Some(publish) = publish.and_then(toml::Value::as_table_mut) {
+            for (place, publish) in publish.map(entries_mut).unwrap_or_default() {
                 let kind = publish.get("type").and_then(toml::Value::as_str);
                 let keys = kind.and_then(|kind| connectors.destination(kind));
                 let keys = keys.map_or(&[][..], |kind| kind.variables());
-                expand_keys(publish, keys, &named.publish(name), lookup)?;
+                expand_keys(publish, keys, &named.publish(name, place), lookup)?;
             }
         }
     }

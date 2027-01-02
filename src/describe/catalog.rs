@@ -15,7 +15,7 @@ use crate::inputs::work::Work;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::state::{read_saved, State};
 use crate::project::config::{
-    Bound, Check, ClusterRule, Config, Connector, FileSource, Metric, Severity, Source,
+    Bound, Check, ClusterRule, Config, Connector, FileSource, Metric, Publish, Severity, Source,
 };
 use crate::project::connector::Place;
 use crate::project::dag::Model;
@@ -212,7 +212,9 @@ struct Settings {
     max_quarantined: Option<String>,
     cluster: Option<&'static str>,
     tags: Option<BTreeSet<String>>,
+    /// The first of `destinations`.
     publish: Option<PublishEntry>,
+    destinations: Option<Vec<PublishEntry>>,
 }
 
 /// Never the connection, which holds a login.
@@ -553,10 +555,16 @@ fn settings_entry(model: &Model) -> Settings {
         max_quarantined: model.quarantine.max.map(Quota::text),
         cluster: model.cluster.map(ClusterRule::name),
         tags: (!model.tags.is_empty()).then(|| model.tags.clone()),
-        publish: model.publish.as_ref().map(|p| PublishEntry {
-            kind: p.kind.clone(),
-            table: p.destination.table().to_string(),
-        }),
+        publish: model.publish.first().map(publish_entry),
+        destinations: (!model.publish.is_empty())
+            .then(|| model.publish.iter().map(publish_entry).collect()),
+    }
+}
+
+fn publish_entry(publish: &Publish) -> PublishEntry {
+    PublishEntry {
+        kind: publish.kind.clone(),
+        table: publish.destination.table().to_string(),
     }
 }
 

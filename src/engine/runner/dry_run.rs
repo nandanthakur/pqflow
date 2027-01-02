@@ -2,6 +2,7 @@
 //! model and decides as a run does, but takes no lock, opens no source and writes nothing. So a
 //! source that can't be opened, or SQL that doesn't plan, is only found by the run.
 
+use crate::engine::publish::retain;
 use crate::engine::runner::run_loop::unix_now;
 use crate::engine::runner::testing::Gate;
 use crate::engine::runner::{
@@ -34,7 +35,7 @@ pub async fn plan(work: &Work<'_>, options: &RunOptions<'_>) -> Result<Vec<Decis
     let (_, mut state) = StateFile::open(&ctx, &root, !options.reset_state).await?;
     apart::check(&ctx, work, &mut state).await?;
     // As the run does, which then saves it.
-    state.retain_models(work.dag());
+    retain(&mut state, work.dag());
     check_upstream_built(&ctx, work, &state, options).await?;
     let due = due::decide(&ctx, work, options, &state, now).await;
     let decisions: Vec<Decision> = due.iter().map(|due| due.decision()).collect();

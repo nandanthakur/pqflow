@@ -257,23 +257,27 @@ fn warn_written_passwords(table: &toml::Table, events: &Events) {
         return;
     };
     for (name, model) in models {
-        let oauth = model
-            .get("publish")
-            .and_then(|publish| publish.get("oauth"));
-        warn_written_oauth(&format!("model '{name}'"), oauth, events);
-        let publish = |key| model.get("publish")?.get(key)?.as_str();
-        if publish("token").is_some_and(|token| !token.contains("${")) {
-            events.warn(format!(
-                "model '{name}': the publish token is written in pqflow.toml; put it in an \
-                 environment variable and write ${{NAME}} instead"
-            ));
+        let publish = model.get("publish").map(publish::entries);
+        for (_, publish) in publish.unwrap_or_default() {
+            warn_written_login(name, publish, events);
         }
-        let connection = publish("connection");
-        if connection.is_some_and(has_written_password) {
-            events.warn(format!(
-                "model '{name}': the publish connection has a password written in \
-                 pqflow.toml; put it in an environment variable and write ${{NAME}} instead"
-            ));
-        }
+    }
+}
+
+fn warn_written_login(name: &str, publish: &toml::Table, events: &Events) {
+    warn_written_oauth(&format!("model '{name}'"), publish.get("oauth"), events);
+    let publish = |key| publish.get(key)?.as_str();
+    if publish("token").is_some_and(|token| !token.contains("${")) {
+        events.warn(format!(
+            "model '{name}': the publish token is written in pqflow.toml; put it in an \
+             environment variable and write ${{NAME}} instead"
+        ));
+    }
+    let connection = publish("connection");
+    if connection.is_some_and(has_written_password) {
+        events.warn(format!(
+            "model '{name}': the publish connection has a password written in \
+             pqflow.toml; put it in an environment variable and write ${{NAME}} instead"
+        ));
     }
 }

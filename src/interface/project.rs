@@ -335,7 +335,8 @@ impl Project {
     }
 
     /// What models that are gone from the project have left: their files in `output_dir`, and the
-    /// tables they were published to. Changes nothing.
+    /// tables they were published to. Also the tables that the other models aren't published to any
+    /// more. Changes nothing.
     pub async fn leftovers(&self) -> Result<Leftovers> {
         let found = clean::leftovers(&self.loaded, self.events()).await?;
         Ok(Leftovers { found })

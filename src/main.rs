@@ -141,7 +141,8 @@ enum Cmd {
         replace: bool,
     },
     /// List what models that are no longer in the project have left: outputs, snapshots, rows in
-    /// quarantine and published tables. Removes nothing without --yes
+    /// quarantine and published tables. Also lists the tables that a model isn't published to any
+    /// more. Removes nothing without --yes
     Clean {
         /// Delete the files in the output directory
         #[arg(long)]

@@ -18,6 +18,7 @@ How outputs are written, kept, tuned and copied elsewhere.
 - [Publishing to Postgres](#publishing-to-postgres)
 - [Publishing to other databases](#publishing-to-other-databases)
   - [Publishing several tables together](#publishing-several-tables-together)
+  - [Publishing to several places](#publishing-to-several-places)
 - [Publishing to a file](#publishing-to-a-file)
 - [Publishing over HTTP](#publishing-over-http)
 - [Publishing to a Google Sheet](#publishing-to-a-google-sheet)
@@ -230,7 +231,10 @@ nothing was removed; `pqflow clean --yes` deletes the files, and with --tables a
   connection. Otherwise, and for a file, a Google Sheet, a web server and a table that only 0.4.4 or older has published, the
   list says so. Delete these yourself: `--tables` names them one last time, and then forgets them.
 - Only what the run state names is removed. An output of a model that was deleted before pqflow remembered them has a `?`.
-- A published view isn't listed, nor the table of a model that is still there but has no `publish`, or another `table`, by now.
+- **A table that a model isn't published to any more is listed too**, when its `publish` has another `table`, has lost an
+  entry, or is gone. If a variable in `connection` or `table` decides where a model goes, give each environment an
+  `output_dir` of its own. Otherwise the table of the other one is in the list, and `--tables` drops it.
+- A published view isn't listed.
 
 ## Compaction
 Each incremental run adds a file, so a directory output slowly fills with small files.
@@ -433,8 +437,8 @@ Parquet file stays the model's real output; the copy is made from it once it is 
 - **The table.** pqflow creates it on the first publish, with a primary key on `unique_key` if the
   model has one. The schema must exist. pqflow marks the table with a comment and **writes only to a
   table that has its mark for that model**: any other table is refused and left as it is, so keep
-  the comment. No run drops a table, so removing `publish` or changing `table` leaves the old one. That of a deleted model
-  can go with [`pqflow clean`](#what-deleted-models-leave).
+  the comment. No run drops a table, so removing `publish` or changing `table` leaves the old one. It can go with
+  [`pqflow clean`](#what-deleted-models-leave), and so can that of a deleted model.
 - **Rows.** Every publish is one transaction: readers see the old rows until the new ones are
   committed. All rows are replaced, except that a model with `unique_key` only updates the rows
   its run added or changed and deletes those it [removed](models.md#removing-deleted-rows), and any other incremental
@@ -531,6 +535,26 @@ publish = { connection = "bi", table = "bi.order_lines", together = "shop" }
   `postgres`, `mysql`, `sqlite`, `duckdb`, `mssql` and `oracle`; any other type is refused.
 - In MySQL and Oracle a table that is created or gets a column stays so after a failure, as
   [with one table](#publishing-to-other-databases).
+
+### Publishing to several places
+`publish` can be a list, to copy one model to a database and to a file, for example:
+
+```toml
+[models.report]
+publish = [
+  { connection = "bi", table = "bi.report" },
+  { type = "file", path = "exports/report.csv" },
+]
+```
+
+- **Each place succeeds or fails by itself.** If one fails, the run fails and names it, the others have the new rows, and
+  the next run sends them only to the one that failed.
+- **What changed is counted for each.** One that missed a run gets all the rows, while the others get only the new ones.
+- **Adding an entry publishes only to that one.** Neither the order of the list nor changing one table into a list
+  publishes anything again.
+- Removing an entry leaves its table there, and [`pqflow clean`](#what-deleted-models-leave) lists it.
+- `together` belongs to one entry. It says nothing about the others, and two entries of a model can't have the same one.
+- The same place twice is an error.
 
 ### Publishing to ClickHouse and MongoDB
 These two can't replace a table's rows in one transaction. pqflow fills a second table,

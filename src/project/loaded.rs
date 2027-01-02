@@ -71,7 +71,7 @@ impl Loaded {
         };
         let dag = self.dag.clone().map_models(|model| {
             Ok(Model {
-                publish: None,
+                publish: Vec::new(),
                 keep_snapshots: Some(0),
                 full_refresh: true,
                 cluster: None,

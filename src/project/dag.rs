@@ -87,7 +87,7 @@ pub struct Model {
     /// Names for groups of models, for `--select tag:<tag>`.
     pub tags: BTreeSet<String>,
     /// Where every run copies the output; set by `with_destinations`.
-    pub publish: Option<Publish>,
+    pub publish: Vec<Publish>,
     /// The `$key` variables this model's own SQL uses, sorted.
     pub variables: Vec<String>,
     /// Values of the `variables` that have one.
@@ -231,7 +231,8 @@ impl Dag {
             let publish = publish
                 .map(|publish| publish.read(connectors))
                 .transpose()
-                .map_err(|e| anyhow!("model '{}': publish: {e}", model.name))?;
+                .map_err(|e| anyhow!("model '{}': publish: {e}", model.name))?
+                .unwrap_or_default();
             Ok(Model { publish, ..model })
         };
         Self::of_files(files, sources, |dag, mistakes| {
@@ -316,7 +317,7 @@ impl Dag {
                 replace: Replace::BeforeTests,
                 quarantine: Quarantine::default(),
                 tags: BTreeSet::new(),
-                publish: None,
+                publish: Vec::new(),
                 variables: variables.clone(),
                 vars: Values::new(),
                 needed_vars: Values::new(),
