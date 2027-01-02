@@ -10,6 +10,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Added
+- `unaccent(text)` and `jaro_winkler_similarity(a, b)` in SQL, to find the same name in two spellings
+  ([The same name in two spellings](docs/models.md#the-same-name-in-two-spellings))
 - `pqflow run --wait "10 minutes"` waits for another command that writes to the same `output_dir`, instead of failing at once. It then
   builds only what that one hasn't. `RunOptions::wait` does the same ([Wait for another run](docs/running.md#wait-for-another-run))
 - `late` can be a number, such as `late=1000`, for an `updated_at` that is a whole number: a counter in a change log, whose rows

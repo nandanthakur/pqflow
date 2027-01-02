@@ -27,6 +27,9 @@ src/project/exact_decimals.rs          docs/models.md
 src/project/far_times.rs               docs/models.md
 src/project/kept_values.rs             docs/sources.md
 src/project/json_text.rs               docs/models.md
+src/project/functions.rs               docs/models.md
+src/project/accents.rs                 docs/models.md
+src/project/similar_text.rs            docs/models.md
 src/project/history.rs                 docs/models.md
 src/project/lineage.rs                 docs/metrics-and-catalog.md docs/running.md
 src/project/loaded.rs                  docs/architecture.md

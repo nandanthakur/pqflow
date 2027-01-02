@@ -26,6 +26,7 @@ Every `.sql` file in `models/` is a model, also in subfolders at any depth ([Fol
 - [Exact amounts](#exact-amounts)
   - [For the whole project: `exact_decimals`](#for-the-whole-project-exact_decimals)
 - [JSON in a column of text](#json-in-a-column-of-text)
+- [The same name in two spellings](#the-same-name-in-two-spellings)
 - [Names in a UNION](#names-in-a-union)
 
 ## Names
@@ -826,6 +827,33 @@ FROM (SELECT id, UNNEST(json_items(variants)) AS item FROM products)
 A text that isn't JSON fails the model. To leave such rows empty, write `CASE WHEN is_json(j) THEN j->>'a' END`. An object in a
 [JSON file](sources.md#sources-and-formats) needs none of this: its columns have fields, as in `address['city']`. A model that
 uses these runs on this machine and [not on a cluster](running.md#large-models-on-a-cluster).
+
+## The same name in two spellings
+Two systems rarely write a name alike. Two functions help to find the person that is in both:
+
+| | Gives |
+|---|---|
+| `unaccent(text)` | the text with plain letters: `Muller` for `Müller` |
+| `jaro_winkler_similarity(a, b)` | how alike two texts are, from 0 (nothing) to 1 (the same): 0.98 for `Martha Jones` and `Marhta Jones` |
+
+```sql
+SELECT a.id, b.id AS same_as
+FROM customers a
+JOIN customers b ON a.postcode = b.postcode AND a.id < b.id
+WHERE jaro_winkler_similarity(lower(unaccent(a.name)), lower(unaccent(b.name))) > 0.9
+```
+
+- **Compare only within a group**, here a postcode. Every name with every other takes a hundred times as long for ten times as many
+  names.
+- `unaccent` gives one letter for one with an accent, also where the accent is a character of its own after it. So `ü` becomes `u`
+  and not `ue`, which Germans write too. Letters that are no letter with an accent become what Postgres makes of them: `ø` is `o`,
+  `ł` is `l`, `đ` is `d`, `æ` is `ae`, `þ` is `th` and `ß` is `ss`. Greek and Cyrillic lose their accents too, but `й` stays, as it
+  is a letter of its own. Capitals stay capitals.
+- `jaro_winkler_similarity` counts the same characters at about the same place, and more for the same first four. It compares
+  characters as they are, so use `lower` and `unaccent` first. Two empty texts are the same, which gives 1.
+- `NULL` gives `NULL`.
+
+A model that uses them runs on this machine and [not on a cluster](running.md#large-models-on-a-cluster).
 
 ## Names in a UNION
 In a `UNION`, name the columns of every part, not only of the first:

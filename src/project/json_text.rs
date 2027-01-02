@@ -1,9 +1,6 @@
 //! JSON in a column of text, which DataFusion can't look into: the operators `->` and `->>` as
 //! Postgres has them, and `json_items` and `is_json`.
 //!
-//! Only a session of pqflow has these functions. The workers of a cluster don't, so a model that
-//! uses one runs here (`is_used`).
-//!
 //! Tests: `tests/it/json_text.rs`.
 
 use datafusion::arrow::array::{
@@ -12,52 +9,26 @@ use datafusion::arrow::array::{
 use datafusion::arrow::datatypes::{DataType, Field, Int64Type};
 use datafusion::common::{exec_err, plan_err, DFSchema};
 use datafusion::error::Result;
-use datafusion::execution::FunctionRegistry;
 use datafusion::logical_expr::planner::{ExprPlanner, PlannerResult, RawBinaryExpr};
 use datafusion::logical_expr::{
     ColumnarValue, ExprSchemable, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature,
     Volatility,
 };
-use datafusion::prelude::SessionContext;
 use datafusion::scalar::ScalarValue;
-use datafusion::sql::sqlparser::ast::{self, BinaryOperator, Visit, Visitor};
-use datafusion::sql::sqlparser::dialect::GenericDialect;
-use datafusion::sql::sqlparser::parser::Parser;
+use datafusion::sql::sqlparser::ast::BinaryOperator;
 use serde_json::value::RawValue;
 use std::collections::HashMap;
-use std::ops::ControlFlow;
 use std::sync::Arc;
 
-pub(crate) fn turn_on(ctx: &mut SessionContext) -> Result<()> {
-    for kind in Kind::ALL {
-        FunctionRegistry::register_udf(ctx, Arc::new(JsonFunction::new(kind).into()))?;
-    }
-    ctx.register_expr_planner(Arc::new(Arrows))
+pub(super) const NAMES: [&str; 4] = ["json_get", "json_get_text", "json_items", "is_json"];
+
+pub(super) fn functions() -> Vec<ScalarUDF> {
+    let of = |kind| ScalarUDF::from(JsonFunction::new(kind));
+    Kind::ALL.into_iter().map(of).collect()
 }
 
-/// Whether `sql` needs one of these functions. SQL that can't be parsed fails elsewhere.
-pub(crate) fn is_used(sql: &str) -> bool {
-    struct Found(bool);
-    impl Visitor for Found {
-        type Break = ();
-
-        fn pre_visit_expr(&mut self, expr: &ast::Expr) -> ControlFlow<()> {
-            self.0 |= match expr {
-                ast::Expr::BinaryOp { op, .. } => Kind::of(op).is_some(),
-                ast::Expr::Function(function) => {
-                    let name = function.name.to_string().to_lowercase();
-                    Kind::ALL.iter().any(|kind| kind.name() == name)
-                }
-                _ => false,
-            };
-            ControlFlow::Continue(())
-        }
-    }
-    let mut found = Found(false);
-    if let Ok(statements) = Parser::parse_sql(&GenericDialect {}, sql) {
-        let _ = statements.visit(&mut found);
-    }
-    found.0
+pub(super) fn is_operator(op: &BinaryOperator) -> bool {
+    Kind::of(op).is_some()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -75,12 +46,7 @@ impl Kind {
     const ALL: [Self; 4] = [Self::Get, Self::GetText, Self::Items, Self::IsJson];
 
     fn name(self) -> &'static str {
-        match self {
-            Self::Get => "json_get",
-            Self::GetText => "json_get_text",
-            Self::Items => "json_items",
-            Self::IsJson => "is_json",
-        }
+        NAMES[self as usize]
     }
 
     fn of(op: &BinaryOperator) -> Option<Self> {
@@ -94,7 +60,7 @@ impl Kind {
 
 /// Gives the operators to the functions, where there is text on their left.
 #[derive(Debug)]
-struct Arrows;
+pub(super) struct Arrows;
 
 impl ExprPlanner for Arrows {
     fn plan_binary_op(
@@ -281,26 +247,4 @@ fn parse<'a, T: serde::Deserialize<'a>>(json: &'a str) -> Result<T> {
     serde_json::from_str(json).or_else(|e| {
         exec_err!("a text that JSON is taken from isn't JSON: {e}. is_json(text) finds such rows")
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_sql_that_needs_a_function_is_known() {
-        for (sql, expected) in [
-            ("SELECT a->'b' FROM t", true),
-            ("SELECT 1 FROM t WHERE a->0->>'b' = 'x'", true),
-            (
-                "WITH x AS (SELECT UNNEST(JSON_ITEMS(a)) FROM t) SELECT * FROM x",
-                true,
-            ),
-            ("SELECT is_json(a) FROM t", true),
-            ("SELECT '->', a - 1 > 2 FROM t -- a->b", false),
-            ("SELECT FROM WHERE", false),
-        ] {
-            assert_eq!(is_used(sql), expected, "{sql}");
-        }
-    }
 }

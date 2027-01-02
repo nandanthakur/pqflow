@@ -150,6 +150,7 @@ mod schema_change;
 mod server_sources;
 mod severity;
 mod sheet_config;
+mod similar_text;
 mod skip;
 mod snapshots;
 mod sort_by;

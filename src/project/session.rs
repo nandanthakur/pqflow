@@ -4,7 +4,7 @@
 use crate::project::config::{Config, MemoryLimit};
 use crate::project::dag::Model;
 use crate::project::exact_decimals;
-use crate::project::json_text;
+use crate::project::functions;
 use crate::storage::parquet_footer::FIRST_READ_BYTES;
 use crate::util::errors::causes;
 use anyhow::Result;
@@ -28,7 +28,7 @@ pub(crate) fn project_session(
     limit: Option<&MemoryLimit>,
 ) -> Result<SessionContext> {
     let mut ctx = session_with(limit)?;
-    json_text::turn_on(&mut ctx)?;
+    functions::turn_on(&mut ctx)?;
     if config.exact_decimals {
         exact_decimals::turn_on(&mut ctx)?;
     }
