@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 /// All the rows, or those from `since` on, as a table.
 pub(super) async fn read(api: &Api, since: Option<Since>) -> Result<Arc<dyn TableProvider>> {
-    let mut rows = Rows::new(api.columns.as_ref(), None)?;
+    let mut rows = Rows::new(api.columns.as_ref(), vec![])?;
     read_pages(
         api,
         &http::client()?,
@@ -34,12 +34,12 @@ pub(super) async fn read(api: &Api, since: Option<Since>) -> Result<Arc<dyn Tabl
 /// one it was by its place in the order, as the value can be anybody's.
 pub(super) async fn read_each(api: &Api, values: Values) -> Result<Arc<dyn TableProvider>> {
     let client = http::client()?;
-    let mut rows = Rows::new(api.columns.as_ref(), Some(values.field))?;
+    let mut rows = Rows::new(api.columns.as_ref(), values.fields)?;
     let count = values.all.len();
-    for (index, value) in values.all.into_iter().enumerate() {
+    for (index, values) in values.all.into_iter().enumerate() {
         let read = async {
-            let request = Request::of_value(api, &value)?;
-            rows.start(value);
+            let request = Request::of_value(api, &values[0])?;
+            rows.start(values);
             read_pages(api, &client, request, &mut rows).await
         };
         read.await

@@ -1101,6 +1101,30 @@ SELECT id, topic, now() AS asked_at FROM topics
   which ask for all values: test the model instead.
 - Another source can't have this one in its `each`.
 
+#### Ask again for what has changed
+The messages of a ticket do change: new ones come. If the other source has a column that changes with them, such as the
+`updated_at` of the ticket, name it in `changed`:
+
+```toml
+each = { source = "tickets", column = "id", keep = true, changed = "updated_at" }
+```
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=asked_at
+-- pqflow: unique_key=message_id
+SELECT message_id, id, updated_at, body, now() AS asked_at FROM messages
+```
+
+`messages` then has the columns `id` and `updated_at` of `tickets` first, and the model needs both. A ticket is asked for
+when the model doesn't have it with the `updated_at` that it has now, so a new message costs the requests of one ticket.
+
+- Set `unique_key`. Without it, the rows of a ticket that is asked for again are added to those from before.
+- Let the model's `updated_at` be the time of the request, as here. With that of the ticket, a run leaves out a ticket that
+  changed before the newest one that the model has.
+- A message that was deleted stays in the model until `--full-refresh`.
+- Where the other source has a value in several rows, the newest `changed` counts.
+
 ### Known services
 `service` fills in what is the same for every address of a service: where it is, the headers it needs, where the rows
 are and how it pages. `path` says what to read, with its query:

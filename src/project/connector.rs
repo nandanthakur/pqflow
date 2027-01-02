@@ -80,6 +80,12 @@ pub trait Source: Send + Sync {
         None
     }
 
+    /// Next to `keeps`, the column of this source that says when a value changed. Then an output has
+    /// a value only together with what this column says, and a value with another one is read again.
+    fn keeps_until(&self) -> Option<&str> {
+        None
+    }
+
     /// As `open`, with the rows of the source that `reads_source` names.
     fn open_with<'a>(
         &'a self,

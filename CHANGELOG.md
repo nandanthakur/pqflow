@@ -10,6 +10,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Added
+- `changed` in the `each` of a web API: with `keep = true`, a value is asked for again when another column of its source changes, such as the
+  messages of a ticket when its `updated_at` does ([Ask again for what has changed](docs/sources.md#ask-again-for-what-has-changed))
 - `unique_key` without `updated_at`, for a source that doesn't say when a row changed: a run compares the rows with the output, and adds
   the time of the change as `changed_at` ([Without a column that says when a row changed](docs/models.md#without-a-column-that-says-when-a-row-changed))
 - `keep_history` can be a list of columns, so that only a change of one of these makes a new version. The others have their newest value

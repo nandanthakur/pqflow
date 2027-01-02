@@ -34,7 +34,7 @@ use crate::outputs::write_checks::{
 };
 use crate::project::dag::Model;
 use crate::project::history::with_versions;
-use crate::project::kept_values::{not_kept, texts};
+use crate::project::kept_values::{kept, not_kept};
 use crate::project::settings::{Materialization, Tier};
 use crate::project::vars;
 use crate::storage::location::Location;
@@ -229,8 +229,8 @@ async fn write_rows(
     let strategy = strategy(model, has_rows, full_refresh);
     let mut df = df;
     if has_rows && strategy.keeps_rows() {
-        if let (Some(column), false) = (&model.keeps, full_refresh) {
-            df = without_kept(ctx, &write.output, df, column).await?;
+        if !model.keeps.is_empty() && !full_refresh {
+            df = without_kept(ctx, &write.output, df).await?;
         }
         let (fitted, grown) = widen::fitted(ctx, &write.output, df).await?;
         df = fitted;
@@ -354,22 +354,22 @@ async fn write_rows(
     }
 }
 
-/// The rows of `df` whose value in `column` isn't in the output yet.
+/// The rows of `df` whose values in the columns of `keeps` aren't in the output yet.
 async fn without_kept(
     ctx: &SessionContext,
     output: &Output<'_>,
     df: DataFrame,
-    column: &str,
 ) -> Result<DataFrame> {
     let name = &output.model.name;
-    let kept = output.read(ctx).await?.select(vec![ident(column)])?;
-    let kept = kept.distinct()?.collect().await;
-    let kept = kept.with_context(|| format!("reading the output of model '{name}'"))?;
+    let columns: Vec<Expr> = output.model.keeps.iter().map(ident).collect();
+    let rows = output.read(ctx).await?.select(columns.clone())?;
+    let rows = rows.distinct()?.collect().await;
+    let rows = rows.with_context(|| format!("reading the output of model '{name}'"))?;
     let mut values = HashSet::new();
-    for batch in &kept {
-        values.extend(texts(batch.column(0))?);
+    for batch in &rows {
+        values.extend(kept(batch.columns())?);
     }
-    Ok(df.filter(not_kept(ident(column), values))?)
+    Ok(df.filter(not_kept(columns, values))?)
 }
 
 /// What a step returned, such as the rows staged; one that failed leaves nothing behind.

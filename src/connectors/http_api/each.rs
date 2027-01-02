@@ -11,6 +11,7 @@ use crate::project::connector::Settings;
 use anyhow::{bail, Context, Result};
 use datafusion::arrow::datatypes::{DataType, Field};
 use datafusion::common::{Column, ScalarValue};
+use datafusion::functions_aggregate::expr_fn::max;
 use datafusion::prelude::{DataFrame, Expr};
 use reqwest::Url;
 use serde_json::value::RawValue;
@@ -21,14 +22,17 @@ pub(super) struct Each {
     pub(super) column: String,
     /// Whether a value that a model has already isn't asked for again: see `keep`.
     pub(super) keep: bool,
+    /// With `keep`, the column of the source that says when a value is to be asked for again. A
+    /// model has the value only together with the newest of it.
+    pub(super) changed: Option<String>,
     /// Whether the address has the value, and not only the body.
     is_in_url: bool,
 }
 
-/// The values of the column, each once and in order.
+/// The values of the column, each once and in order, and with `changed` what that column has.
 pub(super) struct Values {
-    pub(super) field: Field,
-    pub(super) all: Vec<ScalarValue>,
+    pub(super) fields: Vec<Field>,
+    pub(super) all: Vec<Vec<ScalarValue>>,
 }
 
 impl Each {
@@ -42,10 +46,17 @@ impl Each {
             bail!("each must be a table such as {{ source = \"tickets\", column = \"id\" }}");
         };
         let settings = Settings::new("each".to_string(), table.clone());
-        settings.only(&["source", "column", "keep"])?;
+        settings.only(&["source", "column", "keep", "changed"])?;
         let source = settings.text("source")?.to_string();
         let column = settings.text("column")?.to_string();
         let keep = settings.get::<bool>("keep")?.unwrap_or(false);
+        let changed = settings.get::<String>("changed")?;
+        if changed.is_some() && !keep {
+            bail!("changed of each needs keep = true, as without it every value is asked for in each run");
+        }
+        if changed.as_ref() == Some(&column) {
+            bail!("changed of each is the same column as column");
+        }
         let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
         if column.is_empty() || !column.chars().all(is_plain) {
             bail!("column of each can only have letters, digits and _");
@@ -53,16 +64,19 @@ impl Each {
         let Some(columns) = columns else {
             bail!("each needs columns, as there may be no rows to tell them from");
         };
-        if columns.schema().field_with_name(&column).is_ok() {
-            bail!(
-                "columns has \"{column}\", which is the column of each; give it another name, \
-                 with from = \"/{column}\""
-            );
+        for column in [&column].into_iter().chain(&changed) {
+            if columns.schema().field_with_name(column).is_ok() {
+                bail!(
+                    "columns has \"{column}\", which is the column of each; give it another name, \
+                     with from = \"/{column}\""
+                );
+            }
         }
         let mut each = Self {
             source,
             column,
             keep,
+            changed,
             is_in_url: false,
         };
         each.is_in_url = each.fill(url, "") != *url;
@@ -78,11 +92,13 @@ impl Each {
 
     pub(super) async fn values(&self, rows: &DataFrame) -> Result<Values> {
         let (source, column) = (&self.source, &self.column);
-        let field = rows.schema().field_with_unqualified_name(column);
-        let field = field
-            .ok()
-            .with_context(|| format!("source '{source}' has no column \"{column}\""))?;
-        let data_type = field.data_type();
+        let type_of = |column: &str| {
+            let field = rows.schema().field_with_unqualified_name(column).ok();
+            field
+                .map(|field| field.data_type().clone())
+                .with_context(|| format!("source '{source}' has no column \"{column}\""))
+        };
+        let data_type = type_of(column)?;
         let is_text = matches!(
             data_type,
             DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
@@ -93,19 +109,28 @@ impl Each {
                  a text or a whole number"
             );
         }
-        let field = Field::new(column, data_type.clone(), true);
+        let mut fields = vec![Field::new(column, data_type, true)];
         let value = Expr::Column(Column::from_name(column));
         let values = rows.clone().filter(value.clone().is_not_null())?;
-        let values = values.select([value.clone()])?.distinct()?;
+        let newest = match &self.changed {
+            None => vec![],
+            Some(changed) => {
+                fields.push(Field::new(changed, type_of(changed)?, true));
+                vec![max(Expr::Column(Column::from_name(changed))).alias(changed)]
+            }
+        };
+        let values = values.aggregate(vec![value.clone()], newest)?;
         let batches = values.sort(vec![value.sort(true, false)])?.collect().await;
         let batches = batches.with_context(|| format!("reading source '{source}'"))?;
         let mut all = Vec::new();
         for batch in batches {
             for row in 0..batch.num_rows() {
-                all.push(ScalarValue::try_from_array(batch.column(0), row)?);
+                let values = batch.columns().iter();
+                let values = values.map(|column| ScalarValue::try_from_array(column, row));
+                all.push(values.collect::<Result<_, _>>()?);
             }
         }
-        Ok(Values { field, all })
+        Ok(Values { fields, all })
     }
 
     /// What stands for the value in the address and the body.
@@ -172,6 +197,7 @@ mod tests {
             source: "s".to_string(),
             column: "id".to_string(),
             keep: false,
+            changed: None,
             is_in_url: true,
         };
         let url = Url::parse("https://h/a/{id}/b?k={id}&x=1").unwrap();

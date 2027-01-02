@@ -290,7 +290,7 @@ impl Source for ApiSource {
                 let Some(columns) = columns else {
                     return pages::read_each(&self.0, values).await;
                 };
-                let schema = columns.schema_after(Some(values.field.clone()));
+                let schema = columns.schema_after(values.fields.clone());
                 let table = KeepTable::new(opening.name, Arc::clone(&self.0), values, schema);
                 Ok(Arc::new(table) as Arc<dyn TableProvider>)
             }),
@@ -305,6 +305,10 @@ impl Source for ApiSource {
     fn keeps(&self) -> Option<&str> {
         let each = self.0.each.as_ref().filter(|each| each.keep);
         each.map(|each| each.column.as_str())
+    }
+
+    fn keeps_until(&self) -> Option<&str> {
+        self.0.each.as_ref()?.changed.as_deref()
     }
 
     fn place(&self) -> Place {

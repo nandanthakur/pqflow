@@ -13,7 +13,7 @@ use crate::project::config::Sources;
 use crate::project::dag::{Dag, Model};
 use crate::project::settings::Materialization;
 use anyhow::{bail, Result};
-use datafusion::arrow::array::{ArrayRef, AsArray, BooleanArray};
+use datafusion::arrow::array::{Array, ArrayRef, AsArray, BooleanArray};
 use datafusion::arrow::compute::cast;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::common::{Result as DfResult, ScalarValue};
@@ -30,13 +30,17 @@ impl Dag {
     /// Set `keeps` of the models that read a source with `keep`. Fails for a model that could
     /// lose rows by it, as it writes some of its output again from what the SELECT has now.
     pub(crate) fn with_kept_values(self, sources: &Sources) -> Result<Self> {
-        let column = |source: &str| sources.get(source)?.connector()?.source.keeps();
+        let columns = |source: &str| {
+            let source = &sources.get(source)?.connector()?.source;
+            let columns = [Some(source.keeps()?), source.keeps_until()];
+            Some(columns.into_iter().flatten().map(str::to_string).collect())
+        };
         self.map_models(|model| {
             let mut kept = model
                 .sources
                 .iter()
-                .filter_map(|source| Some((source.clone(), column(source)?.to_string())));
-            let Some((source, column)) = kept.next() else {
+                .filter_map(|source| Some((source.clone(), columns(source)?)));
+            let Some((source, columns)) = kept.next() else {
                 return Ok(model);
             };
             let name = &model.name;
@@ -51,7 +55,7 @@ impl Dag {
                 );
             }
             Ok(Model {
-                keeps: Some(column),
+                keeps: columns,
                 ..model
             })
         })
@@ -71,60 +75,83 @@ fn refused(model: &Model) -> Option<&'static str> {
     model.deletes.missing.then_some("has delete_missing")
 }
 
-/// Whether the value of `column` is none of `values`, each as its text. NULL is none.
-pub(crate) fn not_kept(column: Expr, values: HashSet<String>) -> Expr {
+/// The texts of what a row has in the columns that say whether it is kept.
+pub(crate) type Kept = Vec<Option<String>>;
+
+/// Whether a row has none of `values` in `columns`. One with a NULL in the first is none of them.
+pub(crate) fn not_kept(columns: Vec<Expr>, values: HashSet<Kept>) -> Expr {
     let function = NotKept {
-        signature: Signature::any(1, Volatility::Immutable),
+        signature: Signature::any(columns.len(), Volatility::Immutable),
         values: Arc::new(values),
     };
-    ScalarUDF::new_from_impl(function).call(vec![column])
+    ScalarUDF::new_from_impl(function).call(columns)
 }
 
-/// For a `filter` that is `not_kept` of `column`, or of a cast of it: says of a value of the
-/// column whether the filter leaves out its rows.
-pub(crate) fn leaves_out(filter: &Expr, column: &str) -> Option<impl Fn(&ScalarValue) -> bool> {
+/// For a `filter` that is `not_kept` of `columns`, or of casts of them: says of a value of each
+/// whether the filter leaves out their rows.
+pub(crate) fn leaves_out(
+    filter: &Expr,
+    columns: &[&str],
+) -> Option<impl Fn(&Vec<ScalarValue>) -> bool> {
     let Expr::ScalarFunction(ScalarFunction { func, args }) = filter else {
         return None;
     };
     let values = Arc::clone(&func.inner().downcast_ref::<NotKept>()?.values);
-    let [value] = args.as_slice() else {
+    if args.len() != columns.len() {
         return None;
-    };
-    let (read, to) = match value {
-        Expr::Column(read) => (read, None),
-        Expr::Cast(cast) => match cast.expr.as_ref() {
-            Expr::Column(read) => (read, Some(cast.field.data_type().clone())),
+    }
+    let casts = args.iter().zip(columns).map(|(arg, column)| {
+        let (read, to) = match arg {
+            Expr::Column(read) => (read, None),
+            Expr::Cast(cast) => match cast.expr.as_ref() {
+                Expr::Column(read) => (read, Some(cast.field.data_type().clone())),
+                _ => return None,
+            },
             _ => return None,
-        },
-        _ => return None,
-    };
-    (read.name == column).then_some(move |value: &ScalarValue| {
-        let value = match &to {
-            Some(to) => value.cast_to(to),
-            None => Ok(value.clone()),
         };
-        // As the filter sees it. One that can't be read is asked for.
-        let text = value.and_then(|value| value.cast_to(&DataType::Utf8));
-        matches!(text, Ok(ScalarValue::Utf8(Some(text))) if values.contains(&text))
+        (read.name == *column).then_some(to)
+    });
+    let casts: Vec<Option<DataType>> = casts.collect::<Option<_>>()?;
+    Some(move |row: &Vec<ScalarValue>| {
+        // As the filter sees it.
+        let text = |(value, to): (&ScalarValue, &Option<DataType>)| {
+            let value = match to {
+                Some(to) => value.cast_to(to)?,
+                None => value.clone(),
+            };
+            match value.cast_to(&DataType::Utf8)? {
+                ScalarValue::Utf8(text) => DfResult::Ok(text),
+                _ => Ok(None),
+            }
+        };
+        let texts: DfResult<Kept> = row.iter().zip(&casts).map(text).collect();
+        // One that can't be read is asked for.
+        texts.is_ok_and(|texts| values.contains(&texts))
     })
 }
 
-/// The texts of `values`, as `not_kept` takes them.
-pub(crate) fn texts(values: &ArrayRef) -> DfResult<impl Iterator<Item = String>> {
-    let texts = cast(values, &DataType::Utf8)?;
-    let texts: Vec<String> = texts
-        .as_string::<i32>()
-        .iter()
-        .flatten()
-        .map(str::to_string)
-        .collect();
-    Ok(texts.into_iter())
+/// The rows of `columns` as `not_kept` takes them, without those with a NULL in the first.
+pub(crate) fn kept(columns: &[ArrayRef]) -> DfResult<impl Iterator<Item = Kept>> {
+    let rows = texts(columns)?;
+    Ok(rows.into_iter().filter(|row| row[0].is_some()))
+}
+
+fn texts(columns: &[ArrayRef]) -> DfResult<Vec<Kept>> {
+    let columns = columns.iter().map(|column| cast(column, &DataType::Utf8));
+    let columns = columns.collect::<Result<Vec<_>, _>>()?;
+    let columns: Vec<_> = columns.iter().map(|c| c.as_string::<i32>()).collect();
+    let rows = 0..columns.first().map_or(0, |column| column.len());
+    let text = |row: usize| {
+        let values = columns.iter();
+        values.map(move |column| column.is_valid(row).then(|| column.value(row).to_string()))
+    };
+    Ok(rows.map(|row| text(row).collect()).collect())
 }
 
 #[derive(Debug)]
 struct NotKept {
     signature: Signature,
-    values: Arc<HashSet<String>>,
+    values: Arc<HashSet<Kept>>,
 }
 
 impl PartialEq for NotKept {
@@ -155,10 +182,11 @@ impl ScalarUDFImpl for NotKept {
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> DfResult<ColumnarValue> {
-        let values = args.args[0].to_array(args.number_rows)?;
-        let texts = cast(&values, &DataType::Utf8)?;
-        let is_new = |text: Option<&str>| Some(text.is_none_or(|text| !self.values.contains(text)));
-        let is_new: BooleanArray = texts.as_string::<i32>().iter().map(is_new).collect();
+        let rows = args.number_rows;
+        let columns = args.args.iter().map(|value| value.to_array(rows));
+        let rows = texts(&columns.collect::<DfResult<Vec<_>>>()?)?;
+        let is_new = rows.iter().map(|row| Some(!self.values.contains(row)));
+        let is_new: BooleanArray = is_new.collect();
         Ok(ColumnarValue::Array(Arc::new(is_new)))
     }
 }

@@ -72,8 +72,8 @@ pub struct Model {
     pub deletes: Deletes,
     /// More rows than this that the SELECT doesn't have any more fail the run.
     pub(crate) max_deleted: Option<Quota>,
-    /// The column whose values the output has are not read again; set by `with_kept_values`.
-    pub(crate) keeps: Option<String>,
+    /// What the output has in these columns is not read again; set by `with_kept_values`.
+    pub(crate) keeps: Vec<String>,
     /// The condition of a row whose key is erased, from the snapshots too. Only with a `unique_key`.
     pub erase_when: Option<String>,
     /// The output has every version of a row; see `project/history`. Only with a `unique_key`.
@@ -316,7 +316,7 @@ impl Dag {
                 unique_key: Vec::new(),
                 deletes: Deletes::default(),
                 max_deleted: None,
-                keeps: None,
+                keeps: vec![],
                 erase_when: None,
                 keep_history: false,
                 history_of: Vec::new(),
