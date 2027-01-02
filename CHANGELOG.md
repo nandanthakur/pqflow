@@ -10,6 +10,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Added
+- `newest_rows = { at_least = 0.5 }` in `[tests]` fails when the newest day of a table has too few rows
+  ([A day with too few rows](docs/testing.md#a-day-with-too-few-rows))
 - `keep_runs` in `pqflow.toml` keeps what the last runs and tests did, as the tables `pqflow.runs`, `pqflow.run_models` and
   `pqflow.run_tests` for `pqflow query` and SQL tests ([A history of runs](docs/running.md#a-history-of-runs))
 - `description` and `owner` of a model, and `[columns.<table>]` with a `description` and `tags` such as `personal` for columns. The

@@ -96,7 +96,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `checks.rs` (column checks, freshness of files), `freshness.rs` (of a source with a `type`, from a column), `data_tests.rs` (SQL tests), `unit_tests.rs`, `test_select.rs` (`test --select`)
 
 `describe/` — describing a project without changing it:
-- `catalog.rs` + `model_lineage.rs`, `column_tags.rs` (the tags that a column has from what it is made of), `inspect.rs` + `inspect/` (`facts`, `suggest`)
+- `catalog.rs` + `model_lineage.rs`, `check_entries.rs`, `column_tags.rs` (the tags that a column has from what it is made of), `inspect.rs` + `inspect/` (`facts`, `suggest`)
 
 `interface/` — the library interface (`docs/library.md`):
 - `project.rs` — `Project`, a method per command, and `Loader`; `options.rs`; `lineage_log.rs` — writes or sends what `--openlineage` asks for; `report.rs` — what commands return, and `Failed`; `connector_testing.rs` — the checks that authors of connectors call, `connector::testing`

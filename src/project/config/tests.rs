@@ -58,6 +58,10 @@ pub enum Check {
     },
     /// Every non-NULL value, as text, must match this regular expression.
     Pattern(String),
+    /// The newest value must have at least this share of the rows that one before it usually has.
+    NewestRows {
+        at_least: Bound,
+    },
     /// `[tests.<table>.columns]`: exactly these columns, each with the name of its type as
     /// `expected_type` gives it.
     #[serde(skip)]
@@ -74,6 +78,7 @@ impl Check {
             Self::Relationships { .. } => "relationships",
             Self::Range { .. } => "range",
             Self::Pattern(_) => "pattern",
+            Self::NewestRows { .. } => "newest_rows",
             Self::Columns(_) => "columns",
         }
     }
@@ -100,7 +105,10 @@ impl Check {
             Self::Pattern(pattern) => {
                 format!("CAST({c} AS VARCHAR) !~ {}", quote_literal(pattern))
             }
-            Self::Unique | Self::Relationships { .. } | Self::Columns(_) => return None,
+            Self::Unique
+            | Self::Relationships { .. }
+            | Self::NewestRows { .. }
+            | Self::Columns(_) => return None,
         })
     }
 }
@@ -133,7 +141,7 @@ pub enum Bound {
 impl Eq for Bound {}
 
 impl Bound {
-    fn literal(&self) -> String {
+    pub(crate) fn literal(&self) -> String {
         match self {
             Self::Integer(n) => n.to_string(),
             // With its point or exponent, so that SQL reads a float too.
@@ -261,10 +269,17 @@ fn parse_check(value: toml::Value) -> Result<Check, String> {
     let check = value
         .try_into::<Check>()
         .map_err(|e| format!("invalid check {shown}: {}", e.message()))?;
-    if let Check::Range { min, max } = &check {
-        if let Some(mistake) = range_mistake(min, max) {
-            return Err(format!("invalid check {shown}: {mistake}"));
-        }
+    let mistake = match &check {
+        Check::Range { min, max } => range_mistake(min, max),
+        Check::NewestRows { at_least } => match at_least {
+            Bound::Integer(1..) => None,
+            Bound::Float(share) if *share > 0.0 => None,
+            _ => Some("`at_least` must be a number above 0, such as 0.5 for half"),
+        },
+        _ => None,
+    };
+    if let Some(mistake) = mistake {
+        return Err(format!("invalid check {shown}: {mistake}"));
     }
     Ok(check)
 }

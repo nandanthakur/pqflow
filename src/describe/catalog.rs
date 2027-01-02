@@ -6,9 +6,9 @@
 //! applied, and a metric's `sql` is the query without `--by`. A source folder whose
 //! files are compressed in different ways has no `compression`, only a `reason`.
 
+use crate::describe::check_entries::{tests_for, TestEntry};
 use crate::describe::column_tags::{self, Inherited, Tags};
 use crate::describe::model_lineage::{file_location, plan_lineage, reason, ModelLineage};
-use crate::engine::checks::cases;
 use crate::engine::data_tests;
 use crate::engine::metrics;
 use crate::inputs::sources::{register_connector, register_file, resolve_compression};
@@ -16,8 +16,7 @@ use crate::inputs::work::Work;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::state::{read_saved, State};
 use crate::project::config::{
-    Bound, Check, ClusterRule, ColumnNotes, Config, Connector, FileSource, Metric, Publish,
-    Severity, Source,
+    ClusterRule, ColumnNotes, Config, Connector, FileSource, Metric, Publish, Severity, Source,
 };
 use crate::project::connector::Place;
 use crate::project::dag::Model;
@@ -266,53 +265,6 @@ struct ColumnEntry {
     notes: ColumnNotes,
 }
 
-#[derive(Serialize)]
-struct TestEntry {
-    /// `None` for a check of the table.
-    column: Option<String>,
-    checks: Vec<CheckEntry>,
-}
-
-#[derive(Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum CheckEntry {
-    NotNull {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        severity: Option<&'static str>,
-    },
-    Unique {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        severity: Option<&'static str>,
-    },
-    AcceptedValues {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        severity: Option<&'static str>,
-        values: Vec<String>,
-    },
-    Relationships {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        severity: Option<&'static str>,
-        table: String,
-        column: String,
-    },
-    Range {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        severity: Option<&'static str>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        min: Option<Bound>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        max: Option<Bound>,
-    },
-    Pattern {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        severity: Option<&'static str>,
-        pattern: String,
-    },
-    Columns {
-        types: BTreeMap<String, String>,
-    },
-}
-
 async fn columns(ctx: &SessionContext, name: &str) -> Result<Vec<ColumnEntry>> {
     let schema = ctx.table_provider(name).await?.schema();
     Ok(schema
@@ -340,39 +292,6 @@ fn with_notes(
     });
     let columns = columns.collect();
     (columns, notes.into_keys().collect())
-}
-
-fn tests_for(cfg: &Config, table: &str) -> Vec<TestEntry> {
-    let mut entries: Vec<TestEntry> = Vec::new();
-    for case in cases(cfg).into_iter().filter(|c| c.table == table) {
-        let severity = match case.severity {
-            Severity::Error => None,
-            Severity::Warn => Some("warn"),
-            Severity::Quarantine => Some("quarantine"),
-        };
-        let column = (!matches!(case.check, Check::Columns(_))).then_some(case.column);
-        let check = match case.check {
-            Check::NotNull => CheckEntry::NotNull { severity },
-            Check::Unique => CheckEntry::Unique { severity },
-            Check::AcceptedValues(values) => CheckEntry::AcceptedValues { severity, values },
-            Check::Relationships { table, column } => CheckEntry::Relationships {
-                severity,
-                table,
-                column,
-            },
-            Check::Range { min, max } => CheckEntry::Range { severity, min, max },
-            Check::Pattern(pattern) => CheckEntry::Pattern { severity, pattern },
-            Check::Columns(types) => CheckEntry::Columns { types },
-        };
-        match entries.last_mut().filter(|e| e.column == column) {
-            Some(entry) => entry.checks.push(check),
-            None => entries.push(TestEntry {
-                column,
-                checks: vec![check],
-            }),
-        }
-    }
-    entries
 }
 
 impl SourceEntry {

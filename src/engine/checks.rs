@@ -89,6 +89,19 @@ impl Case {
                 let bad = self.check.bad_row(&self.column)?;
                 format!("SELECT * FROM {t} WHERE {bad}")
             }
+            // The quoted names are no column or table of anybody.
+            Check::NewestRows { at_least } => {
+                let share = at_least.literal();
+                format!(
+                    "WITH \"rows of values\" AS (SELECT {c} AS value, COUNT(*) AS found FROM {t} \
+                     WHERE {c} IS NOT NULL GROUP BY {c}), \
+                     \"newest value\" AS (SELECT MAX(value) AS value FROM \"rows of values\") \
+                     SELECT r.value, r.found FROM \"rows of values\" r \
+                     JOIN \"newest value\" n ON r.value = n.value \
+                     WHERE r.found < {share} * (SELECT MEDIAN(CAST(found AS DOUBLE)) \
+                     FROM \"rows of values\" WHERE value < (SELECT value FROM \"newest value\"))"
+                )
+            }
             Check::Columns(_) => return None,
         })
     }
