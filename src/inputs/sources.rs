@@ -12,6 +12,7 @@ use crate::inputs::json_source;
 use crate::inputs::sampled;
 use crate::inputs::source_columns::{self, Folder};
 use crate::inputs::work::Work;
+use crate::inputs::written;
 use crate::project::config::{
     Compression, Config, Connector, FileSource, MemoryLimit, Source, SourceFormat,
 };
@@ -367,7 +368,7 @@ pub(crate) async fn register_file(
         ctx.deregister_table(name)?;
         ctx.register_table(name, Arc::new(named))?;
     }
-    Ok(())
+    written::convert(ctx, name, &source).await
 }
 
 /// `register_file` for the formats that DataFusion reads. Whether one table has all the files:

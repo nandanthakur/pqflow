@@ -104,6 +104,29 @@ that no file has fails the model.
 A value that doesn't fit its type fails the model. To keep the good rows, declare `text` and convert it in the model:
 `TRY_CAST(quantity AS BIGINT)` is `NULL` for `N/A`.
 
+#### Dates and numbers written in another way
+Where a date isn't `2026-12-31` or a number isn't `1234.56`, a column has a `format` beside its type:
+
+```toml
+[sources.tills]
+path = "data/tills.csv"
+delimiter = ";"
+
+[sources.tills.columns]
+day = { type = "date", format = "%d.%m.%Y" }
+amount = { type = "decimal(10, 2)", format = "1.234,56" }
+```
+
+| Column | `format` |
+|---|---|
+| `date`, `timestamp` | the signs of `strftime`: `%d.%m.%Y` reads `31.12.2026`, `%y` a year of two digits, and `%d.%m.%Y %H:%M` a time too |
+| `bigint`, `double`, `decimal` | how 1234.56 is written: `"1.234,56"`, `"1 234,56"`, `"1,234.56"`, or `"1234,56"` without a sign for the thousands. That sign may be missing in a value |
+
+**A value that is written in another way fails the model**: `12.50` is an error with `"1.234,56"`, and not 1250. To keep the good
+rows, declare the column as `text` and convert it in the model. An empty value is `NULL`.
+
+It works for CSV, [fixed columns](#fixed-columns) and JSON, where the value has to be a text. A cluster doesn't read such a source.
+
 ### Lines that are no rows
 The files of tills, banks and older programs often have lines around the table:
 
@@ -152,7 +175,7 @@ carrier = { start = 6, width = 10 }
 cents = { start = 16, width = 10, type = "bigint" }
 ```
 
-- A column is `text` unless it has a [`type`](#the-types-of-csv-columns). Nothing is guessed, so `00123` keeps its zeros.
+- A column is `text` unless it has a [`type`](#the-types-of-csv-columns), to which a [`format`](#dates-and-numbers-written-in-another-way) can be added. Nothing is guessed, so `00123` keeps its zeros.
 - Spaces around a value are left out, and a value of only spaces is `NULL`, as is one after the end of its line.
 - What no column covers is not read.
 - **Several kinds of lines** in a file, such as the head and the lines of a bill, are a source each: the same `path`, with other

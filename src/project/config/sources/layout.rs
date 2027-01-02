@@ -43,8 +43,7 @@ impl Layout {
         is_default(self)
     }
 
-    /// Without the places, which `columns` has.
-    pub(super) fn read(table: &toml::Table) -> Result<Self, String> {
+    pub(super) fn read(table: &toml::Table, places: Vec<Place>) -> Result<Self, String> {
         let skip_lines = match table.get("skip_lines") {
             None => 0,
             Some(value) => value
@@ -71,7 +70,7 @@ impl Layout {
             skip_lines,
             leave_out_lines,
             uneven_lines: super::file_format::flag(table, "uneven_lines", false)?,
-            places: Vec::new(),
+            places,
         })
     }
 }

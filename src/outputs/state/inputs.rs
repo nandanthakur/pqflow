@@ -92,6 +92,9 @@ pub(super) struct SourceInput {
     /// The declared types, by the names that `type_name` gives them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     columns: BTreeMap<String, String>,
+    /// The type and the format of those that have one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    formats: BTreeMap<String, (String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -262,6 +265,11 @@ async fn source_input(
         columns: (file.columns.iter())
             .map(|(name, data_type)| (name.clone(), type_name(data_type)))
             .collect(),
+        formats: (file.formats.iter())
+            .map(|(name, (data_type, written))| {
+                (name.clone(), (type_name(data_type), written.text()))
+            })
+            .collect(),
         file_name: file.file_name.clone(),
         encoding: file.encoding,
         layout: file.layout.clone(),
@@ -366,6 +374,7 @@ pub(super) mod tests {
                     has_header: None,
                     delimiter: None,
                     columns: Map::new(),
+                    formats: Map::new(),
                     file_name: None,
                     encoding: None,
                     layout: Layout::default(),

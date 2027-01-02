@@ -1,57 +1,91 @@
-//! `columns` of a file source: the types of its columns, and in a `fixed` file where they are.
+//! `columns` of a file source: the types of its columns, how their values are written, and in a
+//! `fixed` file where they are.
 
-use super::{Layout, Place, SourceFormat};
+use super::{Place, SourceFormat, Written};
 use crate::util::declared_types::{declared, file_column_type, table_of};
 use anyhow::{anyhow, bail, Context, Result};
 use datafusion::arrow::datatypes::DataType;
 use std::collections::BTreeMap;
 
-/// The types by the name of their column, and the places in `layout`.
-pub(super) fn columns(
-    table: &toml::Table,
-    format: SourceFormat,
-    layout: &mut Layout,
-) -> Result<BTreeMap<String, DataType>, String> {
-    let is_fixed = format == SourceFormat::Fixed;
+/// What `columns` says.
+#[derive(Default)]
+pub(super) struct FileColumns {
+    /// The type that each is read with: text for one with a format.
+    pub(super) types: BTreeMap<String, DataType>,
+    pub(super) formats: BTreeMap<String, (DataType, Written)>,
+    /// In the order that they have in a line.
+    pub(super) places: Vec<Place>,
+}
+
+pub(super) fn columns(table: &toml::Table, format: SourceFormat) -> Result<FileColumns, String> {
     let Some(columns) = table.get("columns") else {
-        return match is_fixed {
-            true => Err("a fixed file needs columns, each with a start and a width".into()),
-            false => Ok(BTreeMap::new()),
+        return match format {
+            SourceFormat::Fixed => {
+                Err("a fixed file needs columns, each with a start and a width".into())
+            }
+            _ => Ok(FileColumns::default()),
         };
     };
-    let mut read = || -> Result<_> {
-        let mut types = BTreeMap::new();
-        for (name, column) in table_of(columns)? {
-            let settings = column.as_table().filter(|_| is_fixed);
-            let Some(settings) = settings else {
-                if is_fixed {
-                    bail!("column \"{name}\" of a fixed file must be a table with a start and a width, such as {{ start = 1, width = 10 }}");
-                }
-                types.insert(name.clone(), declared(name, column, file_column_type)?);
-                continue;
-            };
-            if let Some(key) =
-                (settings.keys()).find(|k| !["type", "start", "width"].contains(&k.as_str()))
-            {
+    let columns = table_of(columns).and_then(|columns| {
+        let mut read = FileColumns::default();
+        for (name, column) in columns {
+            read.add(name, column, format)?;
+        }
+        read.places.sort_by_key(|place| place.start);
+        Ok(read)
+    });
+    columns.map_err(|e| format!("{e:#}"))
+}
+
+impl FileColumns {
+    fn add(&mut self, name: &str, column: &toml::Value, format: SourceFormat) -> Result<()> {
+        let is_fixed = format == SourceFormat::Fixed;
+        let Some(settings) = column.as_table() else {
+            if is_fixed {
                 bail!(
-                    "column \"{name}\" has an unknown key \"{key}\"; expected type, start or width"
+                    "column \"{name}\" of a fixed file must be a table with a start and a width, \
+                     such as {{ start = 1, width = 10 }}"
                 );
             }
-            let data_type = match settings.get("type") {
-                Some(data_type) => declared(name, data_type, file_column_type)?,
-                None => DataType::Utf8,
-            };
-            types.insert(name.clone(), data_type);
-            layout.places.push(Place {
-                column: name.clone(),
+            let data_type = declared(name, column, file_column_type)?;
+            self.types.insert(name.to_string(), data_type);
+            return Ok(());
+        };
+        let keys: &[&str] = match is_fixed {
+            true => &["type", "format", "start", "width"],
+            false => &["type", "format"],
+        };
+        if let Some(key) = settings.keys().find(|k| !keys.contains(&k.as_str())) {
+            let keys = keys.join(", ");
+            bail!("column \"{name}\" has the unknown key \"{key}\"; the keys are {keys}");
+        }
+        let data_type = match settings.get("type") {
+            Some(data_type) => declared(name, data_type, file_column_type)?,
+            None if is_fixed => DataType::Utf8,
+            None => bail!("column \"{name}\" has no type"),
+        };
+        let read_as = match settings.get("format") {
+            None => data_type,
+            Some(written) => {
+                let written = written
+                    .as_str()
+                    .with_context(|| format!("format of column \"{name}\" must be a text"))?;
+                let written = Written::read(written, &data_type);
+                let written = written.map_err(|e| anyhow!("column \"{name}\": {e}"))?;
+                self.formats.insert(name.to_string(), (data_type, written));
+                DataType::Utf8
+            }
+        };
+        self.types.insert(name.to_string(), read_as);
+        if is_fixed {
+            self.places.push(Place {
+                column: name.to_string(),
                 start: count(name, settings, "start")?,
                 width: count(name, settings, "width")?,
             });
         }
-        layout.places.sort_by_key(|place| place.start);
-        Ok(types)
-    };
-    read().map_err(|e| format!("{e:#}"))
+        Ok(())
+    }
 }
 
 fn count(name: &str, settings: &toml::Table, key: &str) -> Result<usize> {

@@ -8,6 +8,7 @@ mod file_columns;
 mod file_format;
 mod layout;
 mod parse;
+mod written;
 
 pub use encoding::Encoding;
 pub use file_format::FileFormat;
@@ -15,6 +16,7 @@ pub(crate) use file_format::FileOf;
 pub(crate) use layout::found;
 pub use layout::{Layout, Place};
 pub(super) use parse::sources;
+pub use written::Written;
 
 use crate::project::connector;
 use crate::storage::folder_files::{subfolders_are_read, Wanted};
@@ -96,8 +98,11 @@ pub struct FileSource {
     /// CSV and JSON only: as written in `compression`. Unset, a single file's
     /// compression is guessed from its name (`FileSource::configured`).
     pub compression: Option<Compression>,
-    /// CSV and JSON only: the types that aren't guessed, by the name of their column.
+    /// Of text only: the types that aren't guessed, by the name of their column.
     pub columns: BTreeMap<String, DataType>,
+    /// The columns that `columns` has as text and that are converted to this type, with how
+    /// their values are written.
+    pub formats: BTreeMap<String, (DataType, Written)>,
     /// The name of a column with the file that each row comes from.
     pub file_name: Option<String>,
     /// CSV and JSON only: `None` for UTF-8.
@@ -475,6 +480,7 @@ mod tests {
             delimiter: b',',
             compression,
             columns: BTreeMap::new(),
+            formats: BTreeMap::new(),
             file_name: None,
             encoding: None,
             all_files: false,

@@ -179,7 +179,7 @@ fn says_what_does_not_fit() {
         ),
         (
             "path = \"a.txt\", format = \"fixed\", columns = { a = { start = 1, width = 1, end = 1 } }",
-            "unknown key \"end\"",
+            "the unknown key \"end\"",
         ),
         (
             "path = \"a.txt\", format = \"fixed\", delimiter = \";\", columns = {}",

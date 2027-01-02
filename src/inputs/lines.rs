@@ -103,7 +103,7 @@ fn even(lines: &[Line<'_>], delimiter: u8, has_header: bool) -> Result<String, S
 /// has nothing in it.
 fn apart(lines: &[Line<'_>], places: &[Place]) -> String {
     let header = places.iter().map(|place| quoted(&place.column));
-    let mut rows = vec![header.collect::<Vec<_>>().join(",")];
+    let mut rows = vec![row(header)];
     for line in lines {
         let chars: Vec<char> = line.text.chars().collect();
         let values = places.iter().map(|place| {
@@ -112,9 +112,18 @@ fn apart(lines: &[Line<'_>], places: &[Place]) -> String {
             let value: String = chars[start..end].iter().collect();
             quoted(value.trim())
         });
-        rows.push(values.collect::<Vec<_>>().join(","));
+        rows.push(row(values));
     }
     joined(rows.iter().map(String::as_str))
+}
+
+/// The line of a CSV file with `values`, which are `quoted`. An empty line would be no row.
+pub(super) fn row(values: impl Iterator<Item = String>) -> String {
+    let row = values.collect::<Vec<_>>().join(",");
+    match row.is_empty() {
+        true => "\"\"".to_string(),
+        false => row,
+    }
 }
 
 /// `value` for a CSV file. An empty one is no value.
@@ -125,7 +134,7 @@ pub(super) fn quoted(value: &str) -> String {
     }
 }
 
-fn joined<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+pub(super) fn joined<'a>(lines: impl Iterator<Item = &'a str>) -> String {
     lines.fold(String::new(), |mut text, line| {
         let _ = writeln!(text, "{line}");
         text

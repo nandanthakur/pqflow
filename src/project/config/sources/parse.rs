@@ -92,8 +92,7 @@ fn parse_file(table: &toml::Table, types: &Connectors) -> Result<FileSource, Str
         Some(toml::Value::String(pattern)) if !pattern.is_empty() => Some(pattern.clone()),
         Some(_) => return Err("files must be a pattern for names, such as \"*.txt\"".into()),
     };
-    let mut layout = Layout::read(table)?;
-    let columns = columns(table, file.format, &mut layout)?;
+    let columns = columns(table, file.format)?;
     Ok(FileSource {
         path,
         freshness,
@@ -102,13 +101,14 @@ fn parse_file(table: &toml::Table, types: &Connectors) -> Result<FileSource, Str
         sheet,
         delimiter: file.delimiter,
         compression: file.compression,
-        columns,
+        columns: columns.types,
+        formats: columns.formats,
         file_name,
         encoding: encoding(table)?,
         all_files: flag(table, "all_files", false)?,
         sample_by: sample_by(table)?,
         files,
-        layout,
+        layout: Layout::read(table, columns.places)?,
     })
 }
 
