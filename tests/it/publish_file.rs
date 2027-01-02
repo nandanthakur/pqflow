@@ -265,9 +265,10 @@ fn bad_settings_are_load_errors_that_name_the_model() {
         ("path = \"m.xlsx\"", "can't be written"),
         ("path = \"m.csv\", format = \"excel\"", "can't be written"),
         (
-            "path = \"m.csv\", format = \"xml\"",
-            "format \"xml\" is not supported",
+            "path = \"m.csv\", format = \"yaml\"",
+            "format \"yaml\" is not supported",
         ),
+        ("path = \"m.csv\", format = \"xml\"", "can't be written"),
         (
             "path = \"m.parquet\", compression = \"gzip\"",
             "compression only applies",

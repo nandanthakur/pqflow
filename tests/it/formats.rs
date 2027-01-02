@@ -281,7 +281,7 @@ fn bad_source_options_fail_at_load() {
             "t = { path = \"data/t.json\", delimiter = \";\" }",
             "delimiter",
         ),
-        ("t = { path = \"data/t.csv\", format = \"xml\" }", "xml"),
+        ("t = { path = \"data/t.csv\", format = \"yaml\" }", "yaml"),
         ("t = { path = \"data/t.csv\", delimiter = \";;\" }", ";;"),
         (
             "t = { path = \"data/t.csv\", delimiter = \"\" }",
