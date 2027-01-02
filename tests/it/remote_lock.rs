@@ -13,6 +13,7 @@ use pqflow::internals::runner::{self, RunOptions};
 use pqflow::internals::watch::{self, Snapshot};
 use pqflow::internals::{compact, gen, load_project, Loading, Work};
 use std::sync::Arc;
+use std::time::Duration;
 
 const HELD: &str = "held 00000000deadbeef 1\n";
 
@@ -113,6 +114,35 @@ async fn a_held_lock_stops_a_command_before_it_changes_anything() {
     assert_locked(&remote.compact().await.unwrap_err(), name);
     assert!(!remote.has_output().await);
     assert_eq!(remote.lock().await.unwrap(), HELD);
+}
+
+#[tokio::test]
+async fn a_run_can_wait_for_the_lock() {
+    let name = "remote-lock-wait";
+    let remote = remote(name, "remote_lock = true").await;
+    remote.hold().await;
+    let run = async |seconds| {
+        let loaded = load_project(remote.project.path()).unwrap();
+        let options = RunOptions {
+            wait: Some(Duration::from_secs(seconds)),
+            ..RunOptions::default()
+        };
+        runner::run_with(&Work::on(&loaded), &options).await
+    };
+    let error = run(1).await.unwrap_err();
+    assert!(
+        format!("{error:#}").starts_with("waited 1.00s"),
+        "{error:#}"
+    );
+    assert_locked(&error, name);
+    let free = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let key = ObjectPath::from(format!("out/{LOCK_FILE}"));
+        remote.store.put(&key, "free x 1\n".into()).await.unwrap();
+    };
+    let (built, ()) = tokio::join!(run(60), free);
+    assert_eq!(built.unwrap().len(), 1);
+    assert!(remote.is_free().await);
 }
 
 #[tokio::test]

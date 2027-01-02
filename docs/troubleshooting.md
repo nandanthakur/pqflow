@@ -147,7 +147,7 @@ column ([more](models.md#keeping-the-history-of-a-row-keep_history)).
 version. Run `pqflow run --full` once.
 
 **`output_dir s3://... is locked: another pqflow command is using it`.** Another run or compaction holds the
-[lock](outputs.md#locking-a-remote-output_dir) that `remote_lock` turns on. Wait for it. If it was killed, the lock
+[lock](outputs.md#locking-a-remote-output_dir) that `remote_lock` turns on. Wait for it, which `pqflow run --wait "10 minutes"` does. If it was killed, the lock
 expires two minutes later, and the next command takes it over. There is nothing to delete.
 
 **`remote_lock needs a store with conditional writes`.** Something set `AWS_CONDITIONAL_PUT=disabled`,

@@ -21,13 +21,15 @@ use crate::project::dag::{render_dag, Dag};
 use crate::project::loaded::Loaded;
 use crate::project::vars;
 use crate::util::errors::{ErrorKind, ResultExt};
-use anyhow::{anyhow, bail, Result};
+use crate::util::units::parse_duration;
+use anyhow::{anyhow, bail, Context, Result};
 use datafusion::prelude::DataFrame;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// How a project is loaded: `Project::loader(path).vars(["country=DE"]).load()?`.
 ///
@@ -139,6 +141,12 @@ impl Loader {
     }
 }
 
+fn wait(text: &str) -> Result<Duration> {
+    parse_duration(text).with_context(|| {
+        format!("--wait must be a length of time such as \"90 seconds\" or \"10 minutes\", got \"{text}\"")
+    })
+}
+
 /// The SQL tests a run needs: none unless it tests.
 fn tests_of_run(loaded: &Loaded, test: bool) -> Result<Vec<SqlTest>> {
     match test {
@@ -193,6 +201,7 @@ impl Project {
         models: &mut Vec<ModelResult>,
         tests: &mut Vec<TestResult>,
     ) -> Result<()> {
+        let wait = options.wait.as_deref().map(wait).transpose()?;
         let sql_tests = tests_of_run(&self.loaded, options.test)?;
         self.loader
             .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
@@ -201,6 +210,7 @@ impl Project {
         let lineage = lineage.map(|to| LineageLog::open(to, &loaded, self.events()));
         let lineage = lineage.transpose()?;
         let mut options = self.runner_options(options, selected.as_ref());
+        options.wait = wait;
         if let Some(lineage) = &lineage {
             options.events = lineage.events();
         }
@@ -263,6 +273,7 @@ impl Project {
             test: options.test,
             keep_going: options.keep_going,
             no_publish: options.no_publish,
+            wait: None,
             events: self.events().clone(),
             stop: None,
         }

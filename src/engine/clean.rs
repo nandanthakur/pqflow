@@ -36,7 +36,7 @@ pub(crate) async fn leftovers(loaded: &Loaded, events: &Events) -> Result<Vec<Le
 pub(crate) async fn clean(loaded: &Loaded, tables: bool, events: &Events) -> Result<Vec<Leftover>> {
     let root = output_root(loaded)?;
     let work = clean_locked(loaded, tables, events, &root);
-    with_lock(loaded, &root, events, work).await
+    with_lock(loaded, &root, events, None, work).await
 }
 
 fn context(root: &Location, events: &Events) -> Result<SessionContext> {

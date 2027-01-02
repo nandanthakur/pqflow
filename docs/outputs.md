@@ -98,8 +98,8 @@ so a mistyped `output_dir` can't delete your raw data.
 
 `run`, `compact`, `rollback`, `rename` and `clean --yes` on a local `output_dir` first take an exclusive OS lock on
 `<output_dir>/.pqflow.lock` (`File::try_lock`). If another command holds it they fail,
-after retrying for about 250 ms, naming the directory, with nothing changed; they never
-wait for the other command to finish. The file stays on disk and is never read, and the lock goes away when the command ends or is killed, so there is
+after retrying for about 250 ms, naming the directory, with nothing changed, and exit code 75. Only
+`run --wait` [waits](running.md#wait-for-another-run) for the other command to finish. The file stays on disk and is never read, and the lock goes away when the command ends or is killed, so there is
 nothing stale to clean up. `query`, `test`, `metric`, `dag`, `catalog`, `compile`, `inspect`,
 `diff`, `run --dry-run` and `clean` without `--yes` take no lock. On a filesystem without lock support pqflow warns
 once and runs unlocked, and a network filesystem may not enforce the lock between machines.
@@ -120,7 +120,7 @@ bucket and says `free` after the command.
 - **A command that is killed can't free the lock.** It expires two minutes after it was last written, and until then
   every other command fails. The next one after that watches it for 45 seconds, to be sure that nobody writes it
   anymore, and takes it over with a warning. So a scheduler that starts a killed run again needs to wait for more than two
-  minutes, or to try more than once.
+  minutes, to try more than once, or to use [`run --wait "5 minutes"`](running.md#wait-for-another-run).
 - **`pqflow rollback` doesn't take this lock yet.** Run it when nothing else writes to the `output_dir`.
 - **Every command needs the setting.** One with an older pqflow, or without `remote_lock`, takes no notice of the lock.
 - **The store has to do conditional writes.** S3, Google Cloud Storage and Azure do, unless

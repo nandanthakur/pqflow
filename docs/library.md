@@ -94,7 +94,7 @@ The other methods return an `anyhow::Error`, whose text names the model or the s
 | `Sql` | the SQL of a model, a query or a test doesn't plan: a syntax error, an unknown column | no, unless a source has changed its columns |
 | `SourceUnavailable` | a source is missing, didn't answer, or isn't in the form the project says | yes, when it is a server or a file that comes later |
 | `Storage` | the output directory or the run state couldn't be read or written, or another run wrote there meanwhile | yes |
-| `LockHeld` | another command is writing to this output directory; nothing was changed | yes, when it is done |
+| `LockHeld` | another command is writing to this output directory; nothing was changed | yes, when it is done; `RunOptions::wait` waits for it |
 | `TestsFailed` | everything ran, and a [test](testing.md) failed | when the data is repaired |
 | `MissingFeature` | this build of pqflow lacks the [feature](#add-it) that the project needs | no, build it with the feature |
 | `Publish` | the models are built, and one couldn't be written to its [destination](outputs.md#publishing-to-postgres) | yes, the next run publishes it again |

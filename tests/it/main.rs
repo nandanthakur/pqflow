@@ -170,5 +170,6 @@ mod upgrade;
 mod value_checks;
 mod vars;
 mod views;
+mod wait;
 mod watch;
 mod widen;

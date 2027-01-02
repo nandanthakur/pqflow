@@ -32,6 +32,10 @@ pub struct RunOptions {
     pub sample: Option<String>,
     /// Publish nothing. What is built waits for a run without this.
     pub no_publish: bool,
+    /// How long to wait for another command that writes to the same `output_dir`, such as
+    /// `10 minutes`. What is out of date is decided after that. Without it the run fails at once,
+    /// with `LockHeld`, as it does when the time is over.
+    pub wait: Option<String>,
     /// Send each model's physical plan (`Event::Planned`) before it is built.
     pub explain: bool,
     /// Send each built model's executed plan (`Event::Analyzed`) with its metrics.

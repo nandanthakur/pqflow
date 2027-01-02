@@ -202,7 +202,7 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
 `pqflow run && pqflow test` on a schedule.
 
 - **Exit codes are the signal.** `run` exits non-zero when a model fails, and `test` when
-  any check fails. Alert on a failed job. Don't parse the output.
+  any check fails. 75 says only that another command has the `output_dir`, so try again later. Alert on a failed job. Don't parse the output.
 - **Read the results file when you want more than the exit code.** `pqflow run --results
   /path/run.json` and `pqflow test --results /path/test.json` write one JSON document per
   command with every model's or test's status, rows, bytes and error, so a scheduler wrapper
@@ -215,7 +215,8 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
   [`--openlineage`](running.md#tell-a-data-catalogue).
 - **Never let two runs overlap.** A local `output_dir` is locked on one machine
   (`<output_dir>/.pqflow.lock`): a second `pqflow run`, `compact`, `rollback`, `rename` or `clean --yes` fails
-  after retrying for about 250 ms instead of waiting for the first to finish. For a remote `output_dir`, set
+  after retrying for about 250 ms instead of waiting for the first to finish. Where two schedules can meet, let the
+  second one wait with [`run --wait "10 minutes"`](running.md#wait-for-another-run). For a remote `output_dir`, set
   [`remote_lock = true`](outputs.md#locking-a-remote-output_dir). Also keep
   `concurrencyPolicy: Forbid` on a Kubernetes CronJob, and a schedule interval longer than
   the longest run.

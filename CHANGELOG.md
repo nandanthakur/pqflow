@@ -10,10 +10,16 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Added
+- `pqflow run --wait "10 minutes"` waits for another command that writes to the same `output_dir`, instead of failing at once. It then
+  builds only what that one hasn't. `RunOptions::wait` does the same ([Wait for another run](docs/running.md#wait-for-another-run))
 - `late` can be a number, such as `late=1000`, for an `updated_at` that is a whole number: a counter in a change log, whose rows
   can arrive out of order too ([Rows that arrive late](docs/models.md#rows-that-arrive-late-late))
 - `parameter` of `paging` and `incremental` can be a place inside the body of a `POST`, such as `/variables/after`, so that a
   GraphQL API can be read page by page ([Web APIs](docs/sources.md#web-apis))
+
+### Changed
+- A command that fails because another one has the `output_dir` ends with exit code 75 instead of 1, so that a scheduler can tell
+  "try again later" from a failure that somebody has to look at ([Wait for another run](docs/running.md#wait-for-another-run))
 
 ## 0.5.0
 

@@ -46,7 +46,8 @@ In place of `model`, a selector can name a group:
 - **A model with exactly that name comes first**: if there is a file `tag:x.sql`, `tag:x` is that model.
 
 pqflow doesn't start anything by itself, so a tag is no schedule. Two schedules can use one project, such as
-`--select tag:hourly` and `--select tag:daily`, but [only one of them can run at a time](outputs.md#locking-a-remote-output_dir).
+`--select tag:hourly` and `--select tag:daily`, but [only one of them can run at a time](outputs.md#output-safety). [`--wait`](#wait-for-another-run) lets the second
+one wait for the first.
 
 Models outside the selection aren't rebuilt; their last outputs are read instead. If one
 of them hasn't been built yet, pqflow stops before running anything and suggests a selector that
@@ -300,6 +301,26 @@ the functions that ask for the time decide too whether a model is skipped:
 A model starts as soon as the models it reads are done, and up to `--jobs` run at the same
 time (`-j`, default one per CPU). A test and a publish count as one each. Their lines can
 print in any order. Use `-j 1` to run one model at a time. To cap their memory, see [Memory limits](#memory-limits).
+
+## Wait for another run
+Only one command at a time writes to an `output_dir`. Another one fails at once, and nothing is changed. With `--wait` a run waits
+for the other one first:
+
+```bash
+pqflow run --select tag:daily --wait "10 minutes"
+```
+
+It says so in one line, looks again every second, or every five for a remote `output_dir`, and starts as soon as it
+can. What is out of date is decided then, so it doesn't build again what the other run has built. The length is a number of
+`seconds`, `minutes` or `hours`.
+
+- **Exit code 75** means that another command still had the `output_dir`, with and without `--wait`, for `run`, `compact`, `rollback`,
+  `rename` and `clean --yes`. A scheduler can take it for "try again later". Any other failure ends with 1, and
+  wrong arguments with 2.
+- It is no queue: of two runs that wait, either can be first.
+- The project is read before the wait. A model that is changed meanwhile is built by the next run.
+- With [`remote_lock`](outputs.md#locking-a-remote-output_dir), a run that was killed still holds the lock for up to three
+  minutes. Wait for longer than that, and the next run takes it over.
 
 ## When something fails
 If a model fails, the models already running finish, nothing new starts, and you get the first error. A source that can't

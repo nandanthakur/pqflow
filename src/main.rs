@@ -6,10 +6,11 @@ use clap::{Parser, Subcommand};
 use pqflow::event::{self, Line, Lines};
 use pqflow::results::{self, Results};
 use pqflow::{catalog, inspect, sample};
-use pqflow::{Failed, Loader, Project, RunOptions, Selector, TestOptions, WatchOptions};
+use pqflow::{ErrorKind, Failed, Loader, Project, RunOptions, Selector, TestOptions, WatchOptions};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Instant, SystemTime};
 
@@ -83,12 +84,16 @@ enum Cmd {
         /// Publish nothing. What is built waits for a run without this
         #[arg(long)]
         no_publish: bool,
+        /// If another command writes to the output_dir, wait this long for it, such as
+        /// "10 minutes", instead of failing at once
+        #[arg(long, value_name = "LENGTH", conflicts_with = "dry_run")]
+        wait: Option<String>,
         /// Most models to build at the same time (default: one per CPU)
         #[arg(short, long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
         jobs: Option<u16>,
         /// Keep running: rerun changed models and everything downstream when
         /// pqflow.toml, a model or a local source changes
-        #[arg(short, long, conflicts_with_all = ["select", "full_refresh", "explain", "analyze", "full", "include_frozen", "keep_going", "defer", "sample", "no_publish", "results", "openlineage"])]
+        #[arg(short, long, conflicts_with_all = ["select", "full_refresh", "explain", "analyze", "full", "include_frozen", "keep_going", "defer", "sample", "no_publish", "wait", "results", "openlineage"])]
         watch: bool,
         /// Write a JSON account of every model's outcome to FILE (local path)
         #[arg(long, value_name = "FILE", value_parser = local_path)]
@@ -325,9 +330,22 @@ fn parts<R>(result: Result<R, Failed<R>>) -> (Result<()>, R) {
     }
 }
 
+/// Another command has the output directory, so trying again helps: `EX_TEMPFAIL` of sysexits.h.
+const TRY_AGAIN: u8 = 75;
+
 #[tokio::main]
-async fn main() -> Result<()> {
-    let cli = Cli::parse();
+async fn main() -> ExitCode {
+    let Err(error) = command(Cli::parse()).await else {
+        return ExitCode::SUCCESS;
+    };
+    eprintln!("Error: {error:?}");
+    match pqflow::kind(&error) {
+        ErrorKind::LockHeld => TRY_AGAIN.into(),
+        _ => ExitCode::FAILURE,
+    }
+}
+
+async fn command(cli: Cli) -> Result<()> {
     let path = cli.project.as_path();
     let load = || printed(path, Vec::new(), &None).load();
     match cli.cmd {
@@ -350,6 +368,7 @@ async fn main() -> Result<()> {
             defer,
             sample,
             no_publish,
+            wait,
             jobs,
             watch,
             results,
@@ -379,6 +398,7 @@ async fn main() -> Result<()> {
                 options.defer = defer;
                 options.sample = sample.clone();
                 options.no_publish = no_publish;
+                options.wait = wait;
                 options.jobs = jobs;
                 options.explain = explain;
                 options.analyze = analyze;
