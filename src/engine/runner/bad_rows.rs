@@ -160,7 +160,7 @@ pub(super) async fn of_keys(
         .filter(ident(format!("{OWN}is_newest")).or(has_null_key(model)))?
         .drop_columns(&[&format!("{OWN}is_newest")])?;
     let mut all = not_beaten(model, all, &seen.latest, updated_at)?;
-    if let (Some(old), Some(_)) = (&seen.old, model.late_days) {
+    if let (Some(old), Some(_)) = (&seen.old, model.late) {
         all = not_beaten(model, all, old, updated_at)?;
     }
     // Read several times from here on.

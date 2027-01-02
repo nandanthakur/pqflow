@@ -10,6 +10,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Added
+- `late` can be a number, such as `late=1000`, for an `updated_at` that is a whole number: a counter in a change log, whose rows
+  can arrive out of order too ([Rows that arrive late](docs/models.md#rows-that-arrive-late-late))
 - `parameter` of `paging` and `incremental` can be a place inside the body of a `POST`, such as `/variables/after`, so that a
   GraphQL API can be read page by page ([Web APIs](docs/sources.md#web-apis))
 

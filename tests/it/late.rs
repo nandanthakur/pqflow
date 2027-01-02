@@ -4,7 +4,7 @@ use crate::common::TempProject;
 use crate::merge::{
     dag_error, project, rows, run, run_full, t, write_src, INCREMENTAL, KEY, SELECT,
 };
-use crate::merge_history::versions;
+use crate::merge_history::{select, versions};
 
 const HISTORY: &str = "-- pqflow: keep_history=true\n";
 const LATE: &str = "-- pqflow: late=\"10 days\"\n";
@@ -40,7 +40,15 @@ fn it_needs_a_key_and_whole_days() {
         ),
         (
             format!("{INCREMENTAL}{KEY}-- pqflow: late=soon\n"),
-            "model 'm' has late 'soon'; expected a whole number of days like \"7 days\"",
+            "model 'm' has late 'soon'; expected a whole number of days like \"7 days\", or a number",
+        ),
+        (
+            format!("{INCREMENTAL}{KEY}-- pqflow: late=0\n"),
+            "model 'm' has late '0'",
+        ),
+        (
+            format!("{INCREMENTAL}{KEY}-- pqflow: late=-5\n"),
+            "model 'm' has late '-5'",
         ),
     ] {
         let error = dag_error(&format!("{header}{SELECT}"));
@@ -166,7 +174,7 @@ async fn it_can_be_added_to_a_history() {
 }
 
 #[tokio::test]
-async fn dates_have_days_and_numbers_do_not() {
+async fn dates_have_days_and_fractions_have_neither() {
     let dates = history("").replace(" ts,", " CAST(ts AS DATE) AS ts,");
     let p = started(&dates, &[("1", 20, "Hamburg")]).await;
     source(&p, &[("1", 16, "Munich")]).await;
@@ -179,5 +187,75 @@ async fn dates_have_days_and_numbers_do_not() {
         let error = format!("{:#}", run(&p).await.unwrap_err());
         let expected = "model 'm' sets late, but its updated_at is";
         assert!(error.contains(expected), "{error}");
+    }
+}
+
+/// The model `m` whose `updated_at` is the day as a number of this type.
+fn counted(data_type: &str, settings: &str) -> String {
+    let ts = format!(" CAST(date_part('day', ts) AS {data_type}) AS ts,");
+    let settings = format!("{INCREMENTAL}{KEY}{settings}{SELECT}");
+    settings.replace(" ts,", &ts)
+}
+
+#[tokio::test]
+async fn each_form_names_the_one_that_fits() {
+    let days = counted("BIGINT", LATE);
+    let number = format!("{INCREMENTAL}{KEY}-- pqflow: late=10\n{SELECT}");
+    for (sql, expected) in [
+        (
+            days,
+            "its updated_at is bigint, which needs a number without a unit, such as 1000",
+        ),
+        (number, "which needs days, such as \"7 days\""),
+    ] {
+        let p = project(&sql, &[t("1", "a", 1, "one")]).await;
+        let error = format!("{:#}", run(&p).await.unwrap_err());
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+/// The last number is larger than any of the types can be, and than the newest row.
+#[tokio::test]
+async fn a_counter_goes_back_by_a_number() {
+    for data_type in [
+        "BIGINT",
+        "INT",
+        "TINYINT",
+        "BIGINT UNSIGNED",
+        "TINYINT UNSIGNED",
+    ] {
+        for late in ["5", "100", "18446744073709551615"] {
+            let settings = format!("-- pqflow: late={late}\n");
+            let first = [("1", 20, "new"), ("2", 10, "old"), ("3", 25, "x")];
+            let p = started(&counted(data_type, &settings), &first).await;
+            source(
+                &p,
+                &[("1", 19, "late"), ("2", 20, "late"), ("4", 19, "too late")],
+            )
+            .await;
+            run(&p).await.unwrap();
+            let rows = rows(&p, false).await;
+            let found: Vec<_> = rows.iter().map(String::as_str).collect();
+            let all = ["1|a|new", "2|a|late", "3|a|x", "4|a|too late"];
+            let expected = if late == "5" { &all[..3] } else { &all[..] };
+            assert_eq!(found, expected, "{data_type} {late}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_late_version_of_a_counter_gets_its_place() {
+    let settings = format!("{HISTORY}-- pqflow: late=10\n");
+    let p = project(&counted("BIGINT", &settings), &[t("1", "a", 1, "one")]).await;
+    source(&p, &[("1", 10, "Berlin"), ("1", 20, "Hamburg")]).await;
+    run(&p).await.unwrap();
+    source(&p, &[("1", 16, "Munich")]).await;
+    for _ in 0..2 {
+        run(&p).await.unwrap();
+        let sql = "SELECT val, valid_from, valid_to FROM o ORDER BY valid_from";
+        assert_eq!(
+            select(&p, sql).await,
+            ["Berlin|10|16", "Munich|16|20", "Hamburg|20|"]
+        );
     }
 }

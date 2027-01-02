@@ -1038,6 +1038,20 @@ async fn a_late_row_reaches_the_table() {
     }
 }
 
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_row_of_a_counter_reaches_the_table() {
+    let settings = format!("{MERGE}late = 10\n");
+    let db = Db::start("sqlite", "late_numbers", &settings, "SELECT id, n FROM t").await;
+    db.p.write("data/t.csv", "id,n\n1,10\n2,15\n3,25\n");
+    db.run(&[]);
+    db.p.write("data/t.csv", "id,n\n2,20\n3,20\n");
+    let o = db.run(&[]);
+    assert!(o.contains("updated 2 rows"), "{o}");
+    let rows = db.read("SELECT id, n FROM t ORDER BY id").await;
+    assert_eq!(rows, ["1|10", "2|20", "3|25"]);
+}
+
 /// All versions of the key go, also those that the run didn't read.
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]

@@ -11,9 +11,9 @@ use crate::project::connector::Connectors;
 use crate::project::files::ProjectFiles;
 use crate::project::quarantine::{self, Quarantine, Quota};
 use crate::project::settings::{
-    cluster, deletes, erase_when, full_refresh, keep_history, keep_snapshots, late_days,
-    lookback_days, materialization, memory_limit, merge, on_vars_change, parse_header,
-    partition_by, refresh_tiers, replace, sort_by, tags, unique_key, Deletes, Materialization,
+    cluster, deletes, erase_when, full_refresh, keep_history, keep_snapshots, late, lookback_days,
+    materialization, memory_limit, merge, on_vars_change, parse_header, partition_by,
+    refresh_tiers, replace, sort_by, tags, unique_key, Deletes, Late, Materialization,
     ParquetWrite, Tier, VALID_FROM, VALID_TO,
 };
 use crate::util::clock::{clocks, Clock, Clocks};
@@ -76,8 +76,8 @@ pub struct Model {
     pub erase_when: Option<String>,
     /// The output has every version of a row; see `project/history`. Only with a `unique_key`.
     pub keep_history: bool,
-    /// Days before its watermark that a merge reads again. Only with a `unique_key`.
-    pub late_days: Option<u32>,
+    /// How far before its watermark a merge reads again. Only with a `unique_key`.
+    pub late: Option<Late>,
     /// Whether `run --test` tests the new output before it replaces the old one.
     pub replace: Replace,
     /// The rows it leaves out of its output; the checks are set by `with_quarantine`.
@@ -165,7 +165,7 @@ impl Model {
         let max_deleted = quarantine::max_deleted(&self.name, &settings)?;
         let erase_when = erase_when(&self.name, &settings)?;
         let keep_history = keep_history(&self.name, &settings)?;
-        let late_days = late_days(&self.name, &settings)?;
+        let late = late(&self.name, &settings)?;
         let replace = replace(&self.name, &settings)?;
         let max = quarantine::max_quarantined(&self.name, &settings)?;
         let tags = tags(&self.name, &settings)?;
@@ -188,7 +188,7 @@ impl Model {
             max_deleted,
             erase_when,
             keep_history,
-            late_days,
+            late,
             replace,
             quarantine: Quarantine {
                 max,
@@ -306,7 +306,7 @@ impl Dag {
                 keeps: None,
                 erase_when: None,
                 keep_history: false,
-                late_days: None,
+                late: None,
                 replace: Replace::BeforeTests,
                 quarantine: Quarantine::default(),
                 tags: BTreeSet::new(),

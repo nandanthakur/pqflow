@@ -24,7 +24,7 @@ use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
 use crate::project::quarantine::Quota;
 use crate::project::session::project_session;
-use crate::project::settings::{Every, Materialization};
+use crate::project::settings::{Every, Late, Materialization};
 use crate::project::vars;
 use crate::storage::location::{register_object_stores, Location};
 use crate::util::requests::in_order;
@@ -208,6 +208,7 @@ struct Settings {
     erase_when: Option<String>,
     keep_history: Option<bool>,
     late: Option<u32>,
+    late_number: Option<u64>,
     max_quarantined: Option<String>,
     cluster: Option<&'static str>,
     tags: Option<BTreeSet<String>>,
@@ -541,7 +542,14 @@ fn settings_entry(model: &Model) -> Settings {
         delete_when: model.deletes.when.clone(),
         erase_when: model.erase_when.clone(),
         keep_history: model.keep_history.then_some(true),
-        late: model.late_days,
+        late: match model.late {
+            Some(Late::Days(days)) => Some(days),
+            _ => None,
+        },
+        late_number: match model.late {
+            Some(Late::Number(number)) => Some(number),
+            _ => None,
+        },
         max_quarantined: model.quarantine.max.map(Quota::text),
         cluster: model.cluster.map(ClusterRule::name),
         tags: (!model.tags.is_empty()).then(|| model.tags.clone()),

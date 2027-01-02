@@ -147,10 +147,10 @@ model_settings! {
         /// Whether a merge keeps the versions that a changed row replaces.
         #[serde(default)]
         pub keep_history: Option<bool>,
-        /// `"N days"`: how far before the newest row a merge reads again, for rows that arrive
-        /// after newer ones; validated in `settings`.
+        /// `"N days"`, or a number for an `updated_at` that counts: how far before the newest row a
+        /// merge reads again, for rows that arrive after newer ones; validated in `settings`.
         #[serde(default)]
-        pub late: Option<String>,
+        pub late: Option<RawText>,
         /// Whether the output is replaced before or after its tests in a run with `--test`.
         #[serde(default)]
         pub replace: Option<Replace>,

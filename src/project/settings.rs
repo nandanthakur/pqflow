@@ -364,16 +364,28 @@ pub fn replace(name: &str, settings: &ModelSettings) -> Result<Replace> {
     Ok(replace)
 }
 
-/// The days before the watermark that a merge by `unique_key` reads again.
-pub fn late_days(name: &str, settings: &ModelSettings) -> Result<Option<u32>> {
-    let Some(text) = &settings.late else {
+/// How far before the watermark a merge by `unique_key` reads again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Late {
+    Days(u32),
+    /// For an `updated_at` that is a whole number.
+    Number(u64),
+}
+
+pub fn late(name: &str, settings: &ModelSettings) -> Result<Option<Late>> {
+    let Some(RawText::Text(text) | RawText::Other(text)) = &settings.late else {
         return Ok(None);
     };
     if settings.unique_key.is_none() {
         bail!("model '{name}' sets late but no unique_key, which says what row is meant");
     }
-    whole_days(text).map(Some).with_context(|| {
-        format!("model '{name}' has late '{text}'; expected a whole number of days like \"7 days\"")
+    let number = || text.parse().ok().filter(|n| *n > 0).map(Late::Number);
+    let late = whole_days(text).map(Late::Days).or_else(number);
+    late.map(Some).with_context(|| {
+        format!(
+            "model '{name}' has late '{text}'; expected a whole number of days like \"7 days\", or \
+             a number like 1000 for an updated_at that is a whole number"
+        )
     })
 }
 

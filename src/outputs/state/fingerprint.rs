@@ -4,7 +4,7 @@
 
 use crate::project::dag::Model;
 use crate::project::quarantine::{Quarantine, Rule};
-use crate::project::settings::{without_tags, Materialization, ParquetWrite};
+use crate::project::settings::{without_tags, Late, Materialization, ParquetWrite};
 use crate::util::sql::without_layout;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
@@ -32,7 +32,7 @@ pub(super) fn fingerprint(model: &Model) -> String {
         max_deleted: _,
         erase_when,
         keep_history,
-        late_days,
+        late,
         quarantine:
             Quarantine {
                 rules,
@@ -124,8 +124,10 @@ pub(super) fn fingerprint(model: &Model) -> String {
     if *keep_history {
         "history".hash(&mut hasher);
     }
-    if let Some(days) = late_days {
-        format!("late {days}").hash(&mut hasher);
+    match late {
+        Some(Late::Days(days)) => format!("late {days}").hash(&mut hasher),
+        Some(Late::Number(number)) => format!("late number {number}").hash(&mut hasher),
+        None => {}
     }
     if !rules.is_empty() {
         // The condition follows from the other two.
@@ -211,7 +213,13 @@ pub(super) fn parts(model: &Model) -> BTreeMap<String, String> {
         ("delete_when", model.deletes.when.clone()),
         ("erase_when", model.erase_when.clone()),
         ("keep_history", model.keep_history.then(String::new)),
-        ("late", model.late_days.map(|days| days.to_string())),
+        (
+            "late",
+            model.late.map(|late| match late {
+                Late::Days(days) => days.to_string(),
+                Late::Number(number) => format!("number {number}"),
+            }),
+        ),
         ("exact_decimals", model.exact_decimals.then(String::new)),
     ];
     let checks = (

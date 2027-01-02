@@ -541,12 +541,13 @@ The history has Berlin from January and Hamburg from March 1. On March 3 the mov
   `delete_when`.
 - The days count from the newest `updated_at` in the output, not from today. A row that is later than that is still missed;
   `--full-refresh` reads it, if the source still has it.
-- `updated_at` has to be a timestamp or a date.
+- `updated_at` has to be a timestamp or a date. For one that is a whole number, such as the counter in the change log of a
+  database, `late` is a number without a unit: with `late=1000` a run reads from the newest number minus 1000 on.
 - **A deleted key stays deleted** when an older row of it arrives. In a history, that version ends when the key was deleted.
   Without one nothing remembers the delete, so the source must still have the row that meets `delete_when`. With
   `delete_missing` a key that the SELECT has again is there again.
 - Rows that are read again and haven't changed change nothing. In a history, one that now has another value under the same
-  `updated_at` replaces that version, for as many days back as `late` says.
+  `updated_at` replaces that version, as far back as `late` says.
 - The rows of those days are held in memory, or in temporary files with a `memory_limit`.
 - Adding the setting builds nothing from the start: the next run reads from that many days back.
 - It needs `unique_key`. For a model that is partitioned by a date, use [`lookback`](#late-arriving-data-lookback).

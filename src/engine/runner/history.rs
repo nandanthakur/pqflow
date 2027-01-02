@@ -122,7 +122,7 @@ pub(super) async fn all_versions<'a>(
             old = old.with_column(VALID_FROM, ident(updated_at))?;
         }
         // With `delete_missing`, a key that the SELECT has again is there again.
-        if model.late_days.is_some() && !model.deletes.missing {
+        if model.late.is_some() && !model.deletes.missing {
             ended = Some(old.clone());
         }
         let version = [keys, vec![updated_at]].concat();
