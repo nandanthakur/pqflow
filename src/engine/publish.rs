@@ -268,11 +268,16 @@ fn check_files(loaded: &Loaded, models: &[(&Model, &Publish)]) -> Result<()> {
         if let Some((what, place)) = needed.iter().find(|(_, place)| file.overlaps(place)) {
             bail!("model '{model}' publishes to {table}, which overlaps {what} ({place})");
         }
-        if let Some((other, ..)) = files[..i].iter().find(|(.., place)| file.overlaps(place)) {
+        let earlier = files[..i].iter().find(|(.., place)| file.overlaps(place));
+        if let Some((other, other_table, _)) = earlier {
+            let (twice, overlap) = match other_table == table {
+                true => (" twice", String::new()),
+                false => ("", format!(" and {other_table}, which overlap")),
+            };
             if other == model {
-                bail!("model '{model}': publish: the list has {table} twice");
+                bail!("model '{model}': publish: the list has {table}{overlap}{twice}");
             }
-            bail!("models '{other}' and '{model}' both publish to {table}");
+            bail!("models '{other}' and '{model}' both publish to {table}{overlap}");
         }
     }
     Ok(())

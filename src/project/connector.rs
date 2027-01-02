@@ -159,7 +159,8 @@ pub trait Destination: Send + Sync {
     /// keeps a hash of it, and another text publishes the model again.
     fn target(&self) -> String;
 
-    /// The one file it writes: a path relative to the project, or in a bucket as `s3://...`.
+    /// The one file it writes, or the folder that it has for itself: a path relative to the
+    /// project, or in a bucket as `s3://...`.
     /// pqflow then refuses a path that the project needs, such as a source or an output.
     fn file(&self) -> Option<&str> {
         None

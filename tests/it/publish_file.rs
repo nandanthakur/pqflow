@@ -20,7 +20,7 @@ fn cli(p: &TempProject, args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn text(o: &Output) -> String {
+pub(crate) fn text(o: &Output) -> String {
     format!(
         "{}{}",
         String::from_utf8_lossy(&o.stdout),
@@ -28,20 +28,20 @@ fn text(o: &Output) -> String {
     )
 }
 
-fn succeeds(p: &TempProject, args: &[&str]) -> String {
+pub(crate) fn succeeds(p: &TempProject, args: &[&str]) -> String {
     let o = cli(p, args);
     assert!(o.status.success(), "{args:?}: {}", text(&o));
     text(&o)
 }
 
-fn fails(p: &TempProject, args: &[&str]) -> String {
+pub(crate) fn fails(p: &TempProject, args: &[&str]) -> String {
     let o = cli(p, args);
     assert!(!o.status.success(), "{args:?}: {}", text(&o));
     text(&o)
 }
 
 /// A project with a CSV source `t` and the model `m`, published as `publish` says.
-fn project(publish: &str, sql: &str) -> TempProject {
+pub(crate) fn project(publish: &str, sql: &str) -> TempProject {
     let p = TempProject::new();
     std::fs::create_dir_all(p.path().join("data")).unwrap();
     p.write("data/t.csv", "id,n\n1,10\n2,20\n");
@@ -50,19 +50,19 @@ fn project(publish: &str, sql: &str) -> TempProject {
     p
 }
 
-fn config(p: &TempProject, sources: &str, models: &str) {
+pub(crate) fn config(p: &TempProject, sources: &str, models: &str) {
     p.write(
         "pqflow.toml",
         &format!("output_dir = \"out\"\n[sources]\nt = \"data/t.csv\"\n{sources}\n{models}"),
     );
 }
 
-fn read(p: &TempProject, file: &str) -> String {
+pub(crate) fn read(p: &TempProject, file: &str) -> String {
     std::fs::read_to_string(p.path().join(file)).unwrap()
 }
 
 /// The names in a folder of the project, sorted.
-fn names(folder: &Path) -> Vec<String> {
+pub(crate) fn names(folder: &Path) -> Vec<String> {
     let entries = std::fs::read_dir(folder).unwrap();
     let mut names: Vec<String> = entries
         .map(|e| e.unwrap().file_name().into_string().unwrap())

@@ -20,6 +20,7 @@ How outputs are written, kept, tuned and copied elsewhere.
   - [Publishing several tables together](#publishing-several-tables-together)
   - [Publishing to several places](#publishing-to-several-places)
 - [Publishing to a file](#publishing-to-a-file)
+  - [A file for each value](#a-file-for-each-value)
 - [Publishing over HTTP](#publishing-over-http)
 - [Publishing to a Google Sheet](#publishing-to-a-google-sheet)
 
@@ -638,7 +639,8 @@ for Postgres.
 
 - **`path`** is one file: relative to the project, or `s3://`, `gs://` or `az://`, with the
   [credentials](sources.md#object-storage) that sources and outputs use. Missing local folders are
-  created. The path can't have any of `* ? [ ] # %`.
+  created. The path can't have any of `* ? [ ] # %`, and braces only for
+  [a file for each value](#a-file-for-each-value).
 - **The format** is Parquet, CSV, JSON (one object per line) or Arrow. The name says which, as for a
   [file source](sources.md#sources-and-formats), or else `format` must. `compression` (CSV and JSON),
   `has_header` and `delimiter` (CSV) are those of a source too, so a source with the same settings
@@ -657,6 +659,35 @@ for Postgres.
   digits for binary. JSON leaves out a column that is `NULL`. CSV can't hold lists or structs: the
   publish fails, naming the column.
 - Changing the path or the format publishes again without a build. The old file stays.
+
+### A file for each value
+A column in braces in the name of the file makes a file for each of its values, such as one for each
+customer or country:
+
+```toml
+[models.open_orders]
+publish = { type = "file", path = "exports/{country}.csv" }
+```
+
+With the countries `AT` and `DE`, the run writes `exports/AT.csv` and `exports/DE.csv`. Everything above
+is true for each file, and the column is in the files too. What is different:
+
+- **A value that is gone.** When the output has no row with `DE` any more, the next publish deletes `DE.csv`.
+  To know its files, pqflow keeps their names in `.country.csv.files` next to them. It never deletes a file
+  that is not in this list. Don't delete the list yourself, or the files of values that are gone by then stay.
+- **The folder** is for these files alone: no source, output or file of another model can be in it, as a value
+  could have the same name.
+- **Each file is replaced in one step, but not all of them together.** They are all written to the folder
+  `.country.csv.staging` first, so rows that fail change no file. Somebody who reads two files during the
+  publish can still see a new one and an old one.
+- **Names.** The publish fails, and changes nothing, for a row without a value, a value that can't be in a
+  name (`/ \ : * ? " < > | [ ] # % { } ^ ~` and the backtick), and two values that differ only in upper and lower case. Replace
+  them in the SQL, such as with `COALESCE(country, 'none')` or `replace(name, '/', '-')`.
+- **How many.** At most 10,000 values. The output is read once for each, so thousands of files of a large
+  output take a while. A view runs its SQL as often; use a table.
+
+There is one column, and only in the name of the file, not in a folder. For two, make one in the SQL:
+`concat(country, '-', year) AS name`.
 
 ## Publishing over HTTP
 `publish` can also send a model's result to a web server, as one file or as JSON rows:

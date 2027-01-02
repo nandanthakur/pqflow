@@ -10,6 +10,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Added
+- `publish` writes a file for each value of a column when the name of the file has the column in braces:
+  `path = "exports/{country}.csv"` ([A file for each value](docs/outputs.md#a-file-for-each-value))
 - `newest_rows = { at_least = 0.5 }` in `[tests]` fails when the newest day of a table has too few rows
   ([A day with too few rows](docs/testing.md#a-day-with-too-few-rows))
 - `keep_runs` in `pqflow.toml` keeps what the last runs and tests did, as the tables `pqflow.runs`, `pqflow.run_models` and
@@ -53,6 +55,7 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   GraphQL API can be read page by page ([Web APIs](docs/sources.md#web-apis))
 
 ### Changed
+- The `path` of a published file can have `{` and `}` only around a column, see above. So far they were part of the name
 - `pqflow clean` also lists the tables that a model still in the project isn't published to any more, and drops them with
   `--yes --tables` ([What deleted models leave](docs/outputs.md#what-deleted-models-leave))
 - An incremental model without a `unique_key` adds rows that came later with the same `updated_at` as its newest row. So far it left

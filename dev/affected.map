@@ -136,8 +136,8 @@ src/connectors/oauth.rs                      http_api_oauth:: publish_http_oauth
 src/connectors/http_destination*             publish_http:: publish_http_refused:: publish_http_deletes:: publish_http_oauth:: connectors::
 src/util/declared_types.rs                   mongodb http_api:: db_source_load:: source_config:: csv_columns:: json_declared_columns:: features
 src/connectors/column_builder.rs             mongodb http_api:: features
-src/connectors/file_destination.rs           publish_file:: connectors:: storage
-src/connectors/encoded_file.rs               publish_file:: publish_http:: publish_sheet:: storage
+src/connectors/file_destination*             publish_file:: publish_file_per_value:: connectors:: storage
+src/connectors/encoded_file.rs               publish_file:: publish_file_per_value:: publish_http:: publish_sheet:: storage
 
 # The other layers. What isn't here is used by nearly everything.
 src/storage/azure_copy.rs                    azure_copies:: azure

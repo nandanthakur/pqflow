@@ -128,6 +128,7 @@ mod publish;
 mod publish_adbc;
 mod publish_databases;
 mod publish_file;
+mod publish_file_per_value;
 mod publish_http;
 mod publish_http_deletes;
 mod publish_http_oauth;
