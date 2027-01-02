@@ -31,6 +31,7 @@ src/project/functions.rs               docs/models.md
 src/project/accents.rs                 docs/models.md
 src/project/similar_text.rs            docs/models.md
 src/project/keyed_hash.rs              docs/models.md docs/production.md
+src/project/settings/tiers.rs          docs/models.md
 src/project/history.rs                 docs/models.md
 src/project/lineage.rs                 docs/metrics-and-catalog.md docs/running.md
 src/project/loaded.rs                  docs/architecture.md
@@ -65,6 +66,8 @@ src/engine/runner/due.rs               docs/running.md wiki/How-a-Run-Works.md
 src/engine/runner/dry_run.rs           docs/running.md wiki/How-a-Run-Works.md
 src/engine/runner/apart.rs             docs/running.md wiki/How-a-Run-Works.md
 src/engine/runner/renamed.rs           docs/outputs.md docs/models.md
+src/engine/runner/by_value.rs          docs/models.md wiki/Choosing-an-Update-Strategy.md
+src/engine/runner/history_columns.rs   docs/models.md
 src/engine/runner/late.rs              docs/models.md wiki/Choosing-an-Update-Strategy.md
 src/engine/runner/left_out.rs          docs/models.md wiki/Choosing-an-Update-Strategy.md
 src/engine/runner/max_deleted.rs       docs/models.md wiki/Choosing-an-Update-Strategy.md

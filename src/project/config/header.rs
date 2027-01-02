@@ -293,7 +293,7 @@ fn choice<T: Copy>(key: &str, text: &str, choices: &[(&str, T)]) -> Result<T> {
 }
 
 /// Text written as a TOML value.
-fn toml_value<T: DeserializeOwned>(text: &str) -> Result<T> {
+pub(super) fn toml_value<T: DeserializeOwned>(text: &str) -> Result<T> {
     #[derive(Deserialize)]
     struct Wrapper<T> {
         v: T,

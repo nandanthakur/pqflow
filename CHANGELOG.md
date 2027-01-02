@@ -10,6 +10,10 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Added
+- `unique_key` without `updated_at`, for a source that doesn't say when a row changed: a run compares the rows with the output, and adds
+  the time of the change as `changed_at` ([Without a column that says when a row changed](docs/models.md#without-a-column-that-says-when-a-row-changed))
+- `keep_history` can be a list of columns, so that only a change of one of these makes a new version. The others have their newest value
+  in all versions ([A history of some columns](docs/models.md#a-history-of-some-columns))
 - `publish` can be a list, to copy one model to several places. Each succeeds or fails by itself, and the next run sends the rows only
   to the one that failed ([Publishing to several places](docs/outputs.md#publishing-to-several-places))
 - `hmac(text, 'name')` in SQL makes a pseudonym with a key that only the environment has. `[keys]` in `pqflow.toml` gives the key its

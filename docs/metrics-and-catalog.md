@@ -113,6 +113,7 @@ pqflow catalog
         "delete_when": null,
         "erase_when": null,
         "keep_history": null,
+        "history_columns": null,
         "late": null,
         "late_number": null,
         "max_quarantined": null,
@@ -181,6 +182,8 @@ pqflow catalog
   neither key.
 - `built` is true only for a table or incremental model whose output exists. `output`
   is `null` for a view.
+- `settings.updated_at` is `changed_at` for a model that [compares its rows](models.md#without-a-column-that-says-when-a-row-changed). `settings.keep_history` is `true` for every
+  history, and `settings.history_columns` has the columns if it is one [of some](models.md#a-history-of-some-columns).
 - `settings.lookback` and `settings.late` are numbers of days. `settings.late_number` has a `late` without a unit. `settings.refresh` is `null`, or the tiers in
   order as `{ "within_days": 3, "every_days": null }` (`null` means every run). `settings.sort_by` is
   `null` or `{ "column": ..., "direction": "ASC" | "DESC" }` entries. `settings.unique_key` is `null` or the key columns. `settings.publish` is `null` or

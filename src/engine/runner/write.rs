@@ -11,6 +11,7 @@
 //! gets one file with the columns and no rows, and the next run starts it again.
 
 use crate::engine::runner::build::Build;
+use crate::engine::runner::by_value::ByValue;
 use crate::engine::runner::erase::Marks;
 use crate::engine::runner::history::{all_versions, History};
 use crate::engine::runner::late;
@@ -218,6 +219,11 @@ async fn write_rows(
 
     let incremental = matches!(model.materialization, Materialization::Incremental { .. });
     let has_rows = incremental && write.output.has_rows(ctx).await?;
+    let by_value = ByValue::of(ctx, &write.output, has_rows, refresh.now).await?;
+    let df = match &by_value {
+        Some(by_value) => by_value.stamp(df)?,
+        None => df,
+    };
     let full_refresh = refresh.full_refresh || refresh.restart;
     let plans = &refresh.plans;
     let strategy = strategy(model, has_rows, full_refresh);
@@ -285,6 +291,7 @@ async fn write_rows(
         } => {
             let merge = Merge {
                 updated_at,
+                by_value,
                 existing,
                 finds_deleted: *finds_deleted,
             };
@@ -307,6 +314,7 @@ async fn write_rows(
         Strategy::History { updated_at } => {
             let history = History {
                 updated_at,
+                by_value,
                 existing: has_rows,
                 refresh,
             };

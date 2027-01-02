@@ -38,7 +38,6 @@ use std::sync::Arc;
 use tokio::io::AsyncWrite;
 use tokio::sync::Mutex;
 
-/// The columns that a row in quarantine has besides the model's.
 pub(super) const CHECKS: &str = "quarantine_checks";
 pub(super) const RUN_ID: &str = "quarantine_run_id";
 

@@ -10,6 +10,7 @@
 mod apart;
 mod bad_rows;
 mod build;
+mod by_value;
 mod deciding;
 mod dry_run;
 mod due;
@@ -17,6 +18,7 @@ mod erase;
 mod failures;
 mod full_refresh;
 mod history;
+mod history_columns;
 mod late;
 mod left_out;
 mod max_deleted;

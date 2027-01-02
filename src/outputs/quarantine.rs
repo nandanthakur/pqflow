@@ -47,6 +47,9 @@ use object_store::buffered::BufWriter;
 use std::sync::Arc;
 use tokio::io::AsyncWrite;
 
+/// The columns that a row in quarantine has besides the model's.
+pub(crate) const ADDED: [&str; 2] = [CHECKS, RUN_ID];
+
 /// One model's rows in quarantine, while a run writes its output.
 pub(crate) struct Aside<'a> {
     ctx: &'a SessionContext,

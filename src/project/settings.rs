@@ -8,12 +8,15 @@
 //! tiers of rising age. A partition column's name must read back from a path. Parquet
 //! settings start from the session's options and change only what is set.
 
+mod tiers;
+
 pub use crate::project::config::{header_keys, parse_header};
 pub(crate) use crate::project::config::{header_lines, without_tags};
+pub use tiers::{refresh_tiers, Every, Tier};
 
 use crate::project::config::{
-    bad_memory_limit, ClusterRule, Config, Materialized, MemoryLimit, ModelSettings, OnVarsChange,
-    RawLimit, RawRows, RawText, Replace,
+    bad_memory_limit, ClusterRule, Config, KeepHistory, Materialized, MemoryLimit, ModelSettings,
+    OnVarsChange, RawLimit, RawRows, RawText, Replace,
 };
 use crate::util::sql::quote_ident;
 use anyhow::{bail, Context, Result};
@@ -64,13 +67,17 @@ pub(crate) const VALID_FROM: &str = "valid_from";
 /// NULL in the current version of a row.
 pub(crate) const VALID_TO: &str = "valid_to";
 
+/// The column that pqflow adds to an incremental model without `updated_at`.
+pub(crate) const CHANGED_AT: &str = "changed_at";
+
 /// How a model's output is built.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Materialization {
     /// Rebuilt from scratch every run.
     #[default]
     Table,
-    /// Appends rows whose `updated_at` is newer than the output's maximum.
+    /// Appends rows whose `updated_at` is newer than the output's maximum. It is `CHANGED_AT` for a
+    /// model that is compared by value (`Model::by_value`).
     Incremental { updated_at: String },
     /// Registered as a DataFusion view; nothing is written.
     View,
@@ -95,7 +102,10 @@ pub fn materialization(name: &str, settings: &ModelSettings) -> Result<Materiali
             updated_at: col.clone(),
         }),
         (Some(Materialized::Incremental), None) => {
-            bail!("model '{name}' is incremental but sets no updated_at column")
+            check_by_value(name, settings)?;
+            Ok(Materialization::Incremental {
+                updated_at: CHANGED_AT.to_string(),
+            })
         }
         (_, Some(_)) => {
             bail!("model '{name}' sets updated_at but is not materialized = incremental")
@@ -103,6 +113,32 @@ pub fn materialization(name: &str, settings: &ModelSettings) -> Result<Materiali
         (Some(Materialized::View), None) => Ok(Materialization::View),
         (_, None) => Ok(Materialization::Table),
     }
+}
+
+/// Whether a merge has to compare the rows with those of the output, as nothing says when one
+/// changed.
+pub fn by_value(settings: &ModelSettings) -> bool {
+    settings.materialized == Some(Materialized::Incremental) && settings.updated_at.is_none()
+}
+
+fn check_by_value(name: &str, settings: &ModelSettings) -> Result<()> {
+    if settings.unique_key.is_none() {
+        bail!(
+            "model '{name}' is incremental but sets no updated_at column, which says what rows are \
+             new. Without one, set unique_key, and a run compares the rows with those of the run \
+             before"
+        );
+    }
+    let others = [
+        ("lookback", settings.lookback.is_some()),
+        ("refresh", settings.refresh.is_some()),
+        ("late", settings.late.is_some()),
+        ("erase_when", settings.erase_when.is_some()),
+    ];
+    if let Some((other, _)) = others.iter().find(|(_, is_set)| *is_set) {
+        bail!("model '{name}' is incremental but sets no updated_at column, which {other} needs");
+    }
+    Ok(())
 }
 
 /// The model's `partition_by` columns. A name is refused when it would not read back
@@ -309,11 +345,17 @@ pub fn erase_when(name: &str, settings: &ModelSettings) -> Result<Option<String>
 }
 
 /// Whether a merge by `unique_key` keeps the versions that it replaces (`project/history`).
-pub fn keep_history(name: &str, settings: &ModelSettings) -> Result<bool> {
+pub fn keep_history(name: &str, settings: &ModelSettings) -> Result<KeepHistory> {
     if settings.keep_history.is_some() && settings.unique_key.is_none() {
         bail!("model '{name}' sets keep_history but no unique_key, which says what row is meant");
     }
-    Ok(settings.keep_history.unwrap_or_default())
+    let history = settings.keep_history.clone().unwrap_or_default();
+    if matches!(&history, KeepHistory::Of(columns) if columns.is_empty()) {
+        bail!(
+            "model '{name}' sets keep_history to no column; write true to keep that of every one"
+        );
+    }
+    Ok(history)
 }
 
 /// What a new value of a variable does. Only an incremental model has rows to keep, and one
@@ -642,75 +684,4 @@ impl ParquetWrite {
         }
         options
     }
-}
-
-/// How often a refresh tier's partitions are rebuilt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Every {
-    /// On every run.
-    Run,
-    /// When their last refresh is at least this many days old.
-    Days(u32),
-}
-
-/// Partitions up to `within_days` older than the newest partition are
-/// rebuilt `every`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Tier {
-    pub within_days: u32,
-    pub every: Every,
-}
-
-/// The tiers of a `refresh` setting, in the order written.
-pub fn refresh_tiers(name: &str, settings: &ModelSettings) -> Result<Option<Vec<Tier>>> {
-    let Some(tiers) = &settings.refresh else {
-        return Ok(None);
-    };
-    if settings.lookback.is_some() {
-        bail!("model '{name}' sets both lookback and refresh; they cannot be combined");
-    }
-    if settings.materialized != Some(Materialized::Incremental) {
-        bail!("model '{name}' sets refresh but is not materialized = incremental");
-    }
-    let columns = settings.partition_by.as_ref().map_or(0, Vec::len);
-    if columns != 1 {
-        bail!(
-            "model '{name}' sets refresh, which needs exactly one partition_by column, got {columns}"
-        );
-    }
-    if tiers.is_empty() {
-        bail!("model '{name}' sets refresh with no tiers");
-    }
-    let mut resolved: Vec<Tier> = Vec::new();
-    for tier in tiers {
-        let within_days = whole_days(&tier.within).with_context(|| {
-            format!(
-                "model '{name}' has refresh within '{}'; expected a whole number of days like \
-                 \"3 days\"",
-                tier.within
-            )
-        })?;
-        let every = match tier.every.as_str() {
-            "run" => Every::Run,
-            text => Every::Days(whole_days(text).with_context(|| {
-                format!(
-                    "model '{name}' has refresh every '{text}'; expected \"run\" or a whole \
-                     number of days like \"7 days\""
-                )
-            })?),
-        };
-        if resolved
-            .last()
-            .is_some_and(|t| t.within_days >= within_days)
-        {
-            bail!(
-                "model '{name}' has refresh within '{}' after a tier of {} days; within values \
-                 must be strictly ascending",
-                tier.within,
-                resolved.last().map_or(0, |t| t.within_days)
-            );
-        }
-        resolved.push(Tier { within_days, every });
-    }
-    Ok(Some(resolved))
 }

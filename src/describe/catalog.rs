@@ -207,6 +207,7 @@ struct Settings {
     delete_when: Option<String>,
     erase_when: Option<String>,
     keep_history: Option<bool>,
+    history_columns: Option<Vec<String>>,
     late: Option<u32>,
     late_number: Option<u64>,
     max_quarantined: Option<String>,
@@ -544,6 +545,7 @@ fn settings_entry(model: &Model) -> Settings {
         delete_when: model.deletes.when.clone(),
         erase_when: model.erase_when.clone(),
         keep_history: model.keep_history.then_some(true),
+        history_columns: (!model.history_of.is_empty()).then(|| model.history_of.clone()),
         late: match model.late {
             Some(Late::Days(days)) => Some(days),
             _ => None,

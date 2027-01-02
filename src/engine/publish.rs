@@ -385,7 +385,7 @@ async fn read(
     let is_newer = match model.keep_history {
         true => changed_versions(model, &all, &since)?,
         // Those at the watermark are read again by a merge, but not by an append.
-        false => newer_than(updated_at, since.watermark, is_merged(model)),
+        false => newer_than(updated_at, since.watermark, reads_again(model)),
     };
     let mut newer = all.clone().filter(is_newer)?;
     if let Some(added) = since.added {
@@ -400,6 +400,12 @@ async fn read(
 fn owner_of<'a>(model: &'a Model, record: Option<&'a Published>) -> &'a str {
     let owner = record.and_then(|record| record.owner.as_deref());
     owner.unwrap_or(&model.name)
+}
+
+/// Whether the rows at the watermark may have changed too. A run that compares by value gives its
+/// changes a later time than any before it.
+fn reads_again(model: &Model) -> bool {
+    is_merged(model) && !model.by_value
 }
 
 fn is_merged(model: &Model) -> bool {
@@ -476,9 +482,9 @@ pub(crate) async fn publish_together(
 /// its delete says, both read from the watermark on, or, with `delete_missing`, at the time of the
 /// run, which is before the watermark if the source's clock is ahead.
 fn changed_versions(model: &Model, all: &DataFrame, since: &Since) -> Result<Expr> {
-    let watermark = || since.watermark.clone();
+    let (watermark, again) = (|| since.watermark.clone(), reads_again(model));
     let changed =
-        newer_than(VALID_FROM, watermark(), true).or(newer_than(VALID_TO, watermark(), true));
+        newer_than(VALID_FROM, watermark(), again).or(newer_than(VALID_TO, watermark(), again));
     if !model.deletes.missing {
         return Ok(changed);
     }

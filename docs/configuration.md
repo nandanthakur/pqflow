@@ -104,7 +104,7 @@ of your own in this file.
 |---------------|--------|---------|
 | `partition_by` | column names ([some characters](models.md#partitioned-output) can't be in them) | none: one `.parquet` file |
 | `materialized` | `table`, `incremental` or `view` | `table` |
-| `updated_at` | the timestamp column incremental runs filter on | required when incremental |
+| `updated_at` | the timestamp column incremental runs filter on | required when incremental, unless `unique_key` is set: then a run [compares the rows](models.md#without-a-column-that-says-when-a-row-changed) |
 | `lookback` | `"N days"`: rebuild the newest N days of a date partition | none: plain append |
 | `refresh` | `[{ within = "N days", every = "run" or "N days" }, ...]`: age tiers for a date partition ([tiered refresh](models.md#tiered-refresh-refresh)) | none; not with `lookback` |
 | `target_rows_per_file` | most rows in one file (directory outputs only) | none: DataFusion decides |
@@ -126,7 +126,7 @@ of your own in this file.
 | `delete_missing` | `true`: a key that the SELECT doesn't have any more leaves the output ([removing deleted rows](models.md#removing-deleted-rows)) | `false`; only with `unique_key` |
 | `max_deleted` | how many rows a run may delete because the SELECT doesn't have them any more, a number or a share such as `"20%"` ([a limit for what a run deletes](models.md#a-limit-for-what-a-run-deletes-max_deleted)) | none; only with `delete_missing`, `lookback` or `refresh` |
 | `erase_when` | an SQL condition like `delete_when`: a key with a row that meets it is removed from the output and the [quarantine](testing.md#bad-rows-in-quarantine) with all versions, and the snapshots that have it are deleted ([erasing a person](models.md#erasing-a-person-erase_when)) | none; only with `unique_key` |
-| `keep_history` | `true`: the versions of a row that newer ones replace stay, with `valid_from` and `valid_to` ([keeping the history of a row](models.md#keeping-the-history-of-a-row-keep_history)) | `false`; only with `unique_key` |
+| `keep_history` | `true`: the versions of a row that newer ones replace stay, with `valid_from` and `valid_to` ([keeping the history of a row](models.md#keeping-the-history-of-a-row-keep_history)). Or a list of columns: only a change of one of these [makes a version](models.md#a-history-of-some-columns) | `false`; only with `unique_key` |
 | `late` | `"N days"`, or a number such as `1000` for an `updated_at` that is a whole number: how far before its newest row a merge reads again, for rows that arrive after newer ones ([rows that arrive late](models.md#rows-that-arrive-late-late)) | none: from the newest row on; only with `unique_key` |
 | `replace` | `before_tests` or `after_tests`: whether `run --test` tests a new output [before it replaces the old one](testing.md#test-before-replacing-replace) | `before_tests`; `after_tests` only for a table or with `unique_key` |
 | `max_quarantined` | how many bad rows a run accepts, a number or a share such as `"5%"` of the rows it read ([when too much is bad](testing.md#bad-rows-in-quarantine)) | none: only a build whose rows are all bad fails, if it replaces something; only with a check that has `severity = "quarantine"` |

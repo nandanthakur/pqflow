@@ -6,10 +6,10 @@
 //! fields is the order of the names in the `unknown setting` error.
 
 use super::cluster::ClusterRule;
-use super::header::HeaderValue;
+use super::header::{toml_value, HeaderValue};
 use super::publish::RawPublish;
 use super::values::{RawLimit, RawQuota, RawRows, RawText};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
@@ -67,6 +67,61 @@ macro_rules! model_settings {
             }
         }
     };
+}
+
+/// `true`, `false`, or the columns whose changes are kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeepHistory {
+    All(bool),
+    Of(Vec<String>),
+}
+
+impl Default for KeepHistory {
+    fn default() -> Self {
+        Self::All(false)
+    }
+}
+
+impl KeepHistory {
+    fn read(value: &toml::Value) -> Option<Self> {
+        match value {
+            toml::Value::Boolean(all) => Some(Self::All(*all)),
+            toml::Value::Array(columns) => {
+                let columns = columns.iter().map(|c| c.as_str().map(str::to_string));
+                columns.collect::<Option<_>>().map(Self::Of)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_on(&self) -> bool {
+        *self != Self::All(false)
+    }
+
+    /// The columns whose changes are kept; empty for all of them.
+    pub(crate) fn columns(self) -> Vec<String> {
+        match self {
+            Self::All(_) => Vec::new(),
+            Self::Of(columns) => columns,
+        }
+    }
+}
+
+const HISTORY: &str = "keep_history must be true, false or a list of columns";
+
+impl<'de> Deserialize<'de> for KeepHistory {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let value = toml::Value::deserialize(d)?;
+        Self::read(&value).ok_or_else(|| D::Error::custom(format!("{HISTORY}, got {value}")))
+    }
+}
+
+impl HeaderValue for KeepHistory {
+    fn read(_: &str, text: &str) -> Result<Self> {
+        let value = toml_value(text).ok();
+        let history = value.as_ref().and_then(Self::read);
+        history.with_context(|| format!("{HISTORY}, got '{text}'"))
+    }
 }
 
 model_settings! {
@@ -144,9 +199,10 @@ model_settings! {
         /// `settings`.
         #[serde(default)]
         pub erase_when: Option<String>,
-        /// Whether a merge keeps the versions that a changed row replaces.
+        /// Whether a merge keeps the versions that a changed row replaces, or the columns that make a
+        /// new version of it.
         #[serde(default)]
-        pub keep_history: Option<bool>,
+        pub keep_history: Option<KeepHistory>,
         /// `"N days"`, or a number for an `updated_at` that counts: how far before the newest row a
         /// merge reads again, for rows that arrive after newer ones; validated in `settings`.
         #[serde(default)]

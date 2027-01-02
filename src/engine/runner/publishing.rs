@@ -140,7 +140,9 @@ pub(super) async fn changes<'a>(
     });
     let all = ToPublish::all(model, Some(&output.location)).into_iter();
     let publish = all.zip(is_published).map(|(publish, is_published)| {
-        let is_enough = is_published && !needs_all_rows(model, publish.publish);
+        // With a history of some columns, the others are new in old versions too.
+        let is_enough =
+            is_published && model.history_of.is_empty() && !needs_all_rows(model, publish.publish);
         let since = since.clone().filter(|_| is_enough);
         ToPublish { since, ..publish }
     });

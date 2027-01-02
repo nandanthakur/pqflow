@@ -373,6 +373,34 @@ Limits:
   after the newest `updated_at` already in the output are read, whichever key has it. Set
   [`late`](#rows-that-arrive-late-late), or run with `--full-refresh`.
 
+### Without a column that says when a row changed
+Some sources have a key and no such column. Leave out `updated_at`, and a run finds the changes by comparing:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: unique_key=customer_id
+SELECT customer_id, city FROM customers
+```
+
+| customer_id | city | changed_at |
+|---|---|---|
+| 1 | Hamburg | 2026-03-01 06:00 |
+| 2 | Kiel | 2026-01-01 06:00 |
+
+pqflow adds `changed_at`: the time of the run that first saw the row as it is, in UTC. A row that is the same in every column
+keeps its time. So another incremental model can read this one with `updated_at=changed_at`, a
+[publish](outputs.md#publishing-to-postgres) sends only what changed, and `keep_history`, `delete_when` and `delete_missing` work as with
+an `updated_at`.
+
+- **Each run reads the whole SELECT**, and holds the compared columns of the output in memory. With an `updated_at` a run reads less, so use one if it
+  can be trusted.
+- **The time is when pqflow saw the change**, not when it happened.
+- **A column that is only about the run isn't compared**, such as `now() AS loaded_at` or `random()`. It keeps the value it had
+  until something else in the row changes. A value made of the time and a column, such as `now() > due_at`, is compared.
+- Two different rows with the same key fail the model, as nothing says which one is right.
+- It can't have `lookback`, `refresh`, `late` or `erase_when`, which need an `updated_at`, nor a column named `changed_at`.
+- A model that had an `updated_at` before needs one `--full-refresh`, as its output gets another column.
+
 ### Removing deleted rows
 A model with `unique_key` can also drop the rows that were deleted in the source. How depends on what the source does
 with them.
@@ -509,7 +537,8 @@ column with nanoseconds it fails: write `CAST(valid_to AS TIMESTAMP(6))` around 
   A log with all of them gives all versions, also on the first run.
 - **A change that arrives after a newer one is missed**, also when the newer one is of another key: the history then lacks that
   version, and stays wrong. Set [`late`](#rows-that-arrive-late-late) if the source can deliver rows late.
-- A row with a new `updated_at` is a new version, even if nothing else in it changed.
+- A row with a new `updated_at` is a new version, even if nothing else in it changed. To have one only when certain columns
+  change, [name them](#a-history-of-some-columns). Without an `updated_at`, a row [that differs](#without-a-column-that-says-when-a-row-changed) is a new version.
 - Two different rows with the same key and the same `updated_at` fail the model. If they come in different runs, the later
   one replaces the version. A NULL in `updated_at` fails a build of the whole SELECT; later runs [leave it out](#rows-that-a-run-leaves-out).
 - On a model that has an output already, its rows are the first versions. To turn it off, remove the setting and run the
@@ -521,6 +550,27 @@ column with nanoseconds it fails: write `CAST(valid_to AS TIMESTAMP(6))` around 
 - `unique` in `[tests]` on the key alone fails, as the key has several versions. Write an
   [SQL test](testing.md#tests-written-in-sql) on the current ones instead. [Unit tests](testing.md#unit-tests) see the SELECT, without the two columns.
 - Each run rewrites the whole output, which only grows.
+
+#### A history of some columns
+Often the history of one column matters, and the others only need to be right. Name the columns that make a new version:
+
+```sql
+-- pqflow: keep_history=["city"]
+SELECT customer_id, city, phone, updated_at FROM customers
+```
+
+| customer_id | city | phone | updated_at | valid_from | valid_to |
+|---|---|---|---|---|---|
+| 1 | Berlin | 0444 | 2026-01-01 | 2026-01-01 | 2026-03-01 |
+| 1 | Hamburg | 0444 | 2026-03-01 | 2026-03-01 | |
+
+A new phone number makes no version. It replaces the old one in all versions of the customer, also in those that have ended
+(type 1 and type 2 in one table).
+
+- `updated_at` stays that of the row that began the version.
+- On a model that kept the history of all columns before, the versions of a key are put together when it has a new row, or all
+  with `--full-refresh`. What the other columns had in them is gone then.
+- It publishes all rows each time, as a change can be in an old version.
 
 ### Rows that arrive late: `late`
 A model with `unique_key` reads the rows from the newest `updated_at` of its output on. A row that arrives after a newer one,

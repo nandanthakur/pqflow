@@ -32,6 +32,8 @@ pub(super) fn fingerprint(model: &Model) -> String {
         max_deleted: _,
         erase_when,
         keep_history,
+        history_of,
+        by_value,
         late,
         quarantine:
             Quarantine {
@@ -127,6 +129,12 @@ pub(super) fn fingerprint(model: &Model) -> String {
     if *keep_history {
         "history".hash(&mut hasher);
     }
+    if !history_of.is_empty() {
+        format!("history of {history_of:?}").hash(&mut hasher);
+    }
+    if *by_value {
+        "by value".hash(&mut hasher);
+    }
     match late {
         Some(Late::Days(days)) => format!("late {days}").hash(&mut hasher),
         Some(Late::Number(number)) => format!("late number {number}").hash(&mut hasher),
@@ -215,7 +223,10 @@ pub(super) fn parts(model: &Model) -> BTreeMap<String, String> {
         ("delete_missing", model.deletes.missing.then(String::new)),
         ("delete_when", model.deletes.when.clone()),
         ("erase_when", model.erase_when.clone()),
-        ("keep_history", model.keep_history.then(String::new)),
+        (
+            "keep_history",
+            model.keep_history.then(|| model.history_of.join(",")),
+        ),
         (
             "late",
             model.late.map(|late| match late {

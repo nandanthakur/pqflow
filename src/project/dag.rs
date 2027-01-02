@@ -13,10 +13,10 @@ use crate::project::files::ProjectFiles;
 use crate::project::keyed_hash::KeysUsed;
 use crate::project::quarantine::{self, Quarantine, Quota};
 use crate::project::settings::{
-    cluster, deletes, erase_when, full_refresh, keep_history, keep_snapshots, late, lookback_days,
-    materialization, memory_limit, merge, on_vars_change, parse_header, partition_by,
-    refresh_tiers, replace, sort_by, tags, unique_key, Deletes, Late, Materialization,
-    ParquetWrite, Tier, VALID_FROM, VALID_TO,
+    by_value, cluster, deletes, erase_when, full_refresh, keep_history, keep_snapshots, late,
+    lookback_days, materialization, memory_limit, merge, on_vars_change, parse_header,
+    partition_by, refresh_tiers, replace, sort_by, tags, unique_key, Deletes, Late,
+    Materialization, ParquetWrite, Tier, VALID_FROM, VALID_TO,
 };
 use crate::util::clock::{clocks, Clock, Clocks};
 use crate::util::mistakes::Mistakes;
@@ -78,6 +78,10 @@ pub struct Model {
     pub erase_when: Option<String>,
     /// The output has every version of a row; see `project/history`. Only with a `unique_key`.
     pub keep_history: bool,
+    /// With `keep_history`, the columns whose changes make a new version; empty for all.
+    pub(crate) history_of: Vec<String>,
+    /// Whether the rows are compared with the output's, as the model sets no `updated_at`.
+    pub(crate) by_value: bool,
     /// How far before its watermark a merge reads again. Only with a `unique_key`.
     pub late: Option<Late>,
     /// Whether `run --test` tests the new output before it replaces the old one.
@@ -170,7 +174,7 @@ impl Model {
         let deletes = deletes(&self.name, &settings)?;
         let max_deleted = quarantine::max_deleted(&self.name, &settings)?;
         let erase_when = erase_when(&self.name, &settings)?;
-        let keep_history = keep_history(&self.name, &settings)?;
+        let history = keep_history(&self.name, &settings)?;
         let late = late(&self.name, &settings)?;
         let replace = replace(&self.name, &settings)?;
         let max = quarantine::max_quarantined(&self.name, &settings)?;
@@ -193,7 +197,9 @@ impl Model {
             deletes,
             max_deleted,
             erase_when,
-            keep_history,
+            keep_history: history.is_on(),
+            history_of: history.columns(),
+            by_value: by_value(&settings),
             late,
             replace,
             quarantine: Quarantine {
@@ -313,6 +319,8 @@ impl Dag {
                 keeps: None,
                 erase_when: None,
                 keep_history: false,
+                history_of: Vec::new(),
+                by_value: false,
                 late: None,
                 replace: Replace::BeforeTests,
                 quarantine: Quarantine::default(),
