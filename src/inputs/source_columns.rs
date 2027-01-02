@@ -299,6 +299,7 @@ async fn source_files(
         SourceFormat::Parquet => parquet_file_schemas(ctx, url, wanted).await,
         // `excel::register` reads the files itself and calls `combine`.
         SourceFormat::Excel => Ok(Vec::new()),
+        SourceFormat::Fixed => unreachable!("read as CSV"),
     }
 }
 

@@ -30,7 +30,7 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ path = "a.parquet", colour = "red" }"#,
-            r#"source 's': unknown key "colour"; expected path, freshness, format, compression, has_header, delimiter, columns, file_name, encoding, sheet, all_files, sample_by, files, type, connection or table"#,
+            r#"source 's': unknown key "colour"; expected path, freshness, format, compression, has_header, delimiter, columns, file_name, encoding, sheet, all_files, sample_by, files, skip_lines, leave_out_lines, uneven_lines, type, connection or table"#,
         ),
         (
             r#"{ path = "a.parquet", table = "t" }"#,
@@ -86,15 +86,15 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ path = "a.parquet", compression = "gzip" }"#,
-            r#"source 's': compression only applies to csv and json sources, but this one is parquet"#,
+            r#"source 's': compression only applies to csv, json and fixed sources, but this one is parquet"#,
         ),
         (
             r#"{ path = "a.parquet", compression = "none" }"#,
-            r#"source 's': compression only applies to csv and json sources, but this one is parquet"#,
+            r#"source 's': compression only applies to csv, json and fixed sources, but this one is parquet"#,
         ),
         (
             r#"{ path = "a.csv.gz", format = "arrow" }"#,
-            r#"source 's': compression only applies to csv and json sources, but this one is arrow"#,
+            r#"source 's': compression only applies to csv, json and fixed sources, but this one is arrow"#,
         ),
         (
             r#""orders.gz""#,
@@ -102,11 +102,11 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ path = "a.csv", format = "tsv" }"#,
-            r#"source 's': format "tsv" is not supported; use parquet, csv, json, arrow or excel"#,
+            r#"source 's': format "tsv" is not supported; use parquet, csv, json, arrow, excel or fixed"#,
         ),
         (
             r#"{ path = "a.csv", format = 1 }"#,
-            r#"source 's': format must be a string (parquet, csv, json, arrow or excel), got integer"#,
+            r#"source 's': format must be a string (parquet, csv, json, arrow, excel or fixed), got integer"#,
         ),
         (
             r#"{ path = "a.parquet", has_header = false }"#,
@@ -150,7 +150,7 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ path = "a.parquet", columns = { a = "text" } }"#,
-            r#"source 's': columns only applies to csv and json sources, but this one is parquet"#,
+            r#"source 's': columns only applies to csv, json and fixed sources, but this one is parquet"#,
         ),
         (
             r#"{ path = "a.csv", columns = ["a"] }"#,
@@ -182,7 +182,7 @@ fn every_mistake_in_a_source_has_its_own_message() {
         ),
         (
             r#"{ path = "a.parquet", encoding = "latin-1" }"#,
-            r#"source 's': encoding only applies to csv and json sources, but this one is parquet"#,
+            r#"source 's': encoding only applies to csv, json and fixed sources, but this one is parquet"#,
         ),
         (
             r#"{ path = "a.csv", file_name = "" }"#,

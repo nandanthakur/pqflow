@@ -4,12 +4,16 @@
 //! the run state saves for each file format.
 
 mod encoding;
+mod file_columns;
 mod file_format;
+mod layout;
 mod parse;
 
 pub use encoding::Encoding;
 pub use file_format::FileFormat;
 pub(crate) use file_format::FileOf;
+pub(crate) use layout::found;
+pub use layout::{Layout, Place};
 pub(super) use parse::sources;
 
 use crate::project::connector;
@@ -106,6 +110,8 @@ pub struct FileSource {
     /// A folder only: the pattern that the names of its files fit (`util::wildcard`). Without
     /// one, they end as the format's files do.
     pub files: Option<String>,
+    /// CSV and `fixed` only.
+    pub layout: Layout,
 }
 
 /// Which rows of a source `run --sample` takes.
@@ -144,7 +150,7 @@ impl FileSource {
         // `~$budget.xlsx` is the lock Excel keeps next to an open workbook.
         let is_lock = self.format == SourceFormat::Excel && name.starts_with("~$");
         let is_kind = |kind: &Compression| match self.format {
-            SourceFormat::Csv | SourceFormat::Json => self.compression.is_none_or(|c| c == *kind),
+            format if format.has_text() => self.compression.is_none_or(|c| c == *kind),
             _ => *kind == Compression::None,
         };
         let mut names = Compression::ALL
@@ -343,10 +349,12 @@ pub enum SourceFormat {
     Arrow,
     /// Any workbook `calamine` reads, OpenDocument included.
     Excel,
+    /// Text with a line for each row, and columns that are always at the same place in it.
+    Fixed,
 }
 
 impl SourceFormat {
-    const NAMES: &'static str = "parquet, csv, json, arrow or excel";
+    const NAMES: &'static str = "parquet, csv, json, arrow, excel or fixed";
 
     pub fn parse(text: &str) -> Option<Self> {
         Some(match text {
@@ -355,6 +363,7 @@ impl SourceFormat {
             "json" => Self::Json,
             "arrow" => Self::Arrow,
             "excel" => Self::Excel,
+            "fixed" => Self::Fixed,
             _ => return None,
         })
     }
@@ -366,6 +375,7 @@ impl SourceFormat {
             Self::Json => "json",
             Self::Arrow => "arrow",
             Self::Excel => "excel",
+            Self::Fixed => "fixed",
         }
     }
 
@@ -378,7 +388,13 @@ impl SourceFormat {
             Self::Json => &[".json"],
             Self::Arrow => &[".arrow"],
             Self::Excel => &[".xlsx", ".xls", ".xlsb", ".ods"],
+            Self::Fixed => &[".txt"],
         }
+    }
+
+    /// Whether its files are text, which can have an encoding and be compressed as a whole.
+    pub(crate) fn has_text(self) -> bool {
+        matches!(self, Self::Csv | Self::Json | Self::Fixed)
     }
 
     /// The format a path's last component names, Parquet when it names none.
@@ -464,6 +480,7 @@ mod tests {
             all_files: false,
             sample_by: None,
             files: None,
+            layout: Layout::default(),
         };
         source.reads(below)
     }

@@ -165,6 +165,9 @@ async fn inputs(ctx: &SessionContext, loaded: &Loaded, model: &Model) -> Result<
             Source::Connector(_) => Err("is not a file source"),
             Source::File(file) if file.format == SourceFormat::Excel => Err("is an Excel workbook"),
             Source::File(file) if file.encoding.is_some() => Err("has an encoding"),
+            Source::File(file) if !file.layout.is_plain() => {
+                Err("has lines that pqflow reads itself")
+            }
             Source::File(file) => {
                 size(ctx, &Location::parse(loaded.root(), &file.path)?, &label).await?
             }

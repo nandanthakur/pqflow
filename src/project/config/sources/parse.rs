@@ -1,12 +1,11 @@
 //! Reads a `[sources]` entry: a file here, and a connector with the type that it names.
 
+use super::file_columns::columns;
 use super::file_format::{flag, FileFormat, FileOf};
 use super::{
-    ColumnFreshness, Connector, Encoding, FileSource, Freshness, SampleBy, Source, Sources,
+    ColumnFreshness, Connector, Encoding, FileSource, Freshness, Layout, SampleBy, Source, Sources,
 };
 use crate::project::connector::{quoted_list, Connectors, Settings, SourceType};
-use crate::util::declared_types::{declared, file_column_type, table_of};
-use datafusion::arrow::datatypes::DataType;
 use std::collections::BTreeMap;
 
 /// One `[sources]` entry. Errors name the source.
@@ -93,6 +92,8 @@ fn parse_file(table: &toml::Table, types: &Connectors) -> Result<FileSource, Str
         Some(toml::Value::String(pattern)) if !pattern.is_empty() => Some(pattern.clone()),
         Some(_) => return Err("files must be a pattern for names, such as \"*.txt\"".into()),
     };
+    let mut layout = Layout::read(table)?;
+    let columns = columns(table, file.format, &mut layout)?;
     Ok(FileSource {
         path,
         freshness,
@@ -101,18 +102,19 @@ fn parse_file(table: &toml::Table, types: &Connectors) -> Result<FileSource, Str
         sheet,
         delimiter: file.delimiter,
         compression: file.compression,
-        columns: columns(table)?,
+        columns,
         file_name,
         encoding: encoding(table)?,
         all_files: flag(table, "all_files", false)?,
         sample_by: sample_by(table)?,
         files,
+        layout,
     })
 }
 
 /// The `path` of a file source, once the table is known to describe one.
 fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> {
-    const KEYS: [&str; 16] = [
+    const KEYS: [&str; 19] = [
         "path",
         "freshness",
         "format",
@@ -126,6 +128,9 @@ fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> 
         "all_files",
         "sample_by",
         "files",
+        "skip_lines",
+        "leave_out_lines",
+        "uneven_lines",
         "type",
         "connection",
         "table",
@@ -134,7 +139,7 @@ fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> 
         return Err(format!(
             "unknown key \"{key}\"; expected path, freshness, format, compression, has_header, \
              delimiter, columns, file_name, encoding, sheet, all_files, sample_by, files, \
-             type, connection or table"
+             skip_lines, leave_out_lines, uneven_lines, type, connection or table"
         ));
     }
     if table.contains_key("connection") || table.contains_key("table") {
@@ -177,17 +182,6 @@ fn encoding(table: &toml::Table) -> Result<Option<Encoding>, String> {
         let names = Encoding::NAMES;
         format!("encoding \"{written}\" is not supported; use {names}")
     })
-}
-
-fn columns(table: &toml::Table) -> Result<BTreeMap<String, DataType>, String> {
-    let Some(columns) = table.get("columns") else {
-        return Ok(BTreeMap::new());
-    };
-    let typed = |(name, text): (&String, &toml::Value)| {
-        Ok((name.clone(), declared(name, text, file_column_type)?))
-    };
-    let columns = table_of(columns).and_then(|c| c.iter().map(typed).collect());
-    columns.map_err(|e: anyhow::Error| format!("{e:#}"))
 }
 
 fn file_freshness(table: &toml::Table) -> Result<Option<Freshness>, String> {

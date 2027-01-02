@@ -57,6 +57,7 @@ mod excel;
 mod expand;
 mod far_times;
 mod fewer_builds;
+mod file_lines;
 mod file_names;
 mod flight_sources;
 mod formats;

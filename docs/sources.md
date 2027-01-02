@@ -5,9 +5,12 @@ What a model can read, and where files can live.
 - [Which sources a command opens](#which-sources-a-command-opens)
 - [Sources and formats](#sources-and-formats)
   - [The types of CSV columns](#the-types-of-csv-columns)
+  - [Lines that are no rows](#lines-that-are-no-rows)
+  - [Fixed columns](#fixed-columns)
   - [The types of JSON columns](#the-types-of-json-columns)
   - [Files that aren't UTF-8](#files-that-arent-utf-8)
   - [Subfolders](#subfolders)
+  - [Files with other names](#files-with-other-names)
   - [Delta and Iceberg tables](#delta-and-iceberg-tables)
   - [The file of each row](#the-file-of-each-row)
   - [Files whose columns differ](#files-whose-columns-differ)
@@ -47,8 +50,8 @@ opening it, but opens a source [with a `type`](testing.md#freshness-of-databases
 [`run --sample`](running.md#try-a-project-with-a-few-days-of-data) reads only the last days of every source.
 
 ## Sources and formats
-A source can be Parquet, CSV, JSON (one object per line, or one array of objects), Arrow (the IPC file format) or an
-[Excel workbook](#excel-workbooks). When
+A source can be Parquet, CSV, JSON (one object per line, or one array of objects), Arrow (the IPC file format), an
+[Excel workbook](#excel-workbooks) or a text with [fixed columns](#fixed-columns). When
 `format` is absent it comes from the last part of the path, ignoring case and a trailing `/`:
 `.csv` is CSV; `.json`, `.ndjson` and `.jsonl` are JSON; `.arrow` and `.ipc` are Arrow;
 `.xlsx`, `.xls`, `.xlsb` and `.ods` are Excel;
@@ -100,6 +103,62 @@ that no file has fails the model.
 
 A value that doesn't fit its type fails the model. To keep the good rows, declare `text` and convert it in the model:
 `TRY_CAST(quantity AS BIGINT)` is `NULL` for `N/A`.
+
+### Lines that are no rows
+The files of tills, banks and older programs often have lines around the table:
+
+```
+Till 3, exported 2026-12-29
+id,amount,note
+1,2.50,cash
+2,4.00
+Total,6.50
+```
+
+```toml
+[sources]
+tills = { path = "data/tills.csv", skip_lines = 1, leave_out_lines = "^Total", uneven_lines = true }
+```
+
+| Key | What it does |
+|---|---|
+| `skip_lines` | leaves out as many lines at the start of each file. The next one is the header, or the first row with `has_header = false` |
+| `leave_out_lines` | leaves out each line in which this regular expression finds something, also before the header. `^` is the start of a line |
+| `uneven_lines` | `true`: a line may have fewer values than the header, and the rest is `NULL`. Empty values after the last column are dropped. A line with more values than that still fails, and the error names it |
+
+A value in quotes that goes over several lines is part of one line. Empty lines never count as rows, but `skip_lines` counts
+them. The files are read in memory as those with an [`encoding`](#files-that-arent-utf-8) are, with the same limit of 500 MB for
+a source, and a cluster doesn't read them.
+
+### Fixed columns
+In some files a column is always at the same place of a line, with spaces or zeros to fill it up. The format is `fixed`, and each
+column says where it starts and how wide it is, in characters. The first one of a line is 1:
+
+```
+H20261229
+D0001ACME      0000012345
+D0002GLOBEX    0000067890
+T0002
+```
+
+```toml
+[sources.freight]
+path = "data/freight.txt"
+format = "fixed"
+leave_out_lines = "^[HT]"
+
+[sources.freight.columns]
+carrier = { start = 6, width = 10 }
+cents = { start = 16, width = 10, type = "bigint" }
+```
+
+- A column is `text` unless it has a [`type`](#the-types-of-csv-columns). Nothing is guessed, so `00123` keeps its zeros.
+- Spaces around a value are left out, and a value of only spaces is `NULL`, as is one after the end of its line.
+- What no column covers is not read.
+- **Several kinds of lines** in a file, such as the head and the lines of a bill, are a source each: the same `path`, with other
+  columns and another `leave_out_lines`.
+- From a folder it reads the files that end in `.txt`, or [those that `files` names](#files-with-other-names).
+- `skip_lines`, `encoding` and `compression` work as for CSV, and so does the limit of 500 MB.
 
 ### The types of JSON columns
 A number with a point in a JSON file is a `DOUBLE`, so **amounts are `DOUBLE` unless you declare them**, and their sum can be a cent
@@ -255,7 +314,7 @@ sources work the same way. Freshness, `pqflow catalog` (which shows each source'
 watch mode and the output guard treat every format like Parquet. **What a source doesn't read counts for nothing**:
 a `.DS_Store`, a `notes.txt`, a `_SUCCESS` marker or a [subfolder that is left out](#subfolders) makes it no fresher and
 builds no model again. Changing a source's `format`,
-`has_header`, `delimiter`, `sheet`, `file_name`, `encoding` or the types in `columns` rebuilds the models that read it. Outputs are always Parquet.
+`has_header`, `delimiter`, `sheet`, `file_name`, `encoding`, `columns` or the settings for its lines rebuilds the models that read it. Outputs are always Parquet.
 
 **Web sources.** A source can be one file at an `https://` address, in any format:
 

@@ -10,6 +10,9 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Added
+- `skip_lines`, `leave_out_lines` and `uneven_lines` for CSV files with other lines around the table, totals in it, or lines that end early
+  ([Lines that are no rows](docs/sources.md#lines-that-are-no-rows))
+- `format = "fixed"` reads files whose columns are always at the same place of a line ([Fixed columns](docs/sources.md#fixed-columns))
 - `files` of a source, a pattern for the names of the files in a folder, for those that don't end in `.csv` or are mixed with others
   ([Files with other names](docs/sources.md#files-with-other-names))
 - `changed` in the `each` of a web API: with `keep = true`, a value is asked for again when another column of its source changes, such as the

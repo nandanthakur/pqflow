@@ -1,4 +1,5 @@
-//! CSV and JSON files that aren't UTF-8 (`encoding`), and JSON files with a byte order mark.
+//! CSV and JSON files that aren't UTF-8 (`encoding`), JSON files with a byte order mark, and files
+//! whose lines are no table as they are (`lines`).
 //!
 //! DataFusion reads only UTF-8, and JSON only without a mark. So the files are decoded when their source is opened, into a
 //! store in memory, and the source is read from there as if it had been UTF-8 all along: the
@@ -8,7 +9,8 @@
 
 use crate::inputs::file_names::Files;
 use crate::inputs::json_source::MARK;
-use crate::project::config::{Compression, Encoding, FileSource};
+use crate::inputs::lines;
+use crate::project::config::{Compression, Encoding, FileSource, Layout, SourceFormat};
 use crate::storage::folder_files::{list, url_of};
 use crate::storage::location::below;
 use datafusion::common::plan_err;
@@ -74,9 +76,9 @@ pub(crate) async fn decode(
         total += content.len() as u64;
         if total > MAX_BYTES {
             return plan_err!(
-                "{path}: a source with an encoding, or JSON with a byte order mark, is decoded in \
-                 memory, so {} MB of text is the most pqflow opens. Convert the files to UTF-8 \
-                 without a mark instead",
+                "{path}: a source with an encoding, with settings for its lines, or of JSON with a \
+                 byte order mark is decoded in memory, so {} MB of text is the most pqflow opens. \
+                 Convert the files to clean UTF-8 without a mark instead",
                 MAX_BYTES / (1024 * 1024)
             );
         }
@@ -84,6 +86,10 @@ pub(crate) async fn decode(
             Some(encoding) => encoding.decode(&content),
             None => without_mark(content),
         };
+        let text = text.and_then(|text| match source.layout.is_plain() {
+            true => Ok(text),
+            false => lines::clean(&text, source),
+        });
         let text = text.or_else(|e| plan_err!("{path} {e}"))?;
         let decoded = match single_file {
             true => folder.clone(),
@@ -91,9 +97,10 @@ pub(crate) async fn decode(
             false => {
                 let plain = place.strip_suffix(compression.extension());
                 let plain = plain.unwrap_or(&place);
-                let extension = match source.files {
-                    Some(_) => source.format.extensions()[0],
-                    None => "",
+                let format = decoded_format(source.format);
+                let extension = match source.files.is_some() || format != source.format {
+                    true => format.extensions()[0],
+                    false => "",
                 };
                 Path::parse(format!("{folder}/{plain}{extension}"))?
             }
@@ -114,11 +121,21 @@ pub(crate) async fn decode(
             compression: Some(Compression::None),
             encoding: None,
             files: None,
+            format: decoded_format(source.format),
+            layout: Layout::default(),
             ..source.clone()
         },
         url: if single_file { url } else { format!("{url}/") },
         files,
     })
+}
+
+/// What a file is once it is decoded: those with fixed columns are CSV then.
+fn decoded_format(format: SourceFormat) -> SourceFormat {
+    match format {
+        SourceFormat::Fixed => SourceFormat::Csv,
+        format => format,
+    }
 }
 
 /// UTF-8 as it is, without the mark that may be before it.

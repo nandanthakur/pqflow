@@ -240,7 +240,7 @@ pub(crate) async fn resolve_compression(
     single_file: bool,
 ) -> datafusion::error::Result<Compression> {
     let configured = source.configured(single_file);
-    if !matches!(source.format, SourceFormat::Csv | SourceFormat::Json) {
+    if !source.format.has_text() {
         return Ok(Compression::None);
     }
     if single_file || source.compression.is_some() {
@@ -341,9 +341,9 @@ pub(crate) async fn register_file(
     }
     let compression = resolve_compression(ctx, name, source, url, single_file).await?;
     let decoded = |encoding| decode(ctx, name, source, encoding, compression, url, single_file);
-    let mut reading = match source.encoding {
-        Some(_) => decoded(source.encoding).await?,
-        None => Decoded {
+    let mut reading = match source.encoding.is_some() || !source.layout.is_plain() {
+        true => decoded(source.encoding).await?,
+        false => Decoded {
             source: FileSource {
                 compression: Some(compression),
                 ..source.clone()
@@ -474,7 +474,7 @@ async fn register_files(
             };
             register_table(ctx, name, url, wanted, options, schema.as_ref()).await?
         }
-        SourceFormat::Excel => unreachable!("registered above"),
+        SourceFormat::Excel | SourceFormat::Fixed => unreachable!("not read here"),
     }
     Ok(true)
 }

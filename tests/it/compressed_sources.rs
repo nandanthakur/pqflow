@@ -201,7 +201,7 @@ fn compression_on_parquet_or_arrow_fails_at_load() {
     ] {
         let err = load_error(sources);
         assert!(err.contains("source 't'"), "{err}");
-        assert!(err.contains("only applies to csv and json"), "{err}");
+        assert!(err.contains("only applies to csv, json and fixed"), "{err}");
     }
 }
 

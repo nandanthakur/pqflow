@@ -62,9 +62,7 @@ impl Encoding {
             (Compression::None, SourceFormat::Csv) => "text/csv",
             (Compression::None, SourceFormat::Json) => "application/x-ndjson",
             (Compression::None, SourceFormat::Arrow) => "application/vnd.apache.arrow.file",
-            (Compression::None, SourceFormat::Parquet | SourceFormat::Excel) => {
-                "application/vnd.apache.parquet"
-            }
+            (Compression::None, _) => "application/vnd.apache.parquet",
         }
     }
 
@@ -119,7 +117,8 @@ impl Encoding {
             })),
             SourceFormat::Arrow => Arc::new(ArrowFormatFactory::new()),
             // `FileFormat::read` refuses Excel.
-            SourceFormat::Parquet | SourceFormat::Excel => Arc::new(ParquetFormatFactory::new()),
+            // No destination has another (`FileFormat::read`).
+            _ => Arc::new(ParquetFormatFactory::new()),
         };
         format_as_file_type(factory)
     }

@@ -7,6 +7,7 @@ mod excel;
 pub(crate) mod file_names;
 mod json_array;
 mod json_source;
+mod lines;
 mod sampled;
 mod source_columns;
 pub mod sources;
