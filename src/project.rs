@@ -2,6 +2,7 @@
 //! the sessions its limits ask for. Nothing here opens a source or an output.
 
 mod accents;
+pub(crate) mod column_notes;
 pub mod config;
 pub mod connector;
 pub mod dag;

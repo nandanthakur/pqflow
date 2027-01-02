@@ -132,7 +132,23 @@ of your own in this file.
 | `max_quarantined` | how many bad rows a run accepts, a number or a share such as `"5%"` of the rows it read ([when too much is bad](testing.md#bad-rows-in-quarantine)) | none: only a build whose rows are all bad fails, if it replaces something; only with a check that has `severity = "quarantine"` |
 | `cluster` | `always` or `never`: whether a Ballista cluster computes the model, whatever its input size ([large models](running.md#large-models-on-a-cluster)) | the size decides, when there is a `[cluster]`; not with `view` |
 | `tags` | non-empty list of names for groups of models, for `--select tag:hourly` ([tags](models.md#tags)) | none |
+| `description`, `owner` | what a row of the model is, and who answers for it, for the [catalog](metrics-and-catalog.md#what-a-table-and-its-columns-mean) | none |
 | `publish` | `{ type = "postgres", connection, table }` ([publishing to Postgres](outputs.md#publishing-to-postgres)), the same for `"mysql"`, `"sqlite"`, `"duckdb"`, `"mssql"`, `"oracle"`, `"clickhouse"` and `"mongodb"`, and `{ type = "adbc", driver, connection, options, table }` ([to other databases](outputs.md#publishing-to-other-databases)), `{ type = "file", path, format, compression, has_header, delimiter }` ([to a file](outputs.md#publishing-to-a-file)), `{ type = "google_sheet", url, sheet }` ([to a Google Sheet](outputs.md#publishing-to-a-google-sheet)), or `{ type = "http", url, method, token, headers, batch_rows, only_new, delete_url, errors }` with the format keys of a file ([over HTTP](outputs.md#publishing-over-http)); for some databases also `together`, a name, to publish [several tables in one transaction](outputs.md#publishing-several-tables-together); or a list of these, to publish [to several places](outputs.md#publishing-to-several-places); not in a model header | none |
+
+## Columns
+`[columns.<table>]` says what the columns of a source or a model mean, and can hide their values
+([what a table and its columns mean](metrics-and-catalog.md#what-a-table-and-its-columns-mean)):
+
+```toml
+[columns.customers]
+email = { description = "Where invoices go", tags = ["personal"], mask = "'***'" }
+```
+
+| Key | What it is | Default |
+|---|---|---|
+| `description` | a text for the catalog | none |
+| `tags` | a list of names, such as `personal`. The catalog shows which columns of other models are made from a tagged one | none |
+| `mask` | an SQL expression that takes the place of each value but NULL ([hide a column](metrics-and-catalog.md#hide-a-column-mask)); only for a model | none |
 
 ## Functions
 `[functions]` gives an expression a name that SQL can use ([functions of the project](models.md#functions-of-the-project)):

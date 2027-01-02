@@ -4,7 +4,7 @@
 
 use crate::project::dag::Model;
 use crate::project::quarantine::{Quarantine, Rule};
-use crate::project::settings::{without_tags, Late, Materialization, ParquetWrite};
+use crate::project::settings::{without_notes, Late, Materialization, ParquetWrite};
 use crate::util::sql::without_layout;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
@@ -53,8 +53,10 @@ pub(super) fn fingerprint(model: &Model) -> String {
         path: _,
         // What it says is in `sql`.
         shared: _,
-        // They only say what `--select` picks; `without_tags` leaves their line out of the SQL.
+        // They only say what `--select` picks and what the catalog shows; `without_notes` leaves
+        // their lines out of the SQL.
         tags: _,
+        about: _,
         // They follow from the SQL. What the tables hold is compared by `Inputs`.
         deps: _,
         sources: _,
@@ -94,7 +96,7 @@ pub(super) fn fingerprint(model: &Model) -> String {
     } = parquet;
     let mut hasher = DefaultHasher::new();
     let definition = (
-        without_tags(sql),
+        without_notes(sql),
         partition_by,
         materialization,
         lookback_days,
@@ -171,7 +173,7 @@ pub(super) fn parts(model: &Model) -> BTreeMap<String, String> {
     let checks: Vec<_> = rules.map(|rule| (&rule.column, &rule.check)).collect();
     let is_table = model.materialization == Materialization::Table;
     let parts: [(&str, Option<String>); 21] = [
-        (SQL, Some(without_tags(&model.sql).to_string())),
+        (SQL, Some(without_notes(&model.sql).to_string())),
         (
             "partition_by",
             text_of(&model.partition_by, model.partition_by.is_empty()),

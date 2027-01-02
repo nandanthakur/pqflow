@@ -6,6 +6,7 @@
 //! applied, and a metric's `sql` is the query without `--by`. A source folder whose
 //! files are compressed in different ways has no `compression`, only a `reason`.
 
+use crate::describe::column_tags::{self, Inherited, Tags};
 use crate::describe::model_lineage::{file_location, plan_lineage, reason, ModelLineage};
 use crate::engine::checks::cases;
 use crate::engine::data_tests;
@@ -15,7 +16,8 @@ use crate::inputs::work::Work;
 use crate::outputs::output::{register_view, Output};
 use crate::outputs::state::{read_saved, State};
 use crate::project::config::{
-    Bound, Check, ClusterRule, Config, Connector, FileSource, Metric, Publish, Severity, Source,
+    Bound, Check, ClusterRule, ColumnNotes, Config, Connector, FileSource, Metric, Publish,
+    Severity, Source,
 };
 use crate::project::connector::Place;
 use crate::project::dag::Model;
@@ -84,6 +86,8 @@ struct SourceEntry {
     #[serde(flatten)]
     origin: Origin,
     columns: Option<Vec<ColumnEntry>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unknown_columns: Vec<String>,
     tests: Vec<TestEntry>,
     reason: Option<String>,
 }
@@ -142,6 +146,10 @@ struct ModelEntry {
     name: String,
     /// Relative to the project; `None` when the SQL was given as text.
     path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner: Option<String>,
     sql: String,
     variables: Vec<String>,
     reads: Reads,
@@ -149,6 +157,9 @@ struct ModelEntry {
     output: Option<String>,
     built: bool,
     columns: Option<Vec<ModelColumn>>,
+    /// Those of `[columns]` that the model doesn't have.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unknown_columns: Vec<String>,
     tests: Vec<TestEntry>,
     reason: Option<String>,
 }
@@ -160,6 +171,11 @@ struct ModelColumn {
     column: ColumnEntry,
     lineage: Option<Vec<ColumnRef>>,
     lineage_reason: Option<String>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    inherited_tags: BTreeSet<String>,
+    /// Why there may be more of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inherited_tags_reason: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -246,6 +262,8 @@ struct ColumnEntry {
     #[serde(rename = "type")]
     data_type: String,
     nullable: bool,
+    #[serde(flatten)]
+    notes: ColumnNotes,
 }
 
 #[derive(Serialize)]
@@ -304,8 +322,24 @@ async fn columns(ctx: &SessionContext, name: &str) -> Result<Vec<ColumnEntry>> {
             name: f.name().clone(),
             data_type: format!("{:?}", f.data_type()),
             nullable: f.is_nullable(),
+            notes: ColumnNotes::default(),
         })
         .collect())
+}
+
+/// `columns` with what `[columns]` says of them, and the names in it that `table` doesn't have.
+fn with_notes(
+    cfg: &Config,
+    table: &str,
+    columns: Vec<ColumnEntry>,
+) -> (Vec<ColumnEntry>, Vec<String>) {
+    let mut notes = cfg.columns.get(table).cloned().unwrap_or_default();
+    let columns = columns.into_iter().map(|column| ColumnEntry {
+        notes: notes.remove(&column.name).unwrap_or_default(),
+        ..column
+    });
+    let columns = columns.collect();
+    (columns, notes.into_keys().collect())
 }
 
 fn tests_for(cfg: &Config, table: &str) -> Vec<TestEntry> {
@@ -347,6 +381,7 @@ impl SourceEntry {
             name: name.to_string(),
             origin,
             columns: None,
+            unknown_columns: Vec::new(),
             tests: tests_for(cfg, name),
             reason: None,
         }
@@ -367,9 +402,18 @@ async fn source_entry(
     name: &str,
     source: &Source,
 ) -> SourceEntry {
-    match source {
+    let entry = match source {
         Source::File(file) => file_entry(ctx, work, name, file).await,
         Source::Connector(connector) => connector_entry(ctx, work, name, connector).await,
+    };
+    let Some(columns) = entry.columns else {
+        return entry;
+    };
+    let (columns, unknown_columns) = with_notes(work.config(), name, columns);
+    SourceEntry {
+        columns: Some(columns),
+        unknown_columns,
+        ..entry
     }
 }
 
@@ -469,7 +513,11 @@ async fn register(
     (built, result)
 }
 
-fn model_columns(cols: Vec<ColumnEntry>, lineage: &ModelLineage) -> Vec<ModelColumn> {
+fn model_columns(
+    cols: Vec<ColumnEntry>,
+    lineage: &ModelLineage,
+    tags: Option<&BTreeMap<String, Inherited>>,
+) -> Vec<ModelColumn> {
     cols.into_iter()
         .map(|column| {
             let found = match lineage {
@@ -483,10 +531,19 @@ fn model_columns(cols: Vec<ColumnEntry>, lineage: &ModelLineage) -> Vec<ModelCol
                 Ok(set) => (Some(set.into_iter().collect()), None),
                 Err(r) => (None, Some(r)),
             };
+            let inherited = match tags {
+                Some(tags) => tags.get(&column.name).cloned().unwrap_or(Inherited {
+                    unclear: lineage_reason.clone(),
+                    ..Inherited::default()
+                }),
+                None => Inherited::default(),
+            };
             ModelColumn {
                 column,
                 lineage,
                 lineage_reason,
+                inherited_tags: inherited.tags,
+                inherited_tags_reason: inherited.unclear,
             }
         })
         .collect()
@@ -574,7 +631,7 @@ async fn model_entry(
     ctx: &SessionContext,
     loaded: &Loaded,
     model: &Model,
-    lineage: &ModelLineage,
+    (lineage, tags): (&ModelLineage, &Tags),
     state: &State,
 ) -> Result<ModelEntry> {
     let out = if model.has_output() {
@@ -583,13 +640,19 @@ async fn model_entry(
         None
     };
     let (built, result) = register(ctx, model, out.as_ref(), state).await;
-    let (columns, reason) = match result {
-        Ok(cols) => (Some(model_columns(cols, lineage)), None),
-        Err(e) => (None, Some(reason(&e))),
+    let (columns, unknown_columns, reason) = match result {
+        Ok(columns) => {
+            let (columns, unknown) = with_notes(loaded.config(), &model.name, columns);
+            let columns = model_columns(columns, lineage, tags.get(&model.name));
+            (Some(columns), unknown, None)
+        }
+        Err(e) => (None, Vec::new(), Some(reason(&e))),
     };
     Ok(ModelEntry {
         name: model.name.clone(),
         path: model.path.clone(),
+        description: model.about.description.clone(),
+        owner: model.about.owner.clone(),
         sql: model.written().to_string(),
         variables: model.variables.clone(),
         reads: Reads {
@@ -600,6 +663,7 @@ async fn model_entry(
         output: out.as_ref().map(|o| o.location.url()),
         built,
         columns,
+        unknown_columns,
         tests: tests_for(loaded.config(), &model.name),
         reason,
     })
@@ -644,10 +708,11 @@ pub async fn catalog(work: &Work<'_>) -> Result<Catalog> {
     let sources: Vec<SourceEntry> = in_order(sources.collect()).collect().await;
 
     let lineage = plan_lineage(work, &locations).await?;
+    let tags = column_tags::inherited(work.config(), work.dag(), &lineage);
     let mut models = Vec::new();
     for model in work.dag().models() {
         let lineage = &lineage[&model.name];
-        models.push(model_entry(&ctx, work, model, lineage, &state).await?);
+        models.push(model_entry(&ctx, work, model, (lineage, &tags), &state).await?);
     }
     models.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Catalog {

@@ -26,6 +26,7 @@ mod clock;
 mod cluster;
 mod cluster_rules;
 mod column_freshness;
+mod columns;
 mod compact;
 mod compile;
 mod compressed_sources;

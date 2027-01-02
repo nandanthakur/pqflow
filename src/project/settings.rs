@@ -11,7 +11,7 @@
 mod tiers;
 
 pub use crate::project::config::{header_keys, parse_header};
-pub(crate) use crate::project::config::{header_lines, without_tags};
+pub(crate) use crate::project::config::{header_lines, without_notes};
 pub use tiers::{refresh_tiers, Every, Tier};
 
 use crate::project::config::{
@@ -429,6 +429,22 @@ pub fn late(name: &str, settings: &ModelSettings) -> Result<Option<Late>> {
              a number like 1000 for an updated_at that is a whole number"
         )
     })
+}
+
+/// What a model says about itself, for the catalog.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct About {
+    pub description: Option<String>,
+    pub owner: Option<String>,
+}
+
+impl About {
+    pub(crate) fn of(settings: &ModelSettings) -> Self {
+        Self {
+            description: settings.description.clone(),
+            owner: settings.owner.clone(),
+        }
+    }
 }
 
 /// The model's `tags`. A `+` or a space would make `--select tag:<tag>` hard to write.

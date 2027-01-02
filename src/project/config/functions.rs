@@ -56,19 +56,25 @@ pub(crate) struct Expanded {
     pub(crate) shared: Shared,
 }
 
-/// What the SQL was before its functions were put into it.
+/// What the SQL was before functions and masks were put into it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Shared {
     pub(crate) written: String,
     /// Those that it calls.
-    functions: BTreeSet<String>,
+    pub(super) functions: BTreeSet<String>,
+    /// The table of `[columns]` that masks it, if one does.
+    pub(super) masks: Option<String>,
 }
 
 impl Shared {
-    /// The functions, to put behind the name of a model in an error.
+    /// The functions and masks, to put behind the name of a model in an error.
     pub(crate) fn shown(&self) -> String {
         let names: Vec<&str> = self.functions.iter().map(String::as_str).collect();
-        format!(", with {} of [functions] in its SQL", names.join(", "))
+        let functions = (!names.is_empty()).then(|| format!("{} of [functions]", names.join(", ")));
+        let masks = self.masks.as_ref();
+        let masks = masks.map(|table| format!("the masks of [columns.{table}]"));
+        let all: Vec<String> = functions.into_iter().chain(masks).collect();
+        format!(", with {} in its SQL", all.join(" and "))
     }
 }
 
@@ -174,7 +180,11 @@ impl Functions {
         }
         let written = sql.to_string();
         let sql = self.replaced(sql, calls)?;
-        let shared = Shared { written, functions };
+        let shared = Shared {
+            written,
+            functions,
+            masks: None,
+        };
         Ok(Some(Expanded { sql, shared }))
     }
 
@@ -223,7 +233,7 @@ fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn expression(sql: &str) -> Result<Expr> {
+pub(super) fn expression(sql: &str) -> Result<Expr> {
     let mut parser = Parser::new(&GenericDialect {}).try_with_sql(sql)?;
     let expression = parser.parse_expr()?;
     let next = parser.peek_token();
@@ -396,14 +406,14 @@ fn check_call(call: &Function, args: usize) -> Result<(), String> {
 }
 
 /// A SQL text with the places of its tokens.
-struct Text<'a> {
+pub(super) struct Text<'a> {
     sql: &'a str,
-    tokens: Vec<(Token, Range<usize>)>,
+    pub(super) tokens: Vec<(Token, Range<usize>)>,
     at: BTreeMap<Location, usize>,
 }
 
 impl<'a> Text<'a> {
-    fn of(sql: &'a str) -> Result<Self> {
+    pub(super) fn of(sql: &'a str) -> Result<Self> {
         let tokens = Tokenizer::new(&GenericDialect {}, sql).tokenize_with_location()?;
         // A line and a column count characters from 1, and a token starts where the last ended.
         let mut places = Places::of(sql);

@@ -73,6 +73,7 @@ tags = ["hourly", "finance"]
 - Every model can have tags, also a view. SQL tests have none: they run when they read a selected model.
 - Adding, changing or removing a tag builds nothing again, although another change to the text of a model does. Only
   [watch mode](running.md#watch-mode) builds a model again when its file changes, whatever the change is.
+- Columns have [tags of their own](metrics-and-catalog.md#what-a-table-and-its-columns-mean), such as `personal`, for the catalog.
 
 ## Partitioned output
 Set `partition_by` to write a model as Hive-style directories

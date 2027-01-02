@@ -393,6 +393,8 @@ a model that copies most of its input gains nothing.
   turning the check off ([databases](sources.md#databases)).
 - **Personal data leaves as a pseudonym, if at all.** [`hmac`](models.md#pseudonyms) makes one with a key of `[keys]`. Keep the key in
   the secret store, and apart from whoever reads the output. Losing it means new pseudonyms for everybody.
+  Put it in a [`mask`](metrics-and-catalog.md#hide-a-column-mask) on the first model that has the column, and tag the column, so that the
+  catalog shows what is made from it.
 - **An ADBC or ODBC driver is code that you trust.** It runs inside pqflow, with its rights and its environment
   variables. Install it from its publisher, at a fixed version, and give the user that runs pqflow no right to change it
   ([ADBC](sources.md#adbc)).

@@ -5,6 +5,7 @@
 //! a type of source needs, and `config` is given the types.
 
 mod cluster;
+mod columns;
 mod connections;
 mod expansion;
 mod functions;
@@ -19,10 +20,11 @@ mod values;
 pub(crate) mod vars;
 
 pub use cluster::{Cluster, ClusterRule};
+pub use columns::{ColumnNotes, Columns};
 pub use functions::Functions;
 pub(crate) use functions::{Expanded, Shared};
 pub use header::{header_keys, parse_header};
-pub(crate) use header::{header_lines, without_tags};
+pub(crate) use header::{header_lines, without_notes};
 pub use keys::Keys;
 pub use models::{
     KeepHistory, Materialized, ModelSettings, Models, OnSchemaChange, OnVarsChange, RefreshTier,
@@ -67,6 +69,9 @@ pub struct Config {
     /// table -> column -> checks, e.g. `[tests.stg_orders] order_id = ["not_null"]`
     #[serde(default, deserialize_with = "tests")]
     pub tests: Tests,
+    /// `[columns.<table>]`: what its columns mean, their tags and their masks.
+    #[serde(default)]
+    pub columns: Columns,
     /// Named aggregates as `[metrics.<name>]`, run by `pqflow metric`.
     #[serde(default)]
     pub metrics: BTreeMap<String, Metric>,
@@ -180,6 +185,11 @@ impl Config {
         cfg.keys = keys;
         crate::storage::web::refuse_output_dir(&cfg.output_dir).map_err(anyhow::Error::msg)?;
         Ok(cfg)
+    }
+
+    /// The SQL of the model `name` with its masks and functions in it, when it has any.
+    pub(crate) fn expand(&self, name: &str, sql: &str) -> Result<Option<Expanded>> {
+        columns::expand((&self.columns, &self.functions), name, sql)
     }
 
     pub fn has_legacy_order(&self) -> bool {

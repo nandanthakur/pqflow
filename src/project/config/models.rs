@@ -229,6 +229,12 @@ model_settings! {
         /// Names for groups of models, which `--select` takes; validated in `settings`.
         #[serde(default)]
         pub tags: Option<Vec<String>>,
+        /// What a row of the output is, for the catalog.
+        #[serde(default)]
+        pub description: Option<String>,
+        /// Who answers for the model, for the catalog.
+        #[serde(default)]
+        pub owner: Option<String>,
         /// Where a run copies the output; read by `Dag::load_with`.
         #[serde(default)]
         pub publish: Option<RawPublish>,

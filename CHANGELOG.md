@@ -10,6 +10,11 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Added
+- `description` and `owner` of a model, and `[columns.<table>]` with a `description` and `tags` such as `personal` for columns. The
+  catalog shows them, and which other columns are made from a tagged one
+  ([What a table and its columns mean](docs/metrics-and-catalog.md#what-a-table-and-its-columns-mean))
+- `mask` in `[columns.<model>]` puts an expression in the place of a column's values, so that the output, its snapshots, a published
+  copy and the models that read it don't have them ([Hide a column](docs/metrics-and-catalog.md#hide-a-column-mask))
 - `PIVOT` and `UNPIVOT` in SQL ([Rows to columns](docs/models.md#rows-to-columns-pivot))
 - `[functions]`: an expression with a name and arguments, which models, SQL tests, metrics and queries share
   ([Functions of the project](docs/models.md#functions-of-the-project))

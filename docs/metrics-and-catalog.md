@@ -4,6 +4,8 @@ Named aggregates, and commands that describe the project.
 
 - [Metrics](#metrics)
 - [Catalog](#catalog)
+- [What a table and its columns mean](#what-a-table-and-its-columns-mean)
+  - [Hide a column: `mask`](#hide-a-column-mask)
 - [Compile](#compile)
 
 ## Metrics
@@ -196,6 +198,66 @@ pqflow catalog
   Any other failure (a model that doesn't plan, a source that can't be read) leaves
   `columns` as `null` and puts the error on one line in `reason`; the command still
   succeeds. Only a project that fails to load, as for `pqflow dag`, makes it fail.
+
+## What a table and its columns mean
+The catalog can also say what a table is, who answers for it, and which columns are personal data:
+
+```toml
+[models.customers]
+description = "One row per customer"
+owner = "sales"
+
+[columns.crm_people]                        # a source
+email = { tags = ["personal"] }
+
+[columns.customers]                         # a model
+email = { description = "Where invoices go" }
+```
+
+`description` and `owner` can be in the header of the model too. In the catalog, each is next to the name of the model or
+column. All of these keys are only there when there is something to say:
+
+| Key | Of | What it has |
+|---|---|---|
+| `description`, `owner` | a model | as written |
+| `description`, `tags`, `mask` | a column | as written |
+| `inherited_tags` | a column of a model | the tags of the columns that it is made of, through all models between them |
+| `inherited_tags_reason` | a column of a model | why there may be more of them: its lineage can't be followed, so don't take it for harmless |
+| `unknown_columns` | a source or a model | names in `[columns]` that it has no column for, such as a misspelled one |
+
+- **Descriptions, owners and tags build nothing again**, and only the catalog has them. They don't go to
+  [OpenLineage](running.md#tell-a-data-catalogue), nor to the databases that models are published to.
+- A tag follows what a column is made of. A column that only decides which rows there are, in `WHERE` or in a join, counts as
+  little as in `lineage`.
+- This lists the published models with personal data that nobody masked:
+
+```
+pqflow catalog | jq -r '.models[] | select(.settings.publish) | .name as $m | .columns[]?
+  | select(.mask == null and ((.tags // []) + (.inherited_tags // []) | index("personal"))) | "\($m).\(.name)"'
+```
+
+### Hide a column: `mask`
+`mask` is an SQL expression that takes the place of each value of a model's column. NULL stays NULL.
+
+```toml
+[columns.customers]
+email = { tags = ["personal"], mask = "encode(hmac(email, 'pseudonyms'), 'hex')" }
+phone = { mask = "'***'" }
+born  = { mask = "date_trunc('year', born)" }
+```
+
+- **The value isn't in the output**, so it isn't in new snapshots, the quarantine or a published copy either, and no model that reads
+  this one can have it. Nobody has to think of it in the SQL of each model.
+- **Put it on the first model that reads the source.** A source can't have one: pqflow reads it as it is, and other models that read
+  the source still get the value.
+- With [`hmac`](models.md#pseudonyms), the same person still has the same value, for joins and counts. With a fixed text they don't.
+- The expression can use the columns of the model, all functions of SQL and those of
+  [`[functions]`](models.md#functions-of-the-project). The column gets the type of the expression.
+- Everything else sees the masked column: `unique_key`, `partition_by`, tests, unit tests and metrics.
+- **A new mask builds the model again**, as a change of its SQL does. What was written before stays: an
+  [incremental model](models.md#incremental-models) keeps its old rows until `--full-refresh`, and
+  [snapshots](outputs.md#snapshots-and-rollback) from before keep the value until you delete them in `.snapshots/<model>/`.
+- `ORDER BY` at the end of a masked model's SQL has no effect. Use [`sort_by`](outputs.md#sorted-outputs-sort_by).
 
 ## Compile
 `pqflow compile` plans every model in run order and prints what it reads and its

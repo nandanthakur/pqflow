@@ -8,6 +8,7 @@ use crate::engine::metrics;
 use crate::engine::publish;
 use crate::engine::unit_tests;
 use crate::events::event::Events;
+use crate::project::column_notes;
 use crate::project::config::Config;
 use crate::project::connector::Connectors;
 use crate::project::dag::Dag;
@@ -79,6 +80,7 @@ impl Loading {
         let loaded = Loaded::new(self.files.clone(), cfg, dag, vars);
         let (cfg, dag) = (loaded.config(), loaded.dag());
         mistakes::all([
+            column_notes::validate(cfg, dag),
             metrics::validate(cfg, dag),
             unit_tests::validate(cfg, dag),
             cluster::validate(cfg, dag),

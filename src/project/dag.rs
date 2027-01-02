@@ -5,8 +5,8 @@ pub use crate::project::settings::SortKey;
 
 use crate::project::config::vars::Values;
 use crate::project::config::{
-    ClusterRule, Config, Expanded, Functions, Keys, MemoryLimit, ModelSettings, OnSchemaChange,
-    OnVarsChange, Publish, Replace, Shared,
+    ClusterRule, Config, Expanded, Keys, MemoryLimit, ModelSettings, OnSchemaChange, OnVarsChange,
+    Publish, Replace, Shared,
 };
 use crate::project::connector::Connectors;
 use crate::project::files::ProjectFiles;
@@ -16,7 +16,7 @@ use crate::project::run_order::run_order;
 use crate::project::settings::{
     by_value, cluster, deletes, erase_when, full_refresh, keep_history, keep_snapshots, late,
     lookback_days, materialization, memory_limit, merge, on_vars_change, parse_header,
-    partition_by, refresh_tiers, replace, sort_by, tags, unique_key, Deletes, Late,
+    partition_by, refresh_tiers, replace, sort_by, tags, unique_key, About, Deletes, Late,
     Materialization, ParquetWrite, Tier, VALID_FROM, VALID_TO,
 };
 use crate::util::clock::{clocks, Clock, Clocks};
@@ -36,9 +36,9 @@ pub struct Model {
     pub name: String,
     /// The file relative to the project; `None` when the SQL was given as text.
     pub path: Option<String>,
-    /// Without calls of the project's functions: their SQL is in it.
+    /// With the project's masks and functions in it.
     pub sql: String,
-    /// The SQL as written and the functions in it, when it has any.
+    /// The SQL as written, when that is another one.
     pub(crate) shared: Option<Shared>,
     /// Models this one reads, sorted.
     pub deps: Vec<String>,
@@ -94,6 +94,7 @@ pub struct Model {
     pub quarantine: Quarantine,
     /// Names for groups of models, for `--select tag:<tag>`.
     pub tags: BTreeSet<String>,
+    pub about: About,
     /// Where every run copies the output; set by `with_destinations`.
     pub publish: Vec<Publish>,
     /// The `$key` variables this model's own SQL uses, sorted.
@@ -221,6 +222,7 @@ impl Model {
                 ..Quarantine::default()
             },
             tags,
+            about: About::of(&settings),
             ..self
         })
     }
@@ -235,10 +237,8 @@ pub struct Dag {
 impl Dag {
     /// Read the models of the project and order them.
     pub fn load(files: &ProjectFiles, sources: &BTreeSet<String>) -> Result<Self> {
-        let functions = Functions::default();
-        Self::of_files(files, sources, &functions, |dag, mistakes| {
-            mistakes.and(Ok(dag))
-        })
+        let finish = |dag, mistakes: Mistakes| mistakes.and(Ok(dag));
+        Self::of_files(files, sources, |_, _| Ok(None), finish)
     }
 
     /// `load` with the `settings` of the models. Where a model is published is read with the types
@@ -261,7 +261,7 @@ impl Dag {
         Self::of_files(
             files,
             &config.source_names(),
-            &config.functions,
+            |name, sql| config.expand(name, sql),
             |dag, mistakes| dag.settled(settings, mistakes, with_destination),
         )
     }
@@ -269,12 +269,12 @@ impl Dag {
     fn of_files(
         files: &ProjectFiles,
         sources: &BTreeSet<String>,
-        functions: &Functions,
+        expand: impl Fn(&str, &str) -> Result<Option<Expanded>>,
         finish: impl FnOnce(Self, Mistakes) -> Result<Self>,
     ) -> Result<Self> {
         let files = files.models()?;
         let sql = files.iter().map(|(name, f)| (name.clone(), f.sql.clone()));
-        let (dag, mistakes) = Self::read(sql.collect(), sources, functions)?;
+        let (dag, mistakes) = Self::read(sql.collect(), sources, expand)?;
         finish(dag, mistakes)?.map_models(|model| {
             let path = files.get(&model.name).and_then(|f| f.path.clone());
             Ok(Model { path, ..model })
@@ -283,7 +283,7 @@ impl Dag {
 
     /// Build the graph from model name -> SQL text.
     pub fn from_sql(sql: BTreeMap<String, String>, sources: &BTreeSet<String>) -> Result<Self> {
-        let (dag, mistakes) = Self::read(sql, sources, &Functions::default())?;
+        let (dag, mistakes) = Self::read(sql, sources, |_, _| Ok(None))?;
         mistakes.and(Ok(dag))
     }
 
@@ -291,12 +291,12 @@ impl Dag {
     fn read(
         sql: BTreeMap<String, String>,
         sources: &BTreeSet<String>,
-        functions: &Functions,
+        expand: impl Fn(&str, &str) -> Result<Option<Expanded>>,
     ) -> Result<(Self, Mistakes)> {
         let mut mistakes = Mistakes::default();
         let mut nodes = BTreeMap::new();
         for (name, text) in sql {
-            let expanded = functions.expand(&text);
+            let expanded = expand(&name, &text);
             let expanded = expanded.with_context(|| format!("model '{name}'"));
             let Some(expanded) = mistakes.sound(&name, expanded) else {
                 continue;
@@ -360,6 +360,7 @@ impl Dag {
                 replace: Replace::BeforeTests,
                 quarantine: Quarantine::default(),
                 tags: BTreeSet::new(),
+                about: About::default(),
                 publish: Vec::new(),
                 variables: variables.clone(),
                 vars: Values::new(),

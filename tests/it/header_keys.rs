@@ -3,7 +3,7 @@
 
 use pqflow::internals::settings::{header_keys, parse_header};
 
-const KEYS: [&str; 30] = [
+const KEYS: [&str; 32] = [
     "partition_by",
     "materialized",
     "updated_at",
@@ -34,9 +34,11 @@ const KEYS: [&str; 30] = [
     "encodings",
     "cluster",
     "tags",
+    "description",
+    "owner",
 ];
 
-const SAMPLES: [(&str, &str); 30] = [
+const SAMPLES: [(&str, &str); 32] = [
     ("partition_by", "partition_by=country"),
     ("materialized", "materialized=table"),
     ("updated_at", "updated_at=ts"),
@@ -73,13 +75,15 @@ const SAMPLES: [(&str, &str); 30] = [
     ("encodings", "encodings={ id = \"delta_binary_packed\" }"),
     ("cluster", "cluster=always"),
     ("tags", "tags=hourly,finance"),
+    ("description", "description=\"One row per order, in euros\""),
+    ("owner", "owner=finance"),
 ];
 
 const EXPECTED_LIST: &str = "partition_by, materialized, updated_at, lookback, refresh, \
     target_rows_per_file, on_schema_change, on_vars_change, full_refresh, memory_limit, keep_snapshots, compression, \
     max_row_group_size, bloom_filter_columns, statistics, sort_by, unique_key, delete_missing, \
     max_deleted, delete_when, erase_when, keep_history, late, replace, max_quarantined, max_page_rows, \
-    writer_version, encodings, cluster or tags";
+    writer_version, encodings, cluster, tags, description or owner";
 
 #[test]
 fn header_keys_are_these_keys_in_parser_order() {
