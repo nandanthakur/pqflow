@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "command": "run",
+  "started_at": "2027-01-02T04:00:02Z",
+  "elapsed_ms": 36,
+  "success": false,
+  "error": "publishing model 'm' to sent/m.csv: creating /tmp/pqflow-test-249-1798862402449121013-44/sent: File exists (os error 17)\nthe models are built; the next run publishes them again",
+  "error_kind": "publish",
+  "models": [
+    {
+      "name": "m",
+      "status": "failed",
+      "rows": 2,
+      "bytes": 1150,
+      "elapsed_ms": 7,
+      "error": "publishing model 'm' to sent/m.csv: creating /tmp/pqflow-test-249-1798862402449121013-44/sent: File exists (os error 17)",
+      "error_kind": "publish",
+      "warning": null,
+      "quarantined": null,
+      "rows_left_out": 0,
+      "why": [
+        "no build of it is recorded"
+      ]
+    }
+  ]
+}

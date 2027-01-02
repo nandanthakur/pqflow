@@ -1,10 +1,11 @@
-//! `pqflow clean`: what the models that are gone from the project have left, and removing it.
+//! `pqflow clean`: what the models that are gone from the project have left, and the tables that
+//! the others aren't published to any more, and removing it.
 //!
 //! Only what the run state names is removed, as that is what pqflow has made. A table has to
 //! have pqflow's mark for that model too, and is reached through a model that still publishes
 //! to the same database: the state has no connection in it, which may hold a password.
 
-use crate::engine::publish::place_id;
+use crate::engine::publish::{place_id, retain};
 use crate::events::event::{Event, Events};
 use crate::events::outcomes::{LeftWhat, Leftover};
 use crate::outputs::output_lock::with_lock;
@@ -22,7 +23,7 @@ use std::collections::BTreeSet;
 
 const BY_HAND: &str = "delete it yourself";
 
-/// What is left of each model that is gone, and the files in `output_dir` that pqflow doesn't
+/// What is left of each model that is gone, the tables that others had, and the files in `output_dir` that pqflow doesn't
 /// know. Changes nothing.
 pub(crate) async fn leftovers(loaded: &Loaded, events: &Events) -> Result<Vec<Leftover>> {
     let root = output_root(loaded)?;
@@ -36,7 +37,7 @@ pub(crate) async fn leftovers(loaded: &Loaded, events: &Events) -> Result<Vec<Le
 pub(crate) async fn clean(loaded: &Loaded, tables: bool, events: &Events) -> Result<Vec<Leftover>> {
     let root = output_root(loaded)?;
     let work = clean_locked(loaded, tables, events, &root);
-    with_lock(loaded, &root, events, work).await
+    with_lock(loaded, &root, events, None, work).await
 }
 
 fn context(root: &Location, events: &Events) -> Result<SessionContext> {
@@ -50,7 +51,7 @@ fn context(root: &Location, events: &Events) -> Result<SessionContext> {
 async fn open(loaded: &Loaded, ctx: &SessionContext, root: &Location) -> Result<Commits> {
     let (file, mut state) = StateFile::open(ctx, root, true).await?;
     state.check_no_rename()?;
-    state.retain_models(loaded.dag());
+    retain(&mut state, loaded.dag());
     Ok(Commits::new(file, state))
 }
 
@@ -66,42 +67,41 @@ async fn clean_locked(
     // is deleted.
     commits.save(&ctx).await?;
     let (mut failed, mut unreached) = (Vec::new(), Vec::new());
+    let removed = |model: &str, what, at: &str| {
+        let (model, at) = (model.to_string(), at.to_string());
+        events.send(Event::Removed { model, what, at });
+    };
     let gone = commits.state().orphans();
-    for (model, published) in gone {
-        let removed = |what, at: &str| {
-            let (model, at) = (model.clone(), at.to_string());
-            events.send(Event::Removed { model, what, at });
-        };
+    for (model, _) in gone {
         let files = left_of(&ctx, root, &model).await?;
         delete(&ctx, root, &model).await?;
         delete_keys(&ctx, root, &model).await?;
         for file in &files {
-            removed(LeftWhat::File, file);
+            removed(&model, LeftWhat::File, file);
         }
         commits.state().forget_files(&model);
-        if let Some(published) = published.filter(|_| tables) {
-            let table = published.table.as_str();
-            match reach(loaded, &published) {
-                Reach::InUse => commits.state().forget_table(&model),
-                Reach::Not(why) => {
-                    unreached.push(left_table(&model, table, Some(why)));
-                    commits.state().forget_table(&model);
-                }
-                Reach::Through(destination) => {
-                    let owner = published.owner.as_deref().unwrap_or(&model);
-                    let dropped = destination.drop_table(loaded.root(), table, owner);
-                    match dropped.await {
-                        Ok(was_there) => {
-                            commits.state().forget_table(&model);
-                            if was_there {
-                                removed(LeftWhat::Table, table);
-                            }
-                        }
-                        Err(e) => failed.push(format!("dropping the table {table}: {e:#}")),
+        commits.save(&ctx).await?;
+    }
+    let left = tables.then(|| left_published(&commits));
+    for (model, published) in left.into_iter().flatten() {
+        let table = published.table.as_str();
+        match reach(loaded, &published) {
+            Reach::InUse => {}
+            Reach::Not(why) => unreached.push(left_table(&model, table, Some(why))),
+            Reach::Through(destination) => {
+                let owner = published.owner.as_deref().unwrap_or(&model);
+                let dropped = destination.drop_table(loaded.root(), table, owner);
+                match dropped.await {
+                    Ok(true) => removed(&model, LeftWhat::Table, table),
+                    Ok(false) => {}
+                    Err(e) => {
+                        failed.push(format!("dropping the table {table}: {e:#}"));
+                        continue;
                     }
                 }
             }
         }
+        commits.state().forget_table(&model, &published);
         commits.save(&ctx).await?;
     }
     if !failed.is_empty() {
@@ -112,7 +112,18 @@ async fn clean_locked(
     Ok(left)
 }
 
-/// How the table of a model that is gone can be dropped.
+/// Every table that a model was published to and isn't any more, whether the model is gone or not.
+fn left_published(commits: &Commits) -> Vec<(String, Published)> {
+    let state = commits.state();
+    let left = [state.orphans(), state.no_longer_published()].concat();
+    let each = |(model, list): (String, Vec<Published>)| {
+        let each = list.into_iter().map(move |table| (model.clone(), table));
+        each.collect::<Vec<_>>()
+    };
+    left.into_iter().flat_map(each).collect()
+}
+
+/// How a table that was published can be dropped.
 enum Reach<'a> {
     Through(&'a dyn Destination),
     /// Another model publishes to it by now.
@@ -123,7 +134,7 @@ enum Reach<'a> {
 
 fn reach<'a>(loaded: &'a Loaded, published: &Published) -> Reach<'a> {
     let models = loaded.dag().models().iter();
-    let destinations = models.filter_map(|m| Some(&*m.publish.as_ref()?.destination));
+    let destinations = models.flat_map(|m| m.publish.iter().map(|p| &*p.destination));
     let destinations: Vec<&dyn Destination> = destinations.collect();
     let Some(place) = &published.place else {
         let why = "an older pqflow published it, and didn't say in which database";
@@ -159,7 +170,7 @@ async fn list(
 ) -> Result<Vec<Leftover>> {
     let gone = commits.state().orphans();
     let mut found = Vec::new();
-    for (model, published) in &gone {
+    for (model, _) in &gone {
         let files = left_of(ctx, root, model).await?;
         found.extend(files.into_iter().map(|at| Leftover {
             model: Some(model.clone()),
@@ -167,14 +178,14 @@ async fn list(
             at,
             kept: None,
         }));
-        if let Some(published) = published {
-            let kept = match reach(loaded, published) {
-                Reach::InUse => continue,
-                Reach::Not(why) => Some(why),
-                Reach::Through(_) => None,
-            };
-            found.push(left_table(model, &published.table, kept));
-        }
+    }
+    for (model, published) in left_published(commits) {
+        let kept = match reach(loaded, &published) {
+            Reach::InUse => continue,
+            Reach::Not(why) => Some(why),
+            Reach::Through(_) => None,
+        };
+        found.push(left_table(&model, &published.table, kept));
     }
     let gone: BTreeSet<&str> = gone.iter().map(|(model, _)| model.as_str()).collect();
     for at in outputs(ctx, root).await? {

@@ -6,6 +6,7 @@
 use crate::outputs::state::fingerprint::{fingerprint, parts, SQL};
 use crate::outputs::state::{Inputs, State};
 use crate::project::dag::Model;
+use crate::project::vars::in_words;
 use std::collections::{BTreeMap, BTreeSet};
 
 impl State {
@@ -36,7 +37,7 @@ impl State {
         let vars = self.changed_vars(model);
         why.extend(
             vars.iter()
-                .map(|v| format!("variable '{v}' has a new value")),
+                .map(|name| format!("{} has a new value", in_words(name))),
         );
         // One that appends with a new value has nothing to start again for.
         if vars.is_empty() && self.vars_changed(model) && !model.keeps_old_values() {

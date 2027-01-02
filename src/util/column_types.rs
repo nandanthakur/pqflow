@@ -1,5 +1,6 @@
 //! Column types as pqflow compares them, as it writes them, and as a project names them.
 
+use crate::util::sql::{is_identifier, quote_ident};
 use datafusion::arrow::datatypes::{DataType, Field, FieldRef, TimeUnit};
 use datafusion::error::Result;
 use datafusion::prelude::{cast, DataFrame, Expr};
@@ -27,6 +28,19 @@ pub(crate) fn portable_type(t: &DataType) -> DataType {
         }
         _ => None,
     })
+}
+
+/// How a model's SQL gets `column` into a place that has no type like `t`.
+pub(crate) fn as_text_advice(column: &str, t: &DataType) -> String {
+    if !t.is_nested() {
+        return "cast it in the model's SQL".to_string();
+    }
+    let is_plain = is_identifier(column) && column == column.to_lowercase();
+    let column = match is_plain {
+        true => column.to_string(),
+        false => quote_ident(column),
+    };
+    format!("write to_json({column}) in the model's SQL")
 }
 
 /// `df` with its columns cast to `portable_type`, or as it is when none changes.

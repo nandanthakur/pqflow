@@ -18,7 +18,9 @@ How outputs are written, kept, tuned and copied elsewhere.
 - [Publishing to Postgres](#publishing-to-postgres)
 - [Publishing to other databases](#publishing-to-other-databases)
   - [Publishing several tables together](#publishing-several-tables-together)
+  - [Publishing to several places](#publishing-to-several-places)
 - [Publishing to a file](#publishing-to-a-file)
+  - [A file for each value](#a-file-for-each-value)
 - [Publishing over HTTP](#publishing-over-http)
 - [Publishing to a Google Sheet](#publishing-to-a-google-sheet)
 
@@ -98,8 +100,8 @@ so a mistyped `output_dir` can't delete your raw data.
 
 `run`, `compact`, `rollback`, `rename` and `clean --yes` on a local `output_dir` first take an exclusive OS lock on
 `<output_dir>/.pqflow.lock` (`File::try_lock`). If another command holds it they fail,
-after retrying for about 250 ms, naming the directory, with nothing changed; they never
-wait for the other command to finish. The file stays on disk and is never read, and the lock goes away when the command ends or is killed, so there is
+after retrying for about 250 ms, naming the directory, with nothing changed, and exit code 75. Only
+`run --wait` [waits](running.md#wait-for-another-run) for the other command to finish. The file stays on disk and is never read, and the lock goes away when the command ends or is killed, so there is
 nothing stale to clean up. `query`, `test`, `metric`, `dag`, `catalog`, `compile`, `inspect`,
 `diff`, `run --dry-run` and `clean` without `--yes` take no lock. On a filesystem without lock support pqflow warns
 once and runs unlocked, and a network filesystem may not enforce the lock between machines.
@@ -120,7 +122,7 @@ bucket and says `free` after the command.
 - **A command that is killed can't free the lock.** It expires two minutes after it was last written, and until then
   every other command fails. The next one after that watches it for 45 seconds, to be sure that nobody writes it
   anymore, and takes it over with a warning. So a scheduler that starts a killed run again needs to wait for more than two
-  minutes, or to try more than once.
+  minutes, to try more than once, or to use [`run --wait "5 minutes"`](running.md#wait-for-another-run).
 - **`pqflow rollback` doesn't take this lock yet.** Run it when nothing else writes to the `output_dir`.
 - **Every command needs the setting.** One with an older pqflow, or without `remote_lock`, takes no notice of the lock.
 - **The store has to do conditional writes.** S3, Google Cloud Storage and Azure do, unless
@@ -230,7 +232,10 @@ nothing was removed; `pqflow clean --yes` deletes the files, and with --tables a
   connection. Otherwise, and for a file, a Google Sheet, a web server and a table that only 0.4.4 or older has published, the
   list says so. Delete these yourself: `--tables` names them one last time, and then forgets them.
 - Only what the run state names is removed. An output of a model that was deleted before pqflow remembered them has a `?`.
-- A published view isn't listed, nor the table of a model that is still there but has no `publish`, or another `table`, by now.
+- **A table that a model isn't published to any more is listed too**, when its `publish` has another `table`, has lost an
+  entry, or is gone. If a variable in `connection` or `table` decides where a model goes, give each environment an
+  `output_dir` of its own. Otherwise the table of the other one is in the list, and `--tables` drops it.
+- A published view isn't listed.
 
 ## Compaction
 Each incremental run adds a file, so a directory output slowly fills with small files.
@@ -433,8 +438,8 @@ Parquet file stays the model's real output; the copy is made from it once it is 
 - **The table.** pqflow creates it on the first publish, with a primary key on `unique_key` if the
   model has one. The schema must exist. pqflow marks the table with a comment and **writes only to a
   table that has its mark for that model**: any other table is refused and left as it is, so keep
-  the comment. No run drops a table, so removing `publish` or changing `table` leaves the old one. That of a deleted model
-  can go with [`pqflow clean`](#what-deleted-models-leave).
+  the comment. No run drops a table, so removing `publish` or changing `table` leaves the old one. It can go with
+  [`pqflow clean`](#what-deleted-models-leave), and so can that of a deleted model.
 - **Rows.** Every publish is one transaction: readers see the old rows until the new ones are
   committed. All rows are replaced, except that a model with `unique_key` only updates the rows
   its run added or changed and deletes those it [removed](models.md#removing-deleted-rows), and any other incremental
@@ -453,7 +458,8 @@ Parquet file stays the model's real output; the copy is made from it once it is 
 - `pqflow rollback` doesn't change the table and says so. The next run publishes the model again.
 - **Types.** Whole numbers, floats, booleans, dates, times, binary, text and decimals arrive
   unchanged. Timestamps are cut to microseconds, all Postgres keeps, and one with a time zone is a
-  `timestamptz`. Lists, structs and intervals fail, naming the column: cast them in the SQL.
+  `timestamptz`. Lists and structs fail, naming the column: write them with
+  [`to_json`](models.md#json-in-a-column-of-text). So do intervals: cast them in the SQL.
 - Two models can't publish to one table, nor a model to a table that is also a source. Hosts are
   compared as written, so `localhost` and `127.0.0.1` count as different.
 
@@ -530,6 +536,26 @@ publish = { connection = "bi", table = "bi.order_lines", together = "shop" }
   `postgres`, `mysql`, `sqlite`, `duckdb`, `mssql` and `oracle`; any other type is refused.
 - In MySQL and Oracle a table that is created or gets a column stays so after a failure, as
   [with one table](#publishing-to-other-databases).
+
+### Publishing to several places
+`publish` can be a list, to copy one model to a database and to a file, for example:
+
+```toml
+[models.report]
+publish = [
+  { connection = "bi", table = "bi.report" },
+  { type = "file", path = "exports/report.csv" },
+]
+```
+
+- **Each place succeeds or fails by itself.** If one fails, the run fails and names it, the others have the new rows, and
+  the next run sends them only to the one that failed.
+- **What changed is counted for each.** One that missed a run gets all the rows, while the others get only the new ones.
+- **Adding an entry publishes only to that one.** Neither the order of the list nor changing one table into a list
+  publishes anything again.
+- Removing an entry leaves its table there, and [`pqflow clean`](#what-deleted-models-leave) lists it.
+- `together` belongs to one entry. It says nothing about the others, and two entries of a model can't have the same one.
+- The same place twice is an error.
 
 ### Publishing to ClickHouse and MongoDB
 These two can't replace a table's rows in one transaction. pqflow fills a second table,
@@ -613,7 +639,8 @@ for Postgres.
 
 - **`path`** is one file: relative to the project, or `s3://`, `gs://` or `az://`, with the
   [credentials](sources.md#object-storage) that sources and outputs use. Missing local folders are
-  created. The path can't have any of `* ? [ ] # %`.
+  created. The path can't have any of `* ? [ ] # %`, and braces only for
+  [a file for each value](#a-file-for-each-value).
 - **The format** is Parquet, CSV, JSON (one object per line) or Arrow. The name says which, as for a
   [file source](sources.md#sources-and-formats), or else `format` must. `compression` (CSV and JSON),
   `has_header` and `delimiter` (CSV) are those of a source too, so a source with the same settings
@@ -632,6 +659,35 @@ for Postgres.
   digits for binary. JSON leaves out a column that is `NULL`. CSV can't hold lists or structs: the
   publish fails, naming the column.
 - Changing the path or the format publishes again without a build. The old file stays.
+
+### A file for each value
+A column in braces in the name of the file makes a file for each of its values, such as one for each
+customer or country:
+
+```toml
+[models.open_orders]
+publish = { type = "file", path = "exports/{country}.csv" }
+```
+
+With the countries `AT` and `DE`, the run writes `exports/AT.csv` and `exports/DE.csv`. Everything above
+is true for each file, and the column is in the files too. What is different:
+
+- **A value that is gone.** When the output has no row with `DE` any more, the next publish deletes `DE.csv`.
+  To know its files, pqflow keeps their names in `.country.csv.files` next to them. It never deletes a file
+  that is not in this list. Don't delete the list yourself, or the files of values that are gone by then stay.
+- **The folder** is for these files alone: no source, output or file of another model can be in it, as a value
+  could have the same name.
+- **Each file is replaced in one step, but not all of them together.** They are all written to the folder
+  `.country.csv.staging` first, so rows that fail change no file. Somebody who reads two files during the
+  publish can still see a new one and an old one.
+- **Names.** The publish fails, and changes nothing, for a row without a value, a value that can't be in a
+  name (`/ \ : * ? " < > | [ ] # % { } ^ ~` and the backtick), and two values that differ only in upper and lower case. Replace
+  them in the SQL, such as with `COALESCE(country, 'none')` or `replace(name, '/', '-')`.
+- **How many.** At most 10,000 values. The output is read once for each, so thousands of files of a large
+  output take a while. A view runs its SQL as often; use a table.
+
+There is one column, and only in the name of the file, not in a folder. For two, make one in the SQL:
+`concat(country, '-', year) AS name`.
 
 ## Publishing over HTTP
 `publish` can also send a model's result to a web server, as one file or as JSON rows:
@@ -768,7 +824,7 @@ as for Postgres.
   2^53, and decimals of more than 15 digits, are written as text, because a cell would round them; so
   are `NaN` and infinities. Dates and times are text, as `2026-01-02`; in a sheet, `DATEVALUE` makes a
   date of one. An empty text is an empty cell, as is `NULL`. Lists and structs fail the publish, naming
-  the column, and so does a text of more than 50,000 characters.
+  the column ([`to_json`](models.md#json-in-a-column-of-text) makes a text of them), and so does a text of more than 50,000 characters.
 - **Size.** Google allows 10 million cells in a spreadsheet, and for a moment the new rows are there twice.
   pqflow counts first and changes nothing when they don't fit. A view is therefore read twice, and fails
   if it gives another number of rows the second time.

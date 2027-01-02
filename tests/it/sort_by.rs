@@ -312,7 +312,8 @@ async fn incremental_append_is_sorted() {
     .await;
     run(&p).await.unwrap();
     let found = files(&p.path().join("out/a"));
-    assert_eq!(found.len(), 2);
+    // The first build, the newer rows, and those with the time of the newest one.
+    assert_eq!(found.len(), 3);
     for f in found {
         let got = read(&f).await;
         assert!(in_order(&got), "{f:?}: {got:?}");

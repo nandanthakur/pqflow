@@ -265,3 +265,54 @@ fn a_table_whose_name_has_a_capital_is_checked() {
         "{text}"
     );
 }
+
+#[test]
+fn the_newest_day_needs_its_share_of_the_usual_rows() {
+    // Three rows on each of three days, a day with 30, and two on the newest one.
+    let sales = "WITH days(sold_on, sold) AS (VALUES ('2026-03-01', 3), ('2026-03-02', 3), \
+         ('2026-03-03', 3), ('2026-03-04', 30), ('2026-03-05', 2)) \
+         SELECT CAST(sold_on AS DATE) AS day, UNNEST(generate_series(1, sold)) AS id FROM days \
+         UNION ALL SELECT NULL, 1";
+    for (share, model, failing) in [
+        ("0.5", sales.to_string(), 0),
+        ("1", sales.to_string(), 1),
+        ("0.9", sales.to_string(), 1),
+        (
+            "1",
+            format!("SELECT * FROM ({sales}) WHERE day < '2026-03-05'"),
+            0,
+        ),
+        (
+            "2",
+            format!("SELECT * FROM ({sales}) WHERE day = '2026-03-05'"),
+            0,
+        ),
+        ("1", format!("SELECT * FROM ({sales}) WHERE id < 0"), 0),
+    ] {
+        let p = project(&format!(
+            "[tests.sales]\nday = [{{ newest_rows = {{ at_least = {share} }} }}]\n"
+        ));
+        p.write("models/sales.sql", &model);
+        let (ok, text, _) = pqflow(&p, &["run"]);
+        assert!(ok, "{text}");
+        let (ok, text, tests) = pqflow(&p, &["test"]);
+        assert_eq!(tests[0]["failing_rows"], failing, "{share}: {text}");
+        assert_eq!(ok, failing == 0, "{share}: {text}");
+    }
+
+    for (check, wants) in [
+        ("{ newest_rows = { at_least = 0 } }", "a number above 0"),
+        (
+            "{ newest_rows = { at_least = \"half\" } }",
+            "a number above 0",
+        ),
+        (
+            "{ check = { newest_rows = { at_least = 1 } }, severity = \"quarantine\" }",
+            "newest_rows",
+        ),
+    ] {
+        let p = project(&format!("[tests.m]\nday = [{check}]\n"));
+        let (ok, text, _) = pqflow(&p, &["run"]);
+        assert!(!ok && text.contains(wants), "{check}: {text}");
+    }
+}

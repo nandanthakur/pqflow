@@ -1,12 +1,12 @@
 //! Reads a `[sources]` entry: a file here, and a connector with the type that it names.
 
+use super::file_columns::columns;
 use super::file_format::{flag, FileFormat, FileOf};
 use super::{
-    ColumnFreshness, Connector, Encoding, FileSource, Freshness, SampleBy, Source, Sources,
+    ColumnFreshness, Connector, Encoding, FileSource, Freshness, Layout, SampleBy, Source,
+    SourceFormat, Sources, XmlRows,
 };
 use crate::project::connector::{quoted_list, Connectors, Settings, SourceType};
-use crate::util::declared_types::{declared, file_column_type, table_of};
-use datafusion::arrow::datatypes::DataType;
 use std::collections::BTreeMap;
 
 /// One `[sources]` entry. Errors name the source.
@@ -88,6 +88,16 @@ fn parse_file(table: &toml::Table, types: &Connectors) -> Result<FileSource, Str
         Some(toml::Value::String(column)) if !column.is_empty() => Some(column.clone()),
         Some(_) => return Err("file_name must be the name for a column".into()),
     };
+    let files = match table.get("files") {
+        None => None,
+        Some(toml::Value::String(pattern)) if !pattern.is_empty() => Some(pattern.clone()),
+        Some(_) => return Err("files must be a pattern for names, such as \"*.txt\"".into()),
+    };
+    let columns = columns(table, file.format)?;
+    let xml = match file.format {
+        SourceFormat::Xml => Some(XmlRows::read(table, columns.values)?),
+        _ => None,
+    };
     Ok(FileSource {
         path,
         freshness,
@@ -96,17 +106,20 @@ fn parse_file(table: &toml::Table, types: &Connectors) -> Result<FileSource, Str
         sheet,
         delimiter: file.delimiter,
         compression: file.compression,
-        columns: columns(table)?,
+        columns: columns.types,
+        formats: columns.formats,
         file_name,
         encoding: encoding(table)?,
         all_files: flag(table, "all_files", false)?,
         sample_by: sample_by(table)?,
+        files,
+        layout: Layout::read(table, columns.places, xml)?,
     })
 }
 
 /// The `path` of a file source, once the table is known to describe one.
 fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> {
-    const KEYS: [&str; 15] = [
+    const KEYS: [&str; 20] = [
         "path",
         "freshness",
         "format",
@@ -119,6 +132,11 @@ fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> 
         "sheet",
         "all_files",
         "sample_by",
+        "files",
+        "skip_lines",
+        "leave_out_lines",
+        "uneven_lines",
+        "rows",
         "type",
         "connection",
         "table",
@@ -126,8 +144,8 @@ fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> 
     if let Some(key) = table.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(format!(
             "unknown key \"{key}\"; expected path, freshness, format, compression, has_header, \
-             delimiter, columns, file_name, encoding, sheet, all_files, sample_by, type, \
-             connection or table"
+             delimiter, columns, file_name, encoding, sheet, all_files, sample_by, files, \
+             skip_lines, leave_out_lines, uneven_lines, rows, type, connection or table"
         ));
     }
     if table.contains_key("connection") || table.contains_key("table") {
@@ -170,17 +188,6 @@ fn encoding(table: &toml::Table) -> Result<Option<Encoding>, String> {
         let names = Encoding::NAMES;
         format!("encoding \"{written}\" is not supported; use {names}")
     })
-}
-
-fn columns(table: &toml::Table) -> Result<BTreeMap<String, DataType>, String> {
-    let Some(columns) = table.get("columns") else {
-        return Ok(BTreeMap::new());
-    };
-    let typed = |(name, text): (&String, &toml::Value)| {
-        Ok((name.clone(), declared(name, text, file_column_type)?))
-    };
-    let columns = table_of(columns).and_then(|c| c.iter().map(typed).collect());
-    columns.map_err(|e: anyhow::Error| format!("{e:#}"))
 }
 
 fn file_freshness(table: &toml::Table) -> Result<Option<Freshness>, String> {

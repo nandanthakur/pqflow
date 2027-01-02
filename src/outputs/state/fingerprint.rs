@@ -4,7 +4,7 @@
 
 use crate::project::dag::Model;
 use crate::project::quarantine::{Quarantine, Rule};
-use crate::project::settings::{without_tags, Materialization, ParquetWrite};
+use crate::project::settings::{without_notes, Late, Materialization, ParquetWrite};
 use crate::util::sql::without_layout;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
@@ -32,7 +32,9 @@ pub(super) fn fingerprint(model: &Model) -> String {
         max_deleted: _,
         erase_when,
         keep_history,
-        late_days,
+        history_of,
+        by_value,
+        late,
         quarantine:
             Quarantine {
                 rules,
@@ -41,13 +43,20 @@ pub(super) fn fingerprint(model: &Model) -> String {
                 max: _,
             },
         needed_vars,
+        // Part of `needed_vars` too.
+        key_marks: _,
+        missing_key: _,
         exact_decimals,
         // The key the fingerprint is saved under.
         name: _,
         // A model that moves to another folder is the same.
         path: _,
-        // They only say what `--select` picks; `without_tags` leaves their line out of the SQL.
+        // What it says is in `sql`.
+        shared: _,
+        // They only say what `--select` picks and what the catalog shows; `without_notes` leaves
+        // their lines out of the SQL.
         tags: _,
+        about: _,
         // They follow from the SQL. What the tables hold is compared by `Inputs`.
         deps: _,
         sources: _,
@@ -87,7 +96,7 @@ pub(super) fn fingerprint(model: &Model) -> String {
     } = parquet;
     let mut hasher = DefaultHasher::new();
     let definition = (
-        without_tags(sql),
+        without_notes(sql),
         partition_by,
         materialization,
         lookback_days,
@@ -124,8 +133,16 @@ pub(super) fn fingerprint(model: &Model) -> String {
     if *keep_history {
         "history".hash(&mut hasher);
     }
-    if let Some(days) = late_days {
-        format!("late {days}").hash(&mut hasher);
+    if !history_of.is_empty() {
+        format!("history of {history_of:?}").hash(&mut hasher);
+    }
+    if *by_value {
+        "by value".hash(&mut hasher);
+    }
+    match late {
+        Some(Late::Days(days)) => format!("late {days}").hash(&mut hasher),
+        Some(Late::Number(number)) => format!("late number {number}").hash(&mut hasher),
+        None => {}
     }
     if !rules.is_empty() {
         // The condition follows from the other two.
@@ -156,7 +173,7 @@ pub(super) fn parts(model: &Model) -> BTreeMap<String, String> {
     let checks: Vec<_> = rules.map(|rule| (&rule.column, &rule.check)).collect();
     let is_table = model.materialization == Materialization::Table;
     let parts: [(&str, Option<String>); 21] = [
-        (SQL, Some(without_tags(&model.sql).to_string())),
+        (SQL, Some(without_notes(&model.sql).to_string())),
         (
             "partition_by",
             text_of(&model.partition_by, model.partition_by.is_empty()),
@@ -210,8 +227,17 @@ pub(super) fn parts(model: &Model) -> BTreeMap<String, String> {
         ("delete_missing", model.deletes.missing.then(String::new)),
         ("delete_when", model.deletes.when.clone()),
         ("erase_when", model.erase_when.clone()),
-        ("keep_history", model.keep_history.then(String::new)),
-        ("late", model.late_days.map(|days| days.to_string())),
+        (
+            "keep_history",
+            model.keep_history.then(|| model.history_of.join(",")),
+        ),
+        (
+            "late",
+            model.late.map(|late| match late {
+                Late::Days(days) => days.to_string(),
+                Late::Number(number) => format!("number {number}"),
+            }),
+        ),
         ("exact_decimals", model.exact_decimals.then(String::new)),
     ];
     let checks = (

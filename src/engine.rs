@@ -10,6 +10,7 @@ pub(crate) mod defer;
 pub(crate) mod diff;
 pub(crate) mod freshness;
 pub mod gen;
+pub(crate) mod history;
 pub(crate) mod load;
 pub mod metrics;
 pub mod publish;

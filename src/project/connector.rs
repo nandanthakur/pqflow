@@ -80,6 +80,12 @@ pub trait Source: Send + Sync {
         None
     }
 
+    /// Next to `keeps`, the column of this source that says when a value changed. Then an output has
+    /// a value only together with what this column says, and a value with another one is read again.
+    fn keeps_until(&self) -> Option<&str> {
+        None
+    }
+
     /// As `open`, with the rows of the source that `reads_source` names.
     fn open_with<'a>(
         &'a self,
@@ -153,7 +159,8 @@ pub trait Destination: Send + Sync {
     /// keeps a hash of it, and another text publishes the model again.
     fn target(&self) -> String;
 
-    /// The one file it writes: a path relative to the project, or in a bucket as `s3://...`.
+    /// The one file it writes, or the folder that it has for itself: a path relative to the
+    /// project, or in a bucket as `s3://...`.
     /// pqflow then refuses a path that the project needs, such as a source or an output.
     fn file(&self) -> Option<&str> {
         None

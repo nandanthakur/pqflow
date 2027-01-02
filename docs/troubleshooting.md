@@ -147,7 +147,7 @@ column ([more](models.md#keeping-the-history-of-a-row-keep_history)).
 version. Run `pqflow run --full` once.
 
 **`output_dir s3://... is locked: another pqflow command is using it`.** Another run or compaction holds the
-[lock](outputs.md#locking-a-remote-output_dir) that `remote_lock` turns on. Wait for it. If it was killed, the lock
+[lock](outputs.md#locking-a-remote-output_dir) that `remote_lock` turns on. Wait for it, which `pqflow run --wait "10 minutes"` does. If it was killed, the lock
 expires two minutes later, and the next command takes it over. There is nothing to delete.
 
 **`remote_lock needs a store with conditional writes`.** Something set `AWS_CONDITIONAL_PUT=disabled`,
@@ -169,8 +169,9 @@ existing output. Run `pqflow run --full-refresh` (a `refresh` model: delete its 
 or set `on_schema_change = "append_new_columns"` if the change only adds columns. With `"widen"` a type
 can also [grow](models.md#adding-columns-on_schema_change), such as `BIGINT` to `DOUBLE`.
 
-**`model 'x' exceeded its memory_limit of ...`.** An operator that can't spill (often a
-hash join) hit the limit. Raise `memory_limit`, or reshape the SQL to join less at once.
+**`model 'x' exceeded its memory_limit of ...`.** An operator that can't spill, or a sort with too
+little memory to merge what it spilled, hit the limit. A join was [tried in two ways](running.md#memory-limits) by then. Raise
+`memory_limit`, or reshape the SQL to join less at once.
 If the error names `ParquetSink` and the model has `partition_by`, the write hit it: every
 open partition buffers a row group. Set a smaller
 [`max_row_group_size`](outputs.md#parquet-write-options), such as `10000`; the files get slightly

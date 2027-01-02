@@ -14,20 +14,24 @@ use crate::events::outcomes::{Compaction, ModelResult, TestResult};
 use crate::inputs::work::Work;
 use crate::interface::lineage_log::LineageLog;
 use crate::interface::options::{RunOptions, TestOptions, WatchOptions};
-use crate::interface::report::{reported, Failed, Leftovers, RunPlan, RunReport, TestReport};
+use crate::interface::report::{kind, reported, Failed, Leftovers, RunPlan, RunReport, TestReport};
+use crate::outputs::run_history::{self, Ended};
 use crate::outputs::{compact, rename, snapshot};
 use crate::project::connector::{DestinationType, SourceType};
-use crate::project::dag::{render_dag, Dag};
+use crate::project::dag::render_dag;
 use crate::project::loaded::Loaded;
 use crate::project::vars;
 use crate::util::errors::{ErrorKind, ResultExt};
-use anyhow::{anyhow, bail, Result};
+use crate::util::units::parse_duration;
+use anyhow::{anyhow, bail, Context, Result};
 use datafusion::prelude::DataFrame;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How a project is loaded: `Project::loader(path).vars(["country=DE"]).load()?`.
 ///
@@ -122,21 +126,42 @@ impl Loader {
         }
         if let Ok(loaded) = quiet.load() {
             let sql_tests = tests_of_run(&loaded, options.test)?;
-            self.warn_unused_vars(loaded.dag(), &sql_tests, None);
+            self.warn_unused_vars(&loaded, &sql_tests, None);
         }
         watch::watch(&self.0, options.jobs, options.test).await
     }
 
     /// Warn about each variable that was set and that no model, none of `sql_tests` and not
     /// `query` uses.
-    fn warn_unused_vars(&self, dag: &Dag, sql_tests: &[SqlTest], query: Option<&str>) {
-        for key in vars::unused_keys(&self.0.vars, dag, query) {
+    fn warn_unused_vars(&self, loaded: &Loaded, sql_tests: &[SqlTest], query: Option<&str>) {
+        // One that can't be expanded fails when it runs.
+        let query = query.map(|sql| (loaded.config().functions.expanded(sql)).unwrap_or_default());
+        for key in vars::unused_keys(&self.0.vars, loaded.dag(), query.as_deref()) {
             if !sql_tests.iter().any(|t| t.variables.contains(&key)) {
                 let warning = format!("--vars key '{key}' is not used by any model");
                 self.0.events.warn(warning);
             }
         }
     }
+}
+
+fn wait(text: &str) -> Result<Duration> {
+    parse_duration(text).with_context(|| {
+        format!("--wait must be a length of time such as \"90 seconds\" or \"10 minutes\", got \"{text}\"")
+    })
+}
+
+/// `events`, and the id of the run that they tell of.
+fn with_run_id(events: &Events) -> (Events, Arc<OnceLock<String>>) {
+    let (found, inner) = (Arc::new(OnceLock::new()), events.clone());
+    let id = Arc::clone(&found);
+    let events = Events::to(move |event| {
+        if let Event::RunStarted { run_id, .. } = &event {
+            id.get_or_init(|| run_id.clone());
+        }
+        inner.send(event);
+    });
+    (events, found)
 }
 
 /// The SQL tests a run needs: none unless it tests.
@@ -170,7 +195,22 @@ impl Project {
     /// Build the models and write each to Parquet.
     pub async fn run(&self, options: &RunOptions) -> Result<RunReport, Failed<RunReport>> {
         let (mut models, mut tests) = (Vec::new(), Vec::new());
-        let result = self.run_models(options, &mut models, &mut tests).await;
+        let started = (SystemTime::now(), Instant::now());
+        let (events, run_id) = with_run_id(self.events());
+        let result = self
+            .run_models(options, &events, &mut models, &mut tests)
+            .await;
+        let ended = Ended {
+            command: "run",
+            run_id: run_id.get().cloned(),
+            started_at: started.0,
+            elapsed: started.1.elapsed(),
+            error_kind: result.as_ref().err().map(kind),
+            sample: options.sample.as_deref(),
+            models: &models,
+            tests: &tests,
+        };
+        run_history::keep(&self.loaded, ended, self.events()).await;
         let tests = options.test.then_some(tests);
         reported(result, RunReport { models, tests })
     }
@@ -179,8 +219,7 @@ impl Project {
     /// source, so one that is broken is only found by the run.
     pub async fn plan(&self, options: &RunOptions) -> Result<RunPlan> {
         let sql_tests = tests_of_run(&self.loaded, options.test)?;
-        self.loader
-            .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
+        self.loader.warn_unused_vars(&self.loaded, &sql_tests, None);
         let (loaded, selected) = self.to_run(options).await?;
         let options = self.runner_options(options, selected.as_ref());
         let models = runner::plan(&Work::on(&loaded), &options).await?;
@@ -190,20 +229,23 @@ impl Project {
     async fn run_models(
         &self,
         options: &RunOptions,
+        events: &Events,
         models: &mut Vec<ModelResult>,
         tests: &mut Vec<TestResult>,
     ) -> Result<()> {
+        let wait = options.wait.as_deref().map(wait).transpose()?;
         let sql_tests = tests_of_run(&self.loaded, options.test)?;
-        self.loader
-            .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
+        self.loader.warn_unused_vars(&self.loaded, &sql_tests, None);
         let (loaded, selected) = self.to_run(options).await?;
         let lineage = options.openlineage.as_deref();
-        let lineage = lineage.map(|to| LineageLog::open(to, &loaded, self.events()));
+        let lineage = lineage.map(|to| LineageLog::open(to, &loaded, events));
         let lineage = lineage.transpose()?;
         let mut options = self.runner_options(options, selected.as_ref());
-        if let Some(lineage) = &lineage {
-            options.events = lineage.events();
-        }
+        options.wait = wait;
+        options.events = match &lineage {
+            Some(lineage) => lineage.events(),
+            None => events.clone(),
+        };
         let result = runner::run_recorded(&Work::on(&loaded), &options, models, tests).await;
         if let Some(lineage) = lineage {
             lineage.finish().await;
@@ -263,6 +305,7 @@ impl Project {
             test: options.test,
             keep_going: options.keep_going,
             no_publish: options.no_publish,
+            wait: None,
             events: self.events().clone(),
             stop: None,
         }
@@ -272,14 +315,25 @@ impl Project {
     /// three read the outputs of an earlier run.
     pub async fn test(&self, options: &TestOptions) -> Result<TestReport, Failed<TestReport>> {
         let mut tests = Vec::new();
+        let started = (SystemTime::now(), Instant::now());
         let result = self.run_tests(options, &mut tests).await;
+        let ended = Ended {
+            command: "test",
+            run_id: None,
+            started_at: started.0,
+            elapsed: started.1.elapsed(),
+            error_kind: result.as_ref().err().map(kind),
+            sample: None,
+            models: &[],
+            tests: &tests,
+        };
+        run_history::keep(&self.loaded, ended, self.events()).await;
         reported(result, TestReport { tests })
     }
 
     async fn run_tests(&self, options: &TestOptions, tests: &mut Vec<TestResult>) -> Result<()> {
         let sql_tests = tests_of_run(&self.loaded, !options.unit)?;
-        self.loader
-            .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
+        self.loader.warn_unused_vars(&self.loaded, &sql_tests, None);
         let selected = options.select.as_ref();
         let selected = selected.map(|s| self.loaded.dag().select(s)).transpose()?;
         let which = (options.unit, selected.as_ref());
@@ -289,15 +343,13 @@ impl Project {
     /// The rows of `sql` over the sources and the built outputs. They are read when the
     /// `DataFrame` is collected or streamed.
     pub async fn query(&self, sql: &str) -> Result<DataFrame> {
-        self.loader
-            .warn_unused_vars(self.loaded.dag(), &[], Some(sql));
+        self.loader.warn_unused_vars(&self.loaded, &[], Some(sql));
         query::query(&self.work(), sql).await
     }
 
     /// `query`, reading each model from its snapshot of the run `run_id` where it has one.
     pub async fn query_as_of(&self, run_id: &str, sql: &str) -> Result<DataFrame> {
-        self.loader
-            .warn_unused_vars(self.loaded.dag(), &[], Some(sql));
+        self.loader.warn_unused_vars(&self.loaded, &[], Some(sql));
         as_of::query_as_of(&self.work(), run_id, sql).await
     }
 
@@ -324,7 +376,8 @@ impl Project {
     }
 
     /// What models that are gone from the project have left: their files in `output_dir`, and the
-    /// tables they were published to. Changes nothing.
+    /// tables they were published to. Also the tables that the other models aren't published to any
+    /// more. Changes nothing.
     pub async fn leftovers(&self) -> Result<Leftovers> {
         let found = clean::leftovers(&self.loaded, self.events()).await?;
         Ok(Leftovers { found })
@@ -339,7 +392,7 @@ impl Project {
 
     /// Plan every model without reading outputs; `substrait` also writes Substrait plans.
     pub async fn compile(&self, substrait: bool) -> Result<compile::Report> {
-        self.loader.warn_unused_vars(self.loaded.dag(), &[], None);
+        self.loader.warn_unused_vars(&self.loaded, &[], None);
         compile::compile(&self.work(), substrait).await
     }
 

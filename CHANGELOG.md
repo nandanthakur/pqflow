@@ -9,6 +9,69 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 
 ## Next
 
+### Added
+- `publish` writes a file for each value of a column when the name of the file has the column in braces:
+  `path = "exports/{country}.csv"` ([A file for each value](docs/outputs.md#a-file-for-each-value))
+- `newest_rows = { at_least = 0.5 }` in `[tests]` fails when the newest day of a table has too few rows
+  ([A day with too few rows](docs/testing.md#a-day-with-too-few-rows))
+- `keep_runs` in `pqflow.toml` keeps what the last runs and tests did, as the tables `pqflow.runs`, `pqflow.run_models` and
+  `pqflow.run_tests` for `pqflow query` and SQL tests ([A history of runs](docs/running.md#a-history-of-runs))
+- `description` and `owner` of a model, and `[columns.<table>]` with a `description` and `tags` such as `personal` for columns. The
+  catalog shows them, and which other columns are made from a tagged one
+  ([What a table and its columns mean](docs/metrics-and-catalog.md#what-a-table-and-its-columns-mean))
+- `mask` in `[columns.<model>]` puts an expression in the place of a column's values, so that the output, its snapshots, a published
+  copy and the models that read it don't have them ([Hide a column](docs/metrics-and-catalog.md#hide-a-column-mask))
+- `PIVOT` and `UNPIVOT` in SQL ([Rows to columns](docs/models.md#rows-to-columns-pivot))
+- `[functions]`: an expression with a name and arguments, which models, SQL tests, metrics and queries share
+  ([Functions of the project](docs/models.md#functions-of-the-project))
+- XML files as sources: `rows` is the path of the elements that are rows, and each column has its value `from` the row or
+  what is around it ([XML](docs/sources.md#xml))
+- `format` in the `columns` of a source, for dates and numbers such as `31.12.2026` and `1.234,56`
+  ([Dates and numbers written in another way](docs/sources.md#dates-and-numbers-written-in-another-way))
+- `skip_lines`, `leave_out_lines` and `uneven_lines` for CSV files with other lines around the table, totals in it, or lines that end early
+  ([Lines that are no rows](docs/sources.md#lines-that-are-no-rows))
+- `format = "fixed"` reads files whose columns are always at the same place of a line ([Fixed columns](docs/sources.md#fixed-columns))
+- `files` of a source, a pattern for the names of the files in a folder, for those that don't end in `.csv` or are mixed with others
+  ([Files with other names](docs/sources.md#files-with-other-names))
+- `changed` in the `each` of a web API: with `keep = true`, a value is asked for again when another column of its source changes, such as the
+  messages of a ticket when its `updated_at` does ([Ask again for what has changed](docs/sources.md#ask-again-for-what-has-changed))
+- `unique_key` without `updated_at`, for a source that doesn't say when a row changed: a run compares the rows with the output, and adds
+  the time of the change as `changed_at` ([Without a column that says when a row changed](docs/models.md#without-a-column-that-says-when-a-row-changed))
+- `keep_history` can be a list of columns, so that only a change of one of these makes a new version. The others have their newest value
+  in all versions ([A history of some columns](docs/models.md#a-history-of-some-columns))
+- `publish` can be a list, to copy one model to several places. Each succeeds or fails by itself, and the next run sends the rows only
+  to the one that failed ([Publishing to several places](docs/outputs.md#publishing-to-several-places))
+- `hmac(text, 'name')` in SQL makes a pseudonym with a key that only the environment has. `[keys]` in `pqflow.toml` gives the key its
+  name ([Pseudonyms](docs/models.md#pseudonyms))
+- `to_json(value)` in SQL writes a list, a struct or any other value as text, so that it can go to a database, a sheet or a CSV file
+  ([JSON in a column of text](docs/models.md#json-in-a-column-of-text))
+- `unaccent(text)` and `jaro_winkler_similarity(a, b)` in SQL, to find the same name in two spellings
+  ([The same name in two spellings](docs/models.md#the-same-name-in-two-spellings))
+- `pqflow run --wait "10 minutes"` waits for another command that writes to the same `output_dir`, instead of failing at once. It then
+  builds only what that one hasn't. `RunOptions::wait` does the same ([Wait for another run](docs/running.md#wait-for-another-run))
+- `late` can be a number, such as `late=1000`, for an `updated_at` that is a whole number: a counter in a change log, whose rows
+  can arrive out of order too ([Rows that arrive late](docs/models.md#rows-that-arrive-late-late))
+- `parameter` of `paging` and `incremental` can be a place inside the body of a `POST`, such as `/variables/after`, so that a
+  GraphQL API can be read page by page ([Web APIs](docs/sources.md#web-apis))
+
+### Changed
+- A model whose join needs more than the `memory_limit` is built once more with a join that sorts both sides and spills to disk,
+  instead of failing at once ([Memory limits](docs/running.md#memory-limits))
+- The `path` of a published file can have `{` and `}` only around a column, see above. So far they were part of the name
+- `pqflow clean` also lists the tables that a model still in the project isn't published to any more, and drops them with
+  `--yes --tables` ([What deleted models leave](docs/outputs.md#what-deleted-models-leave))
+- An incremental model without a `unique_key` adds rows that came later with the same `updated_at` as its newest row. So far it left
+  them out with a warning, which it still does when it can't tell which ones are new ([Rows that a run leaves out](docs/models.md#rows-that-a-run-leaves-out))
+- A command that fails because another one has the `output_dir` ends with exit code 75 instead of 1, so that a scheduler can tell
+  "try again later" from a failure that somebody has to look at ([Wait for another run](docs/running.md#wait-for-another-run))
+
+### Fixed
+- In a bucket, a name with a letter such as `ö` works for an `output_dir`, which failed with `nothing was written to ...`, and for a
+  published file: the run said that it was published, but it was not in the bucket, only a `.<name>.staging` next to its place. Delete
+  that one, and publish again with `pqflow run --full` ([Publishing to a file](docs/outputs.md#publishing-to-a-file))
+- A run with `--defer` warns too when a renamed model that keeps a history starts empty, and names the old output in the other folder
+  ([Try a change without building everything](docs/running.md#try-a-change-without-building-everything))
+
 ## 0.5.0
 
 Try a change before production has it: see what a run would do and why, build only what differs, compare two outputs, or run on a few

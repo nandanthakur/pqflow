@@ -9,21 +9,29 @@ use crate::storage::location::Location;
 use anyhow::Result;
 use datafusion::prelude::SessionContext;
 
-/// The warning about the outputs that `output`, which a run is going to build, may have lost.
-/// `is_planned` says that it isn't built now.
-pub(super) async fn warning(
+/// What the run is doing that finds the earlier output.
+#[derive(Clone, Copy)]
+pub(crate) enum During<'a> {
+    Run,
+    DryRun,
+    /// A run that reads outputs of this folder, where the earlier one is. Only the project that
+    /// writes there can rename it.
+    Defer(&'a str),
+}
+
+/// The warning about the outputs in `root` that `output`, which a run is going to build, may have
+/// lost.
+pub(crate) async fn warning(
     ctx: &SessionContext,
     root: &Location,
     earlier: Vec<(String, Likeness)>,
     output: &Output<'_>,
-    is_planned: bool,
+    during: During<'_>,
 ) -> Result<Option<String>> {
     if earlier.is_empty() || output.is_built(ctx).await? {
         return Ok(None);
     }
     let new = &output.model.name;
-    // By the time somebody reads it, the run has given the model an output of its own.
-    let replace = if is_planned { "" } else { " --replace" };
     let mut found = Vec::new();
     for (old, likeness) in earlier {
         if has_output(ctx, root, &old).await? {
@@ -32,10 +40,10 @@ pub(super) async fn warning(
                 Likeness::HasHistory => "has a history",
                 Likeness::Unknown => "may have a history",
             };
+            let (place, rename) = (during.place(), during.rename(&old, new));
             found.push(format!(
-                "the output of '{old}' is still there, which {what} and is no model any more. \
-                 If '{new}' is its new name, `pqflow rename {old} {new}{replace}` brings back \
-                 its rows"
+                "the output of '{old}' is still {place}, which {what} and is no model any more. \
+                 If '{new}' is its new name, {rename}"
             ));
         }
     }
@@ -45,8 +53,29 @@ pub(super) async fn warning(
     }))
 }
 
+impl During<'_> {
+    fn place(self) -> String {
+        match self {
+            Self::Run | Self::DryRun => "there".to_string(),
+            Self::Defer(from) => format!("in {from}"),
+        }
+    }
+
+    fn rename(self, old: &str, new: &str) -> String {
+        match self {
+            Self::DryRun => format!("`pqflow rename {old} {new}` brings back its rows"),
+            // By the time somebody reads it, the run has given the model an output of its own.
+            Self::Run => format!("`pqflow rename {old} {new} --replace` brings back its rows"),
+            Self::Defer(from) => format!(
+                "run `pqflow rename {old} {new}` first, with {from} as the output_dir, and then \
+                 try the change"
+            ),
+        }
+    }
+}
+
 /// The outputs to look for before `output` is built. Empty for a model that loses nothing.
-pub(super) fn earlier_names(state: &State, output: &Output<'_>) -> Vec<(String, Likeness)> {
+pub(crate) fn earlier_names(state: &State, output: &Output<'_>) -> Vec<(String, Likeness)> {
     let model = output.model;
     match model.keep_history || !model.full_refresh {
         true => state.earlier_names(model),

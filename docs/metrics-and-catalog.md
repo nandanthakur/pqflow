@@ -4,6 +4,8 @@ Named aggregates, and commands that describe the project.
 
 - [Metrics](#metrics)
 - [Catalog](#catalog)
+- [What a table and its columns mean](#what-a-table-and-its-columns-mean)
+  - [Hide a column: `mask`](#hide-a-column-mask)
 - [Compile](#compile)
 
 ## Metrics
@@ -113,11 +115,14 @@ pqflow catalog
         "delete_when": null,
         "erase_when": null,
         "keep_history": null,
+        "history_columns": null,
         "late": null,
+        "late_number": null,
         "max_quarantined": null,
         "cluster": null,
         "tags": ["finance"],
-        "publish": null
+        "publish": null,
+        "destinations": null
       },
       "output": "./target/pqflow/top_customers.parquet",
       "built": true,
@@ -179,17 +184,80 @@ pqflow catalog
   neither key.
 - `built` is true only for a table or incremental model whose output exists. `output`
   is `null` for a view.
-- `settings.lookback` and `settings.late` are numbers of days. `settings.refresh` is `null`, or the tiers in
+- `settings.updated_at` is `changed_at` for a model that [compares its rows](models.md#without-a-column-that-says-when-a-row-changed). `settings.keep_history` is `true` for every
+  history, and `settings.history_columns` has the columns if it is one [of some](models.md#a-history-of-some-columns).
+- `settings.lookback` and `settings.late` are numbers of days. `settings.late_number` has a `late` without a unit. `settings.refresh` is `null`, or the tiers in
   order as `{ "within_days": 3, "every_days": null }` (`null` means every run). `settings.sort_by` is
   `null` or `{ "column": ..., "direction": "ASC" | "DESC" }` entries. `settings.unique_key` is `null` or the key columns. `settings.publish` is `null` or
-  `{ "type": "postgres", "table": ... }`, never the connection. The Parquet write options include the
+  `{ "type": "postgres", "table": ... }`, never the connection, and `settings.destinations` is `null` or a list of these:
+  all the [places](outputs.md#publishing-to-several-places) that the model is published to, of which `settings.publish` is the first. The Parquet write options include the
   top-level defaults. `tests` lists the checks from `pqflow.toml`
   (`not_null`, `unique`, `accepted_values` with its `values`, `relationships` with its `table` and
-  `column`, `range` with its `min` and `max`, `pattern` with its `pattern`, and `columns` with its `types`, whose entry has `null` as its `column`), each with its `severity` if it is `warn` or `quarantine`; they are not run.
+  `column`, `range` with its `min` and `max`, `pattern` with its `pattern`, `newest_rows` with its `at_least`, and `columns` with its `types`, whose entry has `null` as its `column`), each with its `severity` if it is `warn` or `quarantine`; they are not run.
 - A source that doesn't exist has `exists: false`, `columns: null` and no `reason`.
   Any other failure (a model that doesn't plan, a source that can't be read) leaves
   `columns` as `null` and puts the error on one line in `reason`; the command still
   succeeds. Only a project that fails to load, as for `pqflow dag`, makes it fail.
+
+## What a table and its columns mean
+The catalog can also say what a table is, who answers for it, and which columns are personal data:
+
+```toml
+[models.customers]
+description = "One row per customer"
+owner = "sales"
+
+[columns.crm_people]                        # a source
+email = { tags = ["personal"] }
+
+[columns.customers]                         # a model
+email = { description = "Where invoices go" }
+```
+
+`description` and `owner` can be in the header of the model too. In the catalog, each is next to the name of the model or
+column. All of these keys are only there when there is something to say:
+
+| Key | Of | What it has |
+|---|---|---|
+| `description`, `owner` | a model | as written |
+| `description`, `tags`, `mask` | a column | as written |
+| `inherited_tags` | a column of a model | the tags of the columns that it is made of, through all models between them |
+| `inherited_tags_reason` | a column of a model | why there may be more of them: its lineage can't be followed, so don't take it for harmless |
+| `unknown_columns` | a source or a model | names in `[columns]` that it has no column for, such as a misspelled one |
+
+- **Descriptions, owners and tags build nothing again**, and only the catalog has them. They don't go to
+  [OpenLineage](running.md#tell-a-data-catalogue), nor to the databases that models are published to.
+- A tag follows what a column is made of. A column that only decides which rows there are, in `WHERE` or in a join, counts as
+  little as in `lineage`.
+- This lists the published models with personal data that nobody masked:
+
+```
+pqflow catalog | jq -r '.models[] | select(.settings.publish) | .name as $m | .columns[]?
+  | select(.mask == null and ((.tags // []) + (.inherited_tags // []) | index("personal"))) | "\($m).\(.name)"'
+```
+
+### Hide a column: `mask`
+`mask` is an SQL expression that takes the place of each value of a model's column. NULL stays NULL.
+
+```toml
+[columns.customers]
+email = { tags = ["personal"], mask = "encode(hmac(email, 'pseudonyms'), 'hex')" }
+phone = { mask = "'***'" }
+born  = { mask = "date_trunc('year', born)" }
+```
+
+- **The value isn't in the output**, so it isn't in new snapshots, the quarantine or a published copy either, and no model that reads
+  this one can have it. Nobody has to think of it in the SQL of each model.
+- **Put it on the first model that reads the source.** A source can't have one: pqflow reads it as it is, and other models that read
+  the source still get the value.
+- With [`hmac`](models.md#pseudonyms), the same person still has the same value, for joins and counts. With a fixed text they don't.
+- The expression can use the columns of the model, all functions of SQL and those of
+  [`[functions]`](models.md#functions-of-the-project). The column gets the type of the expression.
+- Everything else sees the masked column: `unique_key`, `partition_by`, tests, unit tests and metrics.
+- **A new mask builds the model again**, as a change of its SQL does. What was written before stays: an
+  [incremental model](models.md#incremental-models) keeps its old rows until `--full-refresh`, and
+  [snapshots](outputs.md#snapshots-and-rollback) from before keep the value until you delete them in `.snapshots/<model>/`.
+- `ORDER BY` at the end of a masked model's SQL has no effect. Use [`sort_by`](outputs.md#sorted-outputs-sort_by).
 
 ## Compile
 `pqflow compile` plans every model in run order and prints what it reads and its

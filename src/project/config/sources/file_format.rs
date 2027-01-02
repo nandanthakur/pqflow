@@ -31,6 +31,13 @@ impl FileOf {
         }
     }
 
+    fn text_formats(self) -> &'static str {
+        match self {
+            Self::Source => "csv, json, fixed and xml",
+            Self::Destination => "csv and json",
+        }
+    }
+
     fn formats(self) -> &'static str {
         match self {
             Self::Source => SourceFormat::NAMES,
@@ -100,17 +107,21 @@ fn format(
             ))
         }
     };
-    if format == SourceFormat::Excel && of == FileOf::Destination {
-        return Err(format!(
-            "an Excel workbook can't be written; use {}",
-            of.formats()
-        ));
+    if of == FileOf::Destination {
+        let what = match format {
+            SourceFormat::Excel => Some("an Excel workbook"),
+            SourceFormat::Fixed => Some("a file with fixed columns"),
+            SourceFormat::Xml => Some("an XML file"),
+            _ => None,
+        };
+        if let Some(what) = what {
+            return Err(format!("{what} can't be written; use {}", of.formats()));
+        }
     }
-    if (compression.is_some() || compressed)
-        && !matches!(format, SourceFormat::Csv | SourceFormat::Json)
-    {
+    if (compression.is_some() || compressed) && !format.has_text() {
         return Err(format!(
-            "compression only applies to csv and json {}, but this one is {}",
+            "compression only applies to {} {}, but this one is {}",
+            of.text_formats(),
             of.plural(),
             format.name()
         ));
@@ -121,7 +132,7 @@ fn format(
 /// Refuse a key that means nothing for `format`.
 fn check_keys_apply(table: &toml::Table, format: SourceFormat, of: FileOf) -> Result<(), String> {
     let (csv, excel) = (format == SourceFormat::Csv, format == SourceFormat::Excel);
-    let json = format == SourceFormat::Json;
+    let (fixed, text) = (format == SourceFormat::Fixed, format.has_text());
     let with_header = match of {
         FileOf::Source => "csv and excel",
         FileOf::Destination => "csv",
@@ -129,8 +140,12 @@ fn check_keys_apply(table: &toml::Table, format: SourceFormat, of: FileOf) -> Re
     for (key, applies, to) in [
         ("has_header", csv || excel, with_header),
         ("delimiter", csv, "csv"),
-        ("columns", csv || json, "csv and json"),
-        ("encoding", csv || json, "csv and json"),
+        ("columns", text, of.text_formats()),
+        ("encoding", text, of.text_formats()),
+        ("skip_lines", csv || fixed, "csv and fixed"),
+        ("leave_out_lines", csv || fixed, "csv and fixed"),
+        ("uneven_lines", csv, "csv"),
+        ("rows", format == SourceFormat::Xml, "xml"),
         ("sheet", excel, "excel"),
     ] {
         if table.contains_key(key) && !applies {

@@ -6,11 +6,14 @@
 //! object. Nothing in a file says that pqflow wrote it, so `engine::publish` refuses a path that
 //! the project needs, and any other file at the path is replaced.
 
+mod per_value;
+
 use crate::connectors::encoded_file::{self, Encoding};
 use crate::project::connector::{BoxFuture, Destination, DestinationType, Rows, Settings, Written};
 use crate::storage::location::{register_object_stores, Location};
 use anyhow::{bail, Context, Error, Result};
 use datafusion::prelude::SessionContext;
+use per_value::Pattern;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -19,6 +22,10 @@ pub(crate) struct File;
 struct PublishedFile {
     /// As written.
     path: String,
+    /// The part of `path` before the name of the file.
+    folder: String,
+    /// When the name has a column in it.
+    per_value: Option<Pattern>,
     encoding: Encoding,
 }
 
@@ -34,17 +41,19 @@ impl DestinationType for File {
     fn parse(&self, settings: &Settings) -> Result<Arc<dyn Destination>> {
         settings.only(&[&["path"], &encoded_file::KEYS[..]].concat())?;
         let path = settings.text("path")?;
-        check_path(path)?;
+        let (folder, name) = check_path(path)?;
         Ok(Arc::new(PublishedFile {
             path: path.to_string(),
+            folder: folder.to_string(),
+            per_value: Pattern::read(path, name)?,
             encoding: Encoding::read(settings, path)?,
         }))
     }
 }
 
 /// Whether `path` can be one file that pqflow writes. DataFusion takes the refused characters for
-/// a pattern, or for a part of a URL.
-fn check_path(path: &str) -> Result<()> {
+/// a pattern, or for a part of a URL. Returns the folder and the name.
+fn check_path(path: &str) -> Result<(&str, &str)> {
     if path.ends_with('/') {
         bail!("path \"{path}\" is a folder; name one file");
     }
@@ -55,10 +64,7 @@ fn check_path(path: &str) -> Result<()> {
     if location.is_web() {
         bail!("path is a web address; use type = \"http\", with a url");
     }
-    if folder_and_name(path).is_none() {
-        bail!("path \"{path}\" names no file");
-    }
-    Ok(())
+    folder_and_name(path).with_context(|| format!("path \"{path}\" names no file"))
 }
 
 /// The folder of a file, empty when `path` has none, and the file's name. `None` for a bucket.
@@ -83,7 +89,11 @@ impl Destination for PublishedFile {
     }
 
     fn file(&self) -> Option<&str> {
-        Some(&self.path)
+        // With a file for each value, no other can be in the folder: a value could have its name.
+        Some(match self.per_value {
+            Some(_) => &self.folder,
+            None => &self.path,
+        })
     }
 
     fn write<'a>(&'a self, rows: Rows<'a>) -> BoxFuture<'a, Result<Written>> {
@@ -91,6 +101,18 @@ impl Destination for PublishedFile {
             let (df, ctx) = self.encoding.prepare(rows.all)?;
             let to = Location::parse(rows.project, &self.path)?;
             register_object_stores(&ctx, [&to])?;
+            if let Some(pattern) = &self.per_value {
+                let folder = Location::parse(rows.project, &self.folder)?;
+                let staged = folder.join(&pattern.hidden("staging"));
+                let written = pattern.write(df, &ctx, &self.encoding, &folder, &staged);
+                return match written.await {
+                    Ok(rows) => Ok(Written {
+                        rows,
+                        replaced: true,
+                    }),
+                    Err(e) => Err(discard(&staged, &ctx, e).await),
+                };
+            }
             if let Some(path) = to.local_path() {
                 // Moving a file onto a folder would replace the folder.
                 if path.is_dir() {

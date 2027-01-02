@@ -17,6 +17,8 @@ src/project/config/sources*            docs/sources.md
 src/project/config/publish.rs          docs/outputs.md
 src/project/config/tests.rs            docs/testing.md
 src/project/config/cluster.rs          docs/running.md
+src/project/config/columns.rs          docs/metrics-and-catalog.md docs/configuration.md
+src/project/config/functions.rs        docs/models.md docs/configuration.md
 src/project/config/vars.rs             docs/models.md
 src/project/config*                    docs/configuration.md
 src/project/settings.rs                docs/models.md docs/configuration.md docs/outputs.md
@@ -26,8 +28,16 @@ src/project/vars.rs                    docs/models.md
 src/project/exact_decimals.rs          docs/models.md
 src/project/far_times.rs               docs/models.md
 src/project/kept_values.rs             docs/sources.md
+src/project/pivot.rs                   docs/models.md
+src/project/run_order.rs               docs/models.md
 src/project/json_text.rs               docs/models.md
+src/project/functions.rs               docs/models.md
+src/project/accents.rs                 docs/models.md
+src/project/similar_text.rs            docs/models.md
+src/project/keyed_hash.rs              docs/models.md docs/production.md
+src/project/settings/tiers.rs          docs/models.md
 src/project/history.rs                 docs/models.md
+src/project/column_notes.rs            docs/metrics-and-catalog.md
 src/project/lineage.rs                 docs/metrics-and-catalog.md docs/running.md
 src/project/loaded.rs                  docs/architecture.md
 src/project/files.rs                   docs/library.md docs/architecture.md
@@ -44,6 +54,7 @@ src/connectors/encoded_file.rs         docs/outputs.md
 src/connectors/google_sheet*           docs/sources.md docs/outputs.md
 src/connectors*                        docs/sources.md docs/connectors.md
 
+src/outputs/run_history.rs             docs/running.md
 src/outputs/state*                     docs/running.md wiki/How-a-Run-Works.md
 src/outputs*                           docs/outputs.md wiki/How-a-Run-Works.md
 
@@ -61,6 +72,8 @@ src/engine/runner/due.rs               docs/running.md wiki/How-a-Run-Works.md
 src/engine/runner/dry_run.rs           docs/running.md wiki/How-a-Run-Works.md
 src/engine/runner/apart.rs             docs/running.md wiki/How-a-Run-Works.md
 src/engine/runner/renamed.rs           docs/outputs.md docs/models.md
+src/engine/runner/by_value.rs          docs/models.md wiki/Choosing-an-Update-Strategy.md
+src/engine/runner/history_columns.rs   docs/models.md
 src/engine/runner/late.rs              docs/models.md wiki/Choosing-an-Update-Strategy.md
 src/engine/runner/left_out.rs          docs/models.md wiki/Choosing-an-Update-Strategy.md
 src/engine/runner/max_deleted.rs       docs/models.md wiki/Choosing-an-Update-Strategy.md
@@ -73,6 +86,7 @@ src/engine/checks.rs                   docs/testing.md
 src/engine/freshness.rs                docs/testing.md
 src/engine/*test*                      docs/testing.md
 src/engine/defer.rs                    docs/running.md wiki/How-a-Run-Works.md
+src/engine/history.rs                  docs/running.md
 src/engine/diff.rs                     docs/running.md
 src/engine/clean.rs                    docs/outputs.md
 src/engine/as_of.rs                    docs/outputs.md

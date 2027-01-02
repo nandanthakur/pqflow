@@ -30,7 +30,7 @@ use crate::connectors::oauth::OAuth;
 use crate::project::connector::{
     BoxFuture, Opening, Place, Settings, Source, SourceType, FRESHNESS_NEEDS_COLUMN,
 };
-use answer::Pointer;
+use answer::{find, Pointer};
 use anyhow::{bail, Context, Result};
 use datafusion::catalog::TableProvider;
 use datafusion::prelude::DataFrame;
@@ -138,6 +138,9 @@ impl SourceType for HttpApi {
         let paging = paging
             .map(|paging| Paging::parse(paging, body.is_some()))
             .transpose()?;
+        if let Some(sent) = paging.as_ref().and_then(Paging::parameter) {
+            sent.check("paging", body.as_ref())?;
+        }
         let columns = settings.value("columns").map(Columns::parse).transpose()?;
         let incremental = match settings.value("incremental") {
             None => None,
@@ -180,11 +183,16 @@ fn is_free(
 ) -> Result<()> {
     let sent = &incremental.sent;
     let name = &sent.name;
-    if paging.and_then(Paging::parameter) == Some(sent) {
+    sent.check("incremental", body)?;
+    let paged = paging.and_then(Paging::parameter);
+    if paged.is_some_and(|paged| paged.overlaps(sent)) {
         bail!("paging and incremental both set the parameter \"{name}\"");
     }
-    let is_set = match body {
-        Some(body) if sent.in_body => body.contains_key(name),
+    let is_set = match (body, &sent.in_body) {
+        (Some(body), Some(place)) => match place.split() {
+            (first, []) => body.contains_key(first),
+            (first, rest) => body.get(first).is_some_and(|v| find(v, rest).is_some()),
+        },
         _ => url.query_pairs().any(|(set, _)| set == name.as_str()),
     };
     if is_set {
@@ -282,7 +290,7 @@ impl Source for ApiSource {
                 let Some(columns) = columns else {
                     return pages::read_each(&self.0, values).await;
                 };
-                let schema = columns.schema_after(Some(values.field.clone()));
+                let schema = columns.schema_after(values.fields.clone());
                 let table = KeepTable::new(opening.name, Arc::clone(&self.0), values, schema);
                 Ok(Arc::new(table) as Arc<dyn TableProvider>)
             }),
@@ -297,6 +305,10 @@ impl Source for ApiSource {
     fn keeps(&self) -> Option<&str> {
         let each = self.0.each.as_ref().filter(|each| each.keep);
         each.map(|each| each.column.as_str())
+    }
+
+    fn keeps_until(&self) -> Option<&str> {
+        self.0.each.as_ref()?.changed.as_deref()
     }
 
     fn place(&self) -> Place {
@@ -444,6 +456,27 @@ mod tests {
                 "columns = { at = \"bigint\" }\n\
                  incremental = { column = \"at\", parameter = \"p\", format = \"unix\" }",
                 "format of incremental only applies to a timestamp or a date",
+            ),
+            (
+                "method = \"post\"\nbody = { v = \"hunter2\" }\n\
+                 paging = { type = \"page\", parameter = \"/v/p\" }",
+                "parameter of paging is \"/v/p\", but body has a text on the way there",
+            ),
+            (
+                "method = \"post\"\nbody = { v = { w = [1] } }\n\
+                 paging = { type = \"page\", parameter = \"/v/w/0\" }",
+                "but body has a list on the way there",
+            ),
+            (
+                "columns = { at = \"date\" }\nmethod = \"post\"\nbody = { v = { since = \"\" } }\n\
+                 incremental = { column = \"at\", parameter = \"/v/since\" }",
+                "the parameter \"/v/since\", which the address or body has already",
+            ),
+            (
+                "columns = { at = \"date\" }\nmethod = \"post\"\n\
+                 incremental = { column = \"at\", parameter = \"/p/since\" }\n\
+                 paging = { type = \"page\", parameter = \"p\" }",
+                "paging and incremental both set the parameter \"/p/since\"",
             ),
             (
                 "columns = { a = { from = \"/b\" } }",

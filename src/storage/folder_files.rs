@@ -6,10 +6,11 @@
 //!
 //! DataFusion leaves out subfolders, but lets those with a `=` through. Its setting for that
 //! has no exceptions and also counts for pqflow's own outputs, so it stays as it is, and a
-//! table gets the address of each folder that has files (`folders`).
+//! table gets the address of each folder that has files (`addresses`).
 
 use crate::storage::location::{below, list_meta};
 use crate::storage::table_formats::table_with;
+use crate::util::wildcard;
 use datafusion::common::plan_err;
 use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::error::{DataFusionError, Result};
@@ -47,14 +48,33 @@ pub(crate) async fn list(
     Ok(files)
 }
 
-/// Those of `list` that end in `suffix` and aren't empty: an empty file has no columns.
+/// Which files of a folder count, by their names.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Wanted<'a> {
+    /// How they end.
+    pub(crate) suffix: &'a str,
+    /// What they are called instead, however they end: a pattern of `util::wildcard`.
+    pub(crate) pattern: Option<&'a str>,
+    /// As in `list`.
+    pub(crate) all_files: bool,
+}
+
+impl Wanted<'_> {
+    fn has(&self, file: &str) -> bool {
+        match self.pattern {
+            Some(pattern) => wildcard::fits(pattern, file),
+            None => file.ends_with(self.suffix),
+        }
+    }
+}
+
+/// Those of `list` that are `wanted` and aren't empty: an empty file has no columns.
 pub(crate) async fn read_files(
     ctx: &SessionContext,
     folder: &ListingTableUrl,
-    all_files: bool,
-    suffix: &str,
+    wanted: &Wanted<'_>,
 ) -> Result<Vec<ObjectMeta>> {
-    let mut files = list(ctx, folder, all_files, |file| file.ends_with(suffix)).await?;
+    let mut files = list(ctx, folder, wanted.all_files, |file| wanted.has(file)).await?;
     files.retain(|file| file.size > 0);
     Ok(files)
 }
@@ -73,11 +93,19 @@ pub(crate) fn subfolders_are_read(below: &str) -> bool {
 }
 
 /// The addresses that together read each of `files` once, each being a folder of which
-/// DataFusion reads the files at the top. `folder` itself is one only if it has some.
-pub(crate) fn folders(
+/// DataFusion reads the files at the top. `folder` itself is one only if it has some. DataFusion
+/// knows files by how they end only, so those of a pattern have an address each.
+pub(crate) fn addresses(
     folder: &ListingTableUrl,
     files: &[ObjectMeta],
+    wanted: &Wanted<'_>,
 ) -> Result<Vec<ListingTableUrl>> {
+    if wanted.pattern.is_some() {
+        let urls = files
+            .iter()
+            .map(|file| url_of(folder, file.location.as_ref()));
+        return urls.map(ListingTableUrl::parse).collect();
+    }
     let top = folder.prefix().as_ref();
     let paths: BTreeSet<&str> = files
         .iter()

@@ -3,7 +3,7 @@
 //! asked, so a list of files is kept as its hash: a source of thousands of files adds one
 //! line to each model that reads it.
 
-use crate::project::config::{Compression, Encoding, FileSource, Source, SourceFormat};
+use crate::project::config::{Compression, Encoding, FileSource, Layout, Source, SourceFormat};
 use crate::project::dag::{reads, Model, Reads};
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::model_output;
@@ -92,10 +92,15 @@ pub(super) struct SourceInput {
     /// The declared types, by the names that `type_name` gives them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     columns: BTreeMap<String, String>,
+    /// The type and the format of those that have one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    formats: BTreeMap<String, (String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     encoding: Option<Encoding>,
+    #[serde(default, skip_serializing_if = "Layout::is_plain")]
+    layout: Layout,
     pub(super) files: FilesHash,
 }
 
@@ -260,8 +265,14 @@ async fn source_input(
         columns: (file.columns.iter())
             .map(|(name, data_type)| (name.clone(), type_name(data_type)))
             .collect(),
+        formats: (file.formats.iter())
+            .map(|(name, (data_type, written))| {
+                (name.clone(), (type_name(data_type), written.text()))
+            })
+            .collect(),
         file_name: file.file_name.clone(),
         encoding: file.encoding,
+        layout: file.layout.clone(),
         files: FilesHash::of(&files),
     }))
 }
@@ -363,8 +374,10 @@ pub(super) mod tests {
                     has_header: None,
                     delimiter: None,
                     columns: Map::new(),
+                    formats: Map::new(),
                     file_name: None,
                     encoding: None,
+                    layout: Layout::default(),
                     files: FilesHash::of(&files),
                 },
             )]),

@@ -6,6 +6,7 @@
 //! readers take columns by position, so `register_by_name` reads each file on its own
 //! and registers a view over them all.
 
+use crate::inputs::decoded::is_decoded;
 use crate::inputs::file_names::{self, Files};
 use crate::inputs::{arrow_source, json_source};
 use crate::project::config::{Compression, FileSource, SourceFormat};
@@ -177,6 +178,7 @@ async fn read_file(
         .delimiter(source.delimiter)
         .file_compression_type(compression.to_file_compression())
         .file_extension("")
+        .newlines_in_values(is_decoded(&file.url))
         .schema(&file.schema);
     ctx.read_csv(&file.url, options).await
 }
@@ -254,8 +256,7 @@ pub(crate) fn combine(
     Ok((schema, batches))
 }
 
-/// The files of a source folder: those with its format's extension (and its
-/// compression's).
+/// The files of a source folder.
 async fn source_files(
     ctx: &SessionContext,
     name: &str,
@@ -263,7 +264,8 @@ async fn source_files(
     url: &str,
     compression: Compression,
 ) -> Result<Vec<FileSchema>> {
-    let (suffix, all) = (compression.extension(), source.all_files);
+    let suffix = source.suffix(compression);
+    let wanted = &source.wanted(&suffix);
     match source.format {
         SourceFormat::Csv => {
             let format = CsvFormat::default()
@@ -271,19 +273,17 @@ async fn source_files(
                 .with_delimiter(source.delimiter)
                 .with_file_compression_type(compression.to_file_compression());
             let kind = format!("csv {} {}", source.has_header, source.delimiter);
-            let suffix = format!(".csv{suffix}");
-            let mut files = format_schemas(ctx, url, all, &suffix, Some(&kind), &format).await?;
+            let mut files = format_schemas(ctx, url, wanted, Some(&kind), &format).await?;
             for file in &mut files {
                 file.schema = Arc::new(with_declared(source, &file.schema));
             }
             Ok(files)
         }
         SourceFormat::Json => {
-            let suffix = format!(".json{suffix}");
             let read = |store, meta| async move {
                 json_source::of_object(&store, &meta, compression).await
             };
-            let mut files = file_schemas(ctx, url, all, &suffix, Some("json"), read).await?;
+            let mut files = file_schemas(ctx, url, wanted, Some("json"), read).await?;
             let schemas = files.iter().map(|f| (f.path.as_str(), f.schema.as_ref()));
             json_source::check_values(ctx, name, source, schemas)?;
             for file in &mut files {
@@ -293,19 +293,15 @@ async fn source_files(
         }
         SourceFormat::Arrow => {
             let state = &ctx.state();
-            file_schemas(
-                ctx,
-                url,
-                all,
-                ".arrow",
-                Some("arrow"),
-                |store, meta| async move { arrow_source::of_object(state, &store, &meta).await },
-            )
+            file_schemas(ctx, url, wanted, Some("arrow"), |store, meta| async move {
+                arrow_source::of_object(state, &store, &meta).await
+            })
             .await
         }
-        SourceFormat::Parquet => parquet_file_schemas(ctx, url, all).await,
+        SourceFormat::Parquet => parquet_file_schemas(ctx, url, wanted).await,
         // `excel::register` reads the files itself and calls `combine`.
         SourceFormat::Excel => Ok(Vec::new()),
+        SourceFormat::Fixed | SourceFormat::Xml => unreachable!("read as CSV"),
     }
 }
 

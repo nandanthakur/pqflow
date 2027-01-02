@@ -158,6 +158,9 @@ pub(crate) fn check_columns(model: &Model, df: &DataFrame) -> Result<()> {
             .collect();
         bail!("{e}; for several columns write [{}]", names.join(", "));
     }
+    if let Some(c) = model.history_of.iter().find(|c| missing(c)) {
+        return Err(not_a_column("keeps the history of", c));
+    }
     if let Materialization::Incremental { updated_at } = &model.materialization {
         if missing(updated_at) {
             bail!(

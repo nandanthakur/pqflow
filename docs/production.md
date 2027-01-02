@@ -202,7 +202,10 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
 `pqflow run && pqflow test` on a schedule.
 
 - **Exit codes are the signal.** `run` exits non-zero when a model fails, and `test` when
-  any check fails. Alert on a failed job. Don't parse the output.
+  any check fails. 75 says only that another command has the `output_dir`, so try again later. Alert on a failed job. Don't parse the output.
+- **The scheduler sends the alert**, not pqflow: a run that was killed, or never started, can't send one. The recipes in
+  [`deploy/`](../deploy/) show how. To see later when a model failed or got slower, set
+  [`keep_runs`](running.md#a-history-of-runs).
 - **Read the results file when you want more than the exit code.** `pqflow run --results
   /path/run.json` and `pqflow test --results /path/test.json` write one JSON document per
   command with every model's or test's status, rows, bytes and error, so a scheduler wrapper
@@ -215,7 +218,8 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
   [`--openlineage`](running.md#tell-a-data-catalogue).
 - **Never let two runs overlap.** A local `output_dir` is locked on one machine
   (`<output_dir>/.pqflow.lock`): a second `pqflow run`, `compact`, `rollback`, `rename` or `clean --yes` fails
-  after retrying for about 250 ms instead of waiting for the first to finish. For a remote `output_dir`, set
+  after retrying for about 250 ms instead of waiting for the first to finish. Where two schedules can meet, let the
+  second one wait with [`run --wait "10 minutes"`](running.md#wait-for-another-run). For a remote `output_dir`, set
   [`remote_lock = true`](outputs.md#locking-a-remote-output_dir). Also keep
   `concurrencyPolicy: Forbid` on a Kubernetes CronJob, and a schedule interval longer than
   the longest run.
@@ -390,6 +394,10 @@ a model that copies most of its input gains nothing.
   two entries of [`[connections]`](configuration.md#connections). TLS with
   certificate checking is the default; add `sslrootcert` for a private authority rather than
   turning the check off ([databases](sources.md#databases)).
+- **Personal data leaves as a pseudonym, if at all.** [`hmac`](models.md#pseudonyms) makes one with a key of `[keys]`. Keep the key in
+  the secret store, and apart from whoever reads the output. Losing it means new pseudonyms for everybody.
+  Put it in a [`mask`](metrics-and-catalog.md#hide-a-column-mask) on the first model that has the column, and tag the column, so that the
+  catalog shows what is made from it.
 - **An ADBC or ODBC driver is code that you trust.** It runs inside pqflow, with its rights and its environment
   variables. Install it from its publisher, at a fixed version, and give the user that runs pqflow no right to change it
   ([ADBC](sources.md#adbc)).

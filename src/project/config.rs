@@ -5,9 +5,12 @@
 //! a type of source needs, and `config` is given the types.
 
 mod cluster;
+mod columns;
 mod connections;
 mod expansion;
+mod functions;
 mod header;
+mod keys;
 mod models;
 mod publish;
 mod sources;
@@ -17,17 +20,22 @@ mod values;
 pub(crate) mod vars;
 
 pub use cluster::{Cluster, ClusterRule};
+pub use columns::{ColumnNotes, Columns};
+pub use functions::Functions;
+pub(crate) use functions::{Expanded, Shared};
 pub use header::{header_keys, parse_header};
-pub(crate) use header::{header_lines, without_tags};
+pub(crate) use header::{header_lines, without_notes};
+pub use keys::Keys;
 pub use models::{
-    Materialized, ModelSettings, Models, OnSchemaChange, OnVarsChange, RefreshTier, Replace,
+    KeepHistory, Materialized, ModelSettings, Models, OnSchemaChange, OnVarsChange, RefreshTier,
+    Replace,
 };
 pub(crate) use publish::SHAPE as PUBLISH_SHAPE;
 pub use publish::{Publish, RawPublish};
-pub(crate) use sources::FileOf;
+pub(crate) use sources::{found, FileOf};
 pub use sources::{
-    ColumnFreshness, Compression, Connector, Encoding, FileFormat, FileSource, Freshness, SampleBy,
-    Source, SourceFormat, Sources,
+    ColumnFreshness, Compression, Connector, Encoding, FileFormat, FileSource, Freshness, Layout,
+    Place, SampleBy, Source, SourceFormat, Sources, Written, XmlPath, XmlRows, XmlValue,
 };
 pub use tests::{Bound, Check, Metric, Severity, TestCheck, Tests, UnitTest};
 pub use values::{bad_memory_limit, MemoryLimit, RawLimit, RawQuota, RawRows, RawText};
@@ -38,7 +46,7 @@ use crate::project::files::ProjectFiles;
 use crate::util::connection_text::{has_written_password, is_secret};
 use anyhow::{Context, Result};
 use expansion::expand_table;
-use models::default_keep_snapshots;
+use models::{default_keep_snapshots, keep_runs};
 use serde::Deserialize;
 use sources::sources;
 use std::collections::{BTreeMap, BTreeSet};
@@ -61,6 +69,9 @@ pub struct Config {
     /// table -> column -> checks, e.g. `[tests.stg_orders] order_id = ["not_null"]`
     #[serde(default, deserialize_with = "tests")]
     pub tests: Tests,
+    /// `[columns.<table>]`: what its columns mean, their tags and their masks.
+    #[serde(default)]
+    pub columns: Columns,
     /// Named aggregates as `[metrics.<name>]`, run by `pqflow metric`.
     #[serde(default)]
     pub metrics: BTreeMap<String, Metric>,
@@ -76,6 +87,9 @@ pub struct Config {
     /// How many replaced outputs each model keeps; a model's own setting wins.
     #[serde(default, deserialize_with = "default_keep_snapshots")]
     pub keep_snapshots: u32,
+    /// How many runs `<output_dir>/.runs/` has the result of.
+    #[serde(default, deserialize_with = "keep_runs")]
+    pub keep_runs: u32,
     /// Lock a remote `output_dir` while a command writes to it. A local one always is.
     #[serde(default)]
     pub remote_lock: bool,
@@ -104,6 +118,12 @@ pub struct Config {
     /// `[vars]` defaults for `$key` in model SQL, as written.
     #[serde(default)]
     pub vars: BTreeMap<String, toml::Value>,
+    /// `[functions]`: expressions that SQL uses by name.
+    #[serde(default)]
+    pub functions: Functions,
+    /// `[keys]` for `hmac` in SQL. Read by `parse`, which never puts a value into a message.
+    #[serde(skip)]
+    pub(crate) keys: Keys,
 }
 
 fn default_output_dir() -> String {
@@ -155,6 +175,7 @@ impl Config {
         let mut table: toml::Table = parse_toml(text)?;
         unknown::refuse(&table)?;
         warn_written_passwords(&table, events);
+        let keys = Keys::take(&mut table, &lookup)?;
         let named = connections::fill_in(&mut table, connectors)?;
         expand_table(&mut table, connectors, &named, &lookup)?;
         // Through text, not `Value::try_into`, which would turn a TOML date in
@@ -164,8 +185,14 @@ impl Config {
         let mut cfg: Self =
             toml::from_str(&expanded).map_err(|e| anyhow::anyhow!("{}", e.message()))?;
         cfg.sources = read_sources(&table, connectors)?;
+        cfg.keys = keys;
         crate::storage::web::refuse_output_dir(&cfg.output_dir).map_err(anyhow::Error::msg)?;
         Ok(cfg)
+    }
+
+    /// The SQL of the model `name` with its masks and functions in it, when it has any.
+    pub(crate) fn expand(&self, name: &str, sql: &str) -> Result<Option<Expanded>> {
+        columns::expand((&self.columns, &self.functions), name, sql)
     }
 
     pub fn has_legacy_order(&self) -> bool {
@@ -189,15 +216,19 @@ fn read_sources(table: &toml::Table, connectors: &Connectors) -> Result<Sources>
 }
 
 /// Parses pqflow.toml. The error leaves out the line it is about when that line
-/// may hold a database password or a token.
+/// may hold a database password, a token or a key.
 fn parse_toml(text: &str) -> Result<toml::Table> {
     toml::from_str(text).map_err(|e: toml::de::Error| {
         let at = e.span().map_or(0, |span| span.start.min(text.len()));
         let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
         let line = text[start..].lines().next().unwrap_or_default();
         let line = line.to_ascii_lowercase();
-        let secrets = ["://", "token", "headers", "options", "secret", "password"];
-        if secrets.iter().any(|secret| line.contains(secret)) {
+        let mut above = text[..start].lines().rev().map(str::trim_start);
+        let table = above.find(|line| line.starts_with('[')).unwrap_or_default();
+        let secrets = [
+            "://", "token", "headers", "options", "secret", "password", "keys",
+        ];
+        if table.contains("keys") || secrets.iter().any(|secret| line.contains(secret)) {
             let number = text[..start].lines().count() + 1;
             return anyhow::anyhow!("line {number} is not valid TOML");
         }
@@ -246,23 +277,27 @@ fn warn_written_passwords(table: &toml::Table, events: &Events) {
         return;
     };
     for (name, model) in models {
-        let oauth = model
-            .get("publish")
-            .and_then(|publish| publish.get("oauth"));
-        warn_written_oauth(&format!("model '{name}'"), oauth, events);
-        let publish = |key| model.get("publish")?.get(key)?.as_str();
-        if publish("token").is_some_and(|token| !token.contains("${")) {
-            events.warn(format!(
-                "model '{name}': the publish token is written in pqflow.toml; put it in an \
-                 environment variable and write ${{NAME}} instead"
-            ));
+        let publish = model.get("publish").map(publish::entries);
+        for (_, publish) in publish.unwrap_or_default() {
+            warn_written_login(name, publish, events);
         }
-        let connection = publish("connection");
-        if connection.is_some_and(has_written_password) {
-            events.warn(format!(
-                "model '{name}': the publish connection has a password written in \
-                 pqflow.toml; put it in an environment variable and write ${{NAME}} instead"
-            ));
-        }
+    }
+}
+
+fn warn_written_login(name: &str, publish: &toml::Table, events: &Events) {
+    warn_written_oauth(&format!("model '{name}'"), publish.get("oauth"), events);
+    let publish = |key| publish.get(key)?.as_str();
+    if publish("token").is_some_and(|token| !token.contains("${")) {
+        events.warn(format!(
+            "model '{name}': the publish token is written in pqflow.toml; put it in an \
+             environment variable and write ${{NAME}} instead"
+        ));
+    }
+    let connection = publish("connection");
+    if connection.is_some_and(has_written_password) {
+        events.warn(format!(
+            "model '{name}': the publish connection has a password written in \
+             pqflow.toml; put it in an environment variable and write ${{NAME}} instead"
+        ));
     }
 }

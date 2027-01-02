@@ -11,6 +11,7 @@ use super::client::{Access, Client};
 use super::publish::SheetTab;
 use crate::connectors::encoded_file::in_order;
 use crate::project::connector::{Rows, Written};
+use crate::util::column_types::as_text_advice;
 use anyhow::{anyhow, bail, Context, Error, Result};
 use datafusion::arrow::array::{Array, ArrayRef, AsArray};
 use datafusion::arrow::datatypes::DataType;
@@ -103,9 +104,10 @@ pub(super) async fn write(to: &SheetTab, rows: Rows<'_>) -> Result<Written> {
     for field in rows.all.schema().fields() {
         if field.data_type().is_nested() {
             bail!(
-                "column '{}' has the type {}, which a sheet can't hold; cast it in the model's SQL",
+                "column '{}' has the type {}, which a sheet can't hold; {}",
                 field.name(),
-                field.data_type()
+                field.data_type(),
+                as_text_advice(field.name(), field.data_type())
             );
         }
     }

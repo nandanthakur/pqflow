@@ -34,7 +34,7 @@ pub async fn rename(
     check_name("model name", to)?;
     let root = output_root(loaded)?;
     let work = rename_locked(loaded, (from, to), replace, events, &root);
-    with_lock(loaded, &root, events, work).await
+    with_lock(loaded, &root, events, None, work).await
 }
 
 async fn rename_locked(

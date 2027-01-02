@@ -19,6 +19,7 @@ Every command and flag. The [README](../README.md) has the short list.
 | `pqflow run --defer <output_dir>` | Reads the models that haven't changed from another `output_dir`, such as that of production, and builds only the others ([try a change](running.md#try-a-change-without-building-everything)) |
 | `pqflow run --sample <length>` | Reads only the last days of each source, such as `"3 days"`, into an `output_dir` of its own, and publishes nothing ([try a project with a few days of data](running.md#try-a-project-with-a-few-days-of-data)) |
 | `pqflow run --no-publish` | Publishes nothing; what is built waits for a run without it ([try a change](running.md#try-a-change-without-building-everything)) |
+| `pqflow run --wait <length>` | If another command writes to the `output_dir`, waits for it, such as `"10 minutes"`, instead of failing at once ([wait for another run](running.md#wait-for-another-run)) |
 | `pqflow run --explain` | Prints each model's physical plan before running it |
 | `pqflow run --analyze` | Prints each built model's executed plan with per-operator metrics after it writes |
 | `pqflow run --results <file>` | Also writes a JSON account of every model's outcome to a local file ([results file](running.md#results-file)) |
@@ -35,7 +36,7 @@ Every command and flag. The [README](../README.md) has the short list.
 | `pqflow diff <model> <output_dir> [--exit-code]` | Shows how a built output differs from the one in another `output_dir`; with `--exit-code` a difference is an error ([compare](running.md#compare-with-another-output)) |
 | `pqflow rollback <model>` | Restores a model's newest snapshot as its output ([snapshots](outputs.md#snapshots-and-rollback)) |
 | `pqflow rename <old> <new> [--replace]` | Gives the output of a model that is no longer in the project to the one with its new name ([renaming a model](outputs.md#renaming-a-model)) |
-| `pqflow clean [--yes] [--tables]` | Lists what deleted models have left. `--yes` deletes their files, and with `--tables` it also drops their published tables ([deleted models](outputs.md#what-deleted-models-leave)) |
+| `pqflow clean [--yes] [--tables]` | Lists what deleted models have left, and the tables that a model isn't published to any more. `--yes` deletes their files, and with `--tables` it also drops the tables ([deleted models](outputs.md#what-deleted-models-leave)) |
 | `pqflow metric <name> [--by <dimension>]...` | Runs a named aggregate from `pqflow.toml`, optionally grouped ([metrics](metrics-and-catalog.md#metrics)) |
 | `pqflow dag` | Shows the run order and what each model reads |
 | `pqflow catalog` | Prints JSON describing every variable, source, model, metric and SQL test ([catalog](metrics-and-catalog.md#catalog)) |

@@ -10,6 +10,7 @@
 mod apart;
 mod bad_rows;
 mod build;
+mod by_value;
 mod deciding;
 mod dry_run;
 mod due;
@@ -17,6 +18,7 @@ mod erase;
 mod failures;
 mod full_refresh;
 mod history;
+mod history_columns;
 mod late;
 mod left_out;
 mod max_deleted;
@@ -25,7 +27,7 @@ mod out_of_date;
 mod partitions;
 mod prepare;
 mod publishing;
-mod renamed;
+pub(crate) mod renamed;
 mod run_loop;
 mod schedule;
 mod testing;
@@ -104,6 +106,8 @@ pub struct RunOptions<'a> {
     pub keep_going: bool,
     /// Publish nothing. What is built waits for a run without this.
     pub no_publish: bool,
+    /// How long to wait for another command that has the output directory.
+    pub wait: Option<Duration>,
     /// What is told of the run while it goes on.
     pub events: Events,
     /// Fail at this point, for tests that look at the outputs as a crash there would
@@ -346,7 +350,7 @@ async fn run_checked(
     // On the heap: every caller up to `watch` holds this future, and by value it takes more
     // than 100 KB of the stack in each of them, which overflows the 2 MB of a thread.
     let run = Box::pin(run_locked(work, options, records, tests));
-    with_lock(work, &root, &options.events, run).await
+    with_lock(work, &root, &options.events, options.wait, run).await
 }
 
 async fn run_locked(

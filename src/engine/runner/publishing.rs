@@ -19,23 +19,70 @@ use datafusion::common::ScalarValue;
 use datafusion::prelude::*;
 use std::path::Path;
 
-/// A model whose table may be behind.
+/// A model, and one of its destinations that may be behind.
 pub(super) struct ToPublish<'a> {
     pub(super) model: &'a Model,
+    pub(super) publish: &'a Publish,
     /// `None` for a view.
     pub(super) out: Option<Location>,
     /// Set when only what changed is needed.
     pub(super) since: Option<Since>,
 }
 
-impl<'a> Run<'a> {
-    /// Have those of `models` wait that are published.
-    pub(super) fn wait_to_publish(&mut self, models: Vec<ToPublish<'a>>) {
-        if self.options.no_publish {
-            return;
+impl<'a> ToPublish<'a> {
+    /// All of a model's output, to every destination of it.
+    pub(super) fn all(model: &'a Model, out: Option<&Location>) -> Vec<Self> {
+        let all = model.publish.iter().map(|publish| Self {
+            model,
+            publish,
+            out: out.cloned(),
+            since: None,
+        });
+        all.collect()
+    }
+
+    /// `why` it isn't published, for a model where that says nothing of its other destinations.
+    pub(super) fn held(&self, why: &str) -> String {
+        match self.model.publish.len() {
+            1 => why.to_string(),
+            _ => format!("{}: {why}", self.publish.destination.table()),
         }
-        let published = models.into_iter().filter(|p| p.model.publish.is_some());
-        self.waiting.extend(published);
+    }
+
+    /// This one once its model is built. `since` stays only if the publish would get all that
+    /// changed: a destination may keep the rows of the keys in `deleted` otherwise.
+    pub(super) fn once_built(
+        self,
+        is_known: bool,
+        is_erased: bool,
+        (deleted, added): (Option<DataFrame>, Option<DataFrame>),
+    ) -> Self {
+        let is_known = is_known && !(is_erased && needs_all_after_erasing(self.publish));
+        let since = self.since.filter(|_| is_known);
+        Self {
+            since: since.map(|since| since.with(deleted, added)),
+            ..self
+        }
+    }
+}
+
+impl<'a> Run<'a> {
+    pub(super) fn wait_to_publish(&mut self, models: Vec<ToPublish<'a>>) {
+        if !self.options.no_publish {
+            self.waiting.extend(models);
+        }
+    }
+
+    /// Report that what still waits isn't published: because of `why`, or of what would go with it.
+    pub(super) fn leave_waiting(&mut self, why: &str) {
+        let waiting = std::mem::take(&mut self.waiting).into_iter();
+        let mut left: Vec<(&Model, String)> = waiting
+            .map(|p| (p.model, self.held_with(&p).unwrap_or(why.to_string())))
+            .collect();
+        left.dedup_by(|a, b| a.0.name == b.0.name && a.1 == b.1);
+        for (model, why) in left {
+            self.not_published(model, &why);
+        }
     }
 
     /// Report that `model` isn't published, and `why`.
@@ -49,41 +96,75 @@ impl<'a> Run<'a> {
     }
 }
 
-/// Whether the model's table holds its current output, as far as the state knows.
-pub(super) async fn is_published(
+/// Whether each destination of the model holds its current output, as far as the state knows.
+/// A state from before the places were kept learns them.
+pub(super) async fn are_published(
     ctx: &SessionContext,
     output: &Output<'_>,
     commits: &Commits,
-) -> bool {
+) -> Vec<bool> {
     let model = output.model;
-    let Some(publish) = &model.publish else {
-        return false;
-    };
+    if model.publish.is_empty() {
+        return Vec::new();
+    }
     let Some(id) = state::output_id(ctx, &output.location).await else {
-        return false;
+        return vec![false; model.publish.len()];
     };
-    let now = publish.record(model, id);
-    commits.state().is_published(&model.name, &now)
+    let mut state = commits.state();
+    let is_published = |publish: &Publish| {
+        let now = publish.record(model, id.clone());
+        let is_published = state.is_published(&model.name, &now);
+        if is_published {
+            state.learn_place(&model.name, &now);
+        }
+        is_published
+    };
+    model.publish.iter().map(is_published).collect()
 }
 
-/// Where a merge or an append starts to read, when the output that it is about to update is what
-/// the model's table holds: the table then only needs the rows from there on.
-pub(super) async fn published_watermark(
+/// What to publish of a build that is going to update `output`: only what it changes, where a table
+/// has all the rest. `now` is the time of the run.
+pub(super) async fn changes<'a>(
+    ctx: &SessionContext,
+    model: &'a Model,
+    output: &Output<'_>,
+    (commits, now): (&Commits, i64),
+) -> Result<Vec<ToPublish<'a>>> {
+    let is_published = are_published(ctx, output, commits).await;
+    let watermark = published_watermark(ctx, output, &is_published).await?;
+    let since = watermark.map(|watermark| Since {
+        watermark,
+        now,
+        deleted: None,
+        added: None,
+    });
+    let all = ToPublish::all(model, Some(&output.location)).into_iter();
+    let publish = all.zip(is_published).map(|(publish, is_published)| {
+        // With a history of some columns, the others are new in old versions too.
+        let is_enough =
+            is_published && model.history_of.is_empty() && !needs_all_rows(model, publish.publish);
+        let since = since.clone().filter(|_| is_enough);
+        ToPublish { since, ..publish }
+    });
+    Ok(publish.collect())
+}
+
+/// Where a merge or an append starts to read, if one of the model's tables holds the output that it
+/// is about to update, as `is_published` says: that table then only needs the rows from there on.
+async fn published_watermark(
     ctx: &SessionContext,
     output: &Output<'_>,
-    commits: &Commits,
+    is_published: &[bool],
 ) -> Result<Option<ScalarValue>> {
     let model = output.model;
-    let (Some(_), Materialization::Incremental { updated_at }) =
-        (&model.publish, &model.materialization)
-    else {
+    let Materialization::Incremental { updated_at } = &model.materialization else {
         return Ok(None);
     };
     // These rewrite partitions, which may change any row.
     if model.lookback_days.is_some()
         || model.refresh.is_some()
+        || !is_published.contains(&true)
         || !output.has_rows(ctx).await?
-        || !is_published(ctx, output, commits).await
     {
         return Ok(None);
     }
@@ -100,22 +181,19 @@ fn removes_rows(model: &Model) -> bool {
 
 /// Whether a merge has to find the keys of the rows that it removes. For a destination that may
 /// have others too, the publish finds all of them.
-pub(super) fn needs_deleted(model: &Model) -> bool {
-    let is_apart = |publish: &Publish| publish.destination.deletes_apart().is_some();
-    removes_rows(model) && !model.publish.as_ref().is_some_and(is_apart)
+pub(super) fn needs_deleted(model: &Model, publish: &Publish) -> bool {
+    removes_rows(model) && publish.destination.deletes_apart().is_none()
 }
 
-/// Whether the model's destination has to be given every row whatever changed.
-pub(super) fn needs_all_rows(model: &Model) -> bool {
-    let deletes = |publish: &Publish| publish.destination.deletes();
-    removes_rows(model) && !model.publish.as_ref().is_some_and(deletes)
+/// Whether a destination has to be given every row whatever changed.
+fn needs_all_rows(model: &Model, publish: &Publish) -> bool {
+    removes_rows(model) && !publish.destination.deletes()
 }
 
-/// Whether the model's destination has to be given every row after `erase_when` erased a key:
+/// Whether a destination has to be given every row after `erase_when` erased a key:
 /// `Since` doesn't say which versions went away. One that remembers its keys finds them itself.
-pub(super) fn needs_all_after_erasing(model: &Model) -> bool {
-    let is_apart = |publish: &Publish| publish.destination.deletes_apart().is_some();
-    !model.publish.as_ref().is_some_and(is_apart)
+fn needs_all_after_erasing(publish: &Publish) -> bool {
+    publish.destination.deletes_apart().is_none()
 }
 
 /// What came of a publish.
@@ -152,10 +230,13 @@ async fn publish_group<'a>(
     models: Vec<ToPublish<'a>>,
 ) -> Vec<Published<'a>> {
     let (mut members, mut records) = (Vec::new(), Vec::new());
-    for ToPublish { model, out, since } in models {
-        let Some(publish) = &model.publish else {
-            continue;
-        };
+    for member in models {
+        let ToPublish {
+            model,
+            publish,
+            out,
+            since,
+        } = member;
         let record = record(&ctx, &commits, model, publish, out.as_ref()).await;
         let is_current = |r| commits.state().is_published(&model.name, r);
         if record.as_ref().is_some_and(is_current) {
@@ -214,15 +295,18 @@ async fn publish_model<'a>(
     (project, root): (&Path, &Location),
     ctx: SessionContext,
     commits: Commits,
-    ToPublish { model, out, since }: ToPublish<'a>,
+    to_publish: ToPublish<'a>,
 ) -> Published<'a> {
+    let ToPublish {
+        model,
+        publish,
+        out,
+        since,
+    } = to_publish;
     let nothing = Published {
         model,
         outcome: Ok(None),
         record: None,
-    };
-    let Some(publish) = &model.publish else {
-        return nothing;
     };
     let record = record(&ctx, &commits, model, publish, out.as_ref()).await;
     let is_current = |r| commits.state().is_published(&model.name, r);
@@ -254,10 +338,14 @@ pub(super) fn publish_failed(
         kind,
     });
     if let Some(r) = records.iter_mut().find(|r| r.name == model.name) {
-        // Rows and size stay: the model was built.
+        // Rows and size stay: the model was built. Another of its destinations may have failed too.
+        let earlier = r.error.take_if(|_| r.status == ModelStatus::Failed);
         r.status = ModelStatus::Failed;
-        r.error = Some(error.clone());
-        r.error_kind = Some(kind);
+        r.error = Some(match earlier {
+            Some(earlier) => format!("{earlier}\n{error}"),
+            None => error.clone(),
+        });
+        r.error_kind = r.error_kind.or(Some(kind));
     }
     error
 }

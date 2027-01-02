@@ -320,10 +320,10 @@ pub async fn rollback(loaded: &Loaded, name: &str, events: &Events) -> Result<St
     events.send(Event::RolledBack {
         model: name.to_string(),
         snapshot: restored.clone(),
-        published: model
-            .publish
-            .as_ref()
-            .map(|p| p.destination.table().to_string()),
+        published: (!model.publish.is_empty()).then(|| {
+            let tables = model.publish.iter().map(|p| p.destination.table());
+            tables.collect::<Vec<_>>().join(", ")
+        }),
     });
     Ok(restored)
 }

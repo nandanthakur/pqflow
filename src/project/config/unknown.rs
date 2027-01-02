@@ -13,7 +13,7 @@ use serde::de::{Deserializer, Error as _, Visitor};
 use serde::{forward_to_deserialize_any, Deserialize};
 
 /// Read before serde sees the rest, so they aren't fields that it fills.
-const READ_APART: [&str; 2] = ["sources", "connections"];
+const READ_APART: [&str; 3] = ["sources", "connections", "keys"];
 
 /// Known only to be refused with a better message.
 const REFUSED: &str = "encodings";

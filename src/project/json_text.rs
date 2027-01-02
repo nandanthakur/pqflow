@@ -1,63 +1,41 @@
 //! JSON in a column of text, which DataFusion can't look into: the operators `->` and `->>` as
-//! Postgres has them, and `json_items` and `is_json`.
-//!
-//! Only a session of pqflow has these functions. The workers of a cluster don't, so a model that
-//! uses one runs here (`is_used`).
+//! Postgres has them, `json_items` and `is_json`. And `to_json`, which writes any value as such a text.
 //!
 //! Tests: `tests/it/json_text.rs`.
 
 use datafusion::arrow::array::{
     Array, ArrayRef, AsArray, BooleanArray, Int64Array, ListBuilder, StringArray, StringBuilder,
 };
-use datafusion::arrow::datatypes::{DataType, Field, Int64Type};
+use datafusion::arrow::datatypes::{DataType, Field, FieldRef, Int64Type};
+use datafusion::arrow::json::writer::{make_encoder, EncoderOptions};
 use datafusion::common::{exec_err, plan_err, DFSchema};
-use datafusion::error::Result;
-use datafusion::execution::FunctionRegistry;
+use datafusion::error::{DataFusionError, Result};
 use datafusion::logical_expr::planner::{ExprPlanner, PlannerResult, RawBinaryExpr};
 use datafusion::logical_expr::{
     ColumnarValue, ExprSchemable, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature,
     Volatility,
 };
-use datafusion::prelude::SessionContext;
 use datafusion::scalar::ScalarValue;
-use datafusion::sql::sqlparser::ast::{self, BinaryOperator, Visit, Visitor};
-use datafusion::sql::sqlparser::dialect::GenericDialect;
-use datafusion::sql::sqlparser::parser::Parser;
+use datafusion::sql::sqlparser::ast::BinaryOperator;
 use serde_json::value::RawValue;
 use std::collections::HashMap;
-use std::ops::ControlFlow;
 use std::sync::Arc;
 
-pub(crate) fn turn_on(ctx: &mut SessionContext) -> Result<()> {
-    for kind in Kind::ALL {
-        FunctionRegistry::register_udf(ctx, Arc::new(JsonFunction::new(kind).into()))?;
-    }
-    ctx.register_expr_planner(Arc::new(Arrows))
+pub(super) const NAMES: [&str; 5] = [
+    "json_get",
+    "json_get_text",
+    "json_items",
+    "is_json",
+    "to_json",
+];
+
+pub(super) fn functions() -> Vec<ScalarUDF> {
+    let of = |kind| ScalarUDF::from(JsonFunction::new(kind));
+    Kind::ALL.into_iter().map(of).collect()
 }
 
-/// Whether `sql` needs one of these functions. SQL that can't be parsed fails elsewhere.
-pub(crate) fn is_used(sql: &str) -> bool {
-    struct Found(bool);
-    impl Visitor for Found {
-        type Break = ();
-
-        fn pre_visit_expr(&mut self, expr: &ast::Expr) -> ControlFlow<()> {
-            self.0 |= match expr {
-                ast::Expr::BinaryOp { op, .. } => Kind::of(op).is_some(),
-                ast::Expr::Function(function) => {
-                    let name = function.name.to_string().to_lowercase();
-                    Kind::ALL.iter().any(|kind| kind.name() == name)
-                }
-                _ => false,
-            };
-            ControlFlow::Continue(())
-        }
-    }
-    let mut found = Found(false);
-    if let Ok(statements) = Parser::parse_sql(&GenericDialect {}, sql) {
-        let _ = statements.visit(&mut found);
-    }
-    found.0
+pub(super) fn is_operator(op: &BinaryOperator) -> bool {
+    Kind::of(op).is_some()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -69,18 +47,21 @@ enum Kind {
     /// The items of a list, each as JSON.
     Items,
     IsJson,
+    /// Any value as JSON.
+    Write,
 }
 
 impl Kind {
-    const ALL: [Self; 4] = [Self::Get, Self::GetText, Self::Items, Self::IsJson];
+    const ALL: [Self; 5] = [
+        Self::Get,
+        Self::GetText,
+        Self::Items,
+        Self::IsJson,
+        Self::Write,
+    ];
 
     fn name(self) -> &'static str {
-        match self {
-            Self::Get => "json_get",
-            Self::GetText => "json_get_text",
-            Self::Items => "json_items",
-            Self::IsJson => "is_json",
-        }
+        NAMES[self as usize]
     }
 
     fn of(op: &BinaryOperator) -> Option<Self> {
@@ -94,7 +75,7 @@ impl Kind {
 
 /// Gives the operators to the functions, where there is text on their left.
 #[derive(Debug)]
-struct Arrows;
+pub(super) struct Arrows;
 
 impl ExprPlanner for Arrows {
     fn plan_binary_op(
@@ -142,7 +123,7 @@ impl ScalarUDFImpl for JsonFunction {
 
     fn return_type(&self, _: &[DataType]) -> Result<DataType> {
         Ok(match self.kind {
-            Kind::Get | Kind::GetText => DataType::Utf8,
+            Kind::Get | Kind::GetText | Kind::Write => DataType::Utf8,
             Kind::Items => DataType::List(Arc::new(Field::new_list_field(DataType::Utf8, true))),
             Kind::IsJson => DataType::Boolean,
         })
@@ -151,6 +132,8 @@ impl ScalarUDFImpl for JsonFunction {
     fn coerce_types(&self, types: &[DataType]) -> Result<Vec<DataType>> {
         let name = self.name();
         match (self.kind, types) {
+            (Kind::Write, [any]) => Ok(vec![any.clone()]),
+            (Kind::Write, _) => plan_err!("{name} needs one value"),
             (Kind::Get | Kind::GetText, [json, key]) if is_text(json) => match key {
                 key if is_text(key) => Ok(vec![DataType::Utf8, DataType::Utf8]),
                 key if key.is_integer() => Ok(vec![DataType::Utf8, DataType::Int64]),
@@ -167,31 +150,11 @@ impl ScalarUDFImpl for JsonFunction {
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
         let is_one = (args.args.iter()).all(|arg| matches!(arg, ColumnarValue::Scalar(_)));
         let rows = if is_one { 1 } else { args.number_rows };
+        let field = Arc::clone(&args.arg_fields[0]);
         let args = ColumnarValue::values_to_arrays(&args.args)?;
-        let json = args[0].as_string::<i32>();
         let result: ArrayRef = match self.kind {
-            Kind::Get | Kind::GetText => {
-                let as_text = self.kind == Kind::GetText;
-                let key = Keys::of(&args[1]);
-                let values = (0..rows).map(|row| match (value(json, row), key.at(row)) {
-                    (Some(json), Some(key)) => get(json, key, as_text),
-                    _ => Ok(None),
-                });
-                Arc::new(values.collect::<Result<StringArray>>()?)
-            }
-            Kind::Items => {
-                let mut lists = ListBuilder::new(StringBuilder::new());
-                for row in 0..rows {
-                    let list = value(json, row).map(items).transpose()?.flatten();
-                    lists.append_option(list.map(|list| list.into_iter().map(Some)));
-                }
-                Arc::new(lists.finish())
-            }
-            Kind::IsJson => {
-                let parse = |text| serde_json::from_str::<&RawValue>(text).is_ok();
-                let is_json = (0..rows).map(|row| value(json, row).map(parse));
-                Arc::new(is_json.collect::<BooleanArray>())
-            }
+            Kind::Write => Arc::new(write(&field, &args[0])?),
+            kind => read(kind, &args, rows)?,
         };
         match is_one {
             true => Ok(ColumnarValue::Scalar(ScalarValue::try_from_array(
@@ -200,6 +163,55 @@ impl ScalarUDFImpl for JsonFunction {
             false => Ok(ColumnarValue::Array(result)),
         }
     }
+}
+
+/// What a function other than `to_json` makes of the texts in `args`.
+fn read(kind: Kind, args: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
+    let json = args[0].as_string::<i32>();
+    Ok(match kind {
+        Kind::Get | Kind::GetText => {
+            let as_text = kind == Kind::GetText;
+            let key = Keys::of(&args[1]);
+            let values = (0..rows).map(|row| match (value(json, row), key.at(row)) {
+                (Some(json), Some(key)) => get(json, key, as_text),
+                _ => Ok(None),
+            });
+            Arc::new(values.collect::<Result<StringArray>>()?)
+        }
+        Kind::Items => {
+            let mut lists = ListBuilder::new(StringBuilder::new());
+            for row in 0..rows {
+                let list = value(json, row).map(items).transpose()?.flatten();
+                lists.append_option(list.map(|list| list.into_iter().map(Some)));
+            }
+            Arc::new(lists.finish())
+        }
+        Kind::IsJson => {
+            let parse = |text| serde_json::from_str::<&RawValue>(text).is_ok();
+            let is_json = (0..rows).map(|row| value(json, row).map(parse));
+            Arc::new(is_json.collect::<BooleanArray>())
+        }
+        Kind::Write => unreachable!("to_json reads no text"),
+    })
+}
+
+/// Arrow's writer keeps every digit of whole numbers and decimals.
+fn write(field: &FieldRef, values: &ArrayRef) -> Result<StringArray> {
+    let options = EncoderOptions::default().with_explicit_nulls(true);
+    let mut encoder = make_encoder(field, values, &options)?;
+    let mut json = Vec::new();
+    let mut texts = StringBuilder::new();
+    for row in 0..values.len() {
+        if encoder.is_null(row) {
+            texts.append_null();
+            continue;
+        }
+        json.clear();
+        encoder.encode(row, &mut json);
+        let json = str::from_utf8(&json).map_err(|e| DataFusionError::External(e.into()))?;
+        texts.append_value(json);
+    }
+    Ok(texts.finish())
 }
 
 fn value(texts: &StringArray, row: usize) -> Option<&str> {
@@ -281,26 +293,4 @@ fn parse<'a, T: serde::Deserialize<'a>>(json: &'a str) -> Result<T> {
     serde_json::from_str(json).or_else(|e| {
         exec_err!("a text that JSON is taken from isn't JSON: {e}. is_json(text) finds such rows")
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_sql_that_needs_a_function_is_known() {
-        for (sql, expected) in [
-            ("SELECT a->'b' FROM t", true),
-            ("SELECT 1 FROM t WHERE a->0->>'b' = 'x'", true),
-            (
-                "WITH x AS (SELECT UNNEST(JSON_ITEMS(a)) FROM t) SELECT * FROM x",
-                true,
-            ),
-            ("SELECT is_json(a) FROM t", true),
-            ("SELECT '->', a - 1 > 2 FROM t -- a->b", false),
-            ("SELECT FROM WHERE", false),
-        ] {
-            assert_eq!(is_used(sql), expected, "{sql}");
-        }
-    }
 }

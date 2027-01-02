@@ -2,7 +2,8 @@
 //!
 //! The values of the other source are read when the source is opened, and the API is asked by the
 //! first scan, as only a scan has the filter that says which values the model has
-//! (`project::kept_values`). Without that filter all values are asked for.
+//! (`project::kept_values`). Without that filter all values are asked for. With `changed`, a model
+//! has a value only if it has it with what that column says now.
 
 use crate::connectors::http_api::each::Values;
 use crate::connectors::http_api::{pages, Api};
@@ -34,12 +35,12 @@ pub(super) struct KeepTable {
 /// The rows of `values`. A failure is kept as its message, so that the next scan gets it without
 /// asking again.
 struct Read {
-    values: Vec<ScalarValue>,
+    values: Vec<Vec<ScalarValue>>,
     table: Result<Arc<dyn TableProvider>, String>,
 }
 
 impl KeepTable {
-    /// `schema` has the column of `each` too.
+    /// `schema` has the columns of `each` too.
     pub(super) fn new(source: &str, api: Arc<Api>, values: Values, schema: SchemaRef) -> Self {
         Self {
             source: source.to_string(),
@@ -50,21 +51,27 @@ impl KeepTable {
         }
     }
 
+    fn columns(&self) -> Vec<&str> {
+        let fields = self.values.fields.iter();
+        fields.map(|field| field.name().as_str()).collect()
+    }
+
     async fn rows(&self, filters: &[Expr]) -> Result<Arc<dyn TableProvider>> {
-        let column = self.values.field.name();
+        let columns = self.columns();
         let left_out: Vec<_> = filters
             .iter()
-            .filter_map(|filter| leaves_out(filter, column))
+            .filter_map(|filter| leaves_out(filter, &columns))
             .collect();
-        let is_needed = |value: &&ScalarValue| !left_out.iter().any(|is_out| is_out(value));
-        let needed: Vec<ScalarValue> = self.values.all.iter().filter(is_needed).cloned().collect();
+        let is_needed = |values: &&Vec<ScalarValue>| !left_out.iter().any(|is_out| is_out(values));
+        let needed: Vec<Vec<ScalarValue>> =
+            self.values.all.iter().filter(is_needed).cloned().collect();
         let mut read = self.read.lock().await;
         // Both are in the order of the column.
         if let Some(found) = read.iter().find(|read| read.values == needed) {
             return found.table.clone().map_err(|message| anyhow!(message));
         }
         let values = Values {
-            field: self.values.field.clone(),
+            fields: self.values.fields.clone(),
             all: needed.clone(),
         };
         let table = pages::read_each(&self.api, values).await;
@@ -99,8 +106,8 @@ impl TableProvider for KeepTable {
         &self,
         filters: &[&Expr],
     ) -> DataFusionResult<Vec<TableProviderFilterPushDown>> {
-        let column = self.values.field.name();
-        let supported = |filter: &&Expr| match leaves_out(filter, column) {
+        let columns = self.columns();
+        let supported = |filter: &&Expr| match leaves_out(filter, &columns) {
             // DataFusion checks the rows again.
             Some(_) => TableProviderFilterPushDown::Inexact,
             None => TableProviderFilterPushDown::Unsupported,

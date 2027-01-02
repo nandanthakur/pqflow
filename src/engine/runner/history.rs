@@ -13,12 +13,15 @@
 //! `--full-refresh` and a changed variable read the whole SELECT, but merge it like any run.
 
 use crate::engine::runner::bad_rows;
+use crate::engine::runner::by_value::ByValue;
 use crate::engine::runner::erase::{take_marks, Marks};
+use crate::engine::runner::history_columns::of_columns;
 use crate::engine::runner::late;
 use crate::engine::runner::left_out::LeftOut;
 use crate::engine::runner::max_deleted;
 use crate::engine::runner::merge::{
-    check_keys, check_no_null, deleted_condition, existing_rows, whole_output, SelectKeys,
+    check_keys, check_no_null, deleted_condition, existing_rows, no_time_to_choose, whole_output,
+    SelectKeys,
 };
 use crate::engine::runner::partitions::RefreshRun;
 use crate::events::event::Events;
@@ -53,6 +56,8 @@ const IS_OLD: &str = "__pqflow_is_old";
 /// How a `keep_history` model is merged.
 pub(super) struct History<'a, 'r> {
     pub(super) updated_at: &'a str,
+    /// Set when only a comparison with the output says what has changed.
+    pub(super) by_value: Option<ByValue>,
     /// Whether there is an output with rows.
     pub(super) existing: bool,
     pub(super) refresh: &'r RefreshRun,
@@ -70,6 +75,7 @@ pub(super) async fn all_versions<'a>(
 ) -> Result<(DataFrame, Option<Marks<'a>>)> {
     let History {
         updated_at,
+        by_value,
         existing,
         refresh,
     } = history;
@@ -93,7 +99,7 @@ pub(super) async fn all_versions<'a>(
                 model.name
             ));
         }
-        if !refresh.full_refresh && !refresh.restart {
+        if !refresh.full_refresh && !refresh.restart && by_value.is_none() {
             let watermark = output.max_value(ctx, updated_at).await?;
             let start = late::start(model, watermark)?;
             df = left_out.newer(df, updated_at, start, true)?;
@@ -101,8 +107,10 @@ pub(super) async fn all_versions<'a>(
     }
     let df = bad_rows::split(aside, model, df).await?;
     let read = new_versions(model, df, updated_at, refresh).await?;
-    let (new, marks) = take_marks(model, read.clone(), updated_at, &refresh.plans).await?;
-    bad_rows::of_versions(aside, model, updated_at, read, marks.as_ref(), !existing).await?;
+    let (mut new, marks) = take_marks(model, read.clone(), updated_at, &refresh.plans).await?;
+    let seen = (read, by_value.as_ref());
+    bad_rows::of_versions(aside, model, updated_at, seen, marks.as_ref(), !existing).await?;
+    let found = new.clone();
     let mut versions = new.clone();
     let mut untouched = None;
     let mut ended = None;
@@ -110,6 +118,10 @@ pub(super) async fn all_versions<'a>(
         let mut old = existing_rows(ctx, output, &select).await?;
         if let Some(marks) = &marks {
             old = marks.without(old)?;
+        }
+        if let Some(by_value) = &by_value {
+            new = changed_or_deleted(by_value, new, &old)?;
+            versions = new.clone();
         }
         let keys = names(&model.unique_key);
         if had_history {
@@ -122,7 +134,7 @@ pub(super) async fn all_versions<'a>(
             old = old.with_column(VALID_FROM, ident(updated_at))?;
         }
         // With `delete_missing`, a key that the SELECT has again is there again.
-        if model.late_days.is_some() && !model.deletes.missing {
+        if model.late.is_some() && !model.deletes.missing {
             ended = Some(old.clone());
         }
         let version = [keys, vec![updated_at]].concat();
@@ -135,13 +147,25 @@ pub(super) async fn all_versions<'a>(
     if let Some(ended) = ended {
         versions = with_kept_ends(model, versions, ended, &select)?;
     }
+    if !model.history_of.is_empty() {
+        versions = of_columns(model, versions, updated_at, &select)?;
+    }
     if let Some(untouched) = untouched {
         versions = versions.union(untouched)?;
     }
     if existing && model.deletes.missing {
-        versions = end_missing(model, versions, select, new, refresh).await?;
+        versions = end_missing(model, versions, select, found, refresh).await?;
     }
     Ok((whole_output(model, versions)?, marks))
+}
+
+/// The rows of `new` that differ from the current version of their key in `old`, or that say that
+/// it is deleted.
+fn changed_or_deleted(by_value: &ByValue, new: DataFrame, old: &DataFrame) -> Result<DataFrame> {
+    let current = old.clone().filter(ident(VALID_TO).is_null())?;
+    let deleted = new.clone().filter(ident(IS_DELETE))?;
+    let others = new.filter(not(ident(IS_DELETE)))?;
+    Ok(by_value.changed(others, current)?.union(deleted)?)
 }
 
 /// Check the output's columns against those of `select`, and say whether it has a history: one
@@ -193,6 +217,9 @@ async fn new_versions(
         )?
         .filter(ident(NEXT).gt(lit(1i64)))?;
     if same.count().await? > 0 {
+        if model.by_value {
+            bail!("{}", no_time_to_choose(model));
+        }
         bail!(
             "model '{name}' has different rows with the same unique_key ({}) and the same \
              {updated_at}; keep_history cannot tell which one came first",
@@ -323,7 +350,7 @@ fn end_type(select: &DataFrame) -> Result<DataType> {
 }
 
 /// `rows` with the columns of `select` only, in its order and types.
-fn in_columns_of(select: &DataFrame, rows: DataFrame) -> Result<DataFrame> {
+pub(super) fn in_columns_of(select: &DataFrame, rows: DataFrame) -> Result<DataFrame> {
     let columns: Vec<Expr> = select
         .schema()
         .fields()

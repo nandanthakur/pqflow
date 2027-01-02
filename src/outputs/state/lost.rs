@@ -20,6 +20,27 @@ pub(super) struct Orphan {
     vars: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     published: Option<Published>,
+    /// All the others that it was ever published to. Older versions read `published`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    also_published: Vec<Published>,
+}
+
+impl Orphan {
+    fn of_published(published: Vec<Published>) -> Self {
+        let mut published = published.into_iter();
+        Self {
+            sql: None,
+            entry: None,
+            vars: None,
+            published: published.next(),
+            also_published: published.collect(),
+        }
+    }
+
+    fn all_published(&self) -> Vec<Published> {
+        let all = self.published.iter().chain(&self.also_published);
+        all.cloned().collect()
+    }
 }
 
 /// A rename that has begun. Files are still to be moved as long as the state has it.
@@ -50,18 +71,37 @@ impl State {
             self.orphans.insert(name, orphan);
         }
         self.vars.retain(|name, _| dag.get(name).is_some());
-        self.published
-            .retain(|name, _| dag.get(name).is_some_and(|m| m.publish.is_some()));
+    }
+
+    /// Put apart where each model was published that isn't one of its places any more. `places`
+    /// has the table and the `Published::place` of those.
+    pub(crate) fn retain_places(&mut self, name: &str, places: &[(&str, String)]) {
+        let is_current = |was: &Published| match &was.place {
+            Some(place) => places.iter().any(|(_, now)| now == place),
+            None => places.iter().any(|(table, _)| *table == was.table),
+        };
+        let known = self.published_to(name).cloned();
+        let (current, gone): (Vec<_>, Vec<_>) = known.partition(is_current);
+        if !gone.is_empty() {
+            self.set_published(name, current);
+            let before = self.no_longer_published.entry(name.to_string());
+            let before = before.or_default();
+            before.retain(|was| !gone.iter().any(|gone| gone.is_same_place(was)));
+            before.extend(gone);
+        }
     }
 
     /// Everything about `name` but the list of its objects.
     fn take(&mut self, name: &str) -> Orphan {
         self.definitions.remove(name);
+        let mut published: Vec<Published> = self.published_to(name).cloned().collect();
+        published.extend(self.no_longer_published.remove(name).unwrap_or_default());
+        self.set_published(name, Vec::new());
         Orphan {
             sql: self.sql.remove(name),
             entry: self.models.remove(name),
             vars: self.vars.remove(name),
-            published: self.published.remove(name),
+            ..Orphan::of_published(published)
         }
     }
 
@@ -116,60 +156,79 @@ impl State {
     pub(crate) fn finish_rename(&mut self, from: &str, to: &str) {
         let taken = self.take(from);
         let orphan = self.orphans.remove(from);
+        let orphan = orphan.unwrap_or(taken);
+        let published = orphan.all_published();
         let Orphan {
-            sql,
-            entry,
-            vars,
-            published,
-        } = orphan.unwrap_or(taken);
+            sql, entry, vars, ..
+        } = orphan;
         self.forget_output(to);
         let to = || to.to_string();
         self.sql.extend(sql.map(|sql| (to(), sql)));
         self.models.extend(entry.map(|entry| (to(), entry)));
         self.vars.extend(vars.map(|vars| (to(), vars)));
         // Its table has the mark of the first name for good.
-        let published = published.map(|p| Published {
+        let published = published.into_iter().map(|p| Published {
             owner: p.owner.or_else(|| Some(from.to_string())),
             ..p
         });
-        self.published.extend(published.map(|p| (to(), p)));
+        self.set_published(&to(), published.collect());
         let list = self.outputs.remove(from);
         self.outputs.extend(list.map(|list| (to(), list)));
         self.renaming = None;
     }
 
     /// The models that are gone, and where each was published.
-    pub(crate) fn orphans(&self) -> Vec<(String, Option<Published>)> {
+    pub(crate) fn orphans(&self) -> Vec<(String, Vec<Published>)> {
         let orphans = self.orphans.iter();
         orphans
-            .map(|(name, orphan)| (name.clone(), orphan.published.clone()))
+            .map(|(name, orphan)| (name.clone(), orphan.all_published()))
+            .collect()
+    }
+
+    /// The models that are still there, and where each was published before.
+    pub(crate) fn no_longer_published(&self) -> Vec<(String, Vec<Published>)> {
+        let left = self.no_longer_published.iter();
+        left.map(|(name, list)| (name.clone(), list.clone()))
             .collect()
     }
 
     /// Forget the files of the orphan `name`, but not its table.
     pub(crate) fn forget_files(&mut self, name: &str) {
         self.outputs.remove(name);
-        let published = self.orphans.remove(name).and_then(|o| o.published);
-        if published.is_some() {
-            let orphan = Orphan {
-                sql: None,
-                entry: None,
-                vars: None,
-                published,
-            };
+        let orphan = self.orphans.remove(name);
+        let published = orphan.map(|o| o.all_published()).unwrap_or_default();
+        self.keep_orphan_tables(name, published);
+    }
+
+    fn keep_orphan_tables(&mut self, name: &str, published: Vec<Published>) {
+        if !published.is_empty() {
+            let orphan = Orphan::of_published(published);
             self.orphans.insert(name.to_string(), orphan);
         }
     }
 
-    /// Forget the table of the orphan `name`, whose files are forgotten.
-    pub(crate) fn forget_table(&mut self, name: &str) {
-        self.orphans.remove(name);
+    /// Forget the table `gone`: of the orphan `name`, whose files are forgotten, or of a model that
+    /// isn't published there any more.
+    pub(crate) fn forget_table(&mut self, name: &str, gone: &Published) {
+        if let Some(orphan) = self.orphans.remove(name) {
+            let mut left = orphan.all_published();
+            left.retain(|table| table != gone);
+            self.keep_orphan_tables(name, left);
+        }
+        if let Some(mut left) = self.no_longer_published.remove(name) {
+            left.retain(|table| table != gone);
+            if !left.is_empty() {
+                self.no_longer_published.insert(name.to_string(), left);
+            }
+        }
     }
 
-    /// A state from before `place` was kept learns it when the model is skipped.
-    pub(crate) fn learn_place(&mut self, name: &str, place: String) {
-        if let Some(published) = self.published.get_mut(name) {
-            published.place = Some(place);
+    /// A state from before `place` was kept learns it from `now` when the model is skipped.
+    pub(crate) fn learn_place(&mut self, name: &str, now: &Published) {
+        let others = self.also_published.get_mut(name).into_iter().flatten();
+        let all = self.published.get_mut(name).into_iter().chain(others);
+        for was in all.filter(|was| was.is_same_table(now)) {
+            was.place.clone_from(&now.place);
         }
     }
 

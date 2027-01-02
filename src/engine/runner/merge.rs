@@ -6,6 +6,7 @@
 //! With `keep_history` the replaced rows stay too: see `history`, which shares the parts here.
 
 use crate::engine::runner::bad_rows::{self, Seen};
+use crate::engine::runner::by_value::ByValue;
 use crate::engine::runner::erase::{take_marks, Marks};
 use crate::engine::runner::late;
 use crate::engine::runner::left_out::LeftOut;
@@ -34,6 +35,8 @@ const RANK_COLUMN: &str = "__pqflow_rank";
 /// How a `unique_key` model is merged.
 pub(super) struct Merge<'a> {
     pub(super) updated_at: &'a str,
+    /// Set when only a comparison with the output says what has changed.
+    pub(super) by_value: Option<ByValue>,
     /// Whether to merge into the output there is. Not on the first run, with `--full-refresh`
     /// or after a variable changed: then the whole SELECT is used.
     pub(super) existing: bool,
@@ -66,6 +69,7 @@ impl<'a> Merge<'a> {
     ) -> Result<Merged<'a>> {
         let Self {
             updated_at,
+            by_value,
             existing,
             finds_deleted,
         } = self;
@@ -76,7 +80,10 @@ impl<'a> Merge<'a> {
         }
         let select = model.deletes.missing.then(|| df.clone());
         let mut is_read = lit(true);
-        let df = if existing {
+        let df = if existing && by_value.is_some() {
+            check_append_schema(ctx, output, &df).await?;
+            df
+        } else if existing {
             let watermark = output.max_value(ctx, updated_at).await?;
             check_append_schema(ctx, output, &df).await?;
             let start = late::start(model, watermark)?;
@@ -104,7 +111,10 @@ impl<'a> Merge<'a> {
             if let Some(marks) = &marks {
                 rows = marks.without(rows)?;
             }
-            latest = late::not_older(model, latest, &rows, updated_at)?;
+            latest = match &by_value {
+                Some(by_value) => changed_or_deleted(model, by_value, latest, &rows)?,
+                None => late::not_older(model, latest, &rows, updated_at)?,
+            };
             old = Some(rows);
         }
         // Deleted rows too are taken out of the existing ones, by their key.
@@ -144,6 +154,23 @@ impl<'a> Merge<'a> {
             deleted,
         })
     }
+}
+
+/// Those of `latest` that aren't in `old`, and those that say that their key is deleted, which a
+/// new `delete_when` may say of a row that is as it was.
+fn changed_or_deleted(
+    model: &Model,
+    by_value: &ByValue,
+    latest: DataFrame,
+    old: &DataFrame,
+) -> Result<DataFrame> {
+    let Some(when) = &model.deletes.when else {
+        return by_value.changed(latest, old.clone());
+    };
+    let is_deleted = deleted_condition(model, &latest, when)?;
+    let deleted = latest.clone().filter(is_deleted.clone().is_true())?;
+    let others = latest.filter(is_deleted.is_not_true())?;
+    Ok(by_value.changed(others, old.clone())?.union(deleted)?)
 }
 
 /// The keys of `old`, the rows of the existing output, that the merged output won't have: those
@@ -241,12 +268,24 @@ async fn latest_per_key(model: &Model, rows: DataFrame, updated_at: &str) -> Res
         .count()
         .await?;
     if tied > 0 {
+        if model.by_value {
+            bail!("{}", no_time_to_choose(model));
+        }
         bail!(
             "model '{name}' has different rows with the same unique_key ({key_list}) and the \
              same newest {updated_at}; it cannot tell which one wins"
         );
     }
     Ok(latest.drop_columns(&[RANK_COLUMN])?)
+}
+
+pub(super) fn no_time_to_choose(model: &Model) -> String {
+    format!(
+        "model '{}' has different rows with the same unique_key ({}), and without an updated_at \
+         nothing says which one is right; leave one row of each key in the SELECT",
+        model.name,
+        model.unique_key.join(", ")
+    )
 }
 
 /// The place of each of `rows` among those of its key: the newest `updated_at` has 1.

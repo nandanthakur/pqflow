@@ -11,6 +11,7 @@
 //! gets one file with the columns and no rows, and the next run starts it again.
 
 use crate::engine::runner::build::Build;
+use crate::engine::runner::by_value::ByValue;
 use crate::engine::runner::erase::Marks;
 use crate::engine::runner::history::{all_versions, History};
 use crate::engine::runner::late;
@@ -20,10 +21,12 @@ use crate::engine::runner::partitions::{
     check_no_null_days, day_text, existing_days, refresh_partitions, rewrite_window,
 };
 use crate::events::event::{Event, Events};
+use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::Output;
 use crate::outputs::output_write::OutputWrite;
 use crate::outputs::quarantine::{Again, Aside, Quarantined};
 use crate::outputs::remote_output::{stop_at, Commits, Stop};
+use crate::outputs::row_cache::cache_rows;
 use crate::outputs::snapshot::new_run_id;
 use crate::outputs::widen;
 use crate::outputs::write_checks::{
@@ -31,7 +34,7 @@ use crate::outputs::write_checks::{
 };
 use crate::project::dag::Model;
 use crate::project::history::with_versions;
-use crate::project::kept_values::{not_kept, texts};
+use crate::project::kept_values::{kept, not_kept};
 use crate::project::settings::{Materialization, Tier};
 use crate::project::vars;
 use crate::storage::location::Location;
@@ -51,7 +54,11 @@ pub(super) enum Written {
         /// With `Build::finds_deleted`, the keys of the rows that it removed.
         deleted: Option<DataFrame>,
     },
-    Appended(u64),
+    Appended {
+        rows: u64,
+        /// Those of them that have the time of the newest row before the run.
+        added: Option<DataFrame>,
+    },
     /// A lookback run: rows written, partitions changed, partitions in the output.
     Rewrote {
         rows: u64,
@@ -212,13 +219,18 @@ async fn write_rows(
 
     let incremental = matches!(model.materialization, Materialization::Incremental { .. });
     let has_rows = incremental && write.output.has_rows(ctx).await?;
+    let by_value = ByValue::of(ctx, &write.output, has_rows, refresh.now).await?;
+    let df = match &by_value {
+        Some(by_value) => by_value.stamp(df)?,
+        None => df,
+    };
     let full_refresh = refresh.full_refresh || refresh.restart;
     let plans = &refresh.plans;
     let strategy = strategy(model, has_rows, full_refresh);
     let mut df = df;
     if has_rows && strategy.keeps_rows() {
-        if let (Some(column), false) = (&model.keeps, full_refresh) {
-            df = without_kept(ctx, &write.output, df, column).await?;
+        if !model.keeps.is_empty() && !full_refresh {
+            df = without_kept(ctx, &write.output, df).await?;
         }
         let (fitted, grown) = widen::fitted(ctx, &write.output, df).await?;
         df = fitted;
@@ -245,9 +257,18 @@ async fn write_rows(
             let watermark = output.max_value(ctx, updated_at).await?;
             check_append_schema(ctx, output, &df).await?;
             let is_new = newer_than(updated_at, watermark.clone(), false);
+            let select = df.clone();
             let df = left_out.newer(df, updated_at, watermark, false)?;
             let df = aside.split(df, None).await?;
-            let rows = staged(&write, write.stage_append(df, plans).await).await?;
+            let mut rows = staged(&write, write.stage_append(df, plans).await).await?;
+            let missing = left_out.missing(ctx, output, aside, select).await;
+            let mut added = None;
+            if let Some(missing) = staged(&write, missing).await? {
+                let good = cache_rows(aside.split_more(missing)?, &Plans::default()).await;
+                let good = staged(&write, good).await?;
+                rows += staged(&write, write.stage_append(good.clone(), plans).await).await?;
+                added = Some(good);
+            }
             // With a day per run the SELECT doesn't read the rows of another day again.
             let written = match model.keeps_old_values() {
                 true if write.has_staged().await? => Some(Some(write.staged().read(ctx).await?)),
@@ -262,7 +283,7 @@ async fn write_rows(
             or_discard(&write, aside.keep_appended(again).await).await?;
             or_discard(&write, aside.put().await).await?;
             write.append().await?;
-            Ok(Written::Appended(rows))
+            Ok(Written::Appended { rows, added })
         }
         Strategy::Merge {
             updated_at,
@@ -270,6 +291,7 @@ async fn write_rows(
         } => {
             let merge = Merge {
                 updated_at,
+                by_value,
                 existing,
                 finds_deleted: *finds_deleted,
             };
@@ -292,6 +314,7 @@ async fn write_rows(
         Strategy::History { updated_at } => {
             let history = History {
                 updated_at,
+                by_value,
                 existing: has_rows,
                 refresh,
             };
@@ -331,22 +354,22 @@ async fn write_rows(
     }
 }
 
-/// The rows of `df` whose value in `column` isn't in the output yet.
+/// The rows of `df` whose values in the columns of `keeps` aren't in the output yet.
 async fn without_kept(
     ctx: &SessionContext,
     output: &Output<'_>,
     df: DataFrame,
-    column: &str,
 ) -> Result<DataFrame> {
     let name = &output.model.name;
-    let kept = output.read(ctx).await?.select(vec![ident(column)])?;
-    let kept = kept.distinct()?.collect().await;
-    let kept = kept.with_context(|| format!("reading the output of model '{name}'"))?;
+    let columns: Vec<Expr> = output.model.keeps.iter().map(ident).collect();
+    let rows = output.read(ctx).await?.select(columns.clone())?;
+    let rows = rows.distinct()?.collect().await;
+    let rows = rows.with_context(|| format!("reading the output of model '{name}'"))?;
     let mut values = HashSet::new();
-    for batch in &kept {
-        values.extend(texts(batch.column(0))?);
+    for batch in &rows {
+        values.extend(kept(batch.columns())?);
     }
-    Ok(df.filter(not_kept(ident(column), values))?)
+    Ok(df.filter(not_kept(columns, values))?)
 }
 
 /// What a step returned, such as the rows staged; one that failed leaves nothing behind.

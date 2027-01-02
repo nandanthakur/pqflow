@@ -4,16 +4,25 @@
 //! the run state saves for each file format.
 
 mod encoding;
+mod file_columns;
 mod file_format;
+mod layout;
 mod parse;
+mod written;
+mod xml_rows;
 
 pub use encoding::Encoding;
 pub use file_format::FileFormat;
 pub(crate) use file_format::FileOf;
+pub(crate) use layout::found;
+pub use layout::{Layout, Place};
 pub(super) use parse::sources;
+pub use written::Written;
+pub use xml_rows::{XmlPath, XmlRows, XmlValue};
 
 use crate::project::connector;
-use crate::storage::folder_files::subfolders_are_read;
+use crate::storage::folder_files::{subfolders_are_read, Wanted};
+use crate::util::wildcard;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::datasource::file_format::file_compression_type::FileCompressionType;
 use serde::{Deserialize, Serialize};
@@ -91,8 +100,11 @@ pub struct FileSource {
     /// CSV and JSON only: as written in `compression`. Unset, a single file's
     /// compression is guessed from its name (`FileSource::configured`).
     pub compression: Option<Compression>,
-    /// CSV and JSON only: the types that aren't guessed, by the name of their column.
+    /// Of text only: the types that aren't guessed, by the name of their column.
     pub columns: BTreeMap<String, DataType>,
+    /// The columns that `columns` has as text and that are converted to this type, with how
+    /// their values are written.
+    pub formats: BTreeMap<String, (DataType, Written)>,
     /// The name of a column with the file that each row comes from.
     pub file_name: Option<String>,
     /// CSV and JSON only: `None` for UTF-8.
@@ -102,6 +114,11 @@ pub struct FileSource {
     pub all_files: bool,
     /// What `run --sample` goes by, where the source doesn't make that clear.
     pub sample_by: Option<SampleBy>,
+    /// A folder only: the pattern that the names of its files fit (`util::wildcard`). Without
+    /// one, they end as the format's files do.
+    pub files: Option<String>,
+    /// CSV, `fixed` and XML only.
+    pub layout: Layout,
 }
 
 /// Which rows of a source `run --sample` takes.
@@ -133,11 +150,14 @@ impl FileSource {
         if below.is_empty() {
             return true;
         }
+        if let Some(pattern) = &self.files {
+            return subfolders_are_read(below) && wildcard::fits(pattern, below);
+        }
         let name = below.rsplit('/').next().unwrap_or(below);
         // `~$budget.xlsx` is the lock Excel keeps next to an open workbook.
         let is_lock = self.format == SourceFormat::Excel && name.starts_with("~$");
         let is_kind = |kind: &Compression| match self.format {
-            SourceFormat::Csv | SourceFormat::Json => self.compression.is_none_or(|c| c == *kind),
+            format if format.has_text() => self.compression.is_none_or(|c| c == *kind),
             _ => *kind == Compression::None,
         };
         let mut names = Compression::ALL
@@ -148,6 +168,21 @@ impl FileSource {
         !is_lock
             && subfolders_are_read(below)
             && names.any(|name| extensions.iter().any(|e| name.ends_with(e)))
+    }
+
+    /// How the names of a folder's files end, unless `files` says what they are called.
+    pub(crate) fn suffix(&self, compression: Compression) -> String {
+        let extension = self.format.extensions()[0];
+        format!("{extension}{}", compression.extension())
+    }
+
+    /// The files of a folder for a reader that goes by `suffix`.
+    pub(crate) fn wanted<'a>(&'a self, suffix: &'a str) -> Wanted<'a> {
+        Wanted {
+            suffix,
+            pattern: self.files.as_deref(),
+            all_files: self.all_files,
+        }
     }
 }
 
@@ -321,10 +356,14 @@ pub enum SourceFormat {
     Arrow,
     /// Any workbook `calamine` reads, OpenDocument included.
     Excel,
+    /// Text with a line for each row, and columns that are always at the same place in it.
+    Fixed,
+    /// A row is an element, and its values are in it and around it.
+    Xml,
 }
 
 impl SourceFormat {
-    const NAMES: &'static str = "parquet, csv, json, arrow or excel";
+    const NAMES: &'static str = "parquet, csv, json, arrow, excel, fixed or xml";
 
     pub fn parse(text: &str) -> Option<Self> {
         Some(match text {
@@ -333,6 +372,8 @@ impl SourceFormat {
             "json" => Self::Json,
             "arrow" => Self::Arrow,
             "excel" => Self::Excel,
+            "fixed" => Self::Fixed,
+            "xml" => Self::Xml,
             _ => return None,
         })
     }
@@ -344,6 +385,8 @@ impl SourceFormat {
             Self::Json => "json",
             Self::Arrow => "arrow",
             Self::Excel => "excel",
+            Self::Fixed => "fixed",
+            Self::Xml => "xml",
         }
     }
 
@@ -356,7 +399,14 @@ impl SourceFormat {
             Self::Json => &[".json"],
             Self::Arrow => &[".arrow"],
             Self::Excel => &[".xlsx", ".xls", ".xlsb", ".ods"],
+            Self::Fixed => &[".txt"],
+            Self::Xml => &[".xml"],
         }
+    }
+
+    /// Whether its files are text, which can have an encoding and be compressed as a whole.
+    pub(crate) fn has_text(self) -> bool {
+        matches!(self, Self::Csv | Self::Json | Self::Fixed | Self::Xml)
     }
 
     /// The format a path's last component names, Parquet when it names none.
@@ -374,6 +424,7 @@ impl SourceFormat {
         let (_, ext) = last.rsplit_once('.')?;
         Some(match ext.to_ascii_lowercase().as_str() {
             "csv" => Self::Csv,
+            "xml" => Self::Xml,
             "json" | "ndjson" | "jsonl" => Self::Json,
             "arrow" | "ipc" => Self::Arrow,
             "xlsx" | "xls" | "xlsb" | "ods" => Self::Excel,
@@ -437,10 +488,13 @@ mod tests {
             delimiter: b',',
             compression,
             columns: BTreeMap::new(),
+            formats: BTreeMap::new(),
             file_name: None,
             encoding: None,
             all_files: false,
             sample_by: None,
+            files: None,
+            layout: Layout::default(),
         };
         source.reads(below)
     }

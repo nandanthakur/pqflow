@@ -61,11 +61,11 @@ impl Columns {
         Arc::new(Schema::new(fields.collect::<Vec<_>>()))
     }
 
-    /// `schema` after the column of `each`.
-    pub(super) fn schema_after(&self, first: Option<Field>) -> SchemaRef {
+    /// `schema` after the columns of `each`.
+    pub(super) fn schema_after(&self, first: Vec<Field>) -> SchemaRef {
         let schema = self.schema();
         let fields = schema.fields().iter().cloned();
-        let first = first.map(Arc::new).into_iter();
+        let first = first.into_iter().map(Arc::new);
         Arc::new(Schema::new(first.chain(fields).collect::<Vec<_>>()))
     }
 
@@ -146,15 +146,17 @@ struct Typed<'a> {
     columns: &'a Columns,
     schema: SchemaRef,
     writer: StreamWriter<BufWriter<File>>,
-    /// The value of the first column, for a source that is read for each value of another.
-    first: Option<ScalarValue>,
+    /// The values of the first columns, for a source that is read for each value of another.
+    first: Vec<ScalarValue>,
 }
 
 impl Typed<'_> {
     fn write(&mut self, rows: &[&RawValue]) -> Result<()> {
         let mut batch = self.columns.read(rows)?;
-        if let Some(value) = &self.first {
-            let mut arrays = vec![value.to_array_of_size(rows.len())?];
+        if !self.first.is_empty() {
+            let first = self.first.iter();
+            let first = first.map(|value| value.to_array_of_size(rows.len()));
+            let mut arrays = first.collect::<Result<Vec<_>, _>>()?;
             arrays.extend(batch.columns().iter().cloned());
             batch = RecordBatch::try_new(Arc::clone(&self.schema), arrays)?;
         }
@@ -163,8 +165,8 @@ impl Typed<'_> {
 }
 
 impl<'a> Rows<'a> {
-    /// With a `first` column, `start` says what is in it.
-    pub(super) fn new(columns: Option<&'a Columns>, first: Option<Field>) -> Result<Self> {
+    /// With `first` columns, `start` says what is in them.
+    pub(super) fn new(columns: Option<&'a Columns>, first: Vec<Field>) -> Result<Self> {
         let folder = PrivateFolder::new()?;
         let kept = match columns {
             Some(columns) => {
@@ -174,7 +176,7 @@ impl<'a> Rows<'a> {
                     columns,
                     writer: StreamWriter::try_new(file, &schema)?,
                     schema,
-                    first: None,
+                    first: vec![],
                 }))
             }
             None => Kept::Json(create(json_file(&folder))?, false),
@@ -182,10 +184,10 @@ impl<'a> Rows<'a> {
         Ok(Self { folder, kept })
     }
 
-    /// The rows that are added from now on have this in the first column.
-    pub(super) fn start(&mut self, value: ScalarValue) {
+    /// The rows that are added from now on have these in the first columns.
+    pub(super) fn start(&mut self, values: Vec<ScalarValue>) {
         if let Kept::Typed(typed) = &mut self.kept {
-            typed.first = Some(value);
+            typed.first = values;
         }
     }
 

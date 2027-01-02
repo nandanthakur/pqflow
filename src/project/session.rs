@@ -4,7 +4,7 @@
 use crate::project::config::{Config, MemoryLimit};
 use crate::project::dag::Model;
 use crate::project::exact_decimals;
-use crate::project::json_text;
+use crate::project::functions;
 use crate::storage::parquet_footer::FIRST_READ_BYTES;
 use crate::util::errors::causes;
 use anyhow::Result;
@@ -28,7 +28,7 @@ pub(crate) fn project_session(
     limit: Option<&MemoryLimit>,
 ) -> Result<SessionContext> {
     let mut ctx = session_with(limit)?;
-    json_text::turn_on(&mut ctx)?;
+    functions::turn_on(&mut ctx, &config.keys)?;
     if config.exact_decimals {
         exact_decimals::turn_on(&mut ctx)?;
     }
@@ -139,6 +139,23 @@ pub(crate) fn sharing_context(
 fn fitted(state: SessionStateBuilder, limit: &MemoryLimit, sharing: usize) -> SessionContext {
     let mut state = state.build();
     fit_to_limit(state.config_mut(), limit, sharing);
+    SessionContext::new_with_state(state)
+}
+
+/// Whether `e` is that one side of a hash join didn't fit in the memory. It can't spill.
+pub(crate) fn join_is_too_large(e: &anyhow::Error) -> bool {
+    exhausted(e).is_some_and(|message| message.contains("for HashJoinInput"))
+}
+
+/// A copy of `ctx` that joins by sorting both sides, which can spill. It is slower where a hash
+/// join fits.
+pub(crate) fn sorting_joins(ctx: &SessionContext) -> SessionContext {
+    let mut state = ctx.state();
+    let options = state.config_mut().options_mut();
+    options.optimizer.prefer_hash_join = false;
+    // With one partition DataFusion takes a hash join whatever the option says.
+    let execution = &mut options.execution;
+    execution.target_partitions = execution.target_partitions.max(2);
     SessionContext::new_with_state(state)
 }
 

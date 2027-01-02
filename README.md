@@ -29,7 +29,7 @@ single binary: no database server, warehouse, JVM or Python needed.
 
 | | Reads | Writes |
 |---|---|---|
-| **Files** | Parquet, CSV, JSON, Arrow, Excel | Parquet, CSV, JSON, Arrow |
+| **Files** | Parquet, CSV, JSON, Arrow, Excel, XML | Parquet, CSV, JSON, Arrow |
 | **Databases** | Postgres, MySQL, SQLite, DuckDB, ClickHouse, SQL Server, Oracle, MongoDB, Cassandra, and any with Arrow Flight SQL or an ADBC or ODBC driver | Postgres, MySQL, SQLite, DuckDB, ClickHouse, SQL Server, Oracle, MongoDB, and Postgres through an ADBC driver |
 | **Spreadsheets and web** | Google Sheets, web APIs with JSON, files over `https://` | Google Sheets, a web service over HTTP |
 | **Storage** | local disk, Amazon S3, Google Cloud Storage, Azure | the same |
@@ -127,7 +127,7 @@ below are the reference.
 |-------|--------------|
 | [Commands](docs/commands.md) | every command and flag |
 | [Configuration](docs/configuration.md) | `pqflow.toml`, every model setting, environment variables |
-| [Sources and storage](docs/sources.md) | Parquet, CSV, JSON, Arrow, Excel, `https://`, Google Sheets, web API and database sources; S3, Google Cloud and Azure storage |
+| [Sources and storage](docs/sources.md) | Parquet, CSV, JSON, Arrow, Excel, XML, `https://`, Google Sheets, web API and database sources; S3, Google Cloud and Azure storage |
 | [Models](docs/models.md) | partitioned output, incremental models, `lookback`, tiered refresh, views, variables |
 | [Running models](docs/running.md) | selecting models, trying a change, skipping unchanged ones, parallel runs, memory limits, Ballista clusters, watch mode, run results, telling a data catalogue |
 | [Outputs](docs/outputs.md) | safe writes, snapshots and rollback, renamed and deleted models, compaction, sorting, Parquet options, publishing to databases, files and Google Sheets, and over HTTP |

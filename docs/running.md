@@ -17,6 +17,7 @@ What `pqflow run` builds, in what order, with how much memory, and what it repor
 - [Watch mode](#watch-mode)
 - [Run stats and query plans](#run-stats-and-query-plans)
 - [Results file](#results-file)
+- [A history of runs](#a-history-of-runs)
 - [Follow a run from a program](#follow-a-run-from-a-program)
 - [Tell a data catalogue](#tell-a-data-catalogue)
 
@@ -46,7 +47,8 @@ In place of `model`, a selector can name a group:
 - **A model with exactly that name comes first**: if there is a file `tag:x.sql`, `tag:x` is that model.
 
 pqflow doesn't start anything by itself, so a tag is no schedule. Two schedules can use one project, such as
-`--select tag:hourly` and `--select tag:daily`, but [only one of them can run at a time](outputs.md#locking-a-remote-output_dir).
+`--select tag:hourly` and `--select tag:daily`, but [only one of them can run at a time](outputs.md#output-safety). [`--wait`](#wait-for-another-run) lets the second
+one wait for the first.
 
 Models outside the selection aren't rebuilt; their last outputs are read instead. If one
 of them hasn't been built yet, pqflow stops before running anything and suggests a selector that
@@ -111,6 +113,8 @@ done: 1 model, 97 rows written, 2.1 KB, 0.41s
   here are read from there. One that has other SQL or settings there is read with a warning.
 - `--full` builds every selected model here, and `--full-refresh` every incremental one.
 - `--dry-run` shows what would be built.
+- **A renamed model that keeps a history starts empty here**, with a warning that names the old output over there.
+  [Rename it](outputs.md#renaming-a-model) in production first, then try the change.
 - A model that reads a view and that production built with pqflow 0.4 is built here, as its run state doesn't have the SQL of the
   views. That ends when production builds it again.
 
@@ -301,6 +305,26 @@ A model starts as soon as the models it reads are done, and up to `--jobs` run a
 time (`-j`, default one per CPU). A test and a publish count as one each. Their lines can
 print in any order. Use `-j 1` to run one model at a time. To cap their memory, see [Memory limits](#memory-limits).
 
+## Wait for another run
+Only one command at a time writes to an `output_dir`. Another one fails at once, and nothing is changed. With `--wait` a run waits
+for the other one first:
+
+```bash
+pqflow run --select tag:daily --wait "10 minutes"
+```
+
+It says so in one line, looks again every second, or every five for a remote `output_dir`, and starts as soon as it
+can. What is out of date is decided then, so it doesn't build again what the other run has built. The length is a number of
+`seconds`, `minutes` or `hours`.
+
+- **Exit code 75** means that another command still had the `output_dir`, with and without `--wait`, for `run`, `compact`, `rollback`,
+  `rename` and `clean --yes`. A scheduler can take it for "try again later". Any other failure ends with 1, and
+  wrong arguments with 2.
+- It is no queue: of two runs that wait, either can be first.
+- The project is read before the wait. A model that is changed meanwhile is built by the next run.
+- With [`remote_lock`](outputs.md#locking-a-remote-output_dir), a run that was killed still holds the lock for up to three
+  minutes. Wait for longer than that, and the next run takes it over.
+
 ## When something fails
 If a model fails, the models already running finish, nothing new starts, and you get the first error. A source that can't
 be opened stops the run before the first model. Every model that wasn't built keeps its output.
@@ -334,8 +358,12 @@ or a `-- pqflow: memory_limit="512MB"` header (not both; not on a view). A limit
 number above zero and `MB` or `GB` (1024-based), such as `"512MB"` or `"2 GB"`.
 
 - Sorts and aggregates that outgrow the limit spill to the OS temp directory and
-  finish. Operators that can't spill, such as the build side of a hash join, fail when
-  they reach the limit.
+  finish. Operators that can't spill fail when they reach the limit.
+- A join holds one of its sides in memory, which is fast. When that side is larger than the limit, pqflow says so and
+  builds the model once more with a join that sorts both sides and can spill. It is slower, so when it
+  happens in each run, a higher limit saves time. Below about `256MB` a large join can still fail: the sorts need some memory
+  themselves. 12 million rows with a key of 32 characters on both sides failed with `256MB` and worked with `384MB`. `NOT IN`
+  and a join without an `=` have no such second way.
 - Each operator uses one partition per 256 MB of the limit, up to the number of CPUs: one
   below `512MB`, which is slower, and all eight on an 8-core machine from `2GB`. Models that
   can run at once divide the run-wide limit first, so three of them under `"2GB"` get
@@ -496,6 +524,34 @@ test's detail, the columns that are wrong, a failed freshness check's detail (`m
 couldn't run, or why a failure is [only a warning](testing.md#tests-that-compare-models-of-different-days). When a source that a column check reads is missing, the column checks
 can't run, so the file ends after the freshness entries and `error` says why. A warn-severity
 check that finds rows is recorded as `failed`; it doesn't make the command fail.
+
+## A history of runs
+A results file is replaced by the next one. With `keep_runs` in `pqflow.toml`, pqflow keeps what the last runs did, as tables:
+
+```toml
+keep_runs = 100
+```
+
+```
+$ pqflow query "SELECT started_at, status, rows, elapsed_ms FROM pqflow.run_models WHERE name = 'orders' ORDER BY started_at"
+```
+
+| Table | A row for each | Columns |
+|---|---|---|
+| `pqflow.runs` | `pqflow run` and `pqflow test` | `run_id`, `command`, `started_at`, `elapsed_ms`, `success`, `error_kind`, `sample` |
+| `pqflow.run_models` | model of a run | `run_id`, `started_at`, `name`, `status`, `rows`, `bytes`, `elapsed_ms`, `error_kind`, `quarantined`, `rows_left_out` |
+| `pqflow.run_tests` | test of `run --test` or `test` | `run_id`, `started_at`, `kind`, `name`, `status`, `failing_rows` |
+
+The columns mean what they do in the [results file](#results-file). `run_id` is the one that a run prints, and that
+[`query --as-of`](outputs.md#snapshots-and-rollback) takes.
+
+- **It doesn't have the text of an error**, only its kind, because a text can quote a value of a row. The text is in the log of
+  the run and in its results file.
+- A query and a [SQL test](testing.md#compare-with-earlier-runs) can read the tables. A model can't: it would change with every run.
+- Each run writes a small file to `<output_dir>/.runs/` when it is over, also to a remote `output_dir`, and deletes the oldest ones.
+  If that fails, the run has a warning and ends as it would have.
+- What isn't there: a project that doesn't load, `--dry-run`, `--watch`, and a run that was killed. So let the scheduler send the
+  [alerts](production.md#7-run-it-on-a-schedule).
 
 ## Follow a run from a program
 `pqflow run`, `test` and `compact` take `--events <file>`: a line of JSON for each thing that happens,

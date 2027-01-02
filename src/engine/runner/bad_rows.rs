@@ -10,11 +10,12 @@
 //! A row that a run has read again is back only if it is still bad. Which ones those are depends
 //! on `on_vars_change`: with a day per run, the SELECT may not have the bad rows of another day.
 
+use crate::engine::runner::by_value::ByValue;
 use crate::engine::runner::erase::Marks;
 use crate::engine::runner::late::not_beaten;
 use crate::engine::runner::merge::{condition, key_rank};
 use crate::outputs::executed_plans::Plans;
-use crate::outputs::quarantine::{Aside, Keep};
+use crate::outputs::quarantine::{self, Aside, Keep};
 use crate::outputs::row_cache::cache_rows;
 use crate::project::dag::Model;
 use crate::util::column_types::portable_types;
@@ -160,7 +161,7 @@ pub(super) async fn of_keys(
         .filter(ident(format!("{OWN}is_newest")).or(has_null_key(model)))?
         .drop_columns(&[&format!("{OWN}is_newest")])?;
     let mut all = not_beaten(model, all, &seen.latest, updated_at)?;
-    if let (Some(old), Some(_)) = (&seen.old, model.late_days) {
+    if let (Some(old), Some(_)) = (&seen.old, model.late) {
         all = not_beaten(model, all, old, updated_at)?;
     }
     // Read several times from here on.
@@ -172,7 +173,7 @@ pub(super) async fn of_keys(
             true => Some(of(not(ident(IS_NEW)))?),
             false => None,
         },
-        known_by: version,
+        known_by: known_by(model, updated_at),
         replaces: seen.old.is_none(),
     };
     aside.keep(found, keep).await
@@ -184,7 +185,7 @@ pub(super) async fn of_versions(
     aside: &mut Aside<'_>,
     model: &Model,
     updated_at: &str,
-    read: DataFrame,
+    (read, by_value): (DataFrame, Option<&ByValue>),
     marks: Option<&Marks<'_>>,
     replaces: bool,
 ) -> Result<()> {
@@ -197,8 +198,13 @@ pub(super) async fn of_versions(
     let read = read.union(new.clone().select_columns(&version)?)?;
     let mut saved = aside.saved_rows().await?;
     if let Some(rows) = saved {
-        let mut rest =
-            without_versions(in_types_of(rows.clone(), &new, &version)?, read, &version)?;
+        let same_types = in_types_of(rows.clone(), &new, &version)?;
+        let mut rest = without_versions(same_types, read, &version)?;
+        // Its time is that of the run, so a bad row that stays as it is would be there once for
+        // each run.
+        if let Some(by_value) = by_value {
+            rest = by_value.changed_but_for(&quarantine::ADDED, rest, new.clone())?;
+        }
         if let Some(marks) = marks {
             rest = match marks.can_look_in(&rows) {
                 true => marks.without(rest)?,
@@ -213,7 +219,7 @@ pub(super) async fn of_versions(
     let keep = Keep {
         new: Some(new),
         saved,
-        known_by: version,
+        known_by: known_by(model, updated_at),
         replaces,
     };
     aside.keep(found, keep).await
@@ -223,6 +229,15 @@ pub(super) async fn of_versions(
 fn version<'a>(model: &'a Model, updated_at: &'a str) -> Vec<&'a str> {
     let keys = model.unique_key.iter().map(String::as_str);
     keys.chain([updated_at]).collect()
+}
+
+/// The columns by which a bad row is known from an earlier run. One without an `updated_at` of its
+/// own has another time in each.
+fn known_by<'a>(model: &'a Model, updated_at: &'a str) -> Vec<&'a str> {
+    match model.by_value {
+        true => model.unique_key.iter().map(String::as_str).collect(),
+        false => version(model, updated_at),
+    }
 }
 
 fn has_null_key(model: &Model) -> Expr {

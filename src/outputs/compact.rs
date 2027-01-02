@@ -36,7 +36,7 @@ pub async fn compact(
     }
     let root = output_root(loaded)?;
     let work = compact_locked(loaded, only, events, &root);
-    with_lock(loaded, &root, events, work).await
+    with_lock(loaded, &root, events, None, work).await
 }
 
 async fn compact_locked(

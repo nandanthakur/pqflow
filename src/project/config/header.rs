@@ -23,6 +23,9 @@ const CONFIG_ONLY: &str = "publish";
 /// The one list that doesn't hold columns.
 const TAGS: &str = "tags";
 
+/// What only says something about the model, and nothing about its output.
+const NOTES: [&str; 3] = [TAGS, "description", "owner"];
+
 /// Every key the header accepts.
 pub fn header_keys() -> Vec<&'static str> {
     ModelSettings::NAMES
@@ -58,23 +61,28 @@ pub(crate) fn header_lines(sql: &str) -> impl Iterator<Item = Result<(&str, &str
         })
 }
 
-/// `sql` without the header lines that set `tags`: the text that decides the output.
-pub(crate) fn without_tags(sql: &str) -> Cow<'_, str> {
-    let is_tags = |line: &str| {
-        let key = header_lines(line).next().and_then(Result::ok);
-        key.is_some_and(|(key, _)| key == TAGS)
-    };
-    let in_header = |line: &str| {
+/// Where the comment block at the top of `sql` ends.
+pub(super) fn after_header(sql: &str) -> usize {
+    let in_header = |line: &&str| {
         let line = line.trim();
         line.is_empty() || line.starts_with("--")
     };
-    let lines = || sql.split_inclusive('\n');
-    if !lines().take_while(|l| in_header(l)).any(is_tags) {
+    let lines = sql.split_inclusive('\n').take_while(in_header);
+    lines.map(str::len).sum()
+}
+
+/// `sql` without the header lines of `NOTES`: the text that decides the output.
+pub(crate) fn without_notes(sql: &str) -> Cow<'_, str> {
+    let is_note = |line: &str| {
+        let key = header_lines(line).next().and_then(Result::ok);
+        key.is_some_and(|(key, _)| NOTES.contains(&key))
+    };
+    let (header, rest) = sql.split_at(after_header(sql));
+    let lines = || header.split_inclusive('\n');
+    if !lines().any(is_note) {
         return Cow::Borrowed(sql);
     }
-    let header = lines().take_while(|l| in_header(l));
-    let rest = lines().skip_while(|l| in_header(l));
-    header.filter(|l| !is_tags(l)).chain(rest).collect()
+    lines().filter(|l| !is_note(l)).chain([rest]).collect()
 }
 
 /// Read a model's `-- pqflow:` header.
@@ -293,7 +301,7 @@ fn choice<T: Copy>(key: &str, text: &str, choices: &[(&str, T)]) -> Result<T> {
 }
 
 /// Text written as a TOML value.
-fn toml_value<T: DeserializeOwned>(text: &str) -> Result<T> {
+pub(super) fn toml_value<T: DeserializeOwned>(text: &str) -> Result<T> {
     #[derive(Deserialize)]
     struct Wrapper<T> {
         v: T,

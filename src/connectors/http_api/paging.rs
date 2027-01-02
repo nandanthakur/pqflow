@@ -1,9 +1,10 @@
 //! `paging`: how the next page of an answer is asked for, and how the last one is told.
 
-use crate::connectors::http_api::answer::{is_number, kind, text, Pointer};
+use crate::connectors::http_api::answer::{fields, is_number, kind, text, Pointer};
+use crate::connectors::http_api::Body;
 use anyhow::{bail, Context, Result};
 use reqwest::header::{HeaderMap, LINK};
-use serde_json::value::RawValue;
+use serde_json::value::{to_raw_value, RawValue};
 
 const TYPES: &str = "link, next_url, cursor, last_row, offset or page";
 
@@ -37,8 +38,10 @@ pub(super) enum Paging {
 /// Where a value that pqflow sends goes.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Parameter {
+    /// As it is in the settings.
     pub(super) name: String,
-    pub(super) in_body: bool,
+    /// Its place in the body; `None` if it goes into the query.
+    pub(super) in_body: Option<Pointer>,
 }
 
 impl Parameter {
@@ -52,9 +55,69 @@ impl Parameter {
         };
         Ok(Self {
             name: name.to_string(),
-            in_body,
+            in_body: match in_body {
+                true if name.starts_with('/') => Some(Pointer::parse("parameter", name)?),
+                true => Some(Pointer::field(name)),
+                false => None,
+            },
         })
     }
+
+    /// An error if `body` has something on the way to the place that can't have fields.
+    pub(super) fn check(&self, key: &str, body: Option<&Body>) -> Result<()> {
+        let (Some(place), Some(body)) = (&self.in_body, body) else {
+            return Ok(());
+        };
+        let (first, rest) = place.split();
+        let Some(mut value) = body.get(first).map(AsRef::as_ref) else {
+            return Ok(());
+        };
+        for name in rest {
+            let Some(mut inner) = fields(value) else {
+                bail!(
+                    "parameter of {key} is \"{}\", but body has {} on the way there, not a table",
+                    self.name,
+                    kind(value)
+                );
+            };
+            match inner.remove(name) {
+                Some(next) => value = next,
+                None => break,
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether one of them would replace the other.
+    pub(super) fn overlaps(&self, other: &Self) -> bool {
+        match (&self.in_body, &other.in_body) {
+            (Some(one), Some(other)) => {
+                let (one, other) = (one.names(), other.names());
+                one.starts_with(other) || other.starts_with(one)
+            }
+            (None, None) => self.name == other.name,
+            _ => false,
+        }
+    }
+}
+
+/// Puts `value` at the place that `names` lead to, and makes the objects that aren't there.
+pub(super) fn put(fields: &mut Body, names: &[String], value: Box<RawValue>) -> Result<()> {
+    let Some((first, rest)) = names.split_first() else {
+        return Ok(());
+    };
+    let value = match rest {
+        [] => value,
+        rest => {
+            let inner = fields.get(first);
+            let inner = inner.map(|inner| serde_json::from_str::<Body>(inner.get()));
+            let mut inner = inner.transpose()?.unwrap_or_default();
+            put(&mut inner, rest, value)?;
+            to_raw_value(&inner)?
+        }
+    };
+    fields.insert(first.clone(), value);
+    Ok(())
 }
 
 /// What asks for a page.

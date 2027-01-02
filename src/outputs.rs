@@ -17,6 +17,7 @@ pub mod remote_output;
 pub(crate) mod remote_snapshot;
 pub(crate) mod rename;
 pub(crate) mod row_cache;
+pub(crate) mod run_history;
 pub mod snapshot;
 pub mod state;
 pub(crate) mod widen;

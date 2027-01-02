@@ -9,10 +9,10 @@
 use crate::events::event::Event;
 use crate::inputs::sources::source_locations;
 use crate::outputs::published_keys::PublishedKeys;
-use crate::outputs::state::Published;
+use crate::outputs::state::{Published, State};
 use crate::project::config::Publish;
 use crate::project::connector::{Destination, Rows};
-use crate::project::dag::Model;
+use crate::project::dag::{Dag, Model};
 use crate::project::far_times;
 use crate::project::files::DATA_TESTS;
 use crate::project::history::{output_key, with_versions};
@@ -70,6 +70,17 @@ pub(crate) fn place_id(target: &str) -> String {
     format!("{:016x}", hasher.finish())
 }
 
+/// Leave in `state` what is of the models in `dag` and of the places that they are published to, and
+/// put the rest apart for `pqflow clean`.
+pub(crate) fn retain(state: &mut State, dag: &Dag) {
+    state.retain_models(dag);
+    for model in dag.models() {
+        let places = model.publish.iter();
+        let places = places.map(|p| (p.destination.table(), p.place()));
+        state.retain_places(&model.name, &places.collect::<Vec<_>>());
+    }
+}
+
 /// Two models must not replace each other's rows, and no model may write to
 /// a table the project reads, or to a file it needs.
 pub(crate) fn validate(loaded: &Loaded) -> Result<()> {
@@ -77,7 +88,7 @@ pub(crate) fn validate(loaded: &Loaded) -> Result<()> {
         .dag()
         .models()
         .iter()
-        .filter_map(|m| Some((m, m.publish.as_ref()?)))
+        .flat_map(|m| m.publish.iter().map(move |p| (m, p)))
         .collect();
     models.sort_by_key(|(m, _)| &m.name);
     for (i, (model, publish)) in models.iter().enumerate() {
@@ -85,6 +96,10 @@ pub(crate) fn validate(loaded: &Loaded) -> Result<()> {
         let own = targets(publish);
         let is_shared = |p: &Publish| targets(p).iter().any(|target| own.contains(target));
         if let Some((other, _)) = models[..i].iter().find(|(_, p)| is_shared(p)) {
+            if other.name == model.name {
+                let to = named(&*publish.destination);
+                bail!("{}: the list has {to} twice", at(model));
+            }
             bail!(
                 "models '{}' and '{}' both publish to {}",
                 other.name,
@@ -118,6 +133,14 @@ fn check_together(models: &[(&Model, &Publish)]) -> Result<()> {
         }
     }
     for (name, group) in groups {
+        let is_twice = |pair: &&[&(&Model, &Publish)]| pair[0].0.name == pair[1].0.name;
+        if let Some(pair) = group.windows(2).find(is_twice) {
+            bail!(
+                "{}: two entries of the list have together = \"{name}\", which can be in only one \
+                 of them",
+                at(pair[0].0)
+            );
+        }
         let mut first: Option<(&Model, String)> = None;
         for (model, publish) in &group {
             let destination = &publish.destination;
@@ -245,8 +268,16 @@ fn check_files(loaded: &Loaded, models: &[(&Model, &Publish)]) -> Result<()> {
         if let Some((what, place)) = needed.iter().find(|(_, place)| file.overlaps(place)) {
             bail!("model '{model}' publishes to {table}, which overlaps {what} ({place})");
         }
-        if let Some((other, ..)) = files[..i].iter().find(|(.., place)| file.overlaps(place)) {
-            bail!("models '{other}' and '{model}' both publish to {table}");
+        let earlier = files[..i].iter().find(|(.., place)| file.overlaps(place));
+        if let Some((other, other_table, _)) = earlier {
+            let (twice, overlap) = match other_table == table {
+                true => (" twice", String::new()),
+                false => ("", format!(" and {other_table}, which overlap")),
+            };
+            if other == model {
+                bail!("model '{model}': publish: the list has {table}{overlap}{twice}");
+            }
+            bail!("models '{other}' and '{model}' both publish to {table}{overlap}");
         }
     }
     Ok(())
@@ -258,10 +289,8 @@ fn at(model: &Model) -> String {
 
 /// Fails before anything is built when a model can't be published.
 pub(crate) fn check<'a>(models: impl Iterator<Item = &'a Model>) -> Result<()> {
-    for model in models {
-        let Some(Publish { destination, .. }) = &model.publish else {
-            continue;
-        };
+    for (model, publish) in models.flat_map(|m| m.publish.iter().map(move |p| (m, p))) {
+        let destination = &publish.destination;
         destination.check().with_context(|| {
             let table = destination.table();
             format!("model '{}' can't be published to {table}", model.name)
@@ -271,6 +300,7 @@ pub(crate) fn check<'a>(models: impl Iterator<Item = &'a Model>) -> Result<()> {
 }
 
 /// What a run did to the output that the table holds.
+#[derive(Clone)]
 pub(crate) struct Since {
     /// The watermark of that output, or with `late` some days before it: the new and changed rows
     /// start here.
@@ -280,6 +310,18 @@ pub(crate) struct Since {
     pub(crate) now: i64,
     /// The keys of the rows that the run removed; `None` when it can't have removed any.
     pub(crate) deleted: Option<DataFrame>,
+    /// The rows that an append added at the watermark, where it has others that the table holds.
+    pub(crate) added: Option<DataFrame>,
+}
+
+impl Since {
+    pub(crate) fn with(self, deleted: Option<DataFrame>, added: Option<DataFrame>) -> Self {
+        Self {
+            deleted,
+            added,
+            ..self
+        }
+    }
 }
 
 /// Copies the model's output, as registered in `ctx`, into its table and
@@ -348,9 +390,14 @@ async fn read(
     let is_newer = match model.keep_history {
         true => changed_versions(model, &all, &since)?,
         // Those at the watermark are read again by a merge, but not by an append.
-        false => newer_than(updated_at, since.watermark, is_merged(model)),
+        false => newer_than(updated_at, since.watermark, reads_again(model)),
     };
-    let newer = all.clone().filter(is_newer)?;
+    let mut newer = all.clone().filter(is_newer)?;
+    if let Some(added) = since.added {
+        let fields = all.schema().fields().iter();
+        let columns = fields.map(|f| cast(ident(f.name()), f.data_type().clone()).alias(f.name()));
+        newer = newer.union(added.select(columns.collect::<Vec<_>>())?)?;
+    }
     Ok((all, Some(newer), since.deleted))
 }
 
@@ -358,6 +405,12 @@ async fn read(
 fn owner_of<'a>(model: &'a Model, record: Option<&'a Published>) -> &'a str {
     let owner = record.and_then(|record| record.owner.as_deref());
     owner.unwrap_or(&model.name)
+}
+
+/// Whether the rows at the watermark may have changed too. A run that compares by value gives its
+/// changes a later time than any before it.
+fn reads_again(model: &Model) -> bool {
+    is_merged(model) && !model.by_value
 }
 
 fn is_merged(model: &Model) -> bool {
@@ -434,9 +487,9 @@ pub(crate) async fn publish_together(
 /// its delete says, both read from the watermark on, or, with `delete_missing`, at the time of the
 /// run, which is before the watermark if the source's clock is ahead.
 fn changed_versions(model: &Model, all: &DataFrame, since: &Since) -> Result<Expr> {
-    let watermark = || since.watermark.clone();
+    let (watermark, again) = (|| since.watermark.clone(), reads_again(model));
     let changed =
-        newer_than(VALID_FROM, watermark(), true).or(newer_than(VALID_TO, watermark(), true));
+        newer_than(VALID_FROM, watermark(), again).or(newer_than(VALID_TO, watermark(), again));
     if !model.deletes.missing {
         return Ok(changed);
     }

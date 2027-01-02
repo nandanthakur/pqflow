@@ -1,6 +1,6 @@
 //! The rows that an append or a merge finds in its SELECT but leaves out, as it can't tell whether
 //! they are new: those without an `updated_at`, and for an append those with the same one as the
-//! newest row of the output.
+//! newest row of the output. It adds the latter when it finds out which they are (`missing`).
 //!
 //! They are counted while the run reads its new rows, so the SELECT runs once. For that its
 //! filter lets them through, and the next step counts and drops them. A source that can't look
@@ -12,12 +12,16 @@
 //! so as many as are there don't count.
 
 use crate::inputs::file_names::Named;
+use crate::outputs::executed_plans::Plans;
 use crate::outputs::output::Output;
 use crate::outputs::quarantine::Aside;
-use crate::util::sql::newer_than;
+use crate::outputs::row_cache::cache_rows;
+use crate::util::column_types::portable_types;
+use crate::util::sql::{newer_than, quote_ident};
 use anyhow::{Context, Result};
 use datafusion::arrow::array::AsArray;
 use datafusion::arrow::datatypes::DataType;
+use datafusion::arrow::row::{RowConverter, SortField};
 use datafusion::catalog::default_table_source::source_as_provider;
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::common::{Result as DfResult, ScalarValue};
@@ -112,6 +116,38 @@ impl LeftOut {
         Ok(newer)
     }
 
+    /// For an append whose new rows are staged: those rows of `df`, the whole SELECT, that have the
+    /// time of the newest row, but are neither in the output nor in quarantine. A row that is
+    /// there twice has to be twice in them.
+    ///
+    /// `None` if there are none, or if more rows than are missing look like no other: then a row
+    /// was changed in place, or each has a value that a run makes, such as `now()`, and adding
+    /// them would give a row twice.
+    pub(super) async fn missing(
+        &self,
+        ctx: &SessionContext,
+        output: &Output<'_>,
+        aside: &Aside<'_>,
+        df: DataFrame,
+    ) -> Result<Option<DataFrame>> {
+        let found = self.counts.at_start.load(Ordering::Relaxed);
+        let (Some(ReadBy { updated_at, start }), true) = (&self.read_by, found > 0) else {
+            return Ok(None);
+        };
+        let there = rows_at(ctx, output, aside, updated_at, start).await?;
+        let missing = found.saturating_sub(count_rows(&there).await?);
+        let df = portable_types(df.filter(ident(updated_at).eq(lit(start.clone())))?)?;
+        let fields = df.schema().fields().iter();
+        let fields = fields.map(|field| SortField::new(field.data_type().clone()));
+        if missing == 0 || !RowConverter::supports_fields(&fields.collect::<Vec<_>>()) {
+            return Ok(None);
+        }
+        let rows = without_all(df, there)?.limit(0, Some(missing as usize + 1))?;
+        let rows = cache_rows(rows, &Plans::default()).await?;
+        let is_clear = rows.clone().count().await? as u64 == missing;
+        Ok(is_clear.then_some(rows))
+    }
+
     /// The rows that were left out, once the output is in place.
     pub(super) async fn finish(
         &self,
@@ -134,9 +170,13 @@ impl LeftOut {
             if found == 0 {
                 continue;
             }
-            let kept = kept(ctx, output, aside, updated_at, value).await;
-            let kept =
-                kept.with_context(|| format!("counting the rows that model '{name}' left out"))?;
+            let kept = async {
+                let rows = rows_at(ctx, output, aside, updated_at, value).await?;
+                count_rows(&rows).await
+            };
+            let kept = kept
+                .await
+                .with_context(|| format!("counting the rows that model '{name}' left out"))?;
             let left_out = found.saturating_sub(kept);
             if left_out > 0 {
                 rows += left_out;
@@ -165,15 +205,63 @@ fn warning(model: &str, updated_at: &str, rows: u64, is_null: bool) -> String {
     format!("model '{model}' left out {rows} {what} {why}")
 }
 
-/// How many rows with `value` in `updated_at` are in the output and in quarantine.
-async fn kept(
+async fn count_rows(places: &[DataFrame]) -> Result<u64> {
+    let mut count = 0;
+    for rows in places {
+        count += rows.clone().count().await? as u64;
+    }
+    Ok(count)
+}
+
+/// Which of several equal rows one is; never written.
+const COPY: &str = "__pqflow_copy";
+
+/// The rows of `df` that aren't in `places`, as `EXCEPT ALL` has them: of a row that is there
+/// twice and in `places` once, one is left. DataFusion's own `EXCEPT ALL` would leave none.
+fn without_all(df: DataFrame, places: Vec<DataFrame>) -> Result<DataFrame> {
+    let schema = df.schema().clone();
+    let same = |rows: DataFrame| -> Result<DataFrame> {
+        let columns = schema.fields().iter().map(|field| {
+            let has = rows.schema().has_column_with_unqualified_name(field.name());
+            let value = if has {
+                ident(field.name())
+            } else {
+                lit(ScalarValue::Null)
+            };
+            cast(value, field.data_type().clone()).alias(field.name())
+        });
+        Ok(rows.clone().select(columns.collect::<Vec<_>>())?)
+    };
+    let names: Vec<String> = (schema.fields().iter().map(|f| quote_ident(f.name()))).collect();
+    let number = format!("ROW_NUMBER() OVER (PARTITION BY {})", names.join(", "));
+    let numbered = |rows: DataFrame| -> Result<DataFrame> {
+        let copy = rows.parse_sql_expr(&number)?;
+        Ok(rows.with_column(COPY, copy)?)
+    };
+    let mut there: Option<DataFrame> = None;
+    for rows in places {
+        let rows = same(rows)?;
+        there = Some(match there {
+            Some(there) => there.union(rows)?,
+            None => rows,
+        });
+    }
+    let Some(there) = there else {
+        return Ok(df);
+    };
+    let left = numbered(same(df)?)?.except(numbered(there)?)?;
+    Ok(left.drop_columns(&[COPY])?)
+}
+
+/// The rows with `value` in `updated_at`, of the output and of the quarantine.
+async fn rows_at(
     ctx: &SessionContext,
     output: &Output<'_>,
     aside: &Aside<'_>,
     updated_at: &str,
     value: &ScalarValue,
-) -> Result<u64> {
-    let mut kept = 0;
+) -> Result<Vec<DataFrame>> {
+    let mut found = Vec::new();
     let places = [Some(output.read(ctx).await?), aside.saved_rows().await?];
     for rows in places.into_iter().flatten() {
         // One in quarantine may be from before the model had the column, or had it in this type.
@@ -184,9 +272,9 @@ async fn kept(
             Ok(value) => ident(updated_at).eq(lit(value)),
             Err(_) => continue,
         };
-        kept += rows.filter(is_it)?.count().await? as u64;
+        found.push(rows.filter(is_it)?);
     }
-    Ok(kept)
+    Ok(found)
 }
 
 /// What a query gets from its sources.

@@ -47,6 +47,9 @@ use object_store::buffered::BufWriter;
 use std::sync::Arc;
 use tokio::io::AsyncWrite;
 
+/// The columns that a row in quarantine has besides the model's.
+pub(crate) const ADDED: [&str; 2] = [CHECKS, RUN_ID];
+
 /// One model's rows in quarantine, while a run writes its output.
 pub(crate) struct Aside<'a> {
     ctx: &'a SessionContext,
@@ -140,6 +143,14 @@ impl<'a> Aside<'a> {
         let split = Arc::new(Split::new(rules, bad_schema, self.run_id, writer));
         self.split = Some(split.clone());
         Ok(good_rows(df, split))
+    }
+
+    /// The good rows of `df`, which adds to those that were `split` and has the same columns.
+    pub(crate) fn split_more(&self, df: DataFrame) -> Result<DataFrame> {
+        Ok(match &self.split {
+            Some(split) => good_rows(portable_types(df)?, split.clone()),
+            None => df,
+        })
     }
 
     /// The conditions of the checks, for the rows of `df`.

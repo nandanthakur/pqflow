@@ -24,15 +24,13 @@
 //! then to the models that are ready by then, all at once. With `-j 1` that is one stage
 //! after the other.
 
-use crate::engine::publish::Since;
+use crate::engine::publish::retain;
 use crate::engine::runner::build::{report_built, Build, Builds, Built, Ended};
 use crate::engine::runner::deciding::is_rejected;
 use crate::engine::runner::due;
 use crate::engine::runner::failures::Failures;
 use crate::engine::runner::prepare::Starting;
-use crate::engine::runner::publishing::{
-    needs_all_after_erasing, publish_failed, publish_models, Published, ToPublish,
-};
+use crate::engine::runner::publishing::{publish_failed, publish_models, Published, ToPublish};
 use crate::engine::runner::schedule::Schedule;
 use crate::engine::runner::testing::{Gate, Outcome, Planned};
 use crate::engine::runner::untouched::Untouched;
@@ -128,7 +126,7 @@ pub(super) struct Run<'a> {
 
 enum Done<'a> {
     Built(Box<Ended>),
-    Tested(Planned<'a>, Outcome),
+    Tested(Box<Planned<'a>>, Outcome),
     Published(Vec<Published<'a>>),
 }
 
@@ -176,7 +174,7 @@ impl<'a> Run<'a> {
             true => Commits::replacing(state_file, state),
             false => Commits::new(state_file, state),
         };
-        commits.state().retain_models(work.dag());
+        retain(&mut commits.state(), work.dag());
         Ok(Self {
             work,
             options,
@@ -245,7 +243,7 @@ impl<'a> Run<'a> {
                 Done::Built(ended) => self.built(*ended).await?,
                 Done::Tested(planned, outcome) => {
                     self.is_testing = false;
-                    self.record_test(planned, outcome).await;
+                    self.record_test(*planned, outcome).await;
                 }
                 Done::Published(published) => {
                     self.is_publishing = false;
@@ -376,7 +374,7 @@ impl<'a> Run<'a> {
     /// Whether the run publishes a view, which is computed for it. A table is only read.
     fn publishes_view(&self) -> bool {
         let mut models = self.work.dag().models().iter();
-        models.any(|m| m.publish.is_some() && !m.has_output() && self.options.selects(&m.name))
+        models.any(|m| !m.publish.is_empty() && !m.has_output() && self.options.selects(&m.name))
     }
 
     /// The context for a query beside the builds.
@@ -410,10 +408,13 @@ impl<'a> Run<'a> {
             Ok((build, mut built)) => {
                 // Without the keys that it asked for, a publish would keep their rows.
                 let deleted = built.deleted.take();
-                let is_known = (deleted.is_some() || !build.finds_deleted)
-                    && !(built.erased && needs_all_after_erasing(model));
-                let since = starting.publish.since.take().filter(|_| is_known);
-                starting.publish.since = since.map(|since| Since { deleted, ..since });
+                let added = built.added.take();
+                let is_known = deleted.is_some() || !build.finds_deleted;
+                let changes = (deleted, added);
+                let publish = std::mem::take(&mut starting.publish).into_iter();
+                let publish =
+                    publish.map(|p| p.once_built(is_known, built.erased, changes.clone()));
+                starting.publish = publish.collect();
                 let events = &self.options.events;
                 report_built(events, &build, &built);
                 record_built(self.records, &built.stats);
@@ -445,7 +446,7 @@ impl<'a> Run<'a> {
         if !is_built {
             return self.not_built(model);
         }
-        self.wait_to_publish(vec![starting.publish]);
+        self.wait_to_publish(starting.publish);
         self.finish_model(model)
     }
 
@@ -560,7 +561,7 @@ impl<'a> Run<'a> {
                 self.is_testing = true;
                 self.others.push(Box::pin(async move {
                     let outcome = Outcome::of(planned.test.failing(&ctx, work).await);
-                    Done::Tested(planned, outcome)
+                    Done::Tested(Box::new(planned), outcome)
                 }));
             }
             Ok(Some(outcome)) => self.record_test(planned, outcome).await,
@@ -608,7 +609,7 @@ impl<'a> Run<'a> {
         let gate = self.gate.as_ref();
         let waiting = self.waiting.iter().enumerate();
         let next = waiting
-            .filter(|(_, p)| self.may_publish(p.model))
+            .filter(|(_, p)| self.may_publish(p))
             .min_by_key(|(_, p)| self.schedule.place(p.model));
         let Some((n, _)) = next else {
             return false;
@@ -620,9 +621,10 @@ impl<'a> Run<'a> {
             if !gate.is_some_and(|g| g.failed_its_tests(name)) {
                 self.not_published(publish.model, &why);
             }
+            self.waiting.retain(|p| p.model.name != publish.model.name);
             return true;
         }
-        if let Some(why) = self.held_with(publish.model) {
+        if let Some(why) = self.held_with(&publish) {
             self.not_published(publish.model, &why);
             return true;
         }
@@ -672,10 +674,7 @@ impl<'a> Run<'a> {
     /// The error of a run that `e` ended, with what else went wrong before it. `why` is what
     /// kept the models from being published that still wait for it.
     fn stopped(mut self, e: anyhow::Error, why: &str) -> anyhow::Error {
-        for left in std::mem::take(&mut self.waiting) {
-            let with = self.held_with(left.model);
-            self.not_published(left.model, with.as_deref().unwrap_or(why));
-        }
+        self.leave_waiting(why);
         let tests = self.gate.as_ref().and_then(Gate::failure);
         let models = self.failures.error().map(|e| e.to_string());
         let earlier = models.into_iter().chain(tests).chain(self.unpublished);

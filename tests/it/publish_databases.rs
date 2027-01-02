@@ -1038,6 +1038,57 @@ async fn a_late_row_reaches_the_table() {
     }
 }
 
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_with_the_newest_time_reaches_the_table() {
+    let settings = "materialized = \"incremental\"\nupdated_at = \"n\"\n";
+    let db = Db::start("sqlite", "same_time", settings, "SELECT id, n FROM t").await;
+    db.run(&[]);
+    for (rows, expected) in [
+        ("3,20\n", &["1|10", "2|20", "3|20"][..]),
+        (
+            "3,20\n4,20\n5,30\n",
+            &["1|10", "2|20", "3|20", "4|20", "5|30"],
+        ),
+    ] {
+        db.p.write("data/t.csv", &format!("id,n\n1,10\n2,20\n{rows}"));
+        let o = db.run(&[]);
+        assert!(!o.contains("left out"), "{o}");
+        assert_eq!(db.read("SELECT id, n FROM t ORDER BY id").await, expected);
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_reaches_the_table_as_json() {
+    let list = "SELECT 1 AS id, make_array('Ben', 'Cem, \"C\"', NULL) AS names";
+    let db = Db::start("sqlite", "lists", "", list).await;
+    let out = db.fails();
+    assert!(
+        out.contains("write to_json(names) in the model's SQL"),
+        "{out}"
+    );
+    let json = format!("SELECT id, to_json(names) AS names FROM ({list})");
+    db.p.write("models/m.sql", &json);
+    db.run(&[]);
+    let rows = db.read("SELECT names FROM t").await;
+    assert_eq!(rows, [r#"["Ben","Cem, \"C\"",null]"#]);
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_row_of_a_counter_reaches_the_table() {
+    let settings = format!("{MERGE}late = 10\n");
+    let db = Db::start("sqlite", "late_numbers", &settings, "SELECT id, n FROM t").await;
+    db.p.write("data/t.csv", "id,n\n1,10\n2,15\n3,25\n");
+    db.run(&[]);
+    db.p.write("data/t.csv", "id,n\n2,20\n3,20\n");
+    let o = db.run(&[]);
+    assert!(o.contains("updated 2 rows"), "{o}");
+    let rows = db.read("SELECT id, n FROM t ORDER BY id").await;
+    assert_eq!(rows, ["1|10", "2|20", "3|25"]);
+}
+
 /// All versions of the key go, also those that the run didn't read.
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]

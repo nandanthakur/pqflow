@@ -107,7 +107,10 @@ src/inputs/json_array.rs                     json_arrays:: cluster
 src/inputs/source*.rs                        tests storage cluster
 src/inputs/sampled.rs                        sample:: structure:: layers:: databases
 src/util/time_window.rs                      sample:: column_freshness:: structure:: layers:: databases
-src/inputs/decoded.rs                        encodings:: source_config:: storage
+src/inputs/xml.rs                            xml:: structure:: layers::
+src/inputs/written.rs                        written_values:: structure:: layers::
+src/inputs/lines.rs                          file_lines:: source_config:: structure:: layers::
+src/inputs/decoded.rs                        encodings:: file_lines:: xml:: file_names:: source_config:: storage
 src/inputs/file_names.rs                     file_names:: known_columns:: excel:: source_config:: cluster
 
 # Connectors: one database, then what several share.
@@ -133,8 +136,8 @@ src/connectors/oauth.rs                      http_api_oauth:: publish_http_oauth
 src/connectors/http_destination*             publish_http:: publish_http_refused:: publish_http_deletes:: publish_http_oauth:: connectors::
 src/util/declared_types.rs                   mongodb http_api:: db_source_load:: source_config:: csv_columns:: json_declared_columns:: features
 src/connectors/column_builder.rs             mongodb http_api:: features
-src/connectors/file_destination.rs           publish_file:: connectors:: storage
-src/connectors/encoded_file.rs               publish_file:: publish_http:: publish_sheet:: storage
+src/connectors/file_destination*             publish_file:: publish_file_per_value:: connectors:: storage
+src/connectors/encoded_file.rs               publish_file:: publish_file_per_value:: publish_http:: publish_sheet:: storage
 
 # The other layers. What isn't here is used by nearly everything.
 src/storage/azure_copy.rs                    azure_copies:: azure
@@ -144,6 +147,7 @@ src/storage/*                                tests storage cluster
 src/outputs/compact.rs                       tests storage
 src/outputs/executed_plans.rs                tests
 src/outputs/local_output.rs                  tests upgrade
+src/outputs/run_history.rs                   run_history:: structure:: layers::
 src/outputs/published_keys.rs                publish_http_deletes:: structure:: layers::
 src/outputs/*                                tests storage cluster upgrade
 src/engine/cluster*                          cluster_rules:: cluster
@@ -151,7 +155,7 @@ src/engine/clean.rs                          clean:: structure:: layers:: storag
 src/engine/diff.rs                            diff:: structure:: layers::
 src/engine/publish.rs                        tests storage databases upgrade
 src/engine/runner/publishing.rs              tests storage databases upgrade
-src/engine/runner/together.rs                publish_together:: publish_databases:: structure:: layers:: databases
+src/engine/runner/together.rs                publish_together:: publish_list:: publish_databases:: structure:: layers:: databases
 src/engine/runner*                           tests storage cluster databases upgrade
 src/engine/freshness.rs                      tests databases
 src/engine/*                                 tests
@@ -163,7 +167,13 @@ src/events/*                                 tests
 src/project/config*                          tests
 src/project/dag.rs                           tests upgrade
 src/project/exact_decimals.rs                tests cluster upgrade
+src/project/functions.rs                     json_text:: similar_text:: keyed_hash:: cluster_rules:: cluster
+src/project/pivot.rs                         pivot::
+src/project/run_order.rs                     dag::
 src/project/json_text.rs                     json_text:: cluster_rules:: cluster
+src/project/keyed_hash.rs                    keyed_hash:: cluster_rules:: cluster
+src/project/similar_text.rs                  similar_text:: cluster_rules:: cluster
+src/project/accents.rs                       similar_text::
 src/project/lineage.rs                       lineage:: catalog:: openlineage::
 src/project/selector.rs                      tests
 src/project/vars.rs                          tests upgrade

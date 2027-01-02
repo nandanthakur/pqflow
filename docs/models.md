@@ -23,9 +23,13 @@ Every `.sql` file in `models/` is a model, also in subfolders at any depth ([Fol
 - [Tiered refresh: `refresh`](#tiered-refresh-refresh)
 - [Views](#views)
 - [Variables](#variables)
+- [Functions of the project](#functions-of-the-project)
+- [Pseudonyms](#pseudonyms)
 - [Exact amounts](#exact-amounts)
   - [For the whole project: `exact_decimals`](#for-the-whole-project-exact_decimals)
 - [JSON in a column of text](#json-in-a-column-of-text)
+- [The same name in two spellings](#the-same-name-in-two-spellings)
+- [Rows to columns: `PIVOT`](#rows-to-columns-pivot)
 - [Names in a UNION](#names-in-a-union)
 
 ## Names
@@ -69,6 +73,7 @@ tags = ["hourly", "finance"]
 - Every model can have tags, also a view. SQL tests have none: they run when they read a selected model.
 - Adding, changing or removing a tag builds nothing again, although another change to the text of a model does. Only
   [watch mode](running.md#watch-mode) builds a model again when its file changes, whatever the change is.
+- Columns have [tags of their own](metrics-and-catalog.md#what-a-table-and-its-columns-mean), such as `personal`, for the catalog.
 
 ## Partitioned output
 Set `partition_by` to write a model as Hive-style directories
@@ -159,7 +164,7 @@ warn, and neither does a change to a view or table the model reads.
 A model can't be both a view and incremental.
 
 ### Rows that a run leaves out
-A run can't tell whether these rows are new. It leaves them out, and says so:
+A run can't always tell whether a row is new. It then leaves the row out, and says so:
 
 ```
 warning: model 'fct' left out 2 rows without a value in ts, as it only reads newer rows; give each row one in the model's SQL, such as coalesce(ts, <another column>)
@@ -181,9 +186,14 @@ in the [results file](running.md#results-file), as `rows_left_out`, and in the
 - `keep_history`, `lookback` and `refresh` need a value: a build of the whole SELECT, and any run with `lookback` or `refresh`, fails.
 
 **A row with the time of the newest one**, in a model that only appends. This happens when the source writes whole seconds or
-days, and a run comes between two rows. Set a [`unique_key`](#merging-changed-rows-unique_key): then a run reads the newest time
-again, and replaces the rows it has. Without a key pqflow only compares how many rows have that time, so it doesn't notice one that took the
-place of another. With [a file's name](#only-the-new-files-of-a-folder) as `updated_at` it doesn't look at all, as it would read the newest file again.
+days, and a run comes between two rows. The next run adds those that aren't there yet: if the SELECT has more rows of that time than the
+output and the quarantine, it compares them by all their columns. Two equal rows in the source are two in the output. It leaves
+them out, with the warning above, when it can't tell which ones are new:
+
+- a column has another value in each run, such as `now() AS loaded_at`, `random()` or a variable: every row looks new;
+- a row was changed and kept its time. If the number of rows is the same, as when one took the place of another, the run doesn't notice.
+
+A [`unique_key`](#merging-changed-rows-unique_key) solves both: a run then reads the newest time again, and replaces the rows it has. With [a file's name](#only-the-new-files-of-a-folder) as `updated_at` it doesn't look at all, as it would read the newest file again.
 
 ### Only the new files of a folder
 CSV and JSON files don't say which rows are in them, so a filter on `ts` reads every file of a folder to find the new rows.
@@ -366,6 +376,34 @@ Limits:
   after the newest `updated_at` already in the output are read, whichever key has it. Set
   [`late`](#rows-that-arrive-late-late), or run with `--full-refresh`.
 
+### Without a column that says when a row changed
+Some sources have a key and no such column. Leave out `updated_at`, and a run finds the changes by comparing:
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: unique_key=customer_id
+SELECT customer_id, city FROM customers
+```
+
+| customer_id | city | changed_at |
+|---|---|---|
+| 1 | Hamburg | 2026-03-01 06:00 |
+| 2 | Kiel | 2026-01-01 06:00 |
+
+pqflow adds `changed_at`: the time of the run that first saw the row as it is, in UTC. A row that is the same in every column
+keeps its time. So another incremental model can read this one with `updated_at=changed_at`, a
+[publish](outputs.md#publishing-to-postgres) sends only what changed, and `keep_history`, `delete_when` and `delete_missing` work as with
+an `updated_at`.
+
+- **Each run reads the whole SELECT**, and holds the compared columns of the output in memory. With an `updated_at` a run reads less, so use one if it
+  can be trusted.
+- **The time is when pqflow saw the change**, not when it happened.
+- **A column that is only about the run isn't compared**, such as `now() AS loaded_at` or `random()`. It keeps the value it had
+  until something else in the row changes. A value made of the time and a column, such as `now() > due_at`, is compared.
+- Two different rows with the same key fail the model, as nothing says which one is right.
+- It can't have `lookback`, `refresh`, `late` or `erase_when`, which need an `updated_at`, nor a column named `changed_at`.
+- A model that had an `updated_at` before needs one `--full-refresh`, as its output gets another column.
+
 ### Removing deleted rows
 A model with `unique_key` can also drop the rows that were deleted in the source. How depends on what the source does
 with them.
@@ -502,7 +540,8 @@ column with nanoseconds it fails: write `CAST(valid_to AS TIMESTAMP(6))` around 
   A log with all of them gives all versions, also on the first run.
 - **A change that arrives after a newer one is missed**, also when the newer one is of another key: the history then lacks that
   version, and stays wrong. Set [`late`](#rows-that-arrive-late-late) if the source can deliver rows late.
-- A row with a new `updated_at` is a new version, even if nothing else in it changed.
+- A row with a new `updated_at` is a new version, even if nothing else in it changed. To have one only when certain columns
+  change, [name them](#a-history-of-some-columns). Without an `updated_at`, a row [that differs](#without-a-column-that-says-when-a-row-changed) is a new version.
 - Two different rows with the same key and the same `updated_at` fail the model. If they come in different runs, the later
   one replaces the version. A NULL in `updated_at` fails a build of the whole SELECT; later runs [leave it out](#rows-that-a-run-leaves-out).
 - On a model that has an output already, its rows are the first versions. To turn it off, remove the setting and run the
@@ -514,6 +553,27 @@ column with nanoseconds it fails: write `CAST(valid_to AS TIMESTAMP(6))` around 
 - `unique` in `[tests]` on the key alone fails, as the key has several versions. Write an
   [SQL test](testing.md#tests-written-in-sql) on the current ones instead. [Unit tests](testing.md#unit-tests) see the SELECT, without the two columns.
 - Each run rewrites the whole output, which only grows.
+
+#### A history of some columns
+Often the history of one column matters, and the others only need to be right. Name the columns that make a new version:
+
+```sql
+-- pqflow: keep_history=["city"]
+SELECT customer_id, city, phone, updated_at FROM customers
+```
+
+| customer_id | city | phone | updated_at | valid_from | valid_to |
+|---|---|---|---|---|---|
+| 1 | Berlin | 0444 | 2026-01-01 | 2026-01-01 | 2026-03-01 |
+| 1 | Hamburg | 0444 | 2026-03-01 | 2026-03-01 | |
+
+A new phone number makes no version. It replaces the old one in all versions of the customer, also in those that have ended
+(type 1 and type 2 in one table).
+
+- `updated_at` stays that of the row that began the version.
+- On a model that kept the history of all columns before, the versions of a key are put together when it has a new row, or all
+  with `--full-refresh`. What the other columns had in them is gone then.
+- It publishes all rows each time, as a change can be in an old version.
 
 ### Rows that arrive late: `late`
 A model with `unique_key` reads the rows from the newest `updated_at` of its output on. A row that arrives after a newer one,
@@ -541,12 +601,13 @@ The history has Berlin from January and Hamburg from March 1. On March 3 the mov
   `delete_when`.
 - The days count from the newest `updated_at` in the output, not from today. A row that is later than that is still missed;
   `--full-refresh` reads it, if the source still has it.
-- `updated_at` has to be a timestamp or a date.
+- `updated_at` has to be a timestamp or a date. For one that is a whole number, such as the counter in the change log of a
+  database, `late` is a number without a unit: with `late=1000` a run reads from the newest number minus 1000 on.
 - **A deleted key stays deleted** when an older row of it arrives. In a history, that version ends when the key was deleted.
   Without one nothing remembers the delete, so the source must still have the row that meets `delete_when`. With
   `delete_missing` a key that the SELECT has again is there again.
 - Rows that are read again and haven't changed change nothing. In a history, one that now has another value under the same
-  `updated_at` replaces that version, for as many days back as `late` says.
+  `updated_at` replaces that version, as far back as `late` says.
 - The rows of those days are held in memory, or in temporary files with a `memory_limit`.
 - Adding the setting builds nothing from the start: the next run reads from that many days back.
 - It needs `unique_key`. For a model that is partitioned by a date, use [`lookback`](#late-arriving-data-lookback).
@@ -770,6 +831,64 @@ other commands use the `[vars]` defaults only.
 - **Compile.** `compile` prints each plan with the values bound; `--substrait` writes
   the bound plan.
 
+## Functions of the project
+An expression that several models need has a name in `[functions]`, so a correction is made once:
+
+```toml
+[functions]
+net_amount = { args = ["gross", "rate"], sql = "round(gross / (1 + rate), 2)" }
+tax_amount = { args = ["gross", "rate"], sql = "gross - net_amount(gross, rate)" }
+```
+
+```sql
+SELECT order_id, net_amount(amount, 0.19) AS net, tax_amount(amount, 0.19) AS tax FROM orders
+```
+
+pqflow puts the expression in the place of the call when it loads the project, with each argument where its name is. So:
+
+- **A changed function rebuilds the models that use it**, and no others. Another way to write the same spaces or comments rebuilds none.
+- Models, [SQL tests](testing.md#tests-written-in-sql), [metrics](metrics-and-catalog.md) and `pqflow query` can use them, and so can other functions. The
+  [lineage](metrics-and-catalog.md) sees through them, and a [cluster](running.md#large-models-on-a-cluster) can run a model that has them.
+- **A function is one expression.** It can have an aggregate, such as `sum(amount) / count(*)`, or a [variable](#variables), but no `SELECT`, and it can
+  name nothing but its `args`. To share a `SELECT`, write a [view](#views).
+- An argument that the expression has twice is there twice: `random()` then gives two values.
+- The name has small letters, digits and `_`. It can't be one that SQL has already, such as `round`.
+- A column without `AS` has the name of the function.
+- An error about the types names the model and its functions, as the expression is then part of the model.
+
+## Pseudonyms
+A report that counts people needs one value per person, but not their email address. `sha256(email)` isn't safe for that: whoever has
+a list of addresses can make the same hashes. `hmac` makes a hash that needs a key too:
+
+```toml
+[keys]
+pseudonyms = "${PSEUDONYM_KEY}"
+```
+
+```sql
+SELECT encode(hmac(email, 'pseudonyms'), 'hex') AS person, country
+FROM customers
+```
+
+It is HMAC with SHA-256, as bytes, so `openssl dgst -sha256 -hmac` gives the same.
+
+- **The SQL has only the name of the key**, as a fixed text: not a column or a `$key`. The value is in a variable of the
+  environment, and `pqflow.toml` can't have it. Make it long and random, such as with `openssl rand -hex 32`, because somebody who
+  knows one address can try short keys.
+- The key is in no output, error, log or plan. `.pqflow-state.toml` has a mark of it, which takes 10,000 hashes to compare with a
+  guess.
+- **Another key makes other pseudonyms**, so the models that use it, also through a view, are built again. An incremental model starts
+  again with what the source still has. One that would keep old rows, because of `on_vars_change = "append"`,
+  `full_refresh = false`, `refresh` or `keep_history`, fails instead and says how to make all its rows again: the same person would
+  be two in it. A model that only reads the pseudonyms from another model, and keeps old rows, needs `--full-refresh` too.
+- Only a model that uses a key needs its variable. Without it, the run fails before it writes anything.
+- `NULL` stays `NULL`. `Ann@example.com` and `ann@example.com` are two people, so use `lower` first.
+- The same key gives the same pseudonym in every model, which makes joins possible. For data that must not be joined, use two
+  keys.
+- A pseudonym is still personal data: with the key, it can be found again.
+
+A model that uses it runs on this machine and [not on a cluster](running.md#large-models-on-a-cluster).
+
 ## Exact amounts
 A number with a point in SQL, such as `1.19`, is a `DOUBLE`, and a `DECIMAL` calculated with a `DOUBLE` is one too. A
 `DOUBLE` can't hold most amounts exactly, so some get another cent when they are rounded:
@@ -814,6 +933,7 @@ FROM products
 | `text->>'key'`, `text->>0` | the same as plain text: `S`. A `null` in the JSON is `NULL` |
 | `json_items(text)` | the items of a list, each as JSON; `UNNEST` makes a row of each |
 | `is_json(text)` | whether the text is JSON |
+| `to_json(value)` | any value as JSON: a list, a struct, a number, a date |
 
 What isn't there is `NULL`, and so is a key of a list. Everything comes as text, so convert it:
 
@@ -822,9 +942,71 @@ SELECT id, item->>'sku' AS sku, CAST(item->>'stock' AS BIGINT) AS stock
 FROM (SELECT id, UNNEST(json_items(variants)) AS item FROM products)
 ```
 
+`to_json` goes the other way. A database table, a sheet or a CSV file can't hold a list or a struct, so
+[publish](outputs.md#publishing-to-postgres) it as a text:
+
+```sql
+SELECT country, to_json(array_agg(name ORDER BY name)) AS names
+FROM customers
+GROUP BY country
+```
+
+Numbers keep every digit, also an amount such as `12345678901234567890.10`; a program that reads them as floats may not. Dates and
+timestamps become texts as `"2026-01-02"` and `"2026-01-02T10:00:00"`, and bytes a text of their hex digits. `to_json(NULL)` is
+`NULL`, and a `NULL` inside is `null`, as are `NaN` and infinities.
+
 A text that isn't JSON fails the model. To leave such rows empty, write `CASE WHEN is_json(j) THEN j->>'a' END`. An object in a
 [JSON file](sources.md#sources-and-formats) needs none of this: its columns have fields, as in `address['city']`. A model that
 uses these runs on this machine and [not on a cluster](running.md#large-models-on-a-cluster).
+
+## The same name in two spellings
+Two systems rarely write a name alike. Two functions help to find the person that is in both:
+
+| | Gives |
+|---|---|
+| `unaccent(text)` | the text with plain letters: `Muller` for `Müller` |
+| `jaro_winkler_similarity(a, b)` | how alike two texts are, from 0 (nothing) to 1 (the same): 0.98 for `Martha Jones` and `Marhta Jones` |
+
+```sql
+SELECT a.id, b.id AS same_as
+FROM customers a
+JOIN customers b ON a.postcode = b.postcode AND a.id < b.id
+WHERE jaro_winkler_similarity(lower(unaccent(a.name)), lower(unaccent(b.name))) > 0.9
+```
+
+- **Compare only within a group**, here a postcode. Every name with every other takes a hundred times as long for ten times as many
+  names.
+- `unaccent` gives one letter for one with an accent, also where the accent is a character of its own after it. So `ü` becomes `u`
+  and not `ue`, which Germans write too. Letters that are no letter with an accent become what Postgres makes of them: `ø` is `o`,
+  `ł` is `l`, `đ` is `d`, `æ` is `ae`, `þ` is `th` and `ß` is `ss`. Greek and Cyrillic lose their accents too, but `й` stays, as it
+  is a letter of its own. Capitals stay capitals.
+- `jaro_winkler_similarity` counts the same characters at about the same place, and more for the same first four. It compares
+  characters as they are, so use `lower` and `unaccent` first. Two empty texts are the same, which gives 1.
+- `NULL` gives `NULL`.
+
+A model that uses them runs on this machine and [not on a cluster](running.md#large-models-on-a-cluster).
+
+## Rows to columns: `PIVOT`
+`PIVOT` makes a column of each value that it lists, and `UNPIVOT` is the way back:
+
+```sql
+SELECT * FROM (SELECT account, month, amount FROM budget)
+PIVOT (SUM(amount) FOR month IN ('jan', 'feb' AS february))
+```
+
+| account | jan | february |
+|---|---|---|
+| rent | 10 | 20 |
+
+```sql
+SELECT * FROM budget_wide UNPIVOT (amount FOR month IN (jan, feb))
+```
+
+- **Every other column is a group**, so read only those that you need, as the subquery does here.
+- The values are in the SQL. `IN (ANY)` and `IN (SELECT …)` are errors, as the columns of a table can't depend on its rows.
+- With several aggregates, as in `SUM(amount) AS total, COUNT(*) AS n`, the columns are `jan_total`, `jan_n` and so on.
+- Without rows for a value there is a `NULL`, or what `DEFAULT ON NULL (0)` after the list says.
+- `UNPIVOT` leaves out rows without a value. `UNPIVOT INCLUDE NULLS` keeps them.
 
 ## Names in a UNION
 In a `UNION`, name the columns of every part, not only of the first:

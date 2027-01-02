@@ -189,3 +189,78 @@ fn another_source_cannot_need_all_its_rows() {
         "{e}"
     );
 }
+
+/// With `changed`, a value is asked for again when the other source has another time for it.
+#[test]
+fn a_changed_value_is_asked_for_again() {
+    for (model, casts) in [
+        ("SELECT id, at, topic, now() AS asked_at FROM topics", false),
+        (
+            "SELECT CAST(id AS VARCHAR) AS id, CAST(at AS VARCHAR) AS at, topic, \
+             now() AS asked_at FROM topics",
+            true,
+        ),
+    ] {
+        let server = Server::start();
+        let settings = MODEL.replace("SELECT id, topic, now() AS asked_at FROM topics", "");
+        let p = project(
+            &server,
+            ADDRESS,
+            &format!("{settings}-- pqflow: unique_key=id\n{model}"),
+        );
+        changed(&p);
+        p.write("tickets.csv", "id,at\n1,2026-01-01\n2,2026-01-05\n3,\n");
+        answers(&server, &["a", "b", "c"]);
+        succeeds(&p);
+        assert_eq!(server.take().len(), 3);
+        succeeds(&p);
+        assert_eq!(server.take().len(), 0, "{model}");
+
+        // Older than what the model has of another ticket. A NULL that gets a value is a change.
+        p.write(
+            "tickets.csv",
+            "id,at\n1,2026-01-01\n1,2026-01-02\n2,2026-01-05\n3,2026-01-01\n",
+        );
+        answers(&server, &["x", "z"]);
+        succeeds(&p);
+        let expected = ["GET /topics?ticket=1", "GET /topics?ticket=3"];
+        assert_eq!(lines(&server), expected, "{model}");
+        let o = cli(&p, &["query", "SELECT id, at, topic FROM m ORDER BY id"]);
+        let printed = text(&o);
+        for row in [
+            "1  | 2026-01-02 | x",
+            "2  | 2026-01-05 | b",
+            "3  | 2026-01-01 | z",
+        ] {
+            assert!(printed.contains(row), "{casts}: {printed}");
+        }
+        succeeds(&p);
+        assert_eq!(server.take().len(), 0, "{model}");
+    }
+}
+
+/// Set `changed = "at"` in the project.
+fn changed(p: &TempProject) {
+    let config = std::fs::read_to_string(p.path().join("pqflow.toml")).unwrap();
+    let config = config.replace("keep = true", "keep = true, changed = \"at\"");
+    p.write("pqflow.toml", &config);
+}
+
+#[test]
+fn says_what_changed_needs() {
+    let server = Server::start();
+    let p = project(&server, ADDRESS, MODEL);
+    changed(&p);
+    p.write("tickets.csv", "id,at\n1,2026-01-01\n");
+    let e = fails(&p);
+    let wanted = "keeps the values of 'at', which is not one of its columns";
+    assert!(e.contains(wanted), "{e}");
+    p.write("tickets.csv", "id\n1\n");
+    let e = fails(&p);
+    assert!(e.contains("source 'tickets' has no column \"at\""), "{e}");
+    let config = std::fs::read_to_string(p.path().join("pqflow.toml")).unwrap();
+    p.write("pqflow.toml", &config.replace("keep = true, ", ""));
+    let e = fails(&p);
+    assert!(e.contains("changed of each needs keep = true"), "{e}");
+    assert_eq!(server.take().len(), 0);
+}

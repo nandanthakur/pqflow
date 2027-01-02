@@ -8,10 +8,12 @@ use crate::engine::metrics;
 use crate::engine::publish;
 use crate::engine::unit_tests;
 use crate::events::event::Events;
+use crate::project::column_notes;
 use crate::project::config::Config;
 use crate::project::connector::Connectors;
 use crate::project::dag::Dag;
 use crate::project::files::ProjectFiles;
+use crate::project::functions;
 use crate::project::loaded::Loaded;
 use crate::project::settings;
 use crate::project::vars;
@@ -67,16 +69,18 @@ impl Loading {
         }
         let vars = vars::resolve(&vars::from_config(&cfg.vars)?, &self.vars)?;
         let defaults = settings::ParquetWrite::of_config(&cfg)?;
-        let settings = &cfg.models.settings;
-        let dag = Dag::load_with(&self.files, &cfg.source_names(), settings, &self.connectors)?
+        functions::refuse_known(&cfg.functions)?;
+        let dag = Dag::load_with(&self.files, &cfg, &self.connectors)?
             .with_parquet_defaults(&defaults)
             .with_exact_decimals(cfg.exact_decimals)
             .with_quarantine(&cfg)?
             .with_kept_values(&cfg.sources)?
+            .with_keys(&cfg.keys)?
             .with_vars(&vars);
         let loaded = Loaded::new(self.files.clone(), cfg, dag, vars);
         let (cfg, dag) = (loaded.config(), loaded.dag());
         mistakes::all([
+            column_notes::validate(cfg, dag),
             metrics::validate(cfg, dag),
             unit_tests::validate(cfg, dag),
             cluster::validate(cfg, dag),

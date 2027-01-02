@@ -26,7 +26,7 @@ Loading a project checks all of it: every setting, the rules between settings, t
 Then, in this order, `run`:
 
 1. refuses to start if an output would land on or inside a source, so a mistyped `output_dir` can't delete raw data;
-2. locks `output_dir` (a remote one only with `remote_lock = true`), so a second `run`, `compact`, `rollback`, `rename` or `clean --yes` fails instead of interfering. Of a remote one, `rollback` doesn't take the lock yet;
+2. locks `output_dir` (a remote one only with `remote_lock = true`), so a second `run`, `compact`, `rollback`, `rename` or `clean --yes` fails instead of interfering, unless it waits with `--wait`. Of a remote one, `rollback` doesn't take the lock yet;
 3. checks that every `$key` the selected models use has a value;
 4. refuses a `publish` to a type that this build has no feature for;
 5. with `--test`, reads the SQL tests, and stops if one can't be parsed;

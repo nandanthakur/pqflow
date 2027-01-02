@@ -5,6 +5,7 @@ Checks on the data, and tests of the SQL.
 - [Data tests](#data-tests)
   - [Freshness of databases, web APIs and sheets](#freshness-of-databases-web-apis-and-sheets)
   - [Ranges and patterns](#ranges-and-patterns)
+  - [A day with too few rows](#a-day-with-too-few-rows)
   - [Expected columns](#expected-columns)
   - [Tests written in SQL](#tests-written-in-sql)
 - [Bad rows in quarantine](#bad-rows-in-quarantine)
@@ -113,6 +114,25 @@ country    = [{ pattern = "^[A-Z]{2}$" }]
 Both ignore NULLs, so pair them with `not_null`. A range that doesn't fit the type of its column, or a pattern that isn't a
 regular expression, can't run and fails the command.
 
+### A day with too few rows
+When one of three shops sends nothing, every row that did arrive is right. `newest_rows` looks at how many there are:
+
+```toml
+[tests.sales]
+day = [{ newest_rows = { at_least = 0.5 } }]
+```
+
+It counts the rows of each value of the column, and fails when the newest value has less than half of the rows that the values before
+it usually have, which is their median.
+
+- The column is best a date. With a time, each value has few rows: make a column with `date_trunc('hour', ...)` or a cast to `DATE`.
+- It looks only at the newest value, so a day that is still going on fails too. Leave today out of the model, or set
+  `severity = "warn"`.
+- A table with one value passes, and so does a day without any row, as the newest day is then the one before. Set
+  [`freshness`](#freshness-of-databases-web-apis-and-sheets) for that.
+- It needs no [history of runs](running.md#a-history-of-runs). For a table without a date,
+  [compare with earlier runs](#compare-with-earlier-runs).
+
 ### Expected columns
 `[tests.<table>.columns]` names every column that a model or a source should have, with its type:
 
@@ -167,6 +187,23 @@ the other SQL tests still run. `pqflow test --unit` runs none of them.
 Good to know: `unique` and `accepted_values` ignore NULLs, so pair them with `not_null`.
 `accepted_values` compares as text. Whole numbers and booleans can be written without quotes, `[1, 2]`; write a number
 with a point as the column shows it, `["1.50"]`.
+
+#### Compare with earlier runs
+With [`keep_runs`](running.md#a-history-of-runs), a SQL test can compare a table with what earlier runs wrote. This one fails when
+`report` has less than half of its usual rows:
+
+```sql
+-- data_tests/report_is_not_half_empty.sql
+WITH before AS (
+  SELECT median(rows) AS usual FROM pqflow.run_models
+  WHERE name = 'report' AND status = 'built'
+)
+SELECT now.found, usual
+FROM (SELECT count(*) AS found FROM report) AS now, before
+WHERE now.found < 0.5 * usual
+```
+
+In `run --test`, the run itself isn't in the history yet. Without an earlier run there is nothing to compare with, and the test passes.
 
 ## Bad rows in quarantine
 A check with `severity = "quarantine"` leaves the rows that fail it out of the model's output, and puts them into a file of

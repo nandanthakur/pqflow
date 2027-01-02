@@ -1,4 +1,4 @@
-//! JSON in a column of text: `->`, `->>`, `json_items` and `is_json`.
+//! JSON in a column of text: `->`, `->>`, `json_items`, `is_json` and `to_json`.
 
 use crate::common::TempProject;
 use datafusion::arrow::util::display::array_value_to_string;
@@ -120,6 +120,55 @@ async fn what_is_not_json_fails_without_the_text_and_can_be_left_out() {
 }
 
 #[tokio::test]
+async fn any_value_is_written_as_json() {
+    for (value, expected) in [
+        (
+            "make_array('Ben', 'C, \"D\"', NULL)",
+            r#"["Ben","C, \"D\"",null]"#,
+        ),
+        (
+            "named_struct('a', 1, 'b \"', make_array(true))",
+            r#"{"a":1,"b \"":[true]}"#,
+        ),
+        (
+            "make_array(named_struct('n', CAST(NULL AS INT)))",
+            r#"[{"n":null}]"#,
+        ),
+        (
+            "CAST('12345678901234567890.10' AS DECIMAL(38, 2))",
+            "12345678901234567890.10",
+        ),
+        ("9007199254740993", "9007199254740993"),
+        ("0.1", "0.1"),
+        ("CAST('NaN' AS DOUBLE)", "null"),
+        ("DATE '2026-01-02'", r#""2026-01-02""#),
+        (
+            "TIMESTAMP '2026-01-02 10:00:00'",
+            r#""2026-01-02T10:00:00""#,
+        ),
+        ("x'0aff'", r#""0aff""#),
+        ("'ü'", r#""ü""#),
+        ("CAST(NULL AS TEXT)", "NULL"),
+        ("NULL", "NULL"),
+    ] {
+        let one = format!("SELECT to_json({value}) AS v");
+        assert_eq!(rows(&one).await, [expected], "{value}");
+    }
+    let sql = "SELECT to_json(array_agg(id ORDER BY id)) AS v FROM products";
+    assert_eq!(rows(sql).await, ["[1,2,3]"]);
+    let sql = "SELECT to_json(make_array(id, NULLIF(id, 2))) AS v FROM products ORDER BY id";
+    assert_eq!(rows(sql).await, ["[1,1]", "[2,null]", "[3,3]"]);
+}
+
+#[tokio::test]
+async fn what_was_written_as_json_reads_back() {
+    let sql = "SELECT UNNEST(json_items(to_json(make_array(1, 2)))) AS v";
+    assert_eq!(rows(sql).await, ["1", "2"]);
+    let sql = "SELECT to_json(named_struct('a', 'x\"y'))->>'a' AS v";
+    assert_eq!(rows(sql).await, ["x\"y"]);
+}
+
+#[tokio::test]
 async fn a_wrong_use_fails_with_what_is_needed() {
     for (sql, expected) in [
         (
@@ -131,6 +180,10 @@ async fn a_wrong_use_fails_with_what_is_needed() {
             "json_items needs one text with JSON",
         ),
         ("SELECT id->'a' AS v FROM products", "->"),
+        (
+            "SELECT to_json(id, id) AS v FROM products",
+            "to_json needs one value",
+        ),
     ] {
         let error = format!("{:#}", run(&project(sql)).await.unwrap_err());
         assert!(error.contains(expected), "{sql}: {error}");

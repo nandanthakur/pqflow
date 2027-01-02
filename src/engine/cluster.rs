@@ -14,7 +14,7 @@ mod remote;
 use crate::outputs::state::State;
 use crate::project::config::{ClusterRule, Config, Source, SourceFormat};
 use crate::project::dag::{models_read, reads, Dag, Model};
-use crate::project::json_text;
+use crate::project::functions;
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::model_output;
 use crate::storage::location::{Location, Scheme};
@@ -153,8 +153,8 @@ async fn inputs(ctx: &SessionContext, loaded: &Loaded, model: &Model) -> Result<
     let dag = loaded.dag();
     let views = models_read(dag, &model.deps.iter().cloned().collect());
     let views = views.into_iter().filter(|m| !m.has_output());
-    if let Some(sql) = views.chain([model]).find(|m| json_text::is_used(&m.sql)) {
-        let label = format!("the JSON text in '{}'", sql.name);
+    let used = |m: &Model| functions::used(&m.sql).map(|used| format!("{used} in '{}'", m.name));
+    if let Some(label) = views.chain([model]).find_map(used) {
         let size = Err("needs a function that only pqflow has");
         inputs.push(Input { label, size });
     }
@@ -164,7 +164,12 @@ async fn inputs(ctx: &SessionContext, loaded: &Loaded, model: &Model) -> Result<
         let size = match &loaded.config().sources[name] {
             Source::Connector(_) => Err("is not a file source"),
             Source::File(file) if file.format == SourceFormat::Excel => Err("is an Excel workbook"),
+            Source::File(file) if file.format == SourceFormat::Xml => Err("is an XML file"),
             Source::File(file) if file.encoding.is_some() => Err("has an encoding"),
+            Source::File(file) if !file.formats.is_empty() => Err("has columns with a format"),
+            Source::File(file) if !file.layout.is_plain() => {
+                Err("has lines that pqflow reads itself")
+            }
             Source::File(file) => {
                 size(ctx, &Location::parse(loaded.root(), &file.path)?, &label).await?
             }

@@ -2,16 +2,13 @@
 //! and what its SQL reads is registered.
 
 use crate::engine::cluster::{self, Job};
-use crate::engine::publish::Since;
 use crate::engine::query::explain_model;
 use crate::engine::runner::build::{build_view, Build};
 use crate::engine::runner::deciding::Deciding;
 use crate::engine::runner::full_refresh::left_alone;
 use crate::engine::runner::partitions::RefreshRun;
-use crate::engine::runner::publishing::{
-    is_published, needs_all_rows, needs_deleted, published_watermark, ToPublish,
-};
-use crate::engine::runner::renamed;
+use crate::engine::runner::publishing::{are_published, changes, needs_deleted, ToPublish};
+use crate::engine::runner::renamed::{self, During};
 use crate::engine::runner::run_loop::Run;
 use crate::engine::runner::testing::Gate;
 use crate::engine::runner::untouched::Comparing;
@@ -28,8 +25,9 @@ use crate::outputs::state::{Inputs, Uses};
 use crate::project::config::OnVarsChange;
 use crate::project::dag::{reads, Model};
 use crate::project::lineage::trace_model;
+use crate::project::vars::in_words;
 use crate::util::errors::{kind_of, ErrorKind};
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What is left to do for models that became ready together, once they are registered or
@@ -49,7 +47,7 @@ pub(super) struct Starting<'a> {
     /// Measured before the build, so a source changed while the model runs is seen as
     /// changed next time.
     pub(super) inputs: Inputs,
-    pub(super) publish: ToPublish<'a>,
+    pub(super) publish: Vec<ToPublish<'a>>,
     pub(super) deciding: Option<Deciding>,
     pub(super) comparing: Comparing,
     /// What it uses of the models it reads, if that is known.
@@ -199,11 +197,7 @@ impl<'a> Run<'a> {
         self.options.events.send(Event::Built(stats.clone()));
         record_built(self.records, &stats);
         self.stats.push(stats);
-        batch.publish.push(ToPublish {
-            model,
-            out: None,
-            since: None,
-        });
+        batch.publish.extend(ToPublish::all(model, None));
         Ok(())
     }
 
@@ -222,6 +216,7 @@ impl<'a> Run<'a> {
         self.check_read(model)?;
         let inputs = (self.measured).inputs(&self.ctx, self.work, model).await?;
         // An incremental model starts again when a variable it uses has a new value.
+        self.check_keys(model)?;
         let keeps_rows = model.on_vars_change == OnVarsChange::Rebuild
             && model.keeps_old_values()
             && self.has_new_values(model);
@@ -234,7 +229,8 @@ impl<'a> Run<'a> {
         }
         let comparing = self.comparing(model, &inputs, &output).await;
         let earlier = renamed::earlier_names(&self.commits.state(), &output);
-        let warning = renamed::warning(&self.ctx, &self.root, earlier, &output, false).await?;
+        let warning =
+            renamed::warning(&self.ctx, &self.root, earlier, &output, During::Run).await?;
         if let Some(warning) = warning {
             self.options.events.warn(&warning);
             add_warning(self.records, &model.name, warning);
@@ -243,28 +239,19 @@ impl<'a> Run<'a> {
         self.explain(model).await?;
         self.trace(model).await?;
         let job = self.cluster_job(model).await?;
-        let since = match self.options.refreshes(model) || restart || needs_all_rows(model) {
-            true => None,
-            false => published_watermark(&self.ctx, &output, &self.commits).await?,
+        let publish = match self.options.refreshes(model) || restart {
+            true => ToPublish::all(model, Some(&output.location)),
+            false => changes(&self.ctx, model, &output, (&self.commits, self.now)).await?,
         };
-        let since = since.map(|watermark| Since {
-            watermark,
-            now: self.now,
-            deleted: None,
-        });
         let loses_rows = restart && !self.options.refreshes(model) && drops_old_rows(model);
         let about_values = match (loses_rows || keeps_rows) && output.has_rows(&self.ctx).await? {
             true => Some(self.about_values(model)),
             false => None,
         };
-        let finds_deleted = since.is_some() && needs_deleted(model);
+        let needs_deleted = |p: &ToPublish| p.since.is_some() && needs_deleted(model, p.publish);
+        let finds_deleted = publish.iter().any(needs_deleted);
         let deciding = self.deciding(model).await?;
         let uses = self.uses(model, &inputs).await;
-        let publish = ToPublish {
-            model,
-            out: Some(output.location.clone()),
-            since,
-        };
         let starting = Starting {
             model,
             inputs,
@@ -314,21 +301,16 @@ impl<'a> Run<'a> {
         // State from before the SQL and the parts of a definition were kept learns them here.
         self.commits.state().record_sql(model);
         self.commits.state().learn_definition(model);
-        let Some(publish) = &model.publish else {
-            return Ok(());
-        };
-        if is_published(&self.ctx, &output, &self.commits).await {
-            let mut state = self.commits.state();
-            state.learn_place(&model.name, publish.place());
-        } else {
+        let is_published = are_published(&self.ctx, &output, &self.commits).await;
+        if is_published.contains(&false) {
             // A publish takes an output that is not registered for an empty one.
             self.register(model).await?;
             self.register_read(model).await?;
-            batch.publish.push(ToPublish {
-                model,
-                out: Some(output.location),
-                since: None,
-            });
+            let all = ToPublish::all(model, Some(&output.location)).into_iter();
+            let behind = all
+                .zip(is_published)
+                .filter(|(_, is_published)| !is_published);
+            batch.publish.extend(behind.map(|(publish, _)| publish));
         }
         Ok(())
     }
@@ -361,6 +343,33 @@ impl<'a> Run<'a> {
         changed
     }
 
+    /// Fails for a model that would have rows of two values of a key: the same person would be
+    /// two in it.
+    fn check_keys(&self, model: &Model) -> Result<()> {
+        let builds_all_again = match model.refresh {
+            Some(_) => self.options.refreshes(model) && self.options.include_frozen,
+            None => self.options.refreshes(model),
+        };
+        let keeps_rows = model.keeps_old_values() || !drops_old_rows(model);
+        if builds_all_again || !is_incremental(model) || !keeps_rows {
+            return Ok(());
+        }
+        let Some(key) = self.commits.state().changed_key(model) else {
+            return Ok(());
+        };
+        let name = &model.name;
+        let frozen = match model.refresh {
+            Some(_) => " --include-frozen",
+            None => "",
+        };
+        bail!(
+            "model '{name}' has rows that were made with another value of key '{key}', and would \
+             keep them, so one text would have two hashes in it; to make all rows again from what \
+             the source still has, {}run `pqflow run --full-refresh{frozen} --select {name}`",
+            model.before_full_refresh()
+        );
+    }
+
     pub(super) fn has_new_values(&self, model: &Model) -> bool {
         self.commits.state().vars_changed(model) || self.reads_any(model, &self.values_changed)
     }
@@ -371,12 +380,18 @@ impl<'a> Run<'a> {
         let name = &model.name;
         let why = match self.commits.state().changed_vars(model).as_slice() {
             [] => format!("model '{name}' reads a table that was rebuilt for a changed variable"),
-            [one] => format!("variable '{one}' of model '{name}' has changed"),
+            [one] => format!("{} of model '{name}' has changed", in_words(one)),
             many => format!(
-                "variables '{}' of model '{name}' have changed",
-                many.join("', '")
+                "{} of model '{name}' have changed",
+                many.iter()
+                    .map(|one| in_words(one))
+                    .collect::<Vec<_>>()
+                    .join(" and ")
             ),
         };
+        if self.commits.state().changed_key(model).is_some() {
+            return format!("{why}, so its output was rebuilt from what the source still has");
+        }
         if !model.full_refresh {
             return format!(
                 "{why}, but its rows stay as they are, because of full_refresh = false; only the \

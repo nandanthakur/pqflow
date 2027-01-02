@@ -4,7 +4,7 @@ use crate::connectors::http::{self, ANSWER_TIMEOUT};
 use crate::connectors::http_api::answer::{items, kind, text};
 use crate::connectors::http_api::each::Values;
 use crate::connectors::http_api::incremental::Since;
-use crate::connectors::http_api::paging::{Next, Page, Parameter};
+use crate::connectors::http_api::paging::{put, Next, Page, Parameter};
 use crate::connectors::http_api::rows::Rows;
 use crate::connectors::http_api::{Api, Body};
 use anyhow::{anyhow, bail, Context, Result};
@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 /// All the rows, or those from `since` on, as a table.
 pub(super) async fn read(api: &Api, since: Option<Since>) -> Result<Arc<dyn TableProvider>> {
-    let mut rows = Rows::new(api.columns.as_ref(), None)?;
+    let mut rows = Rows::new(api.columns.as_ref(), vec![])?;
     read_pages(
         api,
         &http::client()?,
@@ -34,12 +34,12 @@ pub(super) async fn read(api: &Api, since: Option<Since>) -> Result<Arc<dyn Tabl
 /// one it was by its place in the order, as the value can be anybody's.
 pub(super) async fn read_each(api: &Api, values: Values) -> Result<Arc<dyn TableProvider>> {
     let client = http::client()?;
-    let mut rows = Rows::new(api.columns.as_ref(), Some(values.field))?;
+    let mut rows = Rows::new(api.columns.as_ref(), values.fields)?;
     let count = values.all.len();
-    for (index, value) in values.all.into_iter().enumerate() {
+    for (index, values) in values.all.into_iter().enumerate() {
         let read = async {
-            let request = Request::of_value(api, &value)?;
-            rows.start(value);
+            let request = Request::of_value(api, &values[0])?;
+            rows.start(values);
             read_pages(api, &client, request, &mut rows).await
         };
         read.await
@@ -166,7 +166,7 @@ impl Request {
             body: api.body.clone(),
         };
         if let (Some(incremental), Some(since)) = (&api.incremental, since) {
-            request.set(&incremental.sent, incremental.value(since)?);
+            request.set(&incremental.sent, incremental.value(since)?)?;
         }
         request.at_first_page(api)
     }
@@ -205,18 +205,17 @@ impl Request {
         let Some(sent) = api.paging.as_ref().and_then(|paging| paging.parameter()) else {
             return Ok(self);
         };
-        self.set(sent, RawValue::from_string(value)?);
+        self.set(sent, RawValue::from_string(value)?)?;
         Ok(self)
     }
 
-    fn set(&mut self, sent: &Parameter, value: Box<RawValue>) {
-        match &mut self.body {
-            Some(body) if sent.in_body => {
-                body.insert(sent.name.clone(), value);
-            }
+    fn set(&mut self, sent: &Parameter, value: Box<RawValue>) -> Result<()> {
+        match (&mut self.body, &sent.in_body) {
+            (Some(body), Some(place)) => put(body, place.names(), value),
             _ => {
                 let plain = text(&value).unwrap_or_else(|| value.get().to_string());
                 self.url = with_parameter(&self.url, &sent.name, &plain);
+                Ok(())
             }
         }
     }

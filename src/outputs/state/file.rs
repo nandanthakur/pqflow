@@ -32,15 +32,11 @@ const TEMP_FILE: &str = ".pqflow-state.toml.tmp";
 
 /// Where a model was published to, without the output that the table has: `--full` publishes it
 /// again.
-fn unpublished((name, published): (String, Published)) -> (String, Published) {
-    let output = String::new();
-    (
-        name,
-        Published {
-            output,
-            ..published
-        },
-    )
+fn unpublished(published: Published) -> Published {
+    Published {
+        output: String::new(),
+        ..published
+    }
 }
 
 /// The state file of one `output_dir` during a run: where it is and, for a
@@ -83,12 +79,17 @@ impl StateFile {
                 State::load(path)?
             } else {
                 let saved = State::load(path).unwrap_or_default();
+                let published = saved.published.into_iter();
+                let others = saved.also_published.into_iter();
+                let all = |list: Vec<Published>| list.into_iter().map(unpublished).collect();
                 State {
                     sql: saved.sql,
                     orphans: saved.orphans,
                     renaming: saved.renaming,
                     sample: saved.sample,
-                    published: saved.published.into_iter().map(unpublished).collect(),
+                    published: published.map(|(name, p)| (name, unpublished(p))).collect(),
+                    also_published: others.map(|(name, list)| (name, all(list))).collect(),
+                    no_longer_published: saved.no_longer_published,
                     ..State::default()
                 }
             };

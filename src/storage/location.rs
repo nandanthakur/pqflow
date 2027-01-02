@@ -520,7 +520,9 @@ impl Location {
             .runtime_env()
             .object_store(&url)
             .with_context(|| format!("no object store registered for {name}"))?;
-        Ok((store, ObjectPath::from(key.as_str())))
+        // As DataFusion reads the URL: `from` would write `ö` as `%C3%B6`, which is another object.
+        let key = ObjectPath::parse(key).unwrap_or_else(|_| ObjectPath::from(key.as_str()));
+        Ok((store, key))
     }
 
     async fn head_size(

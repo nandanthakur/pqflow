@@ -5,9 +5,13 @@ What a model can read, and where files can live.
 - [Which sources a command opens](#which-sources-a-command-opens)
 - [Sources and formats](#sources-and-formats)
   - [The types of CSV columns](#the-types-of-csv-columns)
+  - [Lines that are no rows](#lines-that-are-no-rows)
+  - [Fixed columns](#fixed-columns)
+  - [XML](#xml)
   - [The types of JSON columns](#the-types-of-json-columns)
   - [Files that aren't UTF-8](#files-that-arent-utf-8)
   - [Subfolders](#subfolders)
+  - [Files with other names](#files-with-other-names)
   - [Delta and Iceberg tables](#delta-and-iceberg-tables)
   - [The file of each row](#the-file-of-each-row)
   - [Files whose columns differ](#files-whose-columns-differ)
@@ -47,11 +51,11 @@ opening it, but opens a source [with a `type`](testing.md#freshness-of-databases
 [`run --sample`](running.md#try-a-project-with-a-few-days-of-data) reads only the last days of every source.
 
 ## Sources and formats
-A source can be Parquet, CSV, JSON (one object per line, or one array of objects), Arrow (the IPC file format) or an
-[Excel workbook](#excel-workbooks). When
+A source can be Parquet, CSV, JSON (one object per line, or one array of objects), Arrow (the IPC file format), an
+[Excel workbook](#excel-workbooks), [XML](#xml) or a text with [fixed columns](#fixed-columns). When
 `format` is absent it comes from the last part of the path, ignoring case and a trailing `/`:
 `.csv` is CSV; `.json`, `.ndjson` and `.jsonl` are JSON; `.arrow` and `.ipc` are Arrow;
-`.xlsx`, `.xls`, `.xlsb` and `.ods` are Excel;
+`.xlsx`, `.xls`, `.xlsb` and `.ods` are Excel; `.xml` is XML;
 anything else, including no extension, is Parquet. An explicit `format` always wins:
 
 ```toml
@@ -100,6 +104,136 @@ that no file has fails the model.
 
 A value that doesn't fit its type fails the model. To keep the good rows, declare `text` and convert it in the model:
 `TRY_CAST(quantity AS BIGINT)` is `NULL` for `N/A`.
+
+#### Dates and numbers written in another way
+Where a date isn't `2026-12-31` or a number isn't `1234.56`, a column has a `format` beside its type:
+
+```toml
+[sources.tills]
+path = "data/tills.csv"
+delimiter = ";"
+
+[sources.tills.columns]
+day = { type = "date", format = "%d.%m.%Y" }
+amount = { type = "decimal(10, 2)", format = "1.234,56" }
+```
+
+| Column | `format` |
+|---|---|
+| `date`, `timestamp` | the signs of `strftime`: `%d.%m.%Y` reads `31.12.2026`, `%y` a year of two digits, and `%d.%m.%Y %H:%M` a time too |
+| `bigint`, `double`, `decimal` | how 1234.56 is written: `"1.234,56"`, `"1 234,56"`, `"1,234.56"`, or `"1234,56"` without a sign for the thousands. That sign may be missing in a value |
+
+**A value that is written in another way fails the model**: `12.50` is an error with `"1.234,56"`, and not 1250. To keep the good
+rows, declare the column as `text` and convert it in the model. An empty value is `NULL`.
+
+It works for CSV, [fixed columns](#fixed-columns) and JSON, where the value has to be a text. A cluster doesn't read such a source.
+
+### Lines that are no rows
+The files of tills, banks and older programs often have lines around the table:
+
+```
+Till 3, exported 2026-12-29
+id,amount,note
+1,2.50,cash
+2,4.00
+Total,6.50
+```
+
+```toml
+[sources]
+tills = { path = "data/tills.csv", skip_lines = 1, leave_out_lines = "^Total", uneven_lines = true }
+```
+
+| Key | What it does |
+|---|---|
+| `skip_lines` | leaves out as many lines at the start of each file. The next one is the header, or the first row with `has_header = false` |
+| `leave_out_lines` | leaves out each line in which this regular expression finds something, also before the header. `^` is the start of a line |
+| `uneven_lines` | `true`: a line may have fewer values than the header, and the rest is `NULL`. Empty values after the last column are dropped. A line with more values than that still fails, and the error names it |
+
+A value in quotes that goes over several lines is part of one line. Empty lines never count as rows, but `skip_lines` counts
+them. The files are read in memory as those with an [`encoding`](#files-that-arent-utf-8) are, with the same limit of 500 MB for
+a source, and a cluster doesn't read them.
+
+### Fixed columns
+In some files a column is always at the same place of a line, with spaces or zeros to fill it up. The format is `fixed`, and each
+column says where it starts and how wide it is, in characters. The first one of a line is 1:
+
+```
+H20261229
+D0001ACME      0000012345
+D0002GLOBEX    0000067890
+T0002
+```
+
+```toml
+[sources.freight]
+path = "data/freight.txt"
+format = "fixed"
+leave_out_lines = "^[HT]"
+
+[sources.freight.columns]
+carrier = { start = 6, width = 10 }
+cents = { start = 16, width = 10, type = "bigint" }
+```
+
+- A column is `text` unless it has a [`type`](#the-types-of-csv-columns), to which a [`format`](#dates-and-numbers-written-in-another-way) can be added. Nothing is guessed, so `00123` keeps its zeros.
+- Spaces around a value are left out, and a value of only spaces is `NULL`, as is one after the end of its line.
+- What no column covers is not read.
+- **Several kinds of lines** in a file, such as the head and the lines of a bill, are a source each: the same `path`, with other
+  columns and another `leave_out_lines`.
+- From a folder it reads the files that end in `.txt`, or [those that `files` names](#files-with-other-names).
+- `skip_lines`, `encoding` and `compression` work as for CSV, and so does the limit of 500 MB.
+
+### XML
+An XML file has elements in elements, and a table has rows. `rows` says which elements are the rows, as the path from the root of
+the file, and each column says where its value is, seen `from` the row:
+
+```xml
+<Bill number="B-7">
+  <Shipment tracking="1Z9">
+    <Charge kind="base">12.50</Charge>
+    <Charge kind="fuel">1.20</Charge>
+    <Address><City>Bonn</City></Address>
+  </Shipment>
+</Bill>
+```
+
+```toml
+[sources.charges]
+path = "data/bills"     # a folder, or one file
+format = "xml"
+rows = "/Bill/Shipment/Charge"
+
+[sources.charges.columns]
+kind = "text"
+amount = { type = "decimal(10, 2)", from = "." }
+tracking = { from = "../@tracking" }
+city = { from = "../Address/City" }
+bill = { from = "../../@number" }
+```
+
+| kind | amount | tracking | city | bill |
+|---|---|---|---|---|
+| base | 12.50 | 1Z9 | Bonn | B-7 |
+| fuel | 1.20 | 1Z9 | Bonn | B-7 |
+
+| `from` | The value |
+|---|---|
+| not set | the attribute of the row with the name of the column, or else the element in the row with that name |
+| `"Address/City"` | the text of an element in the row |
+| `"@kind"`, `"Price/@currency"` | an attribute |
+| `"."` | the text of the row itself |
+| `"../…"` | the same, from the element around the row. `../../` is one further up |
+
+- **All columns are declared.** One without a [`type`](#the-types-of-csv-columns) is `text`, and a [`format`](#dates-and-numbers-written-in-another-way) can be added.
+- **What isn't there is `NULL`**, as is an empty text. So a mistake in a name is a column of `NULL`: add a
+  [`not_null` check](testing.md#data-tests) to a column that always has a value.
+- **A value that is there several times is an error**, as a row has only one. Make a second source, whose `rows` are those elements.
+- Prefixes of names don't count: `cbc:ID` is `ID`, in the file and in the settings. Capital letters do.
+- A file with another root element is an error. One without rows is fine.
+- The [encoding](#files-that-arent-utf-8) is the one that the file names, unless `encoding` is set. Only the entities of XML itself are read (`&amp;`, `&#252;`),
+  and none that a file defines.
+- The files are read in memory, with a limit of 500 MB for a source, and it takes several times the size of a file to read it. A cluster doesn't read them, and pqflow can't write XML.
 
 ### The types of JSON columns
 A number with a point in a JSON file is a `DOUBLE`, so **amounts are `DOUBLE` unless you declare them**, and their sum can be a cent
@@ -155,6 +289,22 @@ A subfolder whose name starts with `.` or `_` is left out, unless it has a `=` i
 isn't data, such as `_temporary`. In object storage, each subfolder with files costs one more request
 to list it.
 
+### Files with other names
+From a folder, a source reads the files that end in the extension of its format, such as `.csv`. If they are called something
+else, or only some of them are for this source, say which with `files`:
+
+```toml
+[sources]
+bills = { path = "data/incoming", format = "csv", files = "bill-*.txt" }
+```
+
+`*` is any text, and `?` one character. Capital and small letters differ. The pattern is for the name of the file, in every
+[subfolder](#subfolders) that is read. One with a `/` is for the path from the source's folder down, and its `*` stays in one
+folder: `*/sales.txt` finds `berlin/sales.txt`.
+
+How the files are compressed still comes [from their names](#compressed-csv-and-json). In object storage, a run asks for each file
+by itself, which costs a request for each.
+
 ### Delta and Iceberg tables
 pqflow doesn't read Delta or Iceberg tables. **A source folder that is one, or has one in a subfolder, is refused** when the source
 would read its files. Such a table changes and deletes rows by writing new files, and keeps the old ones for a while. Read as a
@@ -196,7 +346,7 @@ something calculated from the name alone. In remote storage the others aren't do
 
 - The folder is still listed, and new files are read once [to find their columns](#files-whose-columns-differ).
 - A filter that needs another column too, such as `file = 'a.csv' OR id = 1`, reads every file.
-- Excel files and those with an `encoding` are all read before the filter.
+- Excel and XML files and those with an `encoding` are all read before the filter.
 - If the filter fails for a name, such as a cast to a date for `notes/a.csv`, the model fails: use `TRY_CAST` there.
 
 ### Files whose columns differ
@@ -234,12 +384,12 @@ format: Azure refuses the request that reading part of an Arrow file needs. The 
 in a source. Separate files are still read in parallel.
 
 A directory source reads only the files that end in the format's extension: `.parquet`,
-`.csv`, `.json` or `.arrow` (any of the four for Excel). A single file is read whatever it is called. Local and remote
+`.csv`, `.json` or `.arrow` (any of the four for Excel), or [those that `files` names](#files-with-other-names). A single file is read whatever it is called. Local and remote
 sources work the same way. Freshness, `pqflow catalog` (which shows each source's `format`),
 watch mode and the output guard treat every format like Parquet. **What a source doesn't read counts for nothing**:
 a `.DS_Store`, a `notes.txt`, a `_SUCCESS` marker or a [subfolder that is left out](#subfolders) makes it no fresher and
 builds no model again. Changing a source's `format`,
-`has_header`, `delimiter`, `sheet`, `file_name`, `encoding` or the types in `columns` rebuilds the models that read it. Outputs are always Parquet.
+`has_header`, `delimiter`, `sheet`, `file_name`, `encoding`, `columns` or the settings for its lines rebuilds the models that read it. Outputs are always Parquet.
 
 **Web sources.** A source can be one file at an `https://` address, in any format:
 
@@ -892,7 +1042,29 @@ paging = { type = "last_row", from = "/id", parameter = "starting_after", more =
 ```
 
 `parameter` goes into the query of a `GET` and into the body of a `POST`; `in = "query"` puts it into the query of a
-`POST` too. `more` is where the answer says whether there are more rows. Without it pqflow asks until a page is empty,
+`POST` too. In the body, a `parameter` that starts with `/` is a JSON pointer to where the value goes, as GraphQL
+needs it. Tables on the way that `body` hasn't are made:
+
+```toml
+[sources.products]
+type = "http_api"
+url = "https://api.example.com/graphql"
+method = "post"
+rows = "/data/products/nodes"
+paging = { type = "cursor", from = "/data/products/pageInfo/endCursor", parameter = "/variables/after" }
+columns = { id = "text", name = "text" }
+
+[sources.products.body]
+query = """
+query ($after: String) {
+  products(first: 100, after: $after) { nodes { id name } pageInfo { endCursor } }
+}"""
+```
+
+GraphQL can answer with status 200 and `errors`. Where `rows` is missing or null then, the source fails; rows that came
+with an error are read.
+
+`more` is where the answer says whether there are more rows. Without it pqflow asks until a page is empty,
 as a page with fewer rows than usual may not be the last. Set the size of a page in `url` or `body`, as large as the
 service allows.
 
@@ -922,7 +1094,7 @@ text nor a number, the server sends the same page again, or there are more than 
 - The login is sent to the server in `url` only, and that of `oauth` to its `token_url`. Redirects aren't followed, and the address of a next page must be on
   the same server. Messages and the catalog have the server's name, never the rest of the address or a login.
 - `run --watch` doesn't watch it, [`freshness`](testing.md#freshness-of-databases-web-apis-and-sheets) names a column, and `test --unit` sends nothing.
-- It can't send GraphQL queries that page inside `variables`, or read XML. To
+- It can't send GraphQL queries that page inside `variables`, or read an answer in XML. To
   send rows to an API, [publish](outputs.md#publishing-over-http) a model.
 
 ### Logging in with OAuth
@@ -989,7 +1161,7 @@ nothing else to keep or to reset.
 | Key | What it is |
 |-----|------------|
 | `column` | one of `columns`, a `timestamp`, a `date` or a `bigint` |
-| `parameter` | the name of the parameter |
+| `parameter` | the name of the parameter, or its place in the body, such as `/variables/since`, as for `paging` |
 | `format` | how a time is written: `"rfc3339"` (`2026-01-05T10:00:00Z`, for a `timestamp`), `"date"` (`2026-01-05`, for a `date`), `"unix"`, the seconds since 1970, or `"unix_ms"`. A `bigint` has none and is sent as a number |
 | `in` | `"query"` or `"body"` of a `POST`, as for `paging` |
 
@@ -1078,6 +1250,30 @@ SELECT id, topic, now() AS asked_at FROM topics
 - Each model that reads the source asks for itself. So do a query, and a [test of the source](testing.md#test-the-sources-first),
   which ask for all values: test the model instead.
 - Another source can't have this one in its `each`.
+
+#### Ask again for what has changed
+The messages of a ticket do change: new ones come. If the other source has a column that changes with them, such as the
+`updated_at` of the ticket, name it in `changed`:
+
+```toml
+each = { source = "tickets", column = "id", keep = true, changed = "updated_at" }
+```
+
+```sql
+-- pqflow: materialized=incremental
+-- pqflow: updated_at=asked_at
+-- pqflow: unique_key=message_id
+SELECT message_id, id, updated_at, body, now() AS asked_at FROM messages
+```
+
+`messages` then has the columns `id` and `updated_at` of `tickets` first, and the model needs both. A ticket is asked for
+when the model doesn't have it with the `updated_at` that it has now, so a new message costs the requests of one ticket.
+
+- Set `unique_key`. Without it, the rows of a ticket that is asked for again are added to those from before.
+- Let the model's `updated_at` be the time of the request, as here. With that of the ticket, a run leaves out a ticket that
+  changed before the newest one that the model has.
+- A message that was deleted stays in the model until `--full-refresh`.
+- Where the other source has a value in several rows, the newest `changed` counts.
 
 ### Known services
 `service` fills in what is the same for every address of a service: where it is, the headers it needs, where the rows

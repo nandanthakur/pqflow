@@ -262,6 +262,33 @@ async fn a_join_over_the_limit_fails_naming_the_model() {
     );
 }
 
+/// One side has about 250 MB of keys, which a hash join holds in memory and a sort spills.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_join_over_the_limit_is_tried_again_by_sorting() {
+    let p = project("memory_limit = \"200MB\"", "");
+    write_big_events(&p, 2_000_000).await;
+    p.write(
+        "models/m.sql",
+        "SELECT count(*) AS n, sum(a.id - b.id) AS difference \
+         FROM events a JOIN events b ON a.payload = b.payload",
+    );
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_pqflow"))
+        .args(["--project", p.path().to_str().unwrap(), "run"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{text}");
+    let wants = "model 'm': a join needs more than the memory_limit, so it now sorts both sides";
+    assert!(text.contains(wants), "{text}");
+
+    let ctx = SessionContext::new();
+    let output = p.path().join("target/pqflow/m.parquet");
+    let options = ParquetReadOptions::default();
+    let output = ctx.read_parquet(output.to_str().unwrap(), options);
+    let rows = output.await.unwrap().to_string().await.unwrap();
+    assert!(rows.contains("| 2000000 | 0          |"), "{rows}");
+}
+
 /// Each open partition file buffers a row group per column, which can't spill.
 #[tokio::test]
 async fn a_partitioned_write_over_the_limit_suggests_smaller_row_groups() {

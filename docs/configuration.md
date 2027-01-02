@@ -26,9 +26,16 @@ memory_limit = "2GB"
 # Optional: keep the last N replaced outputs of every model (see "Snapshots and rollback")
 keep_snapshots = 3
 
+# Optional: keep what the last N runs did, for queries (see "A history of runs")
+# keep_runs = 100
+
 # Optional: defaults for `$key` in model SQL (see "Variables")
 # [vars]
 # country = "US"
+
+# Optional: keys for `hmac` in SQL, each from the environment (see "Pseudonyms")
+# [keys]
+# pseudonyms = "${PSEUDONYM_KEY}"
 
 # Optional: Parquet write defaults for every model (see "Parquet write options")
 compression = "zstd(3)"
@@ -44,7 +51,7 @@ orders    = "data/orders.parquet"
 customers = "data/customers.parquet"
 # or a table with a freshness limit for `pqflow test`
 events    = { path = "data/events.parquet", freshness = "24h" }
-# CSV, JSON, Arrow and Excel files work too (see "Sources and formats")
+# CSV, JSON, Arrow, Excel and XML files work too (see "Sources and formats")
 refunds   = { path = "data/refunds.csv", delimiter = ";", has_header = true }
 # one tab of a Google Sheet (see "Google Sheets"; needs the google-sheets feature)
 budget    = { type = "google_sheet", url = "https://docs.google.com/spreadsheets/d/<id>/edit#gid=0" }
@@ -74,7 +81,7 @@ model = "stg_orders"
 ```
 
 A source is a path string or a table with `path` and the optional keys `freshness`, [`sample_by`](running.md#try-a-project-with-a-few-days-of-data), `format`, [`file_name`](sources.md#the-file-of-each-row),
-`compression` and [`encoding`](sources.md#files-that-arent-utf-8) (CSV and JSON), `has_header` (CSV and Excel), `delimiter` (CSV), `columns` ([CSV](sources.md#the-types-of-csv-columns) and [JSON](sources.md#the-types-of-json-columns)), `sheet` (Excel) and [`all_files`](sources.md#delta-and-iceberg-tables);
+`compression` and [`encoding`](sources.md#files-that-arent-utf-8) (CSV and JSON), `has_header` (CSV and Excel), `delimiter` (CSV), `columns` ([CSV](sources.md#the-types-of-csv-columns), [fixed columns](sources.md#fixed-columns), [XML](sources.md#xml) and [JSON](sources.md#the-types-of-json-columns)), `sheet` (Excel), [`rows`](sources.md#xml) (XML), [`skip_lines`, `leave_out_lines`](sources.md#lines-that-are-no-rows) (CSV and [fixed columns](sources.md#fixed-columns)), [`uneven_lines`](sources.md#lines-that-are-no-rows) (CSV), [`files`](sources.md#files-with-other-names) (folders) and [`all_files`](sources.md#delta-and-iceberg-tables);
 no other key is allowed ([formats](sources.md#sources-and-formats)). A table with `type = "google_sheet"` is
 a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet`, `freshness` and `sample_by`; one with `type = "http_api"` is a [web API](sources.md#web-apis); one with `type =
 "postgres"`, `"mysql"`, `"sqlite"`, `"duckdb"`, `"clickhouse"`, `"mssql"`, `"oracle"`, `"flight_sql"`, `"odbc"`, `"adbc"`, `"mongodb"` or `"cassandra"` is a [database table](sources.md#databases) and takes only `type`,
@@ -82,6 +89,8 @@ a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet`
 `1 day` for one). For a source with a `type` it is
 `{ column = "updated_at", within = "24h" }` ([freshness of databases, web APIs and sheets](testing.md#freshness-of-databases-web-apis-and-sheets)). `sample_by` is the
 column that `run --sample` goes by, or `false` to read the source whole. A bad value fails every command that loads the project.
+
+`keep_runs` is a whole number, 0 by default: how many runs and tests the [history of runs](running.md#a-history-of-runs) has.
 
 `remote_lock` is `true` or `false`, the default: whether commands lock a remote `output_dir` while they write to it
 ([locking a remote output_dir](outputs.md#locking-a-remote-output_dir)).
@@ -100,7 +109,7 @@ of your own in this file.
 |---------------|--------|---------|
 | `partition_by` | column names ([some characters](models.md#partitioned-output) can't be in them) | none: one `.parquet` file |
 | `materialized` | `table`, `incremental` or `view` | `table` |
-| `updated_at` | the timestamp column incremental runs filter on | required when incremental |
+| `updated_at` | the timestamp column incremental runs filter on | required when incremental, unless `unique_key` is set: then a run [compares the rows](models.md#without-a-column-that-says-when-a-row-changed) |
 | `lookback` | `"N days"`: rebuild the newest N days of a date partition | none: plain append |
 | `refresh` | `[{ within = "N days", every = "run" or "N days" }, ...]`: age tiers for a date partition ([tiered refresh](models.md#tiered-refresh-refresh)) | none; not with `lookback` |
 | `target_rows_per_file` | most rows in one file (directory outputs only) | none: DataFusion decides |
@@ -122,13 +131,42 @@ of your own in this file.
 | `delete_missing` | `true`: a key that the SELECT doesn't have any more leaves the output ([removing deleted rows](models.md#removing-deleted-rows)) | `false`; only with `unique_key` |
 | `max_deleted` | how many rows a run may delete because the SELECT doesn't have them any more, a number or a share such as `"20%"` ([a limit for what a run deletes](models.md#a-limit-for-what-a-run-deletes-max_deleted)) | none; only with `delete_missing`, `lookback` or `refresh` |
 | `erase_when` | an SQL condition like `delete_when`: a key with a row that meets it is removed from the output and the [quarantine](testing.md#bad-rows-in-quarantine) with all versions, and the snapshots that have it are deleted ([erasing a person](models.md#erasing-a-person-erase_when)) | none; only with `unique_key` |
-| `keep_history` | `true`: the versions of a row that newer ones replace stay, with `valid_from` and `valid_to` ([keeping the history of a row](models.md#keeping-the-history-of-a-row-keep_history)) | `false`; only with `unique_key` |
-| `late` | `"N days"`: how far before its newest row a merge reads again, for rows that arrive after newer ones ([rows that arrive late](models.md#rows-that-arrive-late-late)) | none: from the newest row on; only with `unique_key` |
+| `keep_history` | `true`: the versions of a row that newer ones replace stay, with `valid_from` and `valid_to` ([keeping the history of a row](models.md#keeping-the-history-of-a-row-keep_history)). Or a list of columns: only a change of one of these [makes a version](models.md#a-history-of-some-columns) | `false`; only with `unique_key` |
+| `late` | `"N days"`, or a number such as `1000` for an `updated_at` that is a whole number: how far before its newest row a merge reads again, for rows that arrive after newer ones ([rows that arrive late](models.md#rows-that-arrive-late-late)) | none: from the newest row on; only with `unique_key` |
 | `replace` | `before_tests` or `after_tests`: whether `run --test` tests a new output [before it replaces the old one](testing.md#test-before-replacing-replace) | `before_tests`; `after_tests` only for a table or with `unique_key` |
 | `max_quarantined` | how many bad rows a run accepts, a number or a share such as `"5%"` of the rows it read ([when too much is bad](testing.md#bad-rows-in-quarantine)) | none: only a build whose rows are all bad fails, if it replaces something; only with a check that has `severity = "quarantine"` |
 | `cluster` | `always` or `never`: whether a Ballista cluster computes the model, whatever its input size ([large models](running.md#large-models-on-a-cluster)) | the size decides, when there is a `[cluster]`; not with `view` |
 | `tags` | non-empty list of names for groups of models, for `--select tag:hourly` ([tags](models.md#tags)) | none |
-| `publish` | `{ type = "postgres", connection, table }` ([publishing to Postgres](outputs.md#publishing-to-postgres)), the same for `"mysql"`, `"sqlite"`, `"duckdb"`, `"mssql"`, `"oracle"`, `"clickhouse"` and `"mongodb"`, and `{ type = "adbc", driver, connection, options, table }` ([to other databases](outputs.md#publishing-to-other-databases)), `{ type = "file", path, format, compression, has_header, delimiter }` ([to a file](outputs.md#publishing-to-a-file)), `{ type = "google_sheet", url, sheet }` ([to a Google Sheet](outputs.md#publishing-to-a-google-sheet)), or `{ type = "http", url, method, token, headers, batch_rows, only_new, delete_url, errors }` with the format keys of a file ([over HTTP](outputs.md#publishing-over-http)); for some databases also `together`, a name, to publish [several tables in one transaction](outputs.md#publishing-several-tables-together); not in a model header | none |
+| `description`, `owner` | what a row of the model is, and who answers for it, for the [catalog](metrics-and-catalog.md#what-a-table-and-its-columns-mean) | none |
+| `publish` | `{ type = "postgres", connection, table }` ([publishing to Postgres](outputs.md#publishing-to-postgres)), the same for `"mysql"`, `"sqlite"`, `"duckdb"`, `"mssql"`, `"oracle"`, `"clickhouse"` and `"mongodb"`, and `{ type = "adbc", driver, connection, options, table }` ([to other databases](outputs.md#publishing-to-other-databases)), `{ type = "file", path, format, compression, has_header, delimiter }` ([to a file](outputs.md#publishing-to-a-file)), `{ type = "google_sheet", url, sheet }` ([to a Google Sheet](outputs.md#publishing-to-a-google-sheet)), or `{ type = "http", url, method, token, headers, batch_rows, only_new, delete_url, errors }` with the format keys of a file ([over HTTP](outputs.md#publishing-over-http)); for some databases also `together`, a name, to publish [several tables in one transaction](outputs.md#publishing-several-tables-together); or a list of these, to publish [to several places](outputs.md#publishing-to-several-places); not in a model header | none |
+
+## Columns
+`[columns.<table>]` says what the columns of a source or a model mean, and can hide their values
+([what a table and its columns mean](metrics-and-catalog.md#what-a-table-and-its-columns-mean)):
+
+```toml
+[columns.customers]
+email = { description = "Where invoices go", tags = ["personal"], mask = "'***'" }
+```
+
+| Key | What it is | Default |
+|---|---|---|
+| `description` | a text for the catalog | none |
+| `tags` | a list of names, such as `personal`. The catalog shows which columns of other models are made from a tagged one | none |
+| `mask` | an SQL expression that takes the place of each value but NULL ([hide a column](metrics-and-catalog.md#hide-a-column-mask)); only for a model | none |
+
+## Functions
+`[functions]` gives an expression a name that SQL can use ([functions of the project](models.md#functions-of-the-project)):
+
+```toml
+[functions]
+net_amount = { args = ["gross", "rate"], sql = "round(gross / (1 + rate), 2)" }
+```
+
+| Key | What it is | Default |
+|---|---|---|
+| `sql` | one SQL expression, with no names but the `args` | required |
+| `args` | the names of its arguments, each of which `sql` uses | none |
 
 ## Connections
 `[connections]` gives a database a name, so its address is written once, however many tables of it the project
@@ -176,6 +214,7 @@ orders = "${PQFLOW_SOURCE_ROOT}/orders/"
 - `${NAME}` is the variable's value. If it is unset, loading fails naming the key and the variable.
 - `${NAME:-default}` uses `default` when the variable is unset or empty. The default is literal
   text up to the first `}`.
+- In [`[keys]`](models.md#pseudonyms) a value is `${NAME}` and nothing else, and the variable may be unset until a model uses it.
 - `$$` is a literal `$`; a `$` followed by anything else stays as written.
 - A value is inserted as text and never expanded again, and it can't change other keys.
 - An `output_dir`, source `path`, `url` or `connection`, or `scheduler` that ends up empty fails loading.

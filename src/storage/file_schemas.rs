@@ -1,7 +1,7 @@
 //! The files of a folder, each with the schema it has on its own. What the files are for, and
 //! what to do when they disagree, is up to the caller.
 
-use crate::storage::folder_files::{read_files, url_of};
+use crate::storage::folder_files::{read_files, url_of, Wanted};
 pub(crate) use crate::storage::known_columns::Found;
 use crate::storage::known_columns::KnownFolder;
 use crate::util::requests::in_order;
@@ -30,47 +30,38 @@ pub(crate) struct FileSchema {
 pub(crate) async fn parquet_file_schemas(
     ctx: &SessionContext,
     url: &str,
-    all_files: bool,
+    wanted: &Wanted<'_>,
 ) -> Result<Vec<FileSchema>> {
     let options = ctx.state().default_table_options().parquet.clone();
     let format = ParquetFormat::default().with_options(options);
     // Its footer is a small part of a file, and is needed for the statistics too.
-    format_schemas(ctx, url, all_files, ".parquet", None, &format).await
+    format_schemas(ctx, url, wanted, None, &format).await
 }
 
 /// `file_schemas`, as DataFusion infers them for `format`.
 pub(crate) async fn format_schemas(
     ctx: &SessionContext,
     url: &str,
-    all_files: bool,
-    suffix: &str,
+    wanted: &Wanted<'_>,
     kind: Option<&str>,
     format: &dyn FileFormat,
 ) -> Result<Vec<FileSchema>> {
     let state = &ctx.state();
-    file_schemas(
-        ctx,
-        url,
-        all_files,
-        suffix,
-        kind,
-        |store, meta| async move {
-            let object = std::slice::from_ref(&meta);
-            format.infer_schema(state, &store, object).await
-        },
-    )
+    file_schemas(ctx, url, wanted, kind, |store, meta| async move {
+        let object = std::slice::from_ref(&meta);
+        format.infer_schema(state, &store, object).await
+    })
     .await
 }
 
-/// The files of the folder `url` that a source reads and that end in `suffix`, in path
+/// The files of the folder `url` that are `wanted`, in path
 /// order, each with the schema `read` finds in it alone. `kind` is what the schema depends on
 /// beside the file, such as the delimiter: with it, a remote file that a run has read before
-/// isn't read again (`known_columns`). `all_files` is for `folder_files::list`.
+/// isn't read again (`known_columns`).
 pub(crate) async fn file_schemas<F, T>(
     ctx: &SessionContext,
     url: &str,
-    all_files: bool,
-    suffix: &str,
+    wanted: &Wanted<'_>,
     kind: Option<&str>,
     read: impl Fn(Arc<dyn ObjectStore>, ObjectMeta) -> F,
 ) -> Result<Vec<FileSchema>>
@@ -80,12 +71,15 @@ where
 {
     let table_url = ListingTableUrl::parse(url)?;
     let store = ctx.runtime_env().object_store(&table_url)?;
-    let metas = read_files(ctx, &table_url, all_files, suffix).await?;
+    let metas = read_files(ctx, &table_url, wanted).await?;
     let store_url = table_url.object_store();
     let root = store_url.as_str().trim_end_matches('/');
     let is_remote = ["s3", "gs", "az"].contains(&table_url.scheme());
     let known = match kind.filter(|_| is_remote) {
-        Some(kind) => KnownFolder::open(ctx, &format!("{url} {suffix}"), kind).await,
+        Some(kind) => {
+            let names = wanted.pattern.unwrap_or(wanted.suffix);
+            KnownFolder::open(ctx, &format!("{url} {names}"), kind).await
+        }
         None => None,
     };
     let files = metas.into_iter().map(|meta| {

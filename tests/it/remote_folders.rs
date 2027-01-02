@@ -12,6 +12,10 @@ use std::time::SystemTime;
 
 /// The ids that a model reads from a bucket with `files` in the folder `data`.
 async fn read(format: &str, files: &[(&str, Vec<u8>)]) -> Vec<i64> {
+    read_with("", format, files).await
+}
+
+async fn read_with(keys: &str, format: &str, files: &[(&str, Vec<u8>)]) -> Vec<i64> {
     let bucket = format!("folder-{format}-{}", files[0].0.replace('.', "-"));
     let store = FakeStore::default();
     for (name, bytes) in files {
@@ -20,7 +24,7 @@ async fn read(format: &str, files: &[(&str, Vec<u8>)]) -> Vec<i64> {
     }
     use_store(Scheme::S3, &bucket, Arc::new(store));
     let p = TempProject::new();
-    let source = format!("{{ path = \"s3://{bucket}/data\", format = \"{format}\" }}");
+    let source = format!("{{ path = \"s3://{bucket}/data\", format = \"{format}\"{keys} }}");
     let config = format!("output_dir = \"out\"\n[sources]\nt = {source}\n");
     p.write("pqflow.toml", &config);
     p.write("models/m.sql", "SELECT CAST(id AS BIGINT) AS id FROM t");
@@ -80,6 +84,19 @@ async fn files_in_subfolders() {
         ("_old/3.arrow", arrow_file(8, 3..4)),
     ];
     assert_eq!(read("arrow", &arrow).await, [1, 2]);
+}
+
+#[tokio::test]
+async fn files_of_a_pattern() {
+    let keys = ", files = \"bill-*\"";
+    for second in ["id\n2\n", "n,id\n1,2\n"] {
+        let files = [
+            ("bill-1.txt", "id\n1\n".into()),
+            ("x y/bill-2", second.into()),
+            ("notes.csv", "id\n3\n".into()),
+        ];
+        assert_eq!(read_with(keys, "csv", &files).await, [1, 2]);
+    }
 }
 
 /// Whether a run builds the model, and whether the source is fresh.

@@ -27,6 +27,8 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "s
 datafusion-substrait = { version = "56.0.0", optional = true }
 # Excel and OpenDocument sources.
 calamine = { version = "0.40", features = ["dates"] }
+# XML sources: the version that calamine reads workbooks with.
+quick-xml = "0.42"
 # Optional: Google Sheets, as sources and to publish to (cargo build --features google-sheets).
 yup-oauth2 = { version = "12", default-features = false, features = ["service-account", "hyper-rustls", "aws-lc-rs"], optional = true }
 # Optional: database sources; all but flight_sql, odbc and cassandra can also be published to (cargo build --features postgres,mysql,sqlite,duckdb,mssql,oracle,clickhouse,mongodb,flight_sql,odbc,adbc,cassandra).

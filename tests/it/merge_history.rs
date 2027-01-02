@@ -28,7 +28,7 @@ pub async fn versions(p: &TempProject) -> Vec<String> {
     .await
 }
 
-async fn select(p: &TempProject, sql: &str) -> Vec<String> {
+pub async fn select(p: &TempProject, sql: &str) -> Vec<String> {
     let ctx = SessionContext::new();
     let dir = format!("{}/", out(p).display());
     ctx.register_parquet("o", &dir, ParquetReadOptions::default())
