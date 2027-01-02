@@ -270,9 +270,13 @@ fn positive_rows<'de, D: Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Er
 
 /// A whole number of zero or more. Serde's own error would not name the setting.
 fn snapshot_count<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    count("keep_snapshots", d)
+}
+
+fn count<'de, D: Deserializer<'de>>(key: &str, d: D) -> Result<Option<u32>, D::Error> {
     let invalid = |got: &dyn std::fmt::Display| {
         D::Error::custom(format!(
-            "keep_snapshots must be a whole number of 0 or more, got {got}"
+            "{key} must be a whole number of 0 or more, got {got}"
         ))
     };
     Option::<i64>::deserialize(d)
@@ -283,6 +287,10 @@ fn snapshot_count<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Err
 
 pub(super) fn default_keep_snapshots<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     Ok(snapshot_count(d)?.unwrap_or(0))
+}
+
+pub(super) fn keep_runs<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    Ok(count("keep_runs", d)?.unwrap_or(0))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

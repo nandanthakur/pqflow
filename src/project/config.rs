@@ -46,7 +46,7 @@ use crate::project::files::ProjectFiles;
 use crate::util::connection_text::{has_written_password, is_secret};
 use anyhow::{Context, Result};
 use expansion::expand_table;
-use models::default_keep_snapshots;
+use models::{default_keep_snapshots, keep_runs};
 use serde::Deserialize;
 use sources::sources;
 use std::collections::{BTreeMap, BTreeSet};
@@ -87,6 +87,9 @@ pub struct Config {
     /// How many replaced outputs each model keeps; a model's own setting wins.
     #[serde(default, deserialize_with = "default_keep_snapshots")]
     pub keep_snapshots: u32,
+    /// How many runs `<output_dir>/.runs/` has the result of.
+    #[serde(default, deserialize_with = "keep_runs")]
+    pub keep_runs: u32,
     /// Lock a remote `output_dir` while a command writes to it. A local one always is.
     #[serde(default)]
     pub remote_lock: bool,

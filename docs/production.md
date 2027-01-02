@@ -203,6 +203,9 @@ pqflow is a batch job: it starts, builds the models, writes Parquet and exits. R
 
 - **Exit codes are the signal.** `run` exits non-zero when a model fails, and `test` when
   any check fails. 75 says only that another command has the `output_dir`, so try again later. Alert on a failed job. Don't parse the output.
+- **The scheduler sends the alert**, not pqflow: a run that was killed, or never started, can't send one. The recipes in
+  [`deploy/`](../deploy/) show how. To see later when a model failed or got slower, set
+  [`keep_runs`](running.md#a-history-of-runs).
 - **Read the results file when you want more than the exit code.** `pqflow run --results
   /path/run.json` and `pqflow test --results /path/test.json` write one JSON document per
   command with every model's or test's status, rows, bytes and error, so a scheduler wrapper

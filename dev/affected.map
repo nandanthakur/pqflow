@@ -147,6 +147,7 @@ src/storage/*                                tests storage cluster
 src/outputs/compact.rs                       tests storage
 src/outputs/executed_plans.rs                tests
 src/outputs/local_output.rs                  tests upgrade
+src/outputs/run_history.rs                   run_history:: structure:: layers::
 src/outputs/published_keys.rs                publish_http_deletes:: structure:: layers::
 src/outputs/*                                tests storage cluster upgrade
 src/engine/cluster*                          cluster_rules:: cluster

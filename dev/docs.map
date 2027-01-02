@@ -54,6 +54,7 @@ src/connectors/encoded_file.rs         docs/outputs.md
 src/connectors/google_sheet*           docs/sources.md docs/outputs.md
 src/connectors*                        docs/sources.md docs/connectors.md
 
+src/outputs/run_history.rs             docs/running.md
 src/outputs/state*                     docs/running.md wiki/How-a-Run-Works.md
 src/outputs*                           docs/outputs.md wiki/How-a-Run-Works.md
 
@@ -85,6 +86,7 @@ src/engine/checks.rs                   docs/testing.md
 src/engine/freshness.rs                docs/testing.md
 src/engine/*test*                      docs/testing.md
 src/engine/defer.rs                    docs/running.md wiki/How-a-Run-Works.md
+src/engine/history.rs                  docs/running.md
 src/engine/diff.rs                     docs/running.md
 src/engine/clean.rs                    docs/outputs.md
 src/engine/as_of.rs                    docs/outputs.md

@@ -17,6 +17,7 @@ What `pqflow run` builds, in what order, with how much memory, and what it repor
 - [Watch mode](#watch-mode)
 - [Run stats and query plans](#run-stats-and-query-plans)
 - [Results file](#results-file)
+- [A history of runs](#a-history-of-runs)
 - [Follow a run from a program](#follow-a-run-from-a-program)
 - [Tell a data catalogue](#tell-a-data-catalogue)
 
@@ -519,6 +520,34 @@ test's detail, the columns that are wrong, a failed freshness check's detail (`m
 couldn't run, or why a failure is [only a warning](testing.md#tests-that-compare-models-of-different-days). When a source that a column check reads is missing, the column checks
 can't run, so the file ends after the freshness entries and `error` says why. A warn-severity
 check that finds rows is recorded as `failed`; it doesn't make the command fail.
+
+## A history of runs
+A results file is replaced by the next one. With `keep_runs` in `pqflow.toml`, pqflow keeps what the last runs did, as tables:
+
+```toml
+keep_runs = 100
+```
+
+```
+$ pqflow query "SELECT started_at, status, rows, elapsed_ms FROM pqflow.run_models WHERE name = 'orders' ORDER BY started_at"
+```
+
+| Table | A row for each | Columns |
+|---|---|---|
+| `pqflow.runs` | `pqflow run` and `pqflow test` | `run_id`, `command`, `started_at`, `elapsed_ms`, `success`, `error_kind`, `sample` |
+| `pqflow.run_models` | model of a run | `run_id`, `started_at`, `name`, `status`, `rows`, `bytes`, `elapsed_ms`, `error_kind`, `quarantined`, `rows_left_out` |
+| `pqflow.run_tests` | test of `run --test` or `test` | `run_id`, `started_at`, `kind`, `name`, `status`, `failing_rows` |
+
+The columns mean what they do in the [results file](#results-file). `run_id` is the one that a run prints, and that
+[`query --as-of`](outputs.md#snapshots-and-rollback) takes.
+
+- **It doesn't have the text of an error**, only its kind, because a text can quote a value of a row. The text is in the log of
+  the run and in its results file.
+- A query and a [SQL test](testing.md#compare-with-earlier-runs) can read the tables. A model can't: it would change with every run.
+- Each run writes a small file to `<output_dir>/.runs/` when it is over, also to a remote `output_dir`, and deletes the oldest ones.
+  If that fails, the run has a warning and ends as it would have.
+- What isn't there: a project that doesn't load, `--dry-run`, `--watch`, and a run that was killed. So let the scheduler send the
+  [alerts](production.md#7-run-it-on-a-schedule).
 
 ## Follow a run from a program
 `pqflow run`, `test` and `compact` take `--events <file>`: a line of JSON for each thing that happens,

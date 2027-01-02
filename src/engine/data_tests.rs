@@ -5,6 +5,7 @@
 //! the others still run.
 
 use crate::engine::checks::ensure_readable;
+use crate::engine::history;
 use crate::engine::query::Reader;
 use crate::inputs::work::Work;
 use crate::project::config::Severity;
@@ -187,6 +188,7 @@ pub(crate) async fn failing_rows(
     for model in test.reads.iter().filter_map(|t| loaded.dag().get(t)) {
         ensure_readable(ctx, loaded.dag(), model).await?;
     }
+    history::register(ctx, loaded, &test.sql).await?;
     let df = vars::plan_query(ctx, &test.sql, loaded.vars()).await?;
     Ok(df.count().await?)
 }

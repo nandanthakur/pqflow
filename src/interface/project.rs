@@ -14,7 +14,8 @@ use crate::events::outcomes::{Compaction, ModelResult, TestResult};
 use crate::inputs::work::Work;
 use crate::interface::lineage_log::LineageLog;
 use crate::interface::options::{RunOptions, TestOptions, WatchOptions};
-use crate::interface::report::{reported, Failed, Leftovers, RunPlan, RunReport, TestReport};
+use crate::interface::report::{kind, reported, Failed, Leftovers, RunPlan, RunReport, TestReport};
+use crate::outputs::run_history::{self, Ended};
 use crate::outputs::{compact, rename, snapshot};
 use crate::project::connector::{DestinationType, SourceType};
 use crate::project::dag::render_dag;
@@ -29,7 +30,8 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How a project is loaded: `Project::loader(path).vars(["country=DE"]).load()?`.
 ///
@@ -149,6 +151,19 @@ fn wait(text: &str) -> Result<Duration> {
     })
 }
 
+/// `events`, and the id of the run that they tell of.
+fn with_run_id(events: &Events) -> (Events, Arc<OnceLock<String>>) {
+    let (found, inner) = (Arc::new(OnceLock::new()), events.clone());
+    let id = Arc::clone(&found);
+    let events = Events::to(move |event| {
+        if let Event::RunStarted { run_id, .. } = &event {
+            id.get_or_init(|| run_id.clone());
+        }
+        inner.send(event);
+    });
+    (events, found)
+}
+
 /// The SQL tests a run needs: none unless it tests.
 fn tests_of_run(loaded: &Loaded, test: bool) -> Result<Vec<SqlTest>> {
     match test {
@@ -180,7 +195,22 @@ impl Project {
     /// Build the models and write each to Parquet.
     pub async fn run(&self, options: &RunOptions) -> Result<RunReport, Failed<RunReport>> {
         let (mut models, mut tests) = (Vec::new(), Vec::new());
-        let result = self.run_models(options, &mut models, &mut tests).await;
+        let started = (SystemTime::now(), Instant::now());
+        let (events, run_id) = with_run_id(self.events());
+        let result = self
+            .run_models(options, &events, &mut models, &mut tests)
+            .await;
+        let ended = Ended {
+            command: "run",
+            run_id: run_id.get().cloned(),
+            started_at: started.0,
+            elapsed: started.1.elapsed(),
+            error_kind: result.as_ref().err().map(kind),
+            sample: options.sample.as_deref(),
+            models: &models,
+            tests: &tests,
+        };
+        run_history::keep(&self.loaded, ended, self.events()).await;
         let tests = options.test.then_some(tests);
         reported(result, RunReport { models, tests })
     }
@@ -199,6 +229,7 @@ impl Project {
     async fn run_models(
         &self,
         options: &RunOptions,
+        events: &Events,
         models: &mut Vec<ModelResult>,
         tests: &mut Vec<TestResult>,
     ) -> Result<()> {
@@ -207,13 +238,14 @@ impl Project {
         self.loader.warn_unused_vars(&self.loaded, &sql_tests, None);
         let (loaded, selected) = self.to_run(options).await?;
         let lineage = options.openlineage.as_deref();
-        let lineage = lineage.map(|to| LineageLog::open(to, &loaded, self.events()));
+        let lineage = lineage.map(|to| LineageLog::open(to, &loaded, events));
         let lineage = lineage.transpose()?;
         let mut options = self.runner_options(options, selected.as_ref());
         options.wait = wait;
-        if let Some(lineage) = &lineage {
-            options.events = lineage.events();
-        }
+        options.events = match &lineage {
+            Some(lineage) => lineage.events(),
+            None => events.clone(),
+        };
         let result = runner::run_recorded(&Work::on(&loaded), &options, models, tests).await;
         if let Some(lineage) = lineage {
             lineage.finish().await;
@@ -283,7 +315,19 @@ impl Project {
     /// three read the outputs of an earlier run.
     pub async fn test(&self, options: &TestOptions) -> Result<TestReport, Failed<TestReport>> {
         let mut tests = Vec::new();
+        let started = (SystemTime::now(), Instant::now());
         let result = self.run_tests(options, &mut tests).await;
+        let ended = Ended {
+            command: "test",
+            run_id: None,
+            started_at: started.0,
+            elapsed: started.1.elapsed(),
+            error_kind: result.as_ref().err().map(kind),
+            sample: None,
+            models: &[],
+            tests: &tests,
+        };
+        run_history::keep(&self.loaded, ended, self.events()).await;
         reported(result, TestReport { tests })
     }
 

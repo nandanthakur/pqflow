@@ -1,5 +1,6 @@
 //! Reading what is built: ad-hoc queries and plans over sources and model outputs.
 
+use crate::engine::history;
 use crate::inputs::sources::{self, output_context, reads_of};
 use crate::inputs::work::Work;
 use crate::outputs::output::{register_view, Output};
@@ -17,7 +18,6 @@ use datafusion::common::TableReference;
 use datafusion::physical_plan::displayable;
 use datafusion::prelude::*;
 use datafusion::sql::parser::{DFParser, Statement};
-use datafusion::sql::resolve::resolve_table_references;
 use datafusion::sql::sqlparser::ast::Statement as SqlStatement;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -177,15 +177,8 @@ pub(crate) fn tables_of_query(loaded: &Loaded, sql: &str) -> Result<BTreeSet<Str
 /// The schema of the rows in quarantine: `quarantine.orders` has those of the model `orders`.
 const QUARANTINE: &str = "quarantine";
 
-/// The tables of `QUARANTINE` that `sql` reads, as DataFusion resolves their names.
 pub(crate) fn quarantines_read(sql: &str) -> BTreeSet<String> {
-    let statements = DFParser::parse_sql(sql).unwrap_or_default();
-    let tables = statements
-        .iter()
-        .filter_map(|s| resolve_table_references(s, true).ok())
-        .flat_map(|(tables, _)| tables);
-    let of_schema = tables.filter(|t| t.schema() == Some(QUARANTINE));
-    of_schema.map(|t| t.table().to_string()).collect()
+    history::tables_in(QUARANTINE, sql)
 }
 
 /// Register the rows in quarantine that `sql` reads.
@@ -241,5 +234,6 @@ pub async fn query(work: &Work<'_>, sql: &str) -> Result<DataFrame> {
     let tables = tables_of_query(work, sql)?;
     let ctx = context_with_models_for(work, &tables).await?;
     register_quarantines(&ctx, work, sql).await?;
+    history::register(&ctx, work, sql).await?;
     vars::plan_query(&ctx, sql, work.vars()).await
 }

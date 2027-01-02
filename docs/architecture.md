@@ -82,7 +82,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `published_keys.rs` — the keys that a destination may have, for one where a failed publish can leave some rows
 - `state.rs` + `state/` — the run state and what makes a model up to date: `fingerprint` (its definition, as a hash), `inputs` (what it read, measured), `changes` (what is different from the last build, in words), `definition` (the same definition, to compare with the run of another `output_dir`), `uses` (the columns that it took from other models), `lost` (outputs without a model, and renames), `file` (loading and saving the state)
 - `output_types.rs`, `partition_types.rs` — the types files are written and read with; `partition_case.rs` — partitions a disk that ignores case takes for one
-- `row_cache.rs` — rows computed once, read several times; `executed_plans.rs` — the plans `--analyze` prints
+- `run_history.rs` — the result of each run, as `keep_runs` asks, in `<output_dir>/.runs/`; `row_cache.rs` — rows computed once, read several times; `executed_plans.rs` — the plans `--analyze` prints
 
 `engine/` — what the commands do:
 - `load.rs` — `Loading`, what a project is loaded from, and `load`: config, DAG, settings and every check, as a `Loaded`
@@ -92,7 +92,7 @@ between them, and `engine/load.rs` alone names pqflow's own types. `tests/it/lay
 - `clean.rs` — `pqflow clean`: what deleted models have left, and removing it
 - `cluster.rs` + `cluster/remote.rs` — SELECTs on Ballista (feature `cluster`); `publish.rs` — copies an output to its destination
 - `test_run.rs` — what `test` runs, in order; `watch.rs` — `run --watch`; `results.rs` — the `--results` file
-- `query.rs` (and `Reader`, the context other commands read in), `as_of.rs` (`query --as-of`), `metrics.rs`, `compile.rs` (plans; Substrait with feature `substrait`), `gen.rs` — sample data
+- `query.rs` (and `Reader`, the context other commands read in), `as_of.rs` (`query --as-of`), `history.rs` (the schema `pqflow`, with the last runs), `metrics.rs`, `compile.rs` (plans; Substrait with feature `substrait`), `gen.rs` — sample data
 - `checks.rs` (column checks, freshness of files), `freshness.rs` (of a source with a `type`, from a column), `data_tests.rs` (SQL tests), `unit_tests.rs`, `test_select.rs` (`test --select`)
 
 `describe/` — describing a project without changing it:

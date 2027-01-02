@@ -26,6 +26,9 @@ memory_limit = "2GB"
 # Optional: keep the last N replaced outputs of every model (see "Snapshots and rollback")
 keep_snapshots = 3
 
+# Optional: keep what the last N runs did, for queries (see "A history of runs")
+# keep_runs = 100
+
 # Optional: defaults for `$key` in model SQL (see "Variables")
 # [vars]
 # country = "US"
@@ -86,6 +89,8 @@ a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet`
 `1 day` for one). For a source with a `type` it is
 `{ column = "updated_at", within = "24h" }` ([freshness of databases, web APIs and sheets](testing.md#freshness-of-databases-web-apis-and-sheets)). `sample_by` is the
 column that `run --sample` goes by, or `false` to read the source whole. A bad value fails every command that loads the project.
+
+`keep_runs` is a whole number, 0 by default: how many runs and tests the [history of runs](running.md#a-history-of-runs) has.
 
 `remote_lock` is `true` or `false`, the default: whether commands lock a remote `output_dir` while they write to it
 ([locking a remote output_dir](outputs.md#locking-a-remote-output_dir)).

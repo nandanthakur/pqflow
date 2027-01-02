@@ -10,6 +10,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Added
+- `keep_runs` in `pqflow.toml` keeps what the last runs and tests did, as the tables `pqflow.runs`, `pqflow.run_models` and
+  `pqflow.run_tests` for `pqflow query` and SQL tests ([A history of runs](docs/running.md#a-history-of-runs))
 - `description` and `owner` of a model, and `[columns.<table>]` with a `description` and `tags` such as `personal` for columns. The
   catalog shows them, and which other columns are made from a tagged one
   ([What a table and its columns mean](docs/metrics-and-catalog.md#what-a-table-and-its-columns-mean))

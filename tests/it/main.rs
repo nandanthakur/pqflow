@@ -149,6 +149,7 @@ mod rename;
 mod replace_after_tests;
 mod results;
 mod run;
+mod run_history;
 mod run_queue;
 mod run_tests;
 mod s3;

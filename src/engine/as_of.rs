@@ -1,6 +1,7 @@
 //! `pqflow query --as-of <run-id>`: reading every model as a run left it, from the
 //! snapshots `snapshot` keeps.
 
+use crate::engine::history;
 use crate::engine::query::{quarantines_read, tables_of_query};
 use crate::inputs::sources::{self, output_context, reads_of};
 use crate::inputs::work::Work;
@@ -92,5 +93,6 @@ pub async fn query_as_of(work: &Work<'_>, run_id: &str, sql: &str) -> Result<Dat
         .of_kind(ErrorKind::Sql)?;
     let tables = tables_of_query(work, sql)?;
     let ctx = context_as_of_for(work, run_id, &tables).await?;
+    history::register(&ctx, work, sql).await?;
     vars::plan_query(&ctx, sql, work.vars()).await
 }

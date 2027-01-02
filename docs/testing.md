@@ -168,6 +168,23 @@ Good to know: `unique` and `accepted_values` ignore NULLs, so pair them with `no
 `accepted_values` compares as text. Whole numbers and booleans can be written without quotes, `[1, 2]`; write a number
 with a point as the column shows it, `["1.50"]`.
 
+#### Compare with earlier runs
+With [`keep_runs`](running.md#a-history-of-runs), a SQL test can compare a table with what earlier runs wrote. This one fails when
+`report` has less than half of its usual rows:
+
+```sql
+-- data_tests/report_is_not_half_empty.sql
+WITH before AS (
+  SELECT median(rows) AS usual FROM pqflow.run_models
+  WHERE name = 'report' AND status = 'built'
+)
+SELECT now.found, usual
+FROM (SELECT count(*) AS found FROM report) AS now, before
+WHERE now.found < 0.5 * usual
+```
+
+In `run --test`, the run itself isn't in the history yet. Without an earlier run there is nothing to compare with, and the test passes.
+
 ## Bad rows in quarantine
 A check with `severity = "quarantine"` leaves the rows that fail it out of the model's output, and puts them into a file of
 their own. The good rows go on:
