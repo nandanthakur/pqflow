@@ -7,6 +7,7 @@
 mod cluster;
 mod connections;
 mod expansion;
+mod functions;
 mod header;
 mod keys;
 mod models;
@@ -18,6 +19,8 @@ mod values;
 pub(crate) mod vars;
 
 pub use cluster::{Cluster, ClusterRule};
+pub use functions::Functions;
+pub(crate) use functions::{Expanded, Shared};
 pub use header::{header_keys, parse_header};
 pub(crate) use header::{header_lines, without_tags};
 pub use keys::Keys;
@@ -107,6 +110,9 @@ pub struct Config {
     /// `[vars]` defaults for `$key` in model SQL, as written.
     #[serde(default)]
     pub vars: BTreeMap<String, toml::Value>,
+    /// `[functions]`: expressions that SQL uses by name.
+    #[serde(default)]
+    pub functions: Functions,
     /// `[keys]` for `hmac` in SQL. Read by `parse`, which never puts a value into a message.
     #[serde(skip)]
     pub(crate) keys: Keys,

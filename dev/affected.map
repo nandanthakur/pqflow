@@ -167,6 +167,7 @@ src/project/config*                          tests
 src/project/dag.rs                           tests upgrade
 src/project/exact_decimals.rs                tests cluster upgrade
 src/project/functions.rs                     json_text:: similar_text:: keyed_hash:: cluster_rules:: cluster
+src/project/run_order.rs                     dag::
 src/project/json_text.rs                     json_text:: cluster_rules:: cluster
 src/project/keyed_hash.rs                    keyed_hash:: cluster_rules:: cluster
 src/project/similar_text.rs                  similar_text:: cluster_rules:: cluster

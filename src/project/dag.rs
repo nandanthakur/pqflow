@@ -5,13 +5,14 @@ pub use crate::project::settings::SortKey;
 
 use crate::project::config::vars::Values;
 use crate::project::config::{
-    ClusterRule, Config, Keys, MemoryLimit, ModelSettings, OnSchemaChange, OnVarsChange, Publish,
-    Replace,
+    ClusterRule, Config, Expanded, Functions, Keys, MemoryLimit, ModelSettings, OnSchemaChange,
+    OnVarsChange, Publish, Replace, Shared,
 };
 use crate::project::connector::Connectors;
 use crate::project::files::ProjectFiles;
 use crate::project::keyed_hash::KeysUsed;
 use crate::project::quarantine::{self, Quarantine, Quota};
+use crate::project::run_order::run_order;
 use crate::project::settings::{
     by_value, cluster, deletes, erase_when, full_refresh, keep_history, keep_snapshots, late,
     lookback_days, materialization, memory_limit, merge, on_vars_change, parse_header,
@@ -35,7 +36,10 @@ pub struct Model {
     pub name: String,
     /// The file relative to the project; `None` when the SQL was given as text.
     pub path: Option<String>,
+    /// Without calls of the project's functions: their SQL is in it.
     pub sql: String,
+    /// The SQL as written and the functions in it, when it has any.
+    pub(crate) shared: Option<Shared>,
     /// Models this one reads, sorted.
     pub deps: Vec<String>,
     /// Sources this one reads, sorted.
@@ -113,6 +117,16 @@ pub struct Model {
 }
 
 impl Model {
+    /// The SQL as it is in its file.
+    pub(crate) fn written(&self) -> &str {
+        self.shared.as_ref().map_or(&self.sql, |s| &s.written)
+    }
+
+    /// Which functions are in its SQL, to put behind its name in an error.
+    pub(crate) fn with_functions(&self) -> String {
+        self.shared.as_ref().map_or_else(String::new, Shared::shown)
+    }
+
     /// The sources and the models that its SQL names.
     pub(crate) fn reads(&self) -> Vec<String> {
         self.sources.iter().chain(&self.deps).cloned().collect()
@@ -221,17 +235,20 @@ pub struct Dag {
 impl Dag {
     /// Read the models of the project and order them.
     pub fn load(files: &ProjectFiles, sources: &BTreeSet<String>) -> Result<Self> {
-        Self::of_files(files, sources, |dag, mistakes| mistakes.and(Ok(dag)))
+        let functions = Functions::default();
+        Self::of_files(files, sources, &functions, |dag, mistakes| {
+            mistakes.and(Ok(dag))
+        })
     }
 
     /// `load` with the `settings` of the models. Where a model is published is read with the types
     /// of destination in `connectors`. That setting is only in `[models.<name>]`, never in a header.
     pub(crate) fn load_with(
         files: &ProjectFiles,
-        sources: &BTreeSet<String>,
-        settings: &BTreeMap<String, ModelSettings>,
+        config: &Config,
         connectors: &Connectors,
     ) -> Result<Self> {
+        let settings = &config.models.settings;
         let with_destination = |model: Model| {
             let publish = settings.get(&model.name).and_then(|s| s.publish.as_ref());
             let publish = publish
@@ -241,19 +258,23 @@ impl Dag {
                 .unwrap_or_default();
             Ok(Model { publish, ..model })
         };
-        Self::of_files(files, sources, |dag, mistakes| {
-            dag.settled(settings, mistakes, with_destination)
-        })
+        Self::of_files(
+            files,
+            &config.source_names(),
+            &config.functions,
+            |dag, mistakes| dag.settled(settings, mistakes, with_destination),
+        )
     }
 
     fn of_files(
         files: &ProjectFiles,
         sources: &BTreeSet<String>,
+        functions: &Functions,
         finish: impl FnOnce(Self, Mistakes) -> Result<Self>,
     ) -> Result<Self> {
         let files = files.models()?;
         let sql = files.iter().map(|(name, f)| (name.clone(), f.sql.clone()));
-        let (dag, mistakes) = Self::read(sql.collect(), sources)?;
+        let (dag, mistakes) = Self::read(sql.collect(), sources, functions)?;
         finish(dag, mistakes)?.map_models(|model| {
             let path = files.get(&model.name).and_then(|f| f.path.clone());
             Ok(Model { path, ..model })
@@ -262,24 +283,37 @@ impl Dag {
 
     /// Build the graph from model name -> SQL text.
     pub fn from_sql(sql: BTreeMap<String, String>, sources: &BTreeSet<String>) -> Result<Self> {
-        let (dag, mistakes) = Self::read(sql, sources)?;
+        let (dag, mistakes) = Self::read(sql, sources, &Functions::default())?;
         mistakes.and(Ok(dag))
     }
 
     /// The graph of the models that can be read, and what is wrong with the others.
-    fn read(sql: BTreeMap<String, String>, sources: &BTreeSet<String>) -> Result<(Self, Mistakes)> {
+    fn read(
+        sql: BTreeMap<String, String>,
+        sources: &BTreeSet<String>,
+        functions: &Functions,
+    ) -> Result<(Self, Mistakes)> {
         let mut mistakes = Mistakes::default();
         let mut nodes = BTreeMap::new();
         for (name, text) in sql {
+            let expanded = functions.expand(&text);
+            let expanded = expanded.with_context(|| format!("model '{name}'"));
+            let Some(expanded) = mistakes.sound(&name, expanded) else {
+                continue;
+            };
+            let (text, shared) = match expanded {
+                None => (text, None),
+                Some(Expanded { sql, shared }) => (sql, Some(shared)),
+            };
             let parsed = parsed(&name, &text, sources);
             if let Some((refs, header, variables)) = mistakes.sound(&name, parsed) {
-                nodes.insert(name, (text, refs, header, variables));
+                nodes.insert(name, (text, shared, refs, header, variables));
             }
         }
 
         let known = nodes.keys().chain(sources).map(String::as_str).collect();
         let mut models = BTreeMap::new();
-        for (name, (text, refs, header, variables)) in nodes.iter() {
+        for (name, (text, shared, refs, header, variables)) in nodes.iter() {
             let refs = names_read(refs, &known).with_context(|| format!("model '{name}'"));
             let Some(refs) = mistakes.sound(name, refs) else {
                 continue;
@@ -298,6 +332,7 @@ impl Dag {
                 name: name.clone(),
                 path: None,
                 sql: text.clone(),
+                shared: shared.clone(),
                 deps,
                 sources: srcs,
                 partition_by: Vec::new(),
@@ -340,8 +375,17 @@ impl Dag {
                 models.insert(name.clone(), model);
             }
         }
-        match topo_sort(models) {
-            Ok(models) => Ok((Self { models }, mistakes)),
+        let deps = models
+            .iter()
+            .map(|(name, m)| (name.as_str(), m.deps.as_slice()));
+        match run_order(deps.collect()) {
+            Ok(order) => {
+                let models = order
+                    .iter()
+                    .filter_map(|name| models.remove(name))
+                    .collect();
+                Ok((Self { models }, mistakes))
+            }
             Err(cycle) => mistakes.and(Err(cycle)),
         }
     }
@@ -542,51 +586,6 @@ impl Dag {
             stages[d].push(model);
         }
         stages
-    }
-}
-
-/// Kahn's algorithm; ties break alphabetically so the order is stable.
-fn topo_sort(mut pending: BTreeMap<String, Model>) -> Result<Vec<Model>> {
-    let mut done: BTreeSet<String> = BTreeSet::new();
-    let mut order = Vec::with_capacity(pending.len());
-    loop {
-        let ready: Vec<String> = pending
-            .values()
-            .filter(|m| m.deps.iter().all(|d| done.contains(d)))
-            .map(|m| m.name.clone())
-            .collect();
-        let Some(next) = ready.into_iter().next() else {
-            break;
-        };
-        let model = pending.remove(&next).expect("ready model is pending");
-        done.insert(next);
-        order.push(model);
-    }
-    if !pending.is_empty() {
-        bail!("cycle detected: {}", find_cycle(&pending).join(" -> "));
-    }
-    Ok(order)
-}
-
-/// Every model left after the sort reads at least one other leftover model,
-/// so following those edges must revisit a model.
-fn find_cycle(pending: &BTreeMap<String, Model>) -> Vec<String> {
-    let mut path: Vec<String> = Vec::new();
-    let mut current = pending.keys().next().expect("non-empty").clone();
-    loop {
-        if let Some(start) = path.iter().position(|n| *n == current) {
-            let mut cycle = path.split_off(start);
-            cycle.push(current);
-            return cycle;
-        }
-        let next = pending[&current]
-            .deps
-            .iter()
-            .find(|d| pending.contains_key(*d))
-            .expect("leftover model reads a leftover model")
-            .clone();
-        path.push(current);
-        current = next;
     }
 }
 

@@ -25,7 +25,10 @@ pub struct SqlTest {
     pub name: String,
     /// The file relative to the project; `None` when the SQL was given as text.
     pub file: Option<String>,
+    /// Without calls of the project's functions: their SQL is in it.
     pub sql: String,
+    /// As it is in the file.
+    pub written: String,
     pub severity: Severity,
     /// The sources and models the SELECT reads: by the names in the SQL when it was only
     /// parsed, as the project writes them after `load`.
@@ -42,6 +45,7 @@ impl SqlTest {
             name: name.to_string(),
             file: None,
             sql: sql.to_string(),
+            written: sql.to_string(),
             severity: Severity::Error,
             reads: BTreeSet::new(),
             variables: Vec::new(),
@@ -107,9 +111,16 @@ fn severity(sql: &str) -> Result<Severity> {
 pub fn load(loaded: &Loaded) -> Result<Vec<SqlTest>> {
     let tests = loaded.files().data_tests()?;
     let parsed = tests.into_iter().map(|(name, file)| {
+        let (sql, wrong) = match loaded.config().functions.expanded(&file.sql) {
+            Ok(sql) => (sql, None),
+            Err(e) => (file.sql.clone(), Some(format!("{e:#}"))),
+        };
+        let test = SqlTest::parse(&name, &sql);
         let test = SqlTest {
             file: file.path,
-            ..SqlTest::parse(&name, &file.sql)
+            written: file.sql,
+            invalid: wrong.or(test.invalid),
+            ..test
         };
         match loaded.names_read(&test.reads) {
             Ok(reads) => SqlTest { reads, ..test },

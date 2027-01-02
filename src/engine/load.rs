@@ -12,6 +12,7 @@ use crate::project::config::Config;
 use crate::project::connector::Connectors;
 use crate::project::dag::Dag;
 use crate::project::files::ProjectFiles;
+use crate::project::functions;
 use crate::project::loaded::Loaded;
 use crate::project::settings;
 use crate::project::vars;
@@ -67,8 +68,8 @@ impl Loading {
         }
         let vars = vars::resolve(&vars::from_config(&cfg.vars)?, &self.vars)?;
         let defaults = settings::ParquetWrite::of_config(&cfg)?;
-        let settings = &cfg.models.settings;
-        let dag = Dag::load_with(&self.files, &cfg.source_names(), settings, &self.connectors)?
+        functions::refuse_known(&cfg.functions)?;
+        let dag = Dag::load_with(&self.files, &cfg, &self.connectors)?
             .with_parquet_defaults(&defaults)
             .with_exact_decimals(cfg.exact_decimals)
             .with_quarantine(&cfg)?

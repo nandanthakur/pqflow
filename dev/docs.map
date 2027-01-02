@@ -17,6 +17,7 @@ src/project/config/sources*            docs/sources.md
 src/project/config/publish.rs          docs/outputs.md
 src/project/config/tests.rs            docs/testing.md
 src/project/config/cluster.rs          docs/running.md
+src/project/config/functions.rs        docs/models.md docs/configuration.md
 src/project/config/vars.rs             docs/models.md
 src/project/config*                    docs/configuration.md
 src/project/settings.rs                docs/models.md docs/configuration.md docs/outputs.md
@@ -26,6 +27,7 @@ src/project/vars.rs                    docs/models.md
 src/project/exact_decimals.rs          docs/models.md
 src/project/far_times.rs               docs/models.md
 src/project/kept_values.rs             docs/sources.md
+src/project/run_order.rs               docs/models.md
 src/project/json_text.rs               docs/models.md
 src/project/functions.rs               docs/models.md
 src/project/accents.rs                 docs/models.md

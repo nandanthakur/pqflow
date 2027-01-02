@@ -97,7 +97,7 @@ pub(crate) async fn plan_model(ctx: &SessionContext, model: &Model) -> Result<Da
 pub(crate) async fn plan_select(ctx: &SessionContext, model: &Model) -> Result<DataFrame> {
     let df = far_times::plan(ctx, &model.sql)
         .await
-        .with_context(|| format!("planning model '{}'", model.name))
+        .with_context(|| format!("planning model '{}'{}", model.name, model.with_functions()))
         .of_kind(ErrorKind::Sql)?;
     bind(df, model)
 }

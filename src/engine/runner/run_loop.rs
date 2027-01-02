@@ -126,7 +126,7 @@ pub(super) struct Run<'a> {
 
 enum Done<'a> {
     Built(Box<Ended>),
-    Tested(Planned<'a>, Outcome),
+    Tested(Box<Planned<'a>>, Outcome),
     Published(Vec<Published<'a>>),
 }
 
@@ -243,7 +243,7 @@ impl<'a> Run<'a> {
                 Done::Built(ended) => self.built(*ended).await?,
                 Done::Tested(planned, outcome) => {
                     self.is_testing = false;
-                    self.record_test(planned, outcome).await;
+                    self.record_test(*planned, outcome).await;
                 }
                 Done::Published(published) => {
                     self.is_publishing = false;
@@ -561,7 +561,7 @@ impl<'a> Run<'a> {
                 self.is_testing = true;
                 self.others.push(Box::pin(async move {
                     let outcome = Outcome::of(planned.test.failing(&ctx, work).await);
-                    Done::Tested(planned, outcome)
+                    Done::Tested(Box::new(planned), outcome)
                 }));
             }
             Ok(Some(outcome)) => self.record_test(planned, outcome).await,

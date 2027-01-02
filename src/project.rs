@@ -17,6 +17,7 @@ pub mod lineage;
 pub mod loaded;
 pub(crate) mod output_paths;
 pub mod quarantine;
+mod run_order;
 pub(crate) mod selector;
 pub(crate) mod session;
 pub mod settings;

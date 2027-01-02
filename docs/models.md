@@ -23,6 +23,7 @@ Every `.sql` file in `models/` is a model, also in subfolders at any depth ([Fol
 - [Tiered refresh: `refresh`](#tiered-refresh-refresh)
 - [Views](#views)
 - [Variables](#variables)
+- [Functions of the project](#functions-of-the-project)
 - [Pseudonyms](#pseudonyms)
 - [Exact amounts](#exact-amounts)
   - [For the whole project: `exact_decimals`](#for-the-whole-project-exact_decimals)
@@ -827,6 +828,31 @@ other commands use the `[vars]` defaults only.
   `pqflow.toml`.
 - **Compile.** `compile` prints each plan with the values bound; `--substrait` writes
   the bound plan.
+
+## Functions of the project
+An expression that several models need has a name in `[functions]`, so a correction is made once:
+
+```toml
+[functions]
+net_amount = { args = ["gross", "rate"], sql = "round(gross / (1 + rate), 2)" }
+tax_amount = { args = ["gross", "rate"], sql = "gross - net_amount(gross, rate)" }
+```
+
+```sql
+SELECT order_id, net_amount(amount, 0.19) AS net, tax_amount(amount, 0.19) AS tax FROM orders
+```
+
+pqflow puts the expression in the place of the call when it loads the project, with each argument where its name is. So:
+
+- **A changed function rebuilds the models that use it**, and no others. Another way to write the same spaces or comments rebuilds none.
+- Models, [SQL tests](testing.md#tests-written-in-sql), [metrics](metrics-and-catalog.md) and `pqflow query` can use them, and so can other functions. The
+  [lineage](metrics-and-catalog.md) sees through them, and a [cluster](running.md#large-models-on-a-cluster) can run a model that has them.
+- **A function is one expression.** It can have an aggregate, such as `sum(amount) / count(*)`, or a [variable](#variables), but no `SELECT`, and it can
+  name nothing but its `args`. To share a `SELECT`, write a [view](#views).
+- An argument that the expression has twice is there twice: `random()` then gives two values.
+- The name has small letters, digits and `_`. It can't be one that SQL has already, such as `round`.
+- A column without `AS` has the name of the function.
+- An error about the types names the model and its functions, as the expression is then part of the model.
 
 ## Pseudonyms
 A report that counts people needs one value per person, but not their email address. `sha256(email)` isn't safe for that: whoever has

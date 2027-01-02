@@ -51,6 +51,8 @@ pub(super) fn fingerprint(model: &Model) -> String {
         name: _,
         // A model that moves to another folder is the same.
         path: _,
+        // What it says is in `sql`.
+        shared: _,
         // They only say what `--select` picks; `without_tags` leaves their line out of the SQL.
         tags: _,
         // They follow from the SQL. What the tables hold is compared by `Inputs`.

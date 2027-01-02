@@ -9,6 +9,7 @@ use crate::project::dag::{models_read, statement_refs, Dag, Model};
 use crate::project::loaded::Loaded;
 use crate::project::output_paths::{output_root, quarantine_file};
 use crate::project::vars;
+use crate::util::errors::{ErrorKind, ResultExt};
 use crate::util::sql::quote_ident;
 use anyhow::{bail, Context, Result};
 use datafusion::catalog::MemorySchemaProvider;
@@ -232,6 +233,11 @@ async fn register_quarantines(ctx: &SessionContext, work: &Work<'_>, sql: &str) 
 
 /// The rows of `sql` over the sources and the built outputs, not computed yet.
 pub async fn query(work: &Work<'_>, sql: &str) -> Result<DataFrame> {
+    let sql = &work
+        .config()
+        .functions
+        .expanded(sql)
+        .of_kind(ErrorKind::Sql)?;
     let tables = tables_of_query(work, sql)?;
     let ctx = context_with_models_for(work, &tables).await?;
     register_quarantines(&ctx, work, sql).await?;

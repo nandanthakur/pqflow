@@ -10,6 +10,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Added
+- `[functions]`: an expression with a name and arguments, which models, SQL tests, metrics and queries share
+  ([Functions of the project](docs/models.md#functions-of-the-project))
 - XML files as sources: `rows` is the path of the elements that are rows, and each column has its value `from` the row or
   what is around it ([XML](docs/sources.md#xml))
 - `format` in the `columns` of a source, for dates and numbers such as `31.12.2026` and `1.234,56`

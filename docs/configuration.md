@@ -134,6 +134,19 @@ of your own in this file.
 | `tags` | non-empty list of names for groups of models, for `--select tag:hourly` ([tags](models.md#tags)) | none |
 | `publish` | `{ type = "postgres", connection, table }` ([publishing to Postgres](outputs.md#publishing-to-postgres)), the same for `"mysql"`, `"sqlite"`, `"duckdb"`, `"mssql"`, `"oracle"`, `"clickhouse"` and `"mongodb"`, and `{ type = "adbc", driver, connection, options, table }` ([to other databases](outputs.md#publishing-to-other-databases)), `{ type = "file", path, format, compression, has_header, delimiter }` ([to a file](outputs.md#publishing-to-a-file)), `{ type = "google_sheet", url, sheet }` ([to a Google Sheet](outputs.md#publishing-to-a-google-sheet)), or `{ type = "http", url, method, token, headers, batch_rows, only_new, delete_url, errors }` with the format keys of a file ([over HTTP](outputs.md#publishing-over-http)); for some databases also `together`, a name, to publish [several tables in one transaction](outputs.md#publishing-several-tables-together); or a list of these, to publish [to several places](outputs.md#publishing-to-several-places); not in a model header | none |
 
+## Functions
+`[functions]` gives an expression a name that SQL can use ([functions of the project](models.md#functions-of-the-project)):
+
+```toml
+[functions]
+net_amount = { args = ["gross", "rate"], sql = "round(gross / (1 + rate), 2)" }
+```
+
+| Key | What it is | Default |
+|---|---|---|
+| `sql` | one SQL expression, with no names but the `args` | required |
+| `args` | the names of its arguments, each of which `sql` uses | none |
+
 ## Connections
 `[connections]` gives a database a name, so its address is written once, however many tables of it the project
 reads or publishes to:

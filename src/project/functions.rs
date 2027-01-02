@@ -3,8 +3,9 @@
 //! Only a session of pqflow has them. The workers of a cluster don't, so a model that uses one
 //! runs here (`used`).
 
-use crate::project::config::Keys;
+use crate::project::config::{Functions, Keys};
 use crate::project::{json_text, keyed_hash, similar_text};
+use anyhow::bail;
 use datafusion::error::Result;
 use datafusion::execution::FunctionRegistry;
 use datafusion::prelude::SessionContext;
@@ -22,6 +23,26 @@ pub(crate) fn turn_on(ctx: &mut SessionContext, keys: &Keys) -> Result<()> {
         FunctionRegistry::register_udf(ctx, Arc::new(function))?;
     }
     ctx.register_expr_planner(Arc::new(json_text::Arrows))
+}
+
+/// Fails for a function of the project that has the name of one that is there already: in the SQL
+/// of the project nobody could see which one it is.
+pub(crate) fn refuse_known(functions: &Functions) -> anyhow::Result<()> {
+    if functions.names().next().is_none() {
+        return Ok(());
+    }
+    let mut ctx = SessionContext::new();
+    turn_on(&mut ctx, &Keys::default())?;
+    let state = ctx.state();
+    let is_known = |name: &&str| {
+        state.scalar_functions().contains_key(*name)
+            || state.aggregate_functions().contains_key(*name)
+            || state.window_functions().contains_key(*name)
+    };
+    if let Some(name) = functions.names().find(is_known) {
+        bail!("[functions] {name}: SQL has a function with this name already; use another name");
+    }
+    Ok(())
 }
 
 /// The first of them that `sql` needs. SQL that can't be parsed fails elsewhere.

@@ -12,6 +12,7 @@ use crate::project::dag::Model;
 use crate::project::output_paths::output_root;
 use crate::project::vars;
 use crate::storage::location::Location;
+use crate::util::errors::{ErrorKind, ResultExt};
 use anyhow::{bail, Context, Result};
 use datafusion::prelude::{DataFrame, ParquetReadOptions, SessionContext};
 use std::collections::BTreeSet;
@@ -84,6 +85,11 @@ pub async fn query_as_of(work: &Work<'_>, run_id: &str, sql: &str) -> Result<Dat
     if let Some(table) = quarantines_read(sql).first() {
         bail!("a snapshot doesn't have the rows in quarantine: query quarantine.{table} without --as-of");
     }
+    let sql = &work
+        .config()
+        .functions
+        .expanded(sql)
+        .of_kind(ErrorKind::Sql)?;
     let tables = tables_of_query(work, sql)?;
     let ctx = context_as_of_for(work, run_id, &tables).await?;
     vars::plan_query(&ctx, sql, work.vars()).await

@@ -17,7 +17,7 @@ use crate::interface::options::{RunOptions, TestOptions, WatchOptions};
 use crate::interface::report::{reported, Failed, Leftovers, RunPlan, RunReport, TestReport};
 use crate::outputs::{compact, rename, snapshot};
 use crate::project::connector::{DestinationType, SourceType};
-use crate::project::dag::{render_dag, Dag};
+use crate::project::dag::render_dag;
 use crate::project::loaded::Loaded;
 use crate::project::vars;
 use crate::util::errors::{ErrorKind, ResultExt};
@@ -124,15 +124,17 @@ impl Loader {
         }
         if let Ok(loaded) = quiet.load() {
             let sql_tests = tests_of_run(&loaded, options.test)?;
-            self.warn_unused_vars(loaded.dag(), &sql_tests, None);
+            self.warn_unused_vars(&loaded, &sql_tests, None);
         }
         watch::watch(&self.0, options.jobs, options.test).await
     }
 
     /// Warn about each variable that was set and that no model, none of `sql_tests` and not
     /// `query` uses.
-    fn warn_unused_vars(&self, dag: &Dag, sql_tests: &[SqlTest], query: Option<&str>) {
-        for key in vars::unused_keys(&self.0.vars, dag, query) {
+    fn warn_unused_vars(&self, loaded: &Loaded, sql_tests: &[SqlTest], query: Option<&str>) {
+        // One that can't be expanded fails when it runs.
+        let query = query.map(|sql| (loaded.config().functions.expanded(sql)).unwrap_or_default());
+        for key in vars::unused_keys(&self.0.vars, loaded.dag(), query.as_deref()) {
             if !sql_tests.iter().any(|t| t.variables.contains(&key)) {
                 let warning = format!("--vars key '{key}' is not used by any model");
                 self.0.events.warn(warning);
@@ -187,8 +189,7 @@ impl Project {
     /// source, so one that is broken is only found by the run.
     pub async fn plan(&self, options: &RunOptions) -> Result<RunPlan> {
         let sql_tests = tests_of_run(&self.loaded, options.test)?;
-        self.loader
-            .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
+        self.loader.warn_unused_vars(&self.loaded, &sql_tests, None);
         let (loaded, selected) = self.to_run(options).await?;
         let options = self.runner_options(options, selected.as_ref());
         let models = runner::plan(&Work::on(&loaded), &options).await?;
@@ -203,8 +204,7 @@ impl Project {
     ) -> Result<()> {
         let wait = options.wait.as_deref().map(wait).transpose()?;
         let sql_tests = tests_of_run(&self.loaded, options.test)?;
-        self.loader
-            .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
+        self.loader.warn_unused_vars(&self.loaded, &sql_tests, None);
         let (loaded, selected) = self.to_run(options).await?;
         let lineage = options.openlineage.as_deref();
         let lineage = lineage.map(|to| LineageLog::open(to, &loaded, self.events()));
@@ -289,8 +289,7 @@ impl Project {
 
     async fn run_tests(&self, options: &TestOptions, tests: &mut Vec<TestResult>) -> Result<()> {
         let sql_tests = tests_of_run(&self.loaded, !options.unit)?;
-        self.loader
-            .warn_unused_vars(self.loaded.dag(), &sql_tests, None);
+        self.loader.warn_unused_vars(&self.loaded, &sql_tests, None);
         let selected = options.select.as_ref();
         let selected = selected.map(|s| self.loaded.dag().select(s)).transpose()?;
         let which = (options.unit, selected.as_ref());
@@ -300,15 +299,13 @@ impl Project {
     /// The rows of `sql` over the sources and the built outputs. They are read when the
     /// `DataFrame` is collected or streamed.
     pub async fn query(&self, sql: &str) -> Result<DataFrame> {
-        self.loader
-            .warn_unused_vars(self.loaded.dag(), &[], Some(sql));
+        self.loader.warn_unused_vars(&self.loaded, &[], Some(sql));
         query::query(&self.work(), sql).await
     }
 
     /// `query`, reading each model from its snapshot of the run `run_id` where it has one.
     pub async fn query_as_of(&self, run_id: &str, sql: &str) -> Result<DataFrame> {
-        self.loader
-            .warn_unused_vars(self.loaded.dag(), &[], Some(sql));
+        self.loader.warn_unused_vars(&self.loaded, &[], Some(sql));
         as_of::query_as_of(&self.work(), run_id, sql).await
     }
 
@@ -351,7 +348,7 @@ impl Project {
 
     /// Plan every model without reading outputs; `substrait` also writes Substrait plans.
     pub async fn compile(&self, substrait: bool) -> Result<compile::Report> {
-        self.loader.warn_unused_vars(self.loaded.dag(), &[], None);
+        self.loader.warn_unused_vars(&self.loaded, &[], None);
         compile::compile(&self.work(), substrait).await
     }
 

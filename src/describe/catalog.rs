@@ -64,7 +64,7 @@ fn data_test_entry(test: data_tests::SqlTest) -> DataTestEntry {
         },
         name: test.name,
         path: test.file,
-        sql: test.sql,
+        sql: test.written,
         reads: test.reads.into_iter().collect(),
         variables: test.variables,
         reason: test.invalid,
@@ -590,7 +590,7 @@ async fn model_entry(
     Ok(ModelEntry {
         name: model.name.clone(),
         path: model.path.clone(),
-        sql: model.sql.clone(),
+        sql: model.written().to_string(),
         variables: model.variables.clone(),
         reads: Reads {
             models: model.deps.clone(),
