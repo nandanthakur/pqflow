@@ -4,7 +4,7 @@ No. pqflow is one program that reads your data, runs the SQL and writes Parquet.
 
 ### How big can the data be?
 
-One machine does the work, and sorts and aggregates [spill to disk](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md#memory-limits) when a `memory_limit` is set. Joins can't spill their build side, so that has to fit. For models that read tens of gigabytes from S3 and return little, there is an optional [Ballista cluster](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md#large-models-on-a-cluster).
+One machine does the work, and sorts and aggregates [spill to disk](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md#memory-limits) when a `memory_limit` is set. A join whose one side doesn't fit is built once more by sorting both, which is slower and spills too. For models that read tens of gigabytes from S3 and return little, there is an optional [Ballista cluster](https://github.com/nandanthakur/pqflow/blob/main/docs/running.md#large-models-on-a-cluster).
 
 ### Why was my model skipped?
 

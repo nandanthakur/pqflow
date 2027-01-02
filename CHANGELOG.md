@@ -55,6 +55,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
   GraphQL API can be read page by page ([Web APIs](docs/sources.md#web-apis))
 
 ### Changed
+- A model whose join needs more than the `memory_limit` is built once more with a join that sorts both sides and spills to disk,
+  instead of failing at once ([Memory limits](docs/running.md#memory-limits))
 - The `path` of a published file can have `{` and `}` only around a column, see above. So far they were part of the name
 - `pqflow clean` also lists the tables that a model still in the project isn't published to any more, and drops them with
   `--yes --tables` ([What deleted models leave](docs/outputs.md#what-deleted-models-leave))

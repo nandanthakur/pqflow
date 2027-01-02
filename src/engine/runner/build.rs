@@ -18,7 +18,7 @@ use crate::project::far_times;
 use crate::project::output_paths::{
     pending_append, quarantine_file, replaced_output, staging_output,
 };
-use crate::project::session::{model_context, name_limit};
+use crate::project::session::{join_is_too_large, model_context, name_limit, sorting_joins};
 use crate::storage::location::Location;
 use crate::util::errors::connection_lost;
 use anyhow::{bail, Result};
@@ -210,6 +210,49 @@ fn worth_another_try(e: &anyhow::Error) -> Option<(String, &'static [Duration])>
     }
 }
 
+/// Write one model, again when that may help.
+async fn write_with_retries(ctx: &SessionContext, build: &Build) -> Result<Outcome> {
+    let mut ctx = ctx.clone();
+    let mut sorts_joins = false;
+    let mut tries = 0;
+    // Nothing is swapped in before the last row has arrived, and a write
+    // starts by clearing its staging, so it can start over.
+    loop {
+        let e = match write_model(&ctx, build).await {
+            Ok(outcome) => return Ok(outcome),
+            Err(e) => e,
+        };
+        if join_is_too_large(&e) && !sorts_joins {
+            sorts_joins = true;
+            ctx = sorting_joins(&ctx);
+            Events::of(&ctx).send(Event::Retrying {
+                model: build.model.name.clone(),
+                why: format!(
+                    "model '{}': a join needs more than the memory_limit, so it now sorts both sides",
+                    build.model.name
+                ),
+            });
+            build.refresh.plans.take();
+            continue;
+        }
+        let Some((why, pauses)) = worth_another_try(&e) else {
+            return Err(e);
+        };
+        // The failure alone: its context repeats it.
+        let why = format!("model '{}': {why}", build.model.name);
+        let Some(pause) = pauses.get(tries) else {
+            bail!(why);
+        };
+        tries += 1;
+        Events::of(&ctx).send(Event::Retrying {
+            model: build.model.name.clone(),
+            why,
+        });
+        build.refresh.plans.take();
+        tokio::time::sleep(*pause).await;
+    }
+}
+
 /// Write one model and measure it.
 async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
     let t = Instant::now();
@@ -221,31 +264,7 @@ async fn build_model(ctx: &SessionContext, build: &Build) -> Result<Built> {
         job,
         ..
     } = build;
-    let write = || write_model(ctx, build);
-    let mut tries = 0;
-    // Nothing is swapped in before the last row has arrived, and a write
-    // starts by clearing its staging, so it can start over.
-    let outcome = loop {
-        let e = match write().await {
-            Ok(outcome) => break outcome,
-            Err(e) => e,
-        };
-        let Some((why, pauses)) = worth_another_try(&e) else {
-            return Err(e);
-        };
-        // The failure alone: its context repeats it.
-        let why = format!("model '{}': {why}", model.name);
-        let Some(pause) = pauses.get(tries) else {
-            bail!(why);
-        };
-        tries += 1;
-        Events::of(ctx).send(Event::Retrying {
-            model: model.name.clone(),
-            why,
-        });
-        refresh.plans.take();
-        tokio::time::sleep(*pause).await;
-    };
+    let outcome = write_with_retries(ctx, build).await?;
     let Outcome {
         written,
         quarantined,

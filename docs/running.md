@@ -358,8 +358,12 @@ or a `-- pqflow: memory_limit="512MB"` header (not both; not on a view). A limit
 number above zero and `MB` or `GB` (1024-based), such as `"512MB"` or `"2 GB"`.
 
 - Sorts and aggregates that outgrow the limit spill to the OS temp directory and
-  finish. Operators that can't spill, such as the build side of a hash join, fail when
-  they reach the limit.
+  finish. Operators that can't spill fail when they reach the limit.
+- A join holds one of its sides in memory, which is fast. When that side is larger than the limit, pqflow says so and
+  builds the model once more with a join that sorts both sides and can spill. It is slower, so when it
+  happens in each run, a higher limit saves time. Below about `256MB` a large join can still fail: the sorts need some memory
+  themselves. 12 million rows with a key of 32 characters on both sides failed with `256MB` and worked with `384MB`. `NOT IN`
+  and a join without an `=` have no such second way.
 - Each operator uses one partition per 256 MB of the limit, up to the number of CPUs: one
   below `512MB`, which is slower, and all eight on an 8-core machine from `2GB`. Models that
   can run at once divide the run-wide limit first, so three of them under `"2GB"` get
