@@ -7,6 +7,7 @@
 //! text, they try again with a schema merged file by file.
 
 use crate::storage::file_schemas::parquet_file_schemas;
+use crate::storage::folder_files::Wanted;
 use crate::util::column_types::comparable;
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::datasource::listing::ListingTableUrl;
@@ -57,8 +58,13 @@ pub(crate) async fn mixed_text_schema(ctx: &SessionContext, url: &str) -> Option
     if !table_url.is_collection() {
         return None;
     }
-    // pqflow wrote this folder, so it is no other program's table.
-    let files = parquet_file_schemas(ctx, url, true).await.ok()?;
+    let wanted = Wanted {
+        suffix: ".parquet",
+        pattern: None,
+        // pqflow wrote this folder, so it is no other program's table.
+        all_files: true,
+    };
+    let files = parquet_file_schemas(ctx, url, &wanted).await.ok()?;
     let mut schemas = Vec::with_capacity(files.len());
     for file in &files {
         let fields: Vec<Field> = file

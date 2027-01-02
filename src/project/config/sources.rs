@@ -13,7 +13,8 @@ pub(crate) use file_format::FileOf;
 pub(super) use parse::sources;
 
 use crate::project::connector;
-use crate::storage::folder_files::subfolders_are_read;
+use crate::storage::folder_files::{subfolders_are_read, Wanted};
+use crate::util::wildcard;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::datasource::file_format::file_compression_type::FileCompressionType;
 use serde::{Deserialize, Serialize};
@@ -102,6 +103,9 @@ pub struct FileSource {
     pub all_files: bool,
     /// What `run --sample` goes by, where the source doesn't make that clear.
     pub sample_by: Option<SampleBy>,
+    /// A folder only: the pattern that the names of its files fit (`util::wildcard`). Without
+    /// one, they end as the format's files do.
+    pub files: Option<String>,
 }
 
 /// Which rows of a source `run --sample` takes.
@@ -133,6 +137,9 @@ impl FileSource {
         if below.is_empty() {
             return true;
         }
+        if let Some(pattern) = &self.files {
+            return subfolders_are_read(below) && wildcard::fits(pattern, below);
+        }
         let name = below.rsplit('/').next().unwrap_or(below);
         // `~$budget.xlsx` is the lock Excel keeps next to an open workbook.
         let is_lock = self.format == SourceFormat::Excel && name.starts_with("~$");
@@ -148,6 +155,21 @@ impl FileSource {
         !is_lock
             && subfolders_are_read(below)
             && names.any(|name| extensions.iter().any(|e| name.ends_with(e)))
+    }
+
+    /// How the names of a folder's files end, unless `files` says what they are called.
+    pub(crate) fn suffix(&self, compression: Compression) -> String {
+        let extension = self.format.extensions()[0];
+        format!("{extension}{}", compression.extension())
+    }
+
+    /// The files of a folder for a reader that goes by `suffix`.
+    pub(crate) fn wanted<'a>(&'a self, suffix: &'a str) -> Wanted<'a> {
+        Wanted {
+            suffix,
+            pattern: self.files.as_deref(),
+            all_files: self.all_files,
+        }
     }
 }
 
@@ -441,6 +463,7 @@ mod tests {
             encoding: None,
             all_files: false,
             sample_by: None,
+            files: None,
         };
         source.reads(below)
     }

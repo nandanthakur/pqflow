@@ -78,7 +78,7 @@ model = "stg_orders"
 ```
 
 A source is a path string or a table with `path` and the optional keys `freshness`, [`sample_by`](running.md#try-a-project-with-a-few-days-of-data), `format`, [`file_name`](sources.md#the-file-of-each-row),
-`compression` and [`encoding`](sources.md#files-that-arent-utf-8) (CSV and JSON), `has_header` (CSV and Excel), `delimiter` (CSV), `columns` ([CSV](sources.md#the-types-of-csv-columns) and [JSON](sources.md#the-types-of-json-columns)), `sheet` (Excel) and [`all_files`](sources.md#delta-and-iceberg-tables);
+`compression` and [`encoding`](sources.md#files-that-arent-utf-8) (CSV and JSON), `has_header` (CSV and Excel), `delimiter` (CSV), `columns` ([CSV](sources.md#the-types-of-csv-columns) and [JSON](sources.md#the-types-of-json-columns)), `sheet` (Excel), [`files`](sources.md#files-with-other-names) (folders) and [`all_files`](sources.md#delta-and-iceberg-tables);
 no other key is allowed ([formats](sources.md#sources-and-formats)). A table with `type = "google_sheet"` is
 a [Google Sheet](sources.md#google-sheets) and takes only `type`, `url`, `sheet`, `freshness` and `sample_by`; one with `type = "http_api"` is a [web API](sources.md#web-apis); one with `type =
 "postgres"`, `"mysql"`, `"sqlite"`, `"duckdb"`, `"clickhouse"`, `"mssql"`, `"oracle"`, `"flight_sql"`, `"odbc"`, `"adbc"`, `"mongodb"` or `"cassandra"` is a [database table](sources.md#databases) and takes only `type`,

@@ -88,6 +88,11 @@ fn parse_file(table: &toml::Table, types: &Connectors) -> Result<FileSource, Str
         Some(toml::Value::String(column)) if !column.is_empty() => Some(column.clone()),
         Some(_) => return Err("file_name must be the name for a column".into()),
     };
+    let files = match table.get("files") {
+        None => None,
+        Some(toml::Value::String(pattern)) if !pattern.is_empty() => Some(pattern.clone()),
+        Some(_) => return Err("files must be a pattern for names, such as \"*.txt\"".into()),
+    };
     Ok(FileSource {
         path,
         freshness,
@@ -101,12 +106,13 @@ fn parse_file(table: &toml::Table, types: &Connectors) -> Result<FileSource, Str
         encoding: encoding(table)?,
         all_files: flag(table, "all_files", false)?,
         sample_by: sample_by(table)?,
+        files,
     })
 }
 
 /// The `path` of a file source, once the table is known to describe one.
 fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> {
-    const KEYS: [&str; 15] = [
+    const KEYS: [&str; 16] = [
         "path",
         "freshness",
         "format",
@@ -119,6 +125,7 @@ fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> 
         "sheet",
         "all_files",
         "sample_by",
+        "files",
         "type",
         "connection",
         "table",
@@ -126,8 +133,8 @@ fn file_path(table: &toml::Table, types: &Connectors) -> Result<String, String> 
     if let Some(key) = table.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(format!(
             "unknown key \"{key}\"; expected path, freshness, format, compression, has_header, \
-             delimiter, columns, file_name, encoding, sheet, all_files, sample_by, type, \
-             connection or table"
+             delimiter, columns, file_name, encoding, sheet, all_files, sample_by, files, \
+             type, connection or table"
         ));
     }
     if table.contains_key("connection") || table.contains_key("table") {

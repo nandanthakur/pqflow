@@ -17,3 +17,4 @@ pub(crate) mod sql;
 pub(crate) mod time;
 pub(crate) mod time_window;
 pub(crate) mod units;
+pub(crate) mod wildcard;

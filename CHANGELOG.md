@@ -10,6 +10,8 @@ the page that describes it. The headings, in this order, are **Breaking**, **Dep
 ## Next
 
 ### Added
+- `files` of a source, a pattern for the names of the files in a folder, for those that don't end in `.csv` or are mixed with others
+  ([Files with other names](docs/sources.md#files-with-other-names))
 - `changed` in the `each` of a web API: with `keep = true`, a value is asked for again when another column of its source changes, such as the
   messages of a ticket when its `updated_at` does ([Ask again for what has changed](docs/sources.md#ask-again-for-what-has-changed))
 - `unique_key` without `updated_at`, for a source that doesn't say when a row changed: a run compares the rows with the output, and adds

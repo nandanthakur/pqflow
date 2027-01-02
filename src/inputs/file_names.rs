@@ -35,6 +35,7 @@ use datafusion::physical_plan::empty::EmptyExec;
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::prelude::*;
 use object_store::path::Path;
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -45,29 +46,32 @@ pub(crate) struct Files {
     root: Path,
     /// What the only file is called.
     one: Option<String>,
-    /// What the names had before the files were decoded (`decoded`).
-    ending: &'static str,
+    /// What those were called that have another name since they were decoded (`decoded`).
+    before: Arc<HashMap<Path, String>>,
 }
 
 impl Files {
     pub(crate) fn new(root: &ListingTableUrl, is_one: bool) -> Self {
         let root = root.prefix().clone();
         let one = is_one.then(|| root.filename().unwrap_or_default().to_string());
-        let ending = "";
-        Self { root, one, ending }
+        let before = Arc::default();
+        Self { root, one, before }
     }
 
-    /// Of a folder whose files have lost the `ending` of their names.
-    pub(crate) fn without(ending: &'static str, root: Path) -> Self {
-        let one = None;
-        Self { root, one, ending }
+    /// Of a folder whose files were called something else `before`.
+    pub(crate) fn renamed(root: Path, before: HashMap<Path, String>) -> Self {
+        let (one, before) = (None, Arc::new(before));
+        Self { root, one, before }
     }
 
     /// What `file` is called in the column.
     pub(crate) fn name(&self, file: &Path) -> String {
         match &self.one {
             Some(name) => name.clone(),
-            None => below(file, &self.root) + self.ending,
+            None => match self.before.get(file) {
+                Some(name) => name.clone(),
+                None => below(file, &self.root),
+            },
         }
     }
 }

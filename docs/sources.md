@@ -155,6 +155,22 @@ A subfolder whose name starts with `.` or `_` is left out, unless it has a `=` i
 isn't data, such as `_temporary`. In object storage, each subfolder with files costs one more request
 to list it.
 
+### Files with other names
+From a folder, a source reads the files that end in the extension of its format, such as `.csv`. If they are called something
+else, or only some of them are for this source, say which with `files`:
+
+```toml
+[sources]
+bills = { path = "data/incoming", format = "csv", files = "bill-*.txt" }
+```
+
+`*` is any text, and `?` one character. Capital and small letters differ. The pattern is for the name of the file, in every
+[subfolder](#subfolders) that is read. One with a `/` is for the path from the source's folder down, and its `*` stays in one
+folder: `*/sales.txt` finds `berlin/sales.txt`.
+
+How the files are compressed still comes [from their names](#compressed-csv-and-json). In object storage, a run asks for each file
+by itself, which costs a request for each.
+
 ### Delta and Iceberg tables
 pqflow doesn't read Delta or Iceberg tables. **A source folder that is one, or has one in a subfolder, is refused** when the source
 would read its files. Such a table changes and deletes rows by writing new files, and keeps the old ones for a while. Read as a
@@ -234,7 +250,7 @@ format: Azure refuses the request that reading part of an Arrow file needs. The 
 in a source. Separate files are still read in parallel.
 
 A directory source reads only the files that end in the format's extension: `.parquet`,
-`.csv`, `.json` or `.arrow` (any of the four for Excel). A single file is read whatever it is called. Local and remote
+`.csv`, `.json` or `.arrow` (any of the four for Excel), or [those that `files` names](#files-with-other-names). A single file is read whatever it is called. Local and remote
 sources work the same way. Freshness, `pqflow catalog` (which shows each source's `format`),
 watch mode and the output guard treat every format like Parquet. **What a source doesn't read counts for nothing**:
 a `.DS_Store`, a `notes.txt`, a `_SUCCESS` marker or a [subfolder that is left out](#subfolders) makes it no fresher and

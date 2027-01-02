@@ -18,6 +18,7 @@ use datafusion::prelude::SessionContext;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt};
+use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::sync::Arc;
 
@@ -53,6 +54,7 @@ pub(crate) async fn decode(
     let to = store(ctx)?;
     let folder = Path::from_iter([name]);
     let mut total = 0;
+    let mut before = HashMap::new();
     for meta in metas {
         let place = below(&meta.location, root.prefix());
         let path = format!(
@@ -87,17 +89,21 @@ pub(crate) async fn decode(
             true => folder.clone(),
             // The rest of the reading looks for the names of files that aren't compressed.
             false => {
-                let place = place
-                    .strip_suffix(compression.extension())
-                    .unwrap_or(&place);
-                Path::parse(format!("{folder}/{place}"))?
+                let plain = place.strip_suffix(compression.extension());
+                let plain = plain.unwrap_or(&place);
+                let extension = match source.files {
+                    Some(_) => source.format.extensions()[0],
+                    None => "",
+                };
+                Path::parse(format!("{folder}/{plain}{extension}"))?
             }
         };
+        before.insert(decoded.clone(), place);
         to.put(&decoded, text.into_bytes().into()).await?;
     }
     let files = match single_file {
         true => Files::new(&root, true),
-        false => Files::without(compression.extension(), folder.clone()),
+        false => Files::renamed(folder.clone(), before),
     };
     let url = url_of(
         &ListingTableUrl::parse(format!("{STORE}/"))?,
@@ -107,6 +113,7 @@ pub(crate) async fn decode(
         source: FileSource {
             compression: Some(Compression::None),
             encoding: None,
+            files: None,
             ..source.clone()
         },
         url: if single_file { url } else { format!("{url}/") },

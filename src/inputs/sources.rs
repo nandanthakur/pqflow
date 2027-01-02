@@ -21,13 +21,13 @@ use crate::project::loaded::Loaded;
 use crate::project::output_paths::output_root;
 use crate::project::session::project_session;
 use crate::storage::file_schemas::Found;
-use crate::storage::folder_files::{folders, list, read_files};
+use crate::storage::folder_files::{addresses, list, read_files, Wanted};
 use crate::storage::location::{register_object_stores, Location, Scheme};
 use crate::util::errors::{ErrorKind, ResultExt};
 use crate::util::requests::in_order;
 use anyhow::{bail, Context, Error, Result};
 use datafusion::arrow::datatypes::Schema;
-use datafusion::common::TableReference;
+use datafusion::common::{plan_err, TableReference};
 use datafusion::datasource::file_format::options::{ArrowReadOptions, ReadOptions};
 use datafusion::datasource::listing::{ListingTable, ListingTableConfig, ListingTableUrl};
 use datafusion::error::DataFusionError;
@@ -240,11 +240,9 @@ pub(crate) async fn resolve_compression(
     single_file: bool,
 ) -> datafusion::error::Result<Compression> {
     let configured = source.configured(single_file);
-    let extension = match source.format {
-        SourceFormat::Csv => ".csv",
-        SourceFormat::Json => ".json",
-        _ => return Ok(Compression::None),
-    };
+    if !matches!(source.format, SourceFormat::Csv | SourceFormat::Json) {
+        return Ok(Compression::None);
+    }
     if single_file || source.compression.is_some() {
         return Ok(configured);
     }
@@ -253,9 +251,10 @@ pub(crate) async fn resolve_compression(
     let mut kinds: Vec<(Compression, String)> = Vec::new();
     for meta in &metas {
         let file = meta.location.as_ref();
-        let kind = Compression::ALL
-            .into_iter()
-            .find(|c| file.ends_with(&format!("{extension}{}", c.extension())));
+        let kind = match source.files {
+            Some(_) => Some(Compression::guess(file)),
+            None => (Compression::ALL.into_iter()).find(|c| file.ends_with(&source.suffix(*c))),
+        };
         if let Some(kind) = kind.filter(|k| kinds.iter().all(|(seen, _)| seen != k)) {
             let relative = file
                 .strip_prefix(table_url.prefix().as_ref())
@@ -277,30 +276,30 @@ pub(crate) async fn resolve_compression(
     }
 }
 
-/// Registers `url` as the table `name`: one file, or a folder with its subfolders, also
-/// one that is another program's table when `all_files`. Without a `schema`, DataFusion finds one
+/// Registers `url` as the table `name`: one file, or the files of a folder and its subfolders that
+/// are `wanted`. Without a `schema`, DataFusion finds one
 /// that fits all the files.
 async fn register_table<'a>(
     ctx: &SessionContext,
     name: &str,
     url: &str,
-    (single_file, all_files): (bool, bool),
+    wanted: Option<&Wanted<'_>>,
     options: impl ReadOptions<'a>,
     schema: Option<&Schema>,
 ) -> datafusion::error::Result<()> {
     let listing = options.to_listing_options(&ctx.copied_config(), ctx.copied_table_options());
     let schema = schema.cloned().map(Arc::new);
     let table_url = ListingTableUrl::parse(url)?;
-    let files = match single_file {
-        true => Vec::new(),
-        false => read_files(ctx, &table_url, all_files, &listing.file_extension).await?,
+    let files = match wanted {
+        None => Vec::new(),
+        Some(wanted) => read_files(ctx, &table_url, wanted).await?,
     };
-    // Of a folder without files, DataFusion says what is wrong with it.
-    if files.is_empty() {
+    let Some(wanted) = wanted.filter(|_| !files.is_empty()) else {
+        // Of a folder without files, DataFusion says what is wrong with it.
         return ctx
             .register_listing_table(name, url, listing, schema, None)
             .await;
-    }
+    };
     let schema = match schema {
         Some(schema) => schema,
         None => {
@@ -309,7 +308,7 @@ async fn register_table<'a>(
             format.infer_schema(&ctx.state(), &store, &files).await?
         }
     };
-    let config = ListingTableConfig::new_with_multi_paths(folders(&table_url, &files)?)
+    let config = ListingTableConfig::new_with_multi_paths(addresses(&table_url, &files, wanted)?)
         .with_listing_options(listing)
         .with_schema(schema);
     let statistics = ctx.runtime_env().cache_manager.get_file_statistic_cache();
@@ -320,8 +319,8 @@ async fn register_table<'a>(
 
 /// Register a file source with the reader for its format. A directory reads only
 /// the files with the format's own extension (and its compression's, see
-/// `resolve_compression`); DataFusion applies that filter to a single file
-/// too, so one is registered with no extension filter and is read whatever it
+/// `resolve_compression`), or those that `files` names; DataFusion applies that filter to a single
+/// file too, so one is registered with no extension filter and is read whatever it
 /// is called.
 pub(crate) async fn register_file(
     ctx: &SessionContext,
@@ -330,6 +329,9 @@ pub(crate) async fn register_file(
     url: &str,
     single_file: bool,
 ) -> datafusion::error::Result<()> {
+    if let Some(pattern) = source.files.as_ref().filter(|_| single_file) {
+        return plan_err!("files = \"{pattern}\" is for a folder, and {url} is a file");
+    }
     // DataFusion sees for itself that a local path is a folder. Of an address it takes the
     // slash at the end for that, and without one it wants a file with the right extension.
     let is_folder = !single_file && url.contains("://") && !url.ends_with('/');
@@ -382,25 +384,19 @@ async fn register_files(
         files: called,
     } = reading;
     let compression = source.compression.unwrap_or(Compression::None);
-    let suffix = compression.extension();
-    let reads = (single_file, source.all_files);
-    let suffix_for = |default: &str| {
-        if single_file {
-            String::new()
-        } else {
-            format!("{default}{suffix}")
-        }
+    let suffix = source.suffix(compression);
+    let wanted = source.wanted(&suffix);
+    let wanted = (!single_file).then_some(&wanted);
+    let extension = match single_file || source.files.is_some() {
+        true => "",
+        false => suffix.as_str(),
     };
     match source.format {
         SourceFormat::Parquet => {
-            let options = ParquetReadOptions::default().file_extension(if single_file {
-                ""
-            } else {
-                ".parquet"
-            });
+            let options = ParquetReadOptions::default().file_extension(extension);
             // Files that agree keep DataFusion's own schema. It refuses a column
             // whose type differs between files; those are widened or named.
-            let registered = register_table(ctx, name, url, reads, options.clone(), None);
+            let registered = register_table(ctx, name, url, wanted, options.clone(), None);
             let Err(error) = registered.await else {
                 return Ok(true);
             };
@@ -409,18 +405,17 @@ async fn register_files(
             }
             match source_columns::folder_schema(ctx, name, source, url, compression).await? {
                 Some(Found { schema, .. }) => {
-                    register_table(ctx, name, url, reads, options, Some(&schema)).await?
+                    register_table(ctx, name, url, wanted, options, Some(&schema)).await?
                 }
                 None => return Err(error),
             }
         }
         SourceFormat::Csv => {
-            let extension = suffix_for(".csv");
             let options = CsvReadOptions::new()
                 .has_header(source.has_header)
                 .delimiter(source.delimiter)
                 .file_compression_type(compression.to_file_compression())
-                .file_extension(&extension);
+                .file_extension(extension);
             // Without declared columns the types of a single file are left to DataFusion.
             let is_declared = !source.columns.is_empty();
             let guessed = if !single_file {
@@ -441,10 +436,9 @@ async fn register_files(
             };
             let declared = |guessed| source_columns::declared_schema(name, source, guessed);
             let schema = guessed.as_ref().map(declared).transpose()?;
-            register_table(ctx, name, url, reads, options, schema.as_ref()).await?
+            register_table(ctx, name, url, wanted, options, schema.as_ref()).await?
         }
         SourceFormat::Json => {
-            let extension = suffix_for(".json");
             // Always: DataFusion infers from the first 1,000 rows of the whole
             // folder, so it can miss a later file's types and columns.
             let found = match single_file {
@@ -453,12 +447,12 @@ async fn register_files(
             };
             let options = JsonReadOptions::default()
                 .file_compression_type(compression.to_file_compression())
-                .file_extension(&extension)
+                .file_extension(extension)
                 .newline_delimited(!found.as_ref().is_some_and(|found| found.is_array));
             let declared =
                 |found: Found| source_columns::declared_schema(name, source, &found.schema);
             let schema = found.map(declared).transpose()?;
-            register_table(ctx, name, url, reads, options, schema.as_ref()).await?
+            register_table(ctx, name, url, wanted, options, schema.as_ref()).await?
         }
         SourceFormat::Arrow => {
             if url.starts_with(&Scheme::Azure.store_url("")) {
@@ -475,10 +469,10 @@ async fn register_files(
                 }
             };
             let options = ArrowReadOptions {
-                file_extension: if single_file { "" } else { ".arrow" },
+                file_extension: extension,
                 ..Default::default()
             };
-            register_table(ctx, name, url, reads, options, schema.as_ref()).await?
+            register_table(ctx, name, url, wanted, options, schema.as_ref()).await?
         }
         SourceFormat::Excel => unreachable!("registered above"),
     }

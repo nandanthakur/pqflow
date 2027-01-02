@@ -360,3 +360,46 @@ async fn the_catalog_has_the_column() {
         .collect();
     assert_eq!(names, ["id", "file"], "{json}");
 }
+
+#[tokio::test]
+async fn a_pattern_says_which_files_are_read() {
+    for format in FORMATS {
+        for (wide, keys) in [(false, ""), (true, ""), (false, ", encoding = \"latin-1\"")] {
+            if !keys.is_empty() && !["csv", "json"].contains(&format) {
+                continue;
+            }
+            let keys = format!("{NAMED}{keys}, files = \"bill-*.txt\"");
+            let sql = "SELECT id, file FROM t ORDER BY id";
+            let p = project(format, "data/t", &keys, sql);
+            put(&p, "data/t/bill-1.txt", &file(format, &[1], false));
+            put(&p, "data/t/x/bill-#2.txt", &file(format, &[2], wide));
+            put(&p, "data/t/d=1/bill-.txt", &file(format, &[3], false));
+            put(&p, "data/t/_old/bill-4.txt", b"not read");
+            put(&p, "data/t/notes.txt", b"not read");
+            put(&p, &format!("data/t/bill-5.{format}"), b"not read");
+            let expected = ["1|bill-1.txt", "2|x/bill-#2.txt", "3|d=1/bill-.txt"];
+            assert_eq!(rows(&p).await, expected, "{format}{keys}, wide: {wide}");
+            // A file that isn't read counts for nothing.
+            put(&p, "data/t/notes.txt", b"changed");
+            assert_eq!(run(&p).await.unwrap(), 0, "{format}{keys}");
+            put(&p, "data/t/bill-6.txt", &file(format, &[6], false));
+            assert_eq!(run(&p).await.unwrap(), 1, "{format}{keys}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_pattern_is_for_a_folder() {
+    let p = project(
+        "csv",
+        "data/t.csv",
+        ", files = \"*.txt\"",
+        "SELECT id FROM t",
+    );
+    put(&p, "data/t.csv", b"id\n1\n");
+    let error = format!("{:#}", run(&p).await.unwrap_err());
+    assert!(
+        error.contains("files = \"*.txt\" is for a folder"),
+        "{error}"
+    );
+}
